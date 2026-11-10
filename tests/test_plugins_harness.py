@@ -224,6 +224,7 @@ class MarketGates(unittest.IsolatedAsyncioTestCase):
         self.install_dir = os.path.join(self.dir, "installed")
         await self.sg.set("plugins.install_dir", self.install_dir, by="api")
         await self.sg.set("plugins.market_dir", self.mkt_dir, by="api")
+        await self.sg.set("plugins.require_ai_review", False, by="api")
         self.mk2 = PluginMarket(self.sg.get, self.st)
 
     async def asyncTearDown(self):
@@ -245,6 +246,7 @@ class MarketGates(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r["tier"], "imported")
 
     async def test_require_ai_review_gate_then_relaxed_install(self):
+        await self.sg.set("plugins.require_ai_review", True, by="api")
         r = self.mk2.install_from_market("a.official.demo")
         self.assertFalse(r["ok"])
         self.assertTrue("AI 研判" in " ".join(r["errors"]))

@@ -616,13 +616,13 @@ class PluginMarket:
                     "errors": chk["errors"]}
         actual = e.get("sha256")
 
-        # 第二道闸: AI 研判 (仅对 remote 远端未知市场插件强制要求; 官方与本地导入插件豁免)
+        # 第二道闸: AI 研判
         require_ai = bool(self._g("plugins.require_ai_review", False))
         rv = self._get_review(pid)
-        if require_ai and self._tier_of(e) == "remote":
+        if require_ai:
             if not rv:
                 return {"ok": False, "plugin_id": plugin_id, "errors": [
-                    "该远端插件还没做 AI 研判 (plugins.require_ai_review=true)。"
+                    "该插件还没做 AI 研判 (plugins.require_ai_review=true)。"
                     "请先点「AI 研判」，或到设置里关掉 plugins.require_ai_review"]}
             if rv.get("sha256") and actual and rv["sha256"] != actual:
                 return {"ok": False, "plugin_id": plugin_id, "errors": [
