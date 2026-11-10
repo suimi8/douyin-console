@@ -1,0 +1,18 @@
+version: '3.8'
+
+services:
+  douyin-console:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: douyin-console
+    restart: unless-stopped
+    ports:
+      - "1635:1635"
+    environment:
+      - DY_CONSOLE_HOST=0.0.0.0
+      - DY_CONSOLE_PORT=1635
+
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./console/data:/app/console/data

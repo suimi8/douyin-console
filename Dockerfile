@@ -1,0 +1,33 @@
+FROM python:3.13-slim
+
+WORKDIR /app
+
+# 安装系统依赖 (ffmpeg 供音视频/录播使用, curl 供健康检查)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# 安装 Python 运行依赖
+COPY requirements-server.txt .
+RUN pip install --no-cache-dir -r requirements-server.txt
+
+# 拷贝核心代码与已编译前端
+COPY console/ ./console/
+COPY protocol/ ./protocol/
+COPY scripts/ ./scripts/
+COPY tools/ ./tools/
+
+# 环境变量配置 (默认 0.0.0.0:1635)
+# P3-2: DY_CONSOLE_INJECT_TOKEN 已删除 —— 该注入逻辑 2026-11-05 已从代码移除,
+# 保留 ENV 只会误导运维以为前端 token 注入仍在生效。
+ENV DY_CONSOLE_HOST=0.0.0.0
+ENV DY_CONSOLE_PORT=1635
+ENV PYTHONUNBUFFERED=1
+
+EXPOSE 1635
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD curl -f http://127.0.0.1:1635/api/health || exit 1
+
+CMD ["python", "-m", "console.run"]

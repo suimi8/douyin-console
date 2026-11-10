@@ -1,0 +1,168 @@
+{
+  "plugin_id": "danmaku.lottery",
+  "name": "直播间弹幕抽奖与互动竞猜",
+  "version": "1.0.0",
+  "author": "Douyin Growth Suite",
+  "description": "专为抖音直播间打造的弹幕口令抽奖与有奖竞猜系统。实时订阅直播间弹幕消息流，精准匹配指定口令关键字，联动官方福袋状态；支持自动去重防刷、倒计时智能摇号开奖、中奖名单实时归档及数据大屏透视。",
+  "entrypoint": "plugin.py:DanmakuLotteryPlugin",
+  "permissions": [
+    "read:store",
+    "events:subscribe",
+    "ui:panel"
+  ],
+  "event_subscriptions": [
+    "room.danmaku",
+    "room.sample",
+    "room.lottery"
+  ],
+  "config": {
+    "lottery_keyword": "我要中大奖",
+    "prize_name": "精选宠粉礼包",
+    "winner_count": 3,
+    "countdown_seconds": 60
+  },
+  "requires": {
+    "platform": "1.0.0"
+  },
+  "ui": [
+    {
+      "key": "danmaku_lottery_panel",
+      "title": "直播间弹幕抽奖中控",
+      "description": "实时监听直播间弹幕口令互动、倒计时开奖与中奖名单透视",
+      "refresh_interval_s": 5,
+      "components": [
+        {
+          "key": "kpi_participants",
+          "type": "card",
+          "title": "参与人数",
+          "data_source": "kpi_participants",
+          "refresh_interval_s": 2,
+          "props": {
+            "label": "有效口令观众",
+            "unit": "人",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_status",
+          "type": "card",
+          "title": "开奖状态",
+          "data_source": "kpi_status",
+          "refresh_interval_s": 2,
+          "props": {
+            "label": "当前抽奖进程",
+            "unit": ""
+          }
+        },
+        {
+          "key": "kpi_danmaku_rate",
+          "type": "card",
+          "title": "弹幕流速",
+          "data_source": "kpi_danmaku_rate",
+          "refresh_interval_s": 5,
+          "props": {
+            "label": "实时弹幕吞吐",
+            "unit": "条/分",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_total_winners",
+          "type": "card",
+          "title": "累计中奖人次",
+          "data_source": "kpi_total_winners",
+          "refresh_interval_s": 10,
+          "props": {
+            "label": "历史中奖观众",
+            "unit": "人",
+            "format": "int"
+          }
+        },
+        {
+          "key": "lottery_config_form",
+          "type": "form",
+          "title": "抽奖与玩法配置",
+          "data_source": "lottery_config_data",
+          "refresh_interval_s": 30,
+          "props": {
+            "save_key": "plugin_config.danmaku.lottery",
+            "submit_label": "保存抽奖规则",
+            "fields": [
+              {
+                "key": "lottery_keyword",
+                "type": "text",
+                "label": "抽奖口令关键字 (观众发送此弹幕参与)"
+              },
+              {
+                "key": "prize_name",
+                "type": "text",
+                "label": "本轮奖品名称"
+              },
+              {
+                "key": "winner_count",
+                "type": "number",
+                "label": "中奖人数 (每轮抽取位)"
+              },
+              {
+                "key": "countdown_seconds",
+                "type": "number",
+                "label": "抽奖倒计时 (秒)"
+              }
+            ]
+          }
+        },
+        {
+          "key": "lottery_winners_table",
+          "type": "table",
+          "title": "幸运中奖名单",
+          "data_source": "lottery_winner_rows",
+          "refresh_interval_s": 5,
+          "props": {
+            "page_size": 20,
+            "columns": [
+              {
+                "key": "round_id",
+                "label": "轮次",
+                "align": "center"
+              },
+              {
+                "key": "rank",
+                "label": "序号",
+                "align": "center"
+              },
+              {
+                "key": "nickname",
+                "label": "中奖观众昵称"
+              },
+              {
+                "key": "user_id",
+                "label": "用户UID"
+              },
+              {
+                "key": "matched_content",
+                "label": "命中口令弹幕"
+              },
+              {
+                "key": "prize",
+                "label": "获得奖品"
+              },
+              {
+                "key": "drawn_at",
+                "label": "中奖时间",
+                "align": "right"
+              }
+            ]
+          }
+        },
+        {
+          "key": "lottery_guide",
+          "type": "markdown",
+          "title": "抽奖玩法与互动指南",
+          "data_source": "lottery_guide_text",
+          "refresh_interval_s": 0,
+          "props": {}
+        }
+      ]
+    }
+  ]
+}

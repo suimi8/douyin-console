@@ -1,0 +1,61 @@
+# 最小 lint 配置 —— 只开 E/F 两组, 不要开全量规则。
+#
+# 现状: 仓库历史代码量很大, 全量规则会有上千条存量告警, 门禁必然变红。
+# 这里刻意只开:
+#   E4  import 相关 (E401/E402)
+#   E7  语句风格里少数几个真问题 (E701/E702/E722/E741)
+#   E9  语法/IO 级错误 (E902/E999) —— 这类必须挡住
+#   F   pyflakes —— 未定义名/重复键/未使用名, 属于真问题
+#
+# 存量欠债用 lint.ignore / lint.per-file-ignores 显式列出, 便于后续逐步清理。
+
+line-length = 100
+target-version = "py311"
+
+# 只检查生产代码与测试。scripts/ 与 protocol/ 下大量是一次性逆向研究脚本
+# (分号连写、合并 import 遍地), 整目录不纳入门禁; console/data/ 与
+# console/plugins/installed/ 下的插件是运行期数据, 同样排除。
+include = ["console/**/*.py", "tests/**/*.py"]
+
+# 不依赖 .gitignore: 本地与 CI checkout 的忽略规则可能不同,
+# 关掉后两边检查的文件集完全一致, 避免"本地绿、CI 红"。
+respect-gitignore = false
+
+exclude = [
+    "console/data",
+    "console/plugins/installed",
+    "venv",
+    "node_modules",
+]
+
+[lint]
+select = ["E4", "E7", "E9", "F"]
+
+ignore = [
+    # 未使用导入: 存量 80 处, 多为条件导入/兼容导入, 暂不作为门禁
+    "F401",
+    # 未使用的局部变量: 存量 26 处, 多为调试残留/解包占位, 暂不作为门禁
+    "F841",
+    # 歧义变量名(l/I/O): 存量 2 处, 集中在测试, 暂不作为门禁
+    "E741",
+]
+
+[lint.per-file-ignores]
+# --- 以下为已知存量问题, 逐个文件精确豁免, 不影响其它文件 ---
+# 分号连写 + import 不在文件顶部: CLI 脚本的历史写法
+"console/capture_cli.py" = ["E402", "E702"]
+# E401 合并 import、E402 延迟 import、F811 变量重定义
+"console/api.py" = ["E401", "E402", "F811"]
+# import 不在文件顶部
+"console/desktop.py" = ["E402"]
+# 同一字典字面量里重复的 key
+"console/settings.py" = ["F601"]
+"console/user_auth.py" = ["F601"]
+# 同一作用域内重复定义
+"console/singleton.py" = ["F811"]
+# %-格式化里的非法格式字符
+"console/comment_ai.py" = ["F509"]
+# __all__ 里写了不存在的名字
+"console/cryptobox.py" = ["F822"]
+# 调用了本文件未定义的函数
+"console/auth_qr_browser.py" = ["F821"]

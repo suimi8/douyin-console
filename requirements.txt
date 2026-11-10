@@ -1,0 +1,38 @@
+# 控制台运行依赖
+#
+#   python -m venv venv
+#   venv/Scripts/python -m pip install -r requirements.txt
+#
+# Python >= 3.11 (用了 match 之外的新语法; 3.10 亦可)
+
+# --- Web 后端 ---
+fastapi>=0.115
+uvicorn[standard]>=0.30
+httpx>=0.27
+pydantic>=2.7
+websockets>=12.0
+python-multipart>=0.0.9
+
+# --- 凭据加密 ---
+# console/cryptobox.py 用 Fernet 加密 console/data/accounts.json,
+# 缺它会在 import console.api 时直接 ModuleNotFoundError 崩掉 (AccountStore._load)
+cryptography>=42.0
+
+# --- 导出 (API /api/export 的 xlsx 分支) ---
+# 缺 openpyxl 时 xlsx 导出会运行时报 ModuleNotFoundError
+openpyxl>=3.1
+
+# --- 桌面 GUI (可选; 只想跑 WebUI 可以不装) ---
+# Windows 走系统已装的 Edge / WebView2, 不需要额外下载运行时
+pywebview>=5.0
+
+# --- DeepSeek 网页端接入 (kind=deepseek_web, 可选) ---
+# curl_cffi: 模拟 Chrome TLS 指纹, 绕过 DeepSeek WAF (httpx 会被拦)
+# wasmtime: 运行官方 sha3_wasm_bg.wasm 求 DeepSeekHashV1 PoW
+curl_cffi>=0.7
+wasmtime>=20
+
+# --- 测试 (可选) ---
+pytest>=8
+
+# 逆向/研究脚本的额外依赖见 requirements-research.txt

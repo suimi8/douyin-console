@@ -1,0 +1,123 @@
+{
+  "plugin_id": "live.webhook.bot",
+  "name": "Telegram与企业微信开播告警推送机器人",
+  "version": "1.0.0",
+  "author": "Douyin Ops Team",
+  "description": "实时监听直播间开播状态、大额打赏与异常告警事件，支持企业微信机器人、飞书Webhook与Telegram Bot异步多通道消息推送。",
+  "entrypoint": "plugin.py:LiveWebhookBotPlugin",
+  "permissions": [
+    "events:subscribe",
+    "net:http",
+    "settings:read",
+    "ui:panel"
+  ],
+  "event_subscriptions": [
+    "alert.fired",
+    "room.sample"
+  ],
+  "config": {
+    "webhook_type": "wechat",
+    "webhook_url": "",
+    "tg_chat_id": "",
+    "notify_on_live": true,
+    "notify_on_large_gift": true
+  },
+  "requires": {
+    "platform": "1.0.0"
+  },
+  "ui": [
+    {
+      "key": "webhook_bot_overview",
+      "title": "推送机器人服务中心",
+      "description": "企业微信、飞书与 Telegram 告警推送通道配置及实时推送日志",
+      "refresh_interval_s": 15,
+      "components": [
+        {
+          "key": "kpi_pushed_count",
+          "type": "card",
+          "title": "已推送消息数",
+          "data_source": "kpi_pushed_count",
+          "refresh_interval_s": 10,
+          "props": {
+            "label": "累计投递次数",
+            "unit": "次",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_bot_status",
+          "type": "card",
+          "title": "机器人连接状态",
+          "data_source": "kpi_bot_status",
+          "refresh_interval_s": 10,
+          "props": {
+            "label": "通道就绪度"
+          }
+        },
+        {
+          "key": "webhook_config_form",
+          "type": "form",
+          "title": "机器人推送规则配置",
+          "data_source": "webhook_config_form",
+          "refresh_interval_s": 0,
+          "props": {
+            "save_key": "live.webhook.bot",
+            "submit_label": "保存并更新规则",
+            "fields": [
+              {
+                "key": "webhook_type",
+                "label": "推送通道平台",
+                "type": "select",
+                "options": [
+                  "wechat",
+                  "feishu",
+                  "telegram"
+                ],
+                "default": "wechat"
+              },
+              {
+                "key": "webhook_url",
+                "label": "Webhook 地址 / TG Token",
+                "type": "text",
+                "default": ""
+              },
+              {
+                "key": "tg_chat_id",
+                "label": "Telegram Chat ID (TG 专用)",
+                "type": "text",
+                "default": ""
+              },
+              {
+                "key": "notify_on_live",
+                "label": "直播开播 / 下播通知",
+                "type": "bool",
+                "default": true
+              },
+              {
+                "key": "notify_on_large_gift",
+                "label": "大额打赏提醒 (≥1000 钻石)",
+                "type": "bool",
+                "default": true
+              }
+            ]
+          }
+        },
+        {
+          "key": "bot_event_logs",
+          "type": "log",
+          "title": "推送事件日志流",
+          "data_source": "bot_event_logs",
+          "refresh_interval_s": 5,
+          "props": {
+            "max_lines": 200,
+            "level_filter": [
+              "info",
+              "warn",
+              "error"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

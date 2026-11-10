@@ -1,0 +1,102 @@
+{
+  "plugin_id": "live.rank.cast",
+  "name": "直播间人气榜投屏与语音TTS播报",
+  "version": "1.0.0",
+  "author": "Douyin Console Suite",
+  "description": "实时监听直播间人气榜快照与排名异动，提供 OBS 浏览器源高清榜单投屏、排行榜前十自动化语音 TTS 播报与大额礼物特别鸣谢。",
+  "entrypoint": "plugin.py:LiveRankCastPlugin",
+  "permissions": [
+    "read:store",
+    "analytics:read",
+    "ui:panel"
+  ],
+  "event_subscriptions": [
+    "room.rank",
+    "room.sample",
+    "rank.changed"
+  ],
+  "config": {
+    "tts_enabled": true,
+    "thank_gift_threshold": 100,
+    "overlay_theme": "dark"
+  },
+  "requires": {
+    "platform": "1.0.0"
+  },
+  "ui": [
+    {
+      "key": "rank_cast_dashboard",
+      "title": "人气榜投屏与语音 TTS 播报总览",
+      "description": "实时捕获观众榜与贡献榜排行变动，驱动 OBS 浏览器源动态渲染与语音播报",
+      "refresh_interval_s": 15,
+      "components": [
+        {
+          "key": "kpi_top_speaker",
+          "type": "card",
+          "title": "当前榜一贡献者",
+          "data_source": "kpi_top_speaker",
+          "refresh_interval_s": 5,
+          "props": {
+            "label": "当前榜首"
+          }
+        },
+        {
+          "key": "kpi_total_hot",
+          "type": "card",
+          "title": "总贡献热度",
+          "data_source": "kpi_total_hot",
+          "refresh_interval_s": 10,
+          "props": {
+            "label": "前十总贡献值",
+            "unit": "钻",
+            "format": "int"
+          }
+        },
+        {
+          "key": "top_rank_rows",
+          "type": "table",
+          "title": "TOP 10 人气榜单快照",
+          "data_source": "top_rank_rows",
+          "refresh_interval_s": 10,
+          "props": {
+            "page_size": 10,
+            "columns": [
+              {
+                "key": "rank",
+                "label": "排名",
+                "align": "center"
+              },
+              {
+                "key": "nickname",
+                "label": "用户昵称"
+              },
+              {
+                "key": "diamond_str",
+                "label": "贡献音浪",
+                "align": "right"
+              },
+              {
+                "key": "pay_level",
+                "label": "荣誉等级",
+                "align": "center"
+              },
+              {
+                "key": "fans_level",
+                "label": "粉丝团等级",
+                "align": "center"
+              }
+            ]
+          }
+        },
+        {
+          "key": "cast_settings",
+          "type": "markdown",
+          "title": "OBS 浏览器源配置与 TTS 播报说明",
+          "data_source": "cast_settings",
+          "refresh_interval_s": 0,
+          "props": {}
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,170 @@
+===== iN public params =====
+{
+  "aid": 6383,
+  "channel": "channel_pc_web",
+  "device_platform": "webapp"
+}
+
+===== iA fingerprint =====
+{
+  "browser_language": "zh-CN",
+  "browser_name": "Chrome",
+  "browser_online": true,
+  "browser_platform": "Win32",
+  "browser_version": "8.7.0.0.0.0",
+  "cookie_enabled": true,
+  "cpu_core_num": "",
+  "device_memory": "",
+  "downlink": 10.0,
+  "effective_type": "4g",
+  "engine_name": "Blink",
+  "engine_version": "8.7.0.0.0.0",
+  "os_name": "Windows",
+  "os_version": "",
+  "platform": "PC",
+  "round_trip_time": 50,
+  "screen_height": 1080,
+  "screen_width": 1920
+}
+
+===== merged common (iA+iN) =====
+{
+  "aid": 6383,
+  "browser_language": "zh-CN",
+  "browser_name": "Chrome",
+  "browser_online": true,
+  "browser_platform": "Win32",
+  "browser_version": "8.7.0.0.0.0",
+  "channel": "channel_pc_web",
+  "cookie_enabled": true,
+  "count": 20,
+  "cpu_core_num": "",
+  "device_memory": "",
+  "device_platform": "webapp",
+  "downlink": 10.0,
+  "effective_type": "4g",
+  "engine_name": "Blink",
+  "engine_version": "8.7.0.0.0.0",
+  "os_name": "Windows",
+  "os_version": "",
+  "platform": "PC",
+  "round_trip_time": 50,
+  "screen_height": 1080,
+  "screen_width": 1920
+}
+
+===== TCC url (no env) =====
+"https://lf3-config.bytetcc.com/obj/tcc-config-web/tcc-v2-data-douyin.pc.web-default"
+
+===== TCC url (env=channel) =====
+"https://lf3-config.bytetcc.com/obj/tcc-config-web/tcc-v2-data-douyin.pc.web-default-channel"
+
+===== browserClient init =====
+{
+  "bid": "electron_douyin_pc",
+  "buildId": "495279540",
+  "deviceId": "<guid>",
+  "guid": "<guid>",
+  "isMas": false,
+  "pid": "main",
+  "release": "8.7.0-495279540",
+  "ttWid": "<ttwid>",
+  "userId": "<ttwid>",
+  "version": "8.7.0"
+}
+
+===== aweme second =====
+METHOD : GET
+URL    : https://www.douyin.com/aweme/v1/web/aweme/second/?cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=8.7.0.0.0.0&browser_online=true&engine_name=Blink&engine_version=8.7.0.0.0.0&os_name=Windows&os_version=&cpu_core_num=&device_memory=&platform=PC&downlink=10.0&effective_type=4g&round_trip_time=50&device_platform=webapp&aid=6383&channel=channel_pc_web&count=10&cursor=0
+BODY   : None
+HEADERS:
+  content-type: application/json; charset=utf-8
+  user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/8.7.0.0.0.0 Safari/537.36
+  origin: https://www.douyin.com
+  referer: https://www.douyin.com/
+  accept: */*
+  accept-language: zh-CN,zh;q=0.9
+PARAMS : {"aid": 6383, "browser_language": "zh-CN", "browser_name": "Chrome", "browser_online": true, "browser_platform": "Win32", "browser_version": "8.7.0.0.0.0", "channel": "channel_pc_web", "cookie_enabled": true, "count": 10, "cpu_core_num": "", "cursor": 0, "device_memory": "", "device_platform": "webapp", "downlink": 10.0, "effective_type": "4g", "engine_name": "Blink", "engine_version": "8.7.0.0.0.
+
+===== ab params =====
+METHOD : GET
+URL    : https://www.douyin.com/aweme/v1/web/ab/params/?cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=8.7.0.0.0.0&browser_online=true&engine_name=Blink&engine_version=8.7.0.0.0.0&os_name=Windows&os_version=&cpu_core_num=&device_memory=&platform=pc&downlink=10.0&effective_type=4g&round_trip_time=50&device_platform=webapp&aid=6383&channel=channel_pc_web
+BODY   : None
+HEADERS:
+  content-type: application/json; charset=utf-8
+  user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/8.7.0.0.0.0 Safari/537.36
+  origin: https://www.douyin.com
+  referer: https://www.douyin.com/
+  accept: */*
+  accept-language: zh-CN,zh;q=0.9
+PARAMS : {"aid": 6383, "browser_language": "zh-CN", "browser_name": "Chrome", "browser_online": true, "browser_platform": "Win32", "browser_version": "8.7.0.0.0.0", "channel": "channel_pc_web", "cookie_enabled": true, "cpu_core_num": "", "device_memory": "", "device_platform": "webapp", "downlink": 10.0, "effective_type": "4g", "engine_name": "Blink", "engine_version": "8.7.0.0.0.0", "os_name": "Windows", 
+
+===== user profile other =====
+METHOD : GET
+URL    : https://www.douyin.com/aweme/v1/web/user/profile/other/?cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=8.7.0.0.0.0&browser_online=true&engine_name=Blink&engine_version=8.7.0.0.0.0&os_name=Windows&os_version=&cpu_core_num=&device_memory=&platform=PC&downlink=10.0&effective_type=4g&round_trip_time=50&device_platform=webapp&aid=6383&channel=channel_pc_web&sec_user_id=MS4wLjABAAAA_test
+BODY   : None
+HEADERS:
+  content-type: application/json; charset=utf-8
+  user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/8.7.0.0.0.0 Safari/537.36
+  origin: https://www.douyin.com
+  referer: https://www.douyin.com/
+  accept: */*
+  accept-language: zh-CN,zh;q=0.9
+PARAMS : {"aid": 6383, "browser_language": "zh-CN", "browser_name": "Chrome", "browser_online": true, "browser_platform": "Win32", "browser_version": "8.7.0.0.0.0", "channel": "channel_pc_web", "cookie_enabled": true, "cpu_core_num": "", "device_memory": "", "device_platform": "webapp", "downlink": 10.0, "effective_type": "4g", "engine_name": "Blink", "engine_version": "8.7.0.0.0.0", "os_name": "Windows", 
+
+===== search =====
+METHOD : GET
+URL    : https://www.douyin.com/aweme/v1/web/search/?cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=8.7.0.0.0.0&browser_online=true&engine_name=Blink&engine_version=8.7.0.0.0.0&os_name=Windows&os_version=&cpu_core_num=&device_memory=&platform=PC&downlink=10.0&effective_type=4g&round_trip_time=50&device_platform=webapp&aid=6383&channel=channel_pc_web&keyword=python&offset=0&count=10
+BODY   : None
+HEADERS:
+  content-type: application/json; charset=utf-8
+  user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/8.7.0.0.0.0 Safari/537.36
+  origin: https://www.douyin.com
+  referer: https://www.douyin.com/
+  accept: */*
+  accept-language: zh-CN,zh;q=0.9
+PARAMS : {"aid": 6383, "browser_language": "zh-CN", "browser_name": "Chrome", "browser_online": true, "browser_platform": "Win32", "browser_version": "8.7.0.0.0.0", "channel": "channel_pc_web", "cookie_enabled": true, "count": 10, "cpu_core_num": "", "device_memory": "", "device_platform": "webapp", "downlink": 10.0, "effective_type": "4g", "engine_name": "Blink", "engine_version": "8.7.0.0.0.0", "keyword"
+
+===== comment list =====
+METHOD : GET
+URL    : https://www.douyin.com/aweme/v1/web/comment/list/?cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=8.7.0.0.0.0&browser_online=true&engine_name=Blink&engine_version=8.7.0.0.0.0&os_name=Windows&os_version=&cpu_core_num=&device_memory=&platform=PC&downlink=10.0&effective_type=4g&round_trip_time=50&device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7123456789012345678&cursor=0&count=10
+BODY   : None
+HEADERS:
+  content-type: application/json; charset=utf-8
+  user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/8.7.0.0.0.0 Safari/537.36
+  origin: https://www.douyin.com
+  referer: https://www.douyin.com/
+  accept: */*
+  accept-language: zh-CN,zh;q=0.9
+PARAMS : {"aid": 6383, "aweme_id": "7123456789012345678", "browser_language": "zh-CN", "browser_name": "Chrome", "browser_online": true, "browser_platform": "Win32", "browser_version": "8.7.0.0.0.0", "channel": "channel_pc_web", "cookie_enabled": true, "count": 10, "cpu_core_num": "", "cursor": 0, "device_memory": "", "device_platform": "webapp", "downlink": 10.0, "effective_type": "4g", "engine_name": "Bl
+
+===== aweme detail =====
+METHOD : GET
+URL    : https://www.douyin.com/aweme/v1/web/aweme/detail/?cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=8.7.0.0.0.0&browser_online=true&engine_name=Blink&engine_version=8.7.0.0.0.0&os_name=Windows&os_version=&cpu_core_num=&device_memory=&platform=PC&downlink=10.0&effective_type=4g&round_trip_time=50&device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7123456789012345678
+BODY   : None
+HEADERS:
+  content-type: application/json; charset=utf-8
+  user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/8.7.0.0.0.0 Safari/537.36
+  origin: https://www.douyin.com
+  referer: https://www.douyin.com/
+  accept: */*
+  accept-language: zh-CN,zh;q=0.9
+PARAMS : {"aid": 6383, "aweme_id": "7123456789012345678", "browser_language": "zh-CN", "browser_name": "Chrome", "browser_online": true, "browser_platform": "Win32", "browser_version": "8.7.0.0.0.0", "channel": "channel_pc_web", "cookie_enabled": true, "cpu_core_num": "", "device_memory": "", "device_platform": "webapp", "downlink": 10.0, "effective_type": "4g", "engine_name": "Blink", "engine_version": "8
+
+===== wallpaper item =====
+METHOD : GET
+URL    : https://www.douyin.com/aweme/v1/web/wallpaper/item/?cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=8.7.0.0.0.0&browser_online=true&engine_name=Blink&engine_version=8.7.0.0.0.0&os_name=Windows&os_version=&cpu_core_num=&device_memory=&platform=PC&downlink=10.0&effective_type=4g&round_trip_time=50&device_platform=webapp&aid=6383&channel=channel_pc_web&count=20&cursor=0&version=2&need_aweme_image=false
+BODY   : None
+HEADERS:
+  content-type: application/json; charset=utf-8
+  user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/8.7.0.0.0.0 Safari/537.36
+  origin: https://www.douyin.com
+  referer: https://www.douyin.com/
+  accept: */*
+  accept-language: zh-CN,zh;q=0.9
+PARAMS : {"aid": 6383, "browser_language": "zh-CN", "browser_name": "Chrome", "browser_online": true, "browser_platform": "Win32", "browser_version": "8.7.0.0.0.0", "channel": "channel_pc_web", "cookie_enabled": true, "count": 20, "cpu_core_num": "", "cursor": 0, "device_memory": "", "device_platform": "webapp", "downlink": 10.0, "effective_type": "4g", "engine_name": "Blink", "engine_version": "8.7.0.0.0.
+
+===== merge order proof =====
+fingerprint first : cookie_enabled
+public mid        : device_platform@18
+user last         : zzz_last@21

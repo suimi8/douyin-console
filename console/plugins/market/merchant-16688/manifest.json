@@ -1,0 +1,110 @@
+{
+  "plugin_id": "merchant.16688",
+  "name": "16688 商家与自动供货对接",
+  "version": "1.0.0",
+  "author": "Douyin Console Suite",
+  "description": "基于 16688 Open API 开放平台规范，支持第三方指定商户网关对接、自动采购发卡、提卡与商品库联动。",
+  "entrypoint": "plugin.py",
+  "permissions": [
+    "net:http",
+    "read:store",
+    "write:store",
+    "settings:read",
+    "ui:panel"
+  ],
+  "config": {
+    "gateway_url": "https://www.16688.com.cn/openApi",
+    "app_id": "",
+    "secret": "",
+    "enabled": 1
+  },
+  "ui": [
+    {
+      "key": "overview",
+      "title": "16688 商家对接概览",
+      "description": "16688 开放平台 API 配置、连通性探测、钱包余额与货源管理",
+      "refresh_interval_s": 30,
+      "components": [
+        {
+          "key": "kpi_status",
+          "type": "card",
+          "title": "网关与凭证状态",
+          "data_source": "kpi_status",
+          "refresh_interval_s": 15,
+          "props": {
+            "label": "接入状态"
+          }
+        },
+        {
+          "key": "kpi_balance",
+          "type": "card",
+          "title": "商户钱包余额",
+          "data_source": "kpi_balance",
+          "refresh_interval_s": 15,
+          "props": {
+            "label": "可用余额",
+            "unit": "元"
+          }
+        },
+        {
+          "key": "settings_form",
+          "type": "form",
+          "title": "16688 网关与接入凭证设置",
+          "data_source": "form_values",
+          "refresh_interval_s": 0,
+          "props": {
+            "save_key": "merchant.16688",
+            "fields": [
+              {
+                "key": "gateway_url",
+                "label": "网关地址",
+                "type": "text",
+                "default": "https://www.16688.com.cn/openApi"
+              },
+              {
+                "key": "app_id",
+                "label": "应用 App ID",
+                "type": "text",
+                "default": ""
+              },
+              {
+                "key": "secret",
+                "label": "接口 Secret",
+                "type": "password",
+                "default": ""
+              }
+            ]
+          }
+        },
+        {
+          "key": "goods_list",
+          "type": "table",
+          "title": "16688 货源商品列表",
+          "data_source": "goods_rows",
+          "refresh_interval_s": 60,
+          "props": {
+            "page_size": 20,
+            "columns": [
+              {
+                "key": "goods_no",
+                "label": "商品编号"
+              },
+              {
+                "key": "name",
+                "label": "商品名称"
+              },
+              {
+                "key": "price",
+                "label": "供货价"
+              },
+              {
+                "key": "available_quantity",
+                "label": "库存"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

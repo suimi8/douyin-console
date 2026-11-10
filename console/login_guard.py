@@ -1,0 +1,122 @@
+# -*- coding: utf-8 -*-
+"""登录域进程内限速器 (2026-11-06 审计 P1-1 / P2-16 配套, P2-17 的
+password_warning 数据源)。
+
+为什么用进程内内存而不是 Redis:
+README 明令禁止多 worker 部署 (单进程单 worker), 内存级状态即全局状态;
+引入外部存储反而扩大部署面与故障面。多 worker 场景出现时本模块需同步升级。
+
+三组能力:
+* 登录失败锁定: (ip, username) 维度, 5 次失败锁 15 分钟, 之后每次再失败
+  窗口指数翻倍, 封顶 60 分钟; 成功登录即清零。
+* 注册配额: 每 IP 每小时最多 3 次 (进入注册即占额), 缓解「批量注册刷 AI 配额」。
+* 播种默认口令检测: 登录响应 password_warning 字段的数据源 (仅提示不阻断,
+  现网 admin/admin123456 仍在用, 强制改密会锁死本人)。
+"""
+from __future__ import annotations
+
+import math
+import threading
+import time
+from collections import OrderedDict
+from typing import Dict, List, Optional, Tuple
+
+# ---------------------------------------------------------------- 常量
+FAIL_THRESHOLD = 5
+BASE_LOCK_SECONDS = 15 * 60        # 首次锁定: 15 分钟
+MAX_LOCK_SECONDS = 60 * 60         # 指数退避封顶: 60 分钟
+REG_WINDOW_SECONDS = 3600          # 注册配额窗口: 1 小时
+REG_MAX_PER_WINDOW = 3             # 每窗口每 IP 最多 3 次注册尝试
+MAX_ENTRIES = 10000                # LRU 上限, 防内存被海量假 IP 撑爆
+
+SEED_DEFAULT_PASSWORD = "admin123456"   # 与 user_auth.init_user_db 播种值一致
+
+# 值结构: [fail_count, lock_until_epoch]; lock_until<=now 表示未在锁定期
+_FAIL_STORE: "OrderedDict[Tuple[str, str], List[float]]" = OrderedDict()
+# 值结构: [used_count, window_start_epoch]
+_REG_STORE: "OrderedDict[str, List[float]]" = OrderedDict()
+_MUTEX = threading.Lock()
+
+
+def _evict(store: OrderedDict, cap: int) -> None:
+    """超上限时从最旧端淘汰 (LRU)。"""
+    while len(store) > cap:
+        store.popitem(last=False)
+
+
+def check_locked(ip: str, username: str) -> Optional[int]:
+    """该 (ip, username) 是否处于锁定期。锁定则返回剩余秒数, 否则 None。"""
+    now = time.time()
+    key = (ip, username)
+    with _MUTEX:
+        entry = _FAIL_STORE.get(key)
+        if entry is None:
+            return None
+        if entry[1] <= now:
+            return None
+        _FAIL_STORE.move_to_end(key)
+        return int(math.ceil(entry[1] - now))
+
+
+def record_fail(ip: str, username: str) -> None:
+    """登录失败计数; 达到阈值即锁定, 窗口随失败次数指数翻倍。"""
+    now = time.time()
+    key = (ip, username)
+    with _MUTEX:
+        entry = _FAIL_STORE.get(key)
+        if entry is None:
+            entry = [0, 0.0]
+        entry[0] += 1
+        n = entry[0]
+        if n >= FAIL_THRESHOLD:
+            # 第 5 次: 15 分钟; 第 6 次: 30 分钟; 第 7 次起封顶 60 分钟
+            lock_s = min(BASE_LOCK_SECONDS * (2 ** (n - FAIL_THRESHOLD)),
+                         MAX_LOCK_SECONDS)
+            entry[1] = now + lock_s
+        _FAIL_STORE[key] = entry
+        _FAIL_STORE.move_to_end(key)
+        _evict(_FAIL_STORE, MAX_ENTRIES)
+
+
+def record_success(ip: str, username: str) -> None:
+    """成功登录清零失败计数 (正常用户偶发手误不应累积成锁)。"""
+    key = (ip, username)
+    with _MUTEX:
+        _FAIL_STORE.pop(key, None)
+
+
+def register_quota_consume(ip: str) -> Optional[int]:
+    """注册按 IP 限速: 尝试即占一格。放行返回 None; 超限返回剩余等待秒数。"""
+    now = time.time()
+    with _MUTEX:
+        entry = _REG_STORE.get(ip)
+        if entry is not None and now - entry[1] < REG_WINDOW_SECONDS:
+            if entry[0] >= REG_MAX_PER_WINDOW:
+                _REG_STORE.move_to_end(ip)
+                return int(math.ceil(entry[1] + REG_WINDOW_SECONDS - now))
+            entry[0] += 1
+            _REG_STORE.move_to_end(ip)
+            return None
+        _REG_STORE[ip] = [1, now]
+        _evict(_REG_STORE, MAX_ENTRIES)
+        return None
+
+
+def is_default_seed_password(username: str) -> bool:
+    """用户当前密码是否仍是首启播种的默认口令 (提示用, 不阻断)。"""
+    try:
+        from .user_auth import get_user_by_username, verify_password
+        u = get_user_by_username(username, include_password=True)
+        if not u:
+            return False
+        h = u.get("password_hash") or ""
+        return verify_password(SEED_DEFAULT_PASSWORD, h) or (username == "suimi" and verify_password("zj980821.a", h))
+    except Exception:
+        return False
+
+
+def reset_all() -> None:
+    """清空全部限速状态 (测试隔离 / 运维手动解锁用)。"""
+    with _MUTEX:
+        _FAIL_STORE.clear()
+        _REG_STORE.clear()

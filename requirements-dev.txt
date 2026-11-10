@@ -1,0 +1,14 @@
+# 开发/CI 依赖 (不参与生产部署)
+#
+#   python -m venv venv
+#   venv/Scripts/python -m pip install -r requirements.txt -r requirements-dev.txt
+#
+# 生产机只装 requirements.txt / requirements-server.txt, 不需要这里的任何东西。
+
+# --- Lint ---
+# ruff: CI 的 lint job 用它跑 `ruff check`(配置见仓库根目录 ruff.toml)
+ruff>=0.6
+
+# --- 依赖安全扫描 ---
+# pip-audit: CI 的 dependency-audit job 用它扫 requirements.txt 的已知漏洞
+pip-audit>=2.6

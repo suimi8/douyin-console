@@ -1,0 +1,34 @@
+{
+  "name": "douyin-console-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "predev": "node scripts/check-stale-artifacts.mjs",
+    "build": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit && vite build",
+    "prebuild": "node scripts/check-stale-artifacts.mjs",
+    "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "pretypecheck": "node scripts/check-i18n.mjs && node scripts/check-stale-artifacts.mjs"
+  },
+  "dependencies": {
+    "dompurify": "^3.2.4",
+    "hls.js": "^1.7.3",
+    "marked": "^15.0.7",
+    "mpegts.js": "^1.8.2",
+    "qrcode": "^1.5.4",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.28.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7"
+  }
+}

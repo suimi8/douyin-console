@@ -1,0 +1,165 @@
+# ---------------------------------------------------------- 大文件 / 缓存
+# 抓包快照与逆向中间产物 (GB 级), 绝不能进 git
+_work/snap2/
+_work/snap3/
+_work/snapshot/
+_work/snap_im/
+_work/im_js/
+_work/out/
+_work/callees_rerun/
+_work/backup/
+_work/*.log
+*.pyc
+__pycache__/
+
+# 大二进制 dump / 归档
+archive/
+main_*.dll
+sscronet_*.dll
+
+# out/ 整目录一律不入库: 含 cookie_parsed/session_final/full_cookie_header/cookie_raw_strings
+# cookie_scan.jsonl/real_urls.json(含 msToken/a_bogus/uifid)/mitm 抓包流量(douyin_8080.flow)等凭据,
+# 以及 dl_batch 视频等 GB 级中间产物。历史清理见 scripts/purge_secrets_history.sh
+out/
+
+# 敏感运行态数据 (含 cookie / 私信 / 数据库 / 密钥): console/data 整目录忽略, 仅保留占位文件
+console/data/*
+!console/data/.gitkeep
+
+# 密文 / 密钥类文件 (任何位置)
+*.enc
+*.pem
+*.p12
+
+# _work 下含硬编码凭据或真实抓包值的脚本与数据 (脱敏前禁止入库; 脱敏后可删规则重新跟踪)
+_work/run_webmssdk.py
+_work/run_webmssdk2.py
+_work/call_vm2.py
+_work/d2.txt
+_work/endpoints.txt
+_work/ttnet.txt
+_work/*_data/
+_work/*.db
+_work/*.db-wal
+_work/*.db-shm
+_work/key_backup/
+
+# 但 console/ 源码必须被跟踪, 否则 git stash -u 会直接删掉整个包
+!console/
+!console/**/*.py
+!console/*.md
+!console/data/.gitkeep
+
+# ---------------------------------------------------------- 前端 (Vite + React)
+# 依赖与构建产物都不进仓库; 构建方式是 cd web && npm install && npm run build
+web/node_modules/
+web/dist/
+console/static/
+*.tsbuildinfo
+# 源码目录不得出现编译产物 (tsc 曾误 emit 出同名 .js, 会盖住 .ts 源)
+web/src/**/*.js
+web/src/**/*.jsx
+web/vite.config.js
+
+# 本地覆盖配置
+web/.env.local
+web/.env.*.local
+
+# 插件: 市场目录里的第三方插件不进仓库, 但本仓自带的示例插件要跟踪
+console/plugins/installed/
+console/plugins/**/*.zip
+
+# 从抖音 CDN 抓下来的第三方 chunk (243KB minified), 用 _work/download_chunks.py 可复现
+_work/im_capture/
+_work/login_capture/
+
+
+_work/im_frames.jsonl
+_work/capture_interactive.log
+_work/capture_interactive.err
+
+# 真实抓包原始字节/帧: 含 identity_security_token、msg_dm、Cookie 等凭据, 一律不入库
+_work/*.jsonl
+_work/*.bin
+_work/send_capture_parsed.txt
+_work/send_request_sample.json
+_work/send_capture_full.json
+_work/im_http.jsonl
+_work/im_capture2.jsonl
+
+_work/k1_result.json
+_work/webmssdk_sign.js
+_work/sdk_api_dump.txt
+
+
+# Python 虚拟环境
+venv/
+.venv/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+
+# 临时调试与IDE目录
+scratch/
+recordings/
+.trae/
+.workbuddy/
+.merkle-snapshot.json
+*.mp4
+*.flv
+*.ts
+*.wav
+
+# 浏览器抓包大文件 (HAR 可能含 Cookie/Token, 一律不入库)
+*.har
+*.har.gz
+
+# 测试与构建缓存
+.coverage
+htmlcov/
+web/coverage/
+web/.vite/
+
+# ---------------------------------------------------------- 提交方案追加 (2026-11-05)
+# 临时研究区整体本地化: 含真实 cookie/HAR/密钥样本 (protocol_key*.txt, *cookies*.json)。
+# _work/refresh_profile.py 等被 README 引用的脚本按「运行资产本地补齐」处理。
+_work/
+# scripts/ 默认整目录忽略 —— 历史遗留多为一次性逆向脚本 (dr_enc*/vm_*/capture_*)、
+# 抓包快照 (16688_*.html/js) 与含硬编码凭据的运维脚本。
+#
+# 白名单只放行**已确认凭据外置**的脚本。解禁一个文件前必须确认:
+#   1) 不含硬编码 password / token / 密钥 / 服务器地址;
+#   2) 凭据走环境变量 (见 scripts/_deploy_env.py 的约定)。
+#
+# 已知**不能**解禁的 (硬编码凭据或将凭据写死):
+#   scripts/verify_mall_features.py  —— ADMIN_TOKEN = "<硬编码>"
+#   scripts/remote_ssh.py / run_remote_code.py / probe_server.py / check_remote_*.py
+#   scripts/reset_suimi_pwd.py
+scripts/*
+!scripts/live_autopush.py
+# 部署链: 凭据全部从 DY_DEPLOY_* 环境变量读取 (2026-11 改造)
+!scripts/_deploy_env.py
+!scripts/deploy_to_server.py
+# 历史清理脚本 (docs 与 .gitignore 注释里引用它)
+!scripts/purge_secrets_history.sh
+# 一次性前端代码修补脚本 (纯文本替换, 无凭据)
+!scripts/patch_remove_unused_isadmin.py
+!scripts/patch_remove_unused_useauth.py
+# 客户端提取物新增目录与二进制工具
+extract/har_js/
+extract/secsdk/
+tools/ffmpeg/
+# 未被任何文档引用的验证截图
+docs/images/
+
+# ---------------------------------------------------------- 基础设施与文档解禁 (2026-11-06)
+# web/public/ 下是个人 TG 二维码（含个人联系信息），不随仓库分发
+web/public/tg_suimigg_qr.jpg
+
+# docs/HAR分析报告_a_bogus与发信链路.md 第 96 行含真实 msToken（URL query 实测值），
+# 脱敏后再解禁。其余文档可正常跟踪。
+docs/HAR分析报告_a_bogus与发信链路.md
+
+# tools/out/ 是逆向提取的中间产物 (endpoints.json / hits.json 等, 约 750KB),
+# 可由 tools/ 下的脚本重新生成, 不入库。
+tools/out/

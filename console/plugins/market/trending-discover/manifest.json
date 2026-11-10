@@ -1,0 +1,104 @@
+{
+  "plugin_id": "trending.discover",
+  "name": "全网爆款热点与创作灵感雷达",
+  "version": "1.0.0",
+  "author": "Douyin Trend Lab",
+  "description": "全网实时热搜词、爆款BGM与热度上升趋势榜单雷达，自动挖掘潜力选题，提供短视频创作灵感与爆款文案建议。",
+  "entrypoint": "plugin.py:TrendingDiscoverPlugin",
+  "permissions": [
+    "net:http",
+    "ui:panel"
+  ],
+  "config": {
+    "refresh_interval_s": 300,
+    "filter_category": "all",
+    "min_heat_index": 100000
+  },
+  "requires": {
+    "platform": "1.0.0"
+  },
+  "ui": [
+    {
+      "key": "trending_discover_overview",
+      "title": "爆款热点与创作灵感雷达",
+      "description": "全网实时热搜、飙升热点、爆款BGM与AI创作选题灵感",
+      "refresh_interval_s": 60,
+      "components": [
+        {
+          "key": "kpi_hot_keywords",
+          "type": "card",
+          "title": "实时热搜词数",
+          "data_source": "kpi_hot_keywords",
+          "refresh_interval_s": 30,
+          "props": {
+            "label": "监控热词数",
+            "unit": "个",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_viral_musics",
+          "type": "card",
+          "title": "爆款 BGM 跟踪",
+          "data_source": "kpi_viral_musics",
+          "refresh_interval_s": 30,
+          "props": {
+            "label": "飙升音频数",
+            "unit": "首",
+            "format": "int"
+          }
+        },
+        {
+          "key": "trending_topics_rows",
+          "type": "table",
+          "title": "热度上升与热搜榜",
+          "data_source": "trending_topics_rows",
+          "refresh_interval_s": 60,
+          "props": {
+            "page_size": 15,
+            "columns": [
+              {
+                "key": "rank",
+                "label": "排名",
+                "align": "left"
+              },
+              {
+                "key": "word",
+                "label": "热搜关键词",
+                "align": "left"
+              },
+              {
+                "key": "category",
+                "label": "所属赛道",
+                "align": "center"
+              },
+              {
+                "key": "heat_score",
+                "label": "热度指数",
+                "align": "right"
+              },
+              {
+                "key": "trend_tag",
+                "label": "趋势状态",
+                "align": "center"
+              },
+              {
+                "key": "acceleration",
+                "label": "飙升速率",
+                "align": "right"
+              }
+            ]
+          }
+        },
+        {
+          "key": "creation_ideas_md",
+          "type": "markdown",
+          "title": "选题灵感与爆款脚本建议",
+          "data_source": "creation_ideas_md",
+          "refresh_interval_s": 60,
+          "props": {}
+        }
+      ]
+    }
+  ]
+}

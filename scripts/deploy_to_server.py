@@ -1,0 +1,263 @@
+# -*- coding: utf-8 -*-
+import os
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _deploy_env import host, port, user, ssh_client
+
+ROOT = Path(__file__).resolve().parent.parent
+
+REMOTE_DIR = "/opt/douyin-console"
+SERVICE_PORT = 1635
+
+# 部署前备份现网目录 (REMOTE_DIR.bak.<时间戳>), 只保留最近 KEEP_BACKUPS 份。
+BACKUP_KEEP = 3
+
+EXCLUDE_DIRS = {
+    "__pycache__", ".git", "venv", "archive", "out", "_work", "node_modules",
+    ".pytest_cache", ".trae", ".codeartsdoer", ".workbuddy", ".arts", "out"
+}
+
+EXCLUDE_EXTS = {
+    ".pyc", ".pyo", ".pyd", ".db", ".db-shm", ".db-wal",
+    ".sqlite3", ".sqlite3-shm", ".sqlite3-wal", ".log", ".tmp"
+}
+
+# 运行态敏感目录: 整目录排除。
+# 这里装的是账号凭据 (accounts.json + master.key)、客户端私钥 (tg_key.pem)、
+# 登录态 (mstoken.json / protocol_profile.json) 与数据库 (console.db /
+# im_send.db / im_ws_frames.sqlite3)。历史上只按文件名排除了其中 4 个,
+# 其余会被打进 tar.gz 上传到生产机 —— master.key + accounts.json.bak 组合
+# 可离线解密全部账号凭据。
+SENSITIVE_DIRS = (
+    "console/data/",
+)
+
+def filter_tar(tarinfo):
+    name = tarinfo.name.replace("\\", "/")
+    # Always include out/sdksrc for signature runner
+    if "out/sdksrc" in name:
+        return tarinfo
+    # Don't package windows ffmpeg binary
+    if "ffmpeg.exe" in name:
+        return None
+    # Don't package large archive or work dirs
+    for ed in EXCLUDE_DIRS:
+        if f"/{ed}/" in name or name.endswith(f"/{ed}") or name.startswith(f"{ed}/"):
+            return None
+    # Don't package database files
+    for ext in EXCLUDE_EXTS:
+        if name.endswith(ext):
+            return None
+    if name.endswith("console.lock"):
+        return None
+    # 敏感运行态目录整目录排除 (保留占位文件 .gitkeep)
+    for sd in SENSITIVE_DIRS:
+        if name.startswith(sd) or (f"/{sd}" in name and not name.endswith(".gitkeep")):
+            return None
+    return tarinfo
+
+def make_archive(output_path: Path):
+    print(f"[*] Packaging project to {output_path}...")
+    with tarfile.open(output_path, "w:gz") as tar:
+        for item in ["console", "protocol", "scripts", "tools", "out/sdksrc", "requirements-server.txt", "requirements.txt", "Dockerfile", "docker-compose.yml", ".dockerignore", "README.md"]:
+            p = ROOT / item
+            if p.exists():
+                print(f"  + Adding {item}")
+                tar.add(str(p), arcname=item, filter=filter_tar)
+    size_mb = output_path.stat().st_size / (1024 * 1024)
+    print(f"[+] Archive created successfully: {size_mb:.2f} MB")
+
+def deploy():
+    dist_dir = ROOT / "out" / "dist"
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    tar_path = dist_dir / "douyin-console.tar.gz"
+    make_archive(tar_path)
+
+    print(f"[*] Connecting to {host()} via SSH...")
+    ssh = ssh_client(timeout=30)
+
+    print("[*] Uploading tarball via SFTP...")
+    sftp = ssh.open_sftp()
+    remote_tar = "/tmp/douyin-console.tar.gz"
+    sftp.put(str(tar_path), remote_tar)
+    sftp.close()
+    print("[+] Upload complete.")
+
+    def run_cmd(cmd, desc=""):
+        if desc:
+            print(f"[*] {desc}")
+        print(f"    RUN: {cmd}")
+        stdin, stdout, stderr = ssh.exec_command(cmd)
+        out = stdout.read().decode('utf-8')
+        err = stderr.read().decode('utf-8')
+        if out.strip():
+            for line in out.strip().splitlines()[-10:]:
+                print(f"    [STDOUT] {line}")
+        if err.strip():
+            for line in err.strip().splitlines()[-5:]:
+                print(f"    [STDERR] {line}")
+        status = stdout.channel.recv_exit_status()
+        if status != 0:
+            print(f"    [WARN] Command exited with code {status}")
+        return status, out, err
+
+    # --- 部署前备份现网目录 (健康检查失败时用来回滚) ---
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup_dir = f"{REMOTE_DIR}.bak.{stamp}"
+    bad_dir = f"{REMOTE_DIR}.bad.{stamp}"
+
+    def backup_remote():
+        """把现网目录整目录 cp -a 一份到 .bak.<时间戳>。返回备份路径, 失败返回 None。
+
+        整目录复制 (含 venv/) 才能保证回滚后服务能直接起来 —— 只回滚代码
+        而留着坏版本的依赖, 回滚等于白回滚。
+        """
+        status, out, _ = run_cmd(
+            f"if [ -d {REMOTE_DIR} ]; then rm -rf {backup_dir}; "
+            f"if command -v timeout >/dev/null 2>&1; then "
+            f"timeout 600 cp -a {REMOTE_DIR} {backup_dir}; "
+            f"else cp -a {REMOTE_DIR} {backup_dir}; fi "
+            f"&& echo BACKUP_OK; fi",
+            "Backing up current deployment")
+        if status != 0 or "BACKUP_OK" not in out:
+            print("    [WARN] 现网目录备份失败 (可能还没部署过), 本次部署没有回滚点")
+            return None
+        print(f"    [OK] 备份完成: {backup_dir}")
+        return backup_dir
+
+    def prune_backups():
+        """只保留最近 BACKUP_KEEP 份备份/坏版本留档。
+
+        目录名里的时间戳是字典序, 直接按名排序即可 (ls -t 在密集部署时
+        同一秒内的顺序不保证, 按名更稳)。
+        """
+        for pattern in (".bak.", ".bad."):
+            run_cmd(
+                f"ls -d {REMOTE_DIR}{pattern}* 2>/dev/null | sort -r "
+                f"| tail -n +{BACKUP_KEEP + 1} | xargs -r rm -rf",
+                f"Pruning old {pattern}* (keep latest {BACKUP_KEEP})")
+
+    def rollback(bak):
+        """把备份换回 REMOTE_DIR 并重启服务。返回 (是否成功, 说明)。"""
+        if not bak:
+            return False, "没有可用备份, 无法回滚"
+        # 先把坏版本挪到 .bad.<时间戳> 留档, 再把备份换回原路径。
+        # 两步都在同一文件系统内用 mv, 避免 tar 解包半途失败留下混合目录。
+        status, _, err = run_cmd(
+            f"rm -rf {bad_dir} && mv {REMOTE_DIR} {bad_dir} && mv {bak} {REMOTE_DIR}",
+            "Restoring backup")
+        if status != 0:
+            return False, "换回备份失败: %s" % (err.strip()[-300:] or f"exit {status}")
+        rs, _, rerr = run_cmd("systemctl restart douyin-console", "Restarting service after rollback")
+        if rs != 0:
+            return False, "回滚后重启服务失败: %s" % (rerr.strip()[-300:] or f"exit {rs}")
+        return True, f"已换回备份 {bak} (坏版本保留在 {bad_dir})"
+
+    backup = backup_remote()
+
+    run_cmd(f"mkdir -p {REMOTE_DIR} && tar -xzf {remote_tar} -C {REMOTE_DIR}", "Extracting archive")
+    run_cmd("rm -f /tmp/douyin-console.tar.gz", "Cleaning temporary tar")
+
+    # Setup Python venv
+    run_cmd(f"python3 -m venv {REMOTE_DIR}/venv", "Creating Python virtualenv")
+    run_cmd(f"{REMOTE_DIR}/venv/bin/pip install --upgrade pip", "Upgrading pip")
+    run_cmd(f"{REMOTE_DIR}/venv/bin/pip install -r {REMOTE_DIR}/requirements-server.txt", "Installing dependencies")
+
+    # Setup systemd service (Kernel cgroup resource hardening)
+    systemd_unit = f"""[Unit]
+Description=Douyin Console Web Service
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory={REMOTE_DIR}
+ExecStart={REMOTE_DIR}/venv/bin/python3 -m console.run
+Environment="DY_CONSOLE_HOST=0.0.0.0"
+Environment="DY_CONSOLE_PORT={SERVICE_PORT}"
+Environment="PYTHONUNBUFFERED=1"
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+
+# === 系统级安全加固与资源熔断保护 (防恶意占用CPU/内存/Fork炸弹) ===
+CPUQuota=300%
+MemoryHigh=2200M
+MemoryMax=2600M
+TasksMax=2048
+OOMPolicy=restart
+TimeoutStopSec=15
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+"""
+    print("[*] Installing systemd service unit...")
+    sftp = ssh.open_sftp()
+    with sftp.file("/etc/systemd/system/douyin-console.service", "w") as f:
+        f.write(systemd_unit)
+    sftp.close()
+
+    run_cmd("systemctl daemon-reload", "Reloading systemd daemon")
+    run_cmd("systemctl enable douyin-console", "Enabling douyin-console service")
+    run_cmd("systemctl restart douyin-console", "Starting douyin-console service")
+
+    time.sleep(3)
+    run_cmd("systemctl status douyin-console --no-pager", "Checking service status")
+    # 健康检查必须阻断: 之前失败只打 WARN, 脚本照样报 "Deployment completed
+    # successfully!" —— 配合 Restart=always, 坏版本会静默循环重启。
+    # 部署失败必须以非零码退出, 让调用方/CI 能感知。
+    hc_status, hc_out, _ = run_cmd(
+        f"curl -s -f http://127.0.0.1:{SERVICE_PORT}/api/health",
+        "Testing local API healthcheck")
+    run_cmd(f"curl -s -I http://127.0.0.1:{SERVICE_PORT}/", "Testing local WebUI HTTP header")
+    if hc_status != 0:
+        # 新版本起不来: 自动换回备份, 别把现网留在坏版本上。
+        # 回滚本身失败也必须 exit(1) —— 部署失败就是失败, 不能因为回滚
+        # 出问题就卡住或改成"成功"。
+        sys.stderr.write(
+            "[FATAL] 健康检查失败 (curl 退出码 %s), 部署判定为失败, 开始自动回滚。\n"
+            "        请检查: systemctl status douyin-console / journalctl -u douyin-console\n"
+            "        当前部署目录: %s\n" % (hc_status, REMOTE_DIR))
+        try:
+            ok, msg = rollback(backup)
+        except Exception as exc:  # 回滚命令本身抛异常也不能吞掉
+            ok, msg = False, "回滚过程抛异常: %r" % (exc,)
+        if ok:
+            sys.stderr.write("[OK] 已回滚到上一版本: %s\n" % msg)
+            time.sleep(3)
+            try:
+                rb_status, _, _ = run_cmd(
+                    f"curl -s -f http://127.0.0.1:{SERVICE_PORT}/api/health",
+                    "Healthcheck after rollback")
+            except Exception as exc:
+                rb_status = -1
+                sys.stderr.write("[WARN] 回滚后健康检查异常: %r\n" % (exc,))
+            if rb_status != 0:
+                sys.stderr.write(
+                    "[FATAL] 回滚后健康检查仍然失败 (curl 退出码 %s), 需人工介入。\n"
+                    "        坏版本留在: %s\n" % (rb_status, bad_dir))
+        else:
+            sys.stderr.write(
+                "[FATAL] 自动回滚失败: %s\n"
+                "        请人工把备份换回: %s -> %s\n" % (msg, backup_dir, REMOTE_DIR))
+        try:
+            prune_backups()
+        except Exception:
+            pass
+        try:
+            ssh.close()
+        except Exception:
+            pass
+        raise SystemExit(1)
+    # 部署成功: 只保留最近 BACKUP_KEEP 份备份
+    prune_backups()
+    ssh.close()
+    print("[+] Deployment completed successfully!")
+
+if __name__ == "__main__":
+    deploy()

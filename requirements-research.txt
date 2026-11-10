@@ -1,0 +1,14 @@
+# 逆向 / 研究脚本依赖 (不属于运行时最小依赖)
+#
+#   pip install -r requirements.txt -r requirements-research.txt
+#
+# 这些包只被 protocol/、_work/ 下的抓包、浏览器自动化、Cookie 解密脚本使用。
+
+# Cookie 解密 (protocol/decrypt_cookies.py 等)
+pycryptodome>=3.20
+
+# 浏览器自动化 / UI 回归 (_work/check_*.py, _work/dbg_*.py)
+playwright>=1.45
+
+# 表格回归 (_work/regression_round2.py 等)
+openpyxl>=3.1

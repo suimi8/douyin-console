@@ -1,0 +1,181 @@
+/* 私信会话列表：置顶 / 静音标记与超期隐藏过滤条。 */
+
+.conv-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+  padding: 0 0 8px;
+  font-size: 12px;
+  color: var(--fg2);
+}
+
+.conv-filter-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.conv-filter input {
+  width: 58px;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  text-align: right;
+}
+
+.conv-filter input:focus {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.conv-filter-hint {
+  color: var(--fg3);
+  font-size: 11px;
+}
+
+.conv-hidden-count {
+  margin-left: auto;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.conv-pin-err {
+  margin: 0 0 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 12px;
+}
+
+.conv-row {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  padding: 8px 9px;
+  cursor: pointer;
+  border-left: 2px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+}
+
+.conv-row:hover {
+  background: var(--bg3);
+}
+
+.conv-row.selected {
+  border-left-color: var(--accent);
+  background: var(--bg3);
+}
+
+.conv-row.pinned,
+.conv-row.pinned.selected {
+  border-left-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 6%, transparent);
+}
+
+.conv-topline {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.conv-name {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+}
+
+.conv-title {
+  min-width: 0;
+  font-weight: 500;
+}
+
+.conv-time {
+  flex-shrink: 0;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.conv-summary {
+  margin-top: 1px;
+  font-size: 12px;
+}
+
+.conv-badges {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.conv-badge {
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.conv-badge.pinned {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--line));
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  color: var(--warn);
+}
+
+.conv-badge.muted {
+  background: var(--bg3);
+  color: var(--fg3);
+}
+
+.conv-actions {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.conv-pin {
+  padding: 3px 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg3);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  /* 默认弱化：置顶是低频操作，不能让每个会话都挂一个高饱和红图钉。 */
+  opacity: 0.28;
+  filter: grayscale(1);
+  transition: opacity 0.15s ease, filter 0.15s ease;
+}
+
+.conv-row:hover .conv-pin,
+.conv-row.selected .conv-pin {
+  opacity: 0.8;
+}
+
+.conv-pin:hover {
+  border-color: var(--line);
+  background: var(--bg3);
+  color: var(--fg);
+  opacity: 1;
+}
+
+.conv-pin.on {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  opacity: 1;
+  filter: none;
+}

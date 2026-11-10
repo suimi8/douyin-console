@@ -1,0 +1,139 @@
+import { t } from '../i18n'
+import { api, useQuery } from '../api'
+import { Badge, Card, Grid, StatTile, Table } from './ui'
+
+/**
+ * L2 插槽：把已启用插件声明的面板卡片注入总览页。
+ *
+ * 数据全部来自后端：
+ *   GET /api/plugins              → 已装插件 + ui_panels
+ *   GET /api/plugins/{id}/ui      → 面板 schema + data_source 取到的数据
+ *
+ * 这里只渲染 card / markdown / log / table 四类；chart 交给插件页的完整面板。
+ */
+
+interface PluginRow {
+  plugin_id?: string
+  name?: string
+  enabled?: boolean
+  state?: string
+  ui_panels?: string[]
+  version?: string
+}
+
+interface Comp {
+  key?: string
+  type?: string
+  title?: string
+  description?: string
+  props?: Record<string, unknown>
+  data?: Record<string, unknown> | null
+  error?: string | null
+  chart_type?: string | null
+}
+
+interface Panel {
+  panel_key?: string
+  title?: string
+  description?: string
+  components?: Comp[]
+}
+
+function CompView({ c }: { c: Comp }) {
+  if (c.error) return <div className="muted hint">{c.title}: {c.error}</div>
+  const d = (c.data || {}) as Record<string, unknown>
+  if (c.type === 'card') {
+    const label = String(d.label ?? c.props?.label ?? c.title ?? '')
+    const unit = String(d.unit ?? c.props?.unit ?? '')
+    const hint = d.hint ? String(d.hint) : c.description || ''
+    return <StatTile label={label} value={String(d.value ?? '—') + (unit ? ' ' + unit : '')} hint={hint} />
+  }
+  if (c.type === 'markdown') {
+    return (
+      <div className="muted" style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>
+        {String(d.text ?? c.props?.text ?? '')}
+      </div>
+    )
+  }
+  if (c.type === 'log') {
+    const lines = (d.lines || d.items || []) as Array<Record<string, unknown> | string>
+    return (
+      <div className="mono" style={{ fontSize: 11, maxHeight: 180, overflow: 'auto' }}>
+        {lines.slice(0, 20).map((l, i) => (
+          <div key={i}>{typeof l === 'string' ? l : String(l.message ?? l.text ?? JSON.stringify(l))}</div>
+        ))}
+      </div>
+    )
+  }
+  if (c.type === 'table') {
+    const rows = (d.rows || d.items || []) as Array<Record<string, unknown>>
+    const cols = ((c.props?.columns || []) as Array<{ key: string; label: string }>)
+    // 插件自带表格的列全是字符串，若不约束列宽，长文本列会把其余列挤成竖排。
+    const makeCols = (list: { key: string; label: string }[]) =>
+      list.map((col, idx) => ({
+        key: col.key,
+        label: col.label,
+        clip: idx === 0 ? undefined : 30,
+        shrink: idx === list.length - 1,
+        render: (r: Record<string, unknown>) => (
+          <div className="clamp-2" title={String(r[col.key] ?? '—')}>
+            {String(r[col.key] ?? '—')}
+          </div>
+        ),
+      }))
+    return (
+      <Table
+        rows={rows.slice(0, 10)}
+        rowKey={(_r, i) => String(i)}
+        empty="暂无数据"
+        columns={
+          cols.length
+            ? makeCols(cols)
+            : makeCols(Object.keys(rows[0] || {}).slice(0, 4).map((k) => ({ key: k, label: k })))
+        }
+      />
+    )
+  }
+  return null
+}
+
+function PluginPanel({ p }: { p: PluginRow }) {
+  const q = useQuery(
+    () => api.get<{ panels?: Panel[] }>(
+      `/api/plugins/${encodeURIComponent(p.plugin_id || '')}/ui`),
+    [p.plugin_id],
+    { intervalMs: 30000, enabled: !!p.plugin_id },
+  )
+  const panel = (q.data?.panels || [])[0]
+  if (!panel) return null
+  return (
+    <Card
+      title={panel.title || p.name || p.plugin_id || t('dash.plugin.panel')}
+      subtitle={`${p.plugin_id} v${p.version || '?'} · 面板 ${panel.panel_key || ''}`}
+      actions={<Badge tone="ok">{t('dash.plugin.badge')}</Badge>}
+    >
+      <Grid min={160}>
+        {(panel.components || []).slice(0, 6).map((c, i) => (
+          <CompView key={c.key || String(i)} c={c} />
+        ))}
+      </Grid>
+    </Card>
+  )
+}
+
+export default function DashboardPlugins() {
+  const q = useQuery(() => api.get<{ plugins?: PluginRow[] }>('/api/plugins'), [], {
+    intervalMs: 30000,
+  })
+  const list = (q.data?.plugins || []).filter(
+    (p) => p.enabled && (p.ui_panels || []).length,
+  )
+  if (!list.length) return null
+  return (
+    <>
+      {list.map((p) => (
+        <PluginPanel key={p.plugin_id} p={p} />
+      ))}
+    </>
+  )
+}

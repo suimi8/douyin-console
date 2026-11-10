@@ -1,0 +1,80 @@
+{
+  "plugin_id": "live.audience.messenger",
+  "name": "直播间在线观众获客与批量私信",
+  "version": "1.0.0",
+  "author": "Douyin Growth Suite",
+  "description": "实时提取指定抖音直播间的在线观众列表（最高支持200+真实观众），多维度展示消费等级、粉丝团、贡献积分；支持点选、单选、全选及高价值用户筛选；提供私信触达、个性化模板宏替换、发送速率流控与模拟试跑。",
+  "entrypoint": "plugin.py:LiveAudienceMessengerPlugin",
+  "permissions": [
+    "read:store",
+    "write:store",
+    "net:http",
+    "read:accounts",
+    "ui:panel"
+  ],
+  "event_subscriptions": [
+    "room.sample"
+  ],
+  "config": {
+    "batch_delay_s": 2.0,
+    "max_audience": 200,
+    "default_dry_run": true
+  },
+  "requires": {
+    "platform": "1.0.0"
+  },
+  "ui": [
+    {
+      "key": "audience_overview",
+      "title": "直播间观众获客看板",
+      "description": "实时提取直播间高价值观众与触达统计",
+      "refresh_interval_s": 30,
+      "components": [
+        {
+          "key": "kpi_total_audience",
+          "type": "card",
+          "title": "当前捕获观众",
+          "data_source": "kpi_total_audience",
+          "props": {
+            "label": "在线观众数",
+            "unit": "人",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_high_value_count",
+          "type": "card",
+          "title": "高价值观众 (Lv.10+)",
+          "data_source": "kpi_high_value_count",
+          "props": {
+            "label": "金主与高消费用户",
+            "unit": "人",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_fans_count",
+          "type": "card",
+          "title": "粉丝团观众",
+          "data_source": "kpi_fans_count",
+          "props": {
+            "label": "粉丝团成员",
+            "unit": "人",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_sent_count",
+          "type": "card",
+          "title": "累计触达消息",
+          "data_source": "kpi_sent_count",
+          "props": {
+            "label": "已发送/试跑私信",
+            "unit": "条",
+            "format": "int"
+          }
+        }
+      ]
+    }
+  ]
+}
