@@ -166,8 +166,17 @@ def deploy():
     run_cmd(f"mkdir -p {REMOTE_DIR} && tar -xzf {remote_tar} -C {REMOTE_DIR}", "Extracting archive")
     run_cmd("rm -f /tmp/douyin-console.tar.gz", "Cleaning temporary tar")
 
+    # Ensure system prerequisites on Debian/Ubuntu/RHEL
+    run_cmd(
+        "if command -v apt-get >/dev/null 2>&1; then "
+        "DEBIAN_FRONTEND=noninteractive apt-get update -y && "
+        "DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv python3-pip ffmpeg curl; "
+        "elif command -v yum >/dev/null 2>&1; then "
+        "yum install -y python3-pip ffmpeg curl; fi",
+        "Ensuring system dependencies (python3-venv, ffmpeg)")
+
     # Setup Python venv
-    run_cmd(f"python3 -m venv {REMOTE_DIR}/venv", "Creating Python virtualenv")
+    run_cmd(f"rm -rf {REMOTE_DIR}/venv && python3 -m venv {REMOTE_DIR}/venv", "Creating Python virtualenv")
     run_cmd(f"{REMOTE_DIR}/venv/bin/pip install --upgrade pip", "Upgrading pip")
     run_cmd(f"{REMOTE_DIR}/venv/bin/pip install -r {REMOTE_DIR}/requirements-server.txt", "Installing dependencies")
 
