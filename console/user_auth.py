@@ -272,7 +272,7 @@ def init_user_db() -> None:
                 # 字段平滑热迁移
                 _migrate_users_schema(conn)
 
-                # 检查是否存在用户, 无用户时播种系统管理员 suimi
+                # 检查是否存在用户, 无用户时播种系统管理员 admin
                 cur = conn.execute("SELECT COUNT(*) as cnt FROM users;")
                 row = cur.fetchone()
                 if not row or row["cnt"] == 0:
@@ -283,18 +283,12 @@ def init_user_db() -> None:
                             vip_level, vip_expire_at, quota_daily_limit, quota_daily_used, max_accounts
                         ) VALUES ('admin', 'admin', ?, 'admin', 'active', '系统管理员 (默认)', ?, 99, NULL, -1, 0, 999)
                     """, (hash_password("admin123456"), now))
-                    conn.execute("""
-                        INSERT OR IGNORE INTO users (
-                            id, username, password_hash, role, status, note, created_at,
-                            vip_level, vip_expire_at, quota_daily_limit, quota_daily_used, max_accounts
-                        ) VALUES ('admin_suimi', 'suimi', ?, 'admin', 'active', '系统管理员 (suimi)', ?, 99, NULL, -1, 0, 999)
-                    """, (hash_password("zj980821.a"), now))
-                    logger.info("[user_auth] 已初始化系统管理员: admin, suimi")
+                    logger.info("[user_auth] 已初始化系统管理员: admin")
                 else:
                     # 确保 admin 用户始终拥有最高管理员等级 vip_level=99
                     conn.execute("""
                         UPDATE users SET vip_level = 99, quota_daily_limit = -1, max_accounts = 999
-                        WHERE (role = 'admin' OR id = 'admin' OR username = 'suimi') AND vip_level < 99
+                        WHERE (role = 'admin' OR id = 'admin' OR username = 'admin') AND vip_level < 99
                     """)
         finally:
             conn.close()
@@ -968,7 +962,7 @@ def update_user_profile(
                 if not user:
                     return None
                 # 禁止禁用/降级唯一的 admin
-                if (user["username"] in ("admin", "suimi") or user.get("id") == "admin") and (status == "disabled" or (role and role != "admin")):
+                if (user["username"] == "admin" or user.get("id") == "admin") and (status == "disabled" or (role and role != "admin")):
                     raise ValueError("不能禁用或降级系统主管理员")
 
                 updates = []
@@ -1009,7 +1003,7 @@ def admin_update_user_vip(
     user = get_user_by_id(user_id)
     if not user:
         return None
-    if (user["username"] in ("admin", "suimi") or user.get("id") == "admin") and vip_level != 99:
+    if (user["username"] == "admin" or user.get("id") == "admin") and vip_level != 99:
         raise ValueError("主管理员始终拥有最高管理员等级")
 
     if vip_level not in VIP_TIERS:
@@ -1063,7 +1057,7 @@ def delete_user(user_id: str) -> bool:
     user = get_user_by_id(user_id)
     if not user:
         return False
-    if user["username"] in ("admin", "suimi") or user.get("id") == "admin":
+    if user["username"] == "admin" or user.get("id") == "admin":
         raise ValueError("禁止删除系统主管理员")
 
     with _DB_LOCK:

@@ -110,7 +110,7 @@ def is_default_seed_password(username: str) -> bool:
         if not u:
             return False
         h = u.get("password_hash") or ""
-        return verify_password(SEED_DEFAULT_PASSWORD, h) or (username == "suimi" and verify_password("zj980821.a", h))
+        return verify_password(SEED_DEFAULT_PASSWORD, h)
     except Exception:
         return False
 

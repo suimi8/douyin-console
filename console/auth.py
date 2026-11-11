@@ -496,7 +496,7 @@ class TokenAuthMiddleware:
                     # 路径可做时序侧信道探测管理员密钥。
                     if (cur and hmac.compare_digest(
                             cur.encode("utf-8"), token_str.encode("utf-8"))):
-                        user_info = {"id": "admin", "username": "suimi",
+                        user_info = {"id": "admin", "username": "admin",
                                      "role": "admin", "status": "active"}
                 if user_info:
                     scope.setdefault("state", {})["user"] = user_info
@@ -526,7 +526,7 @@ class TokenAuthMiddleware:
         if token_str:
             cur = get_token()
             if cur and hmac.compare_digest(cur.encode("utf-8"), token_str.encode("utf-8")):
-                user_info = {"id": "admin", "username": "suimi", "role": "admin", "status": "active"}
+                user_info = {"id": "admin", "username": "admin", "role": "admin", "status": "active"}
             elif token_str.startswith("saas."):
                 from .user_auth import verify_user_token
                 user_info = verify_user_token(token_str)

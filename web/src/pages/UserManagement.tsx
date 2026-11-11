@@ -106,7 +106,7 @@ export default function UserManagement() {
 
   // 可批量操作的用户 (排除主管理员 admin)
   const selectableUsers = useMemo(() => {
-    return filteredUsers.filter((u) => u.username !== 'admin' && u.username !== 'suimi' && u.id !== 'admin')
+    return filteredUsers.filter((u) => u.username !== 'admin' && u.id !== 'admin')
   }, [filteredUsers])
 
   const isAllSelected = selectableUsers.length > 0 && selectableUsers.every((u) => selectedUserIds.has(u.id))
@@ -237,7 +237,7 @@ export default function UserManagement() {
 
   const handleToggleStatus = async (target: SaaSUser) => {
     const nextStatus = target.status === 'active' ? 'disabled' : 'active'
-    if (target.username === 'admin' || target.username === 'suimi' || target.id === 'admin') {
+    if (target.username === 'admin' || target.id === 'admin') {
       alert('系统主管理员不能被禁用')
       return
     }
@@ -255,7 +255,7 @@ export default function UserManagement() {
 
   const handleToggleRole = async (target: SaaSUser) => {
     const nextRole = target.role === 'admin' ? 'user' : 'admin'
-    if (target.username === 'admin' || target.username === 'suimi' || target.id === 'admin') {
+    if (target.username === 'admin' || target.id === 'admin') {
       alert('系统主管理员角色不可更改')
       return
     }
@@ -336,7 +336,7 @@ export default function UserManagement() {
   }
 
   const handleDeleteUser = async (target: SaaSUser) => {
-    if (target.username === 'admin' || target.username === 'suimi' || target.id === 'admin') {
+    if (target.username === 'admin' || target.id === 'admin') {
       alert('系统主管理员不可删除')
       return
     }
@@ -577,7 +577,7 @@ export default function UserManagement() {
           </thead>
           <tbody>
             {filteredUsers.map((u) => {
-              const isMainAdmin = u.username === 'admin' || u.username === 'suimi' || u.id === 'admin'
+              const isMainAdmin = u.username === 'admin' || u.id === 'admin'
               const vipLvl = u.vip_level ?? 0
               const badge = u.vip_badge || (u.role === 'admin' ? '👑 管理员' : 'VIP0 体验')
               const isUnlimitedQuota = u.quota_daily_limit === -1 || u.role === 'admin'
