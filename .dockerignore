@@ -11,7 +11,8 @@ __pycache__/
 .workbuddy/
 .arts/
 archive/
-out/
+out/*
+!out/sdksrc/
 _work/
 web/node_modules/
 console/data/*.db

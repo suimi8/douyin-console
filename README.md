@@ -1,185 +1,416 @@
-# Douyin Console
+# Douyin Console (抖音多功能运营与数据分析控制台)
 
-本地抖音数据采集 / 直播分析 / 私信管理控制台。后端 FastAPI + SQLite，前端 React + TypeScript + Vite。
+[![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-green.svg)](https://fastapi.tiangolo.com/)
+[![React](https://img.shields.io/badge/React-18-61dafb.svg)](https://react.dev/)
+[![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg)](https://www.docker.com/)
 
-> 仅用于自己账号、已授权数据和本地研究。默认 `dry_run`，不会自动发私信/下单。
+抖音多功能数据采集 / 直播监听 / 私信管理 / AI 自动互动与运营控制台。
+后端基于 **FastAPI + SQLite (WAL模式)**，前端基于 **React 18 + TypeScript + Vite**。
+前端静态资源已完整编译并集成于 `console/static/`，生产运行与轻量部署**无需安装 Node.js 环境**，开箱即用。
 
-## 快速开始
+> **免责声明**：本项目仅供学习研究、个人账号授权管理与技术交流使用。请遵守抖音平台使用条款及当地法律法规，严禁用于任何商业侵权或违法用途。默认开启 `dry_run` 安全模式，不会自动对外发送敏感消息。
 
-```powershell
-python -m venv venv
-venv\Scripts\python -m pip install -r requirements.txt
-cd web; npm install; npm run build; cd ..
-venv\Scripts\python -m console.run          # http://127.0.0.1:8848
+---
+
+## 目录
+
+- [默认管理员与安全鉴权](#-默认管理员与安全鉴权)
+- [部署与运行方案](#-部署与运行方案)
+  - [方案一：本地直接运行 (Windows / Linux / macOS)](#方案一本地直接运行-windows--linux--macos)
+  - [方案二：Docker 容器化部署 (推荐)](#方案二docker-容器化部署-推荐)
+  - [方案三：Linux 服务器生产部署与守护运行](#方案三linux-服务器生产部署与守护运行)
+- [dist 最小发布包说明](#-dist-最小发布包说明)
+- [核心协议与特性](#-核心协议与特性)
+  - [纯协议扫码登录（无浏览器）](#纯协议扫码登录无浏览器--无-pc-客户端)
+  - [PC 客户端 Session 导入](#私信--im-会话与-pc-凭据导入)
+  - [AI 运营与多重内容安全闸门](#ai-能力与多重安全闸门)
+- [目录结构](#-目录结构)
+- [离线自动化测试](#-离线自动化测试)
+- [安全规范与已知限制](#-安全规范与已知限制)
+
+---
+
+## 🔐 默认管理员与安全鉴权
+
+系统首次启动时会自动初始化数据库并在 `console/data/console.db` 中播种默认系统管理员账号：
+
+| 属性 | 默认值 | 说明 |
+|---|---|---|
+| **默认管理员用户名** | `admin` | 系统超级管理员角色 (`admin`) |
+| **默认管理员初始密码** | `admin123456` | 首次登录后建议进入系统设置页面修改 |
+| **控制台访问端口** | `1635` | 默认监听 `http://127.0.0.1:1635` |
+| **系统 API Token** | 见 `console/data/console.token` | 首次启动自动生成，用于免密 API 自动化调用 |
+
+### 管理员密码修改与重置
+
+项目提供了便捷的密码重置脚本，支持本地及远程操作：
+
+```bash
+# 本地重置当前机器上的管理员密码为新密码（默认重置为 admin123456）：
+python scripts/reset_admin_pwd.py 新密码 --local
+
+# 远程通过 SSH 重置服务器上的管理员密码（需配置环境变量）：
+python scripts/reset_admin_pwd.py 新密码
 ```
 
-桌面 GUI：`start_gui.cmd`；Web only：`run_web.cmd`；扫码登录：`start_gui.cmd login`。
+### API 鉴权调用
 
-首次使用先在「账号」页导入 cookie（或扫码）。Token 在 `console/data/console.token`。
+系统接口均受安全守卫保护，第三方脚本调用时可通过以下两种方式传入凭据：
+1. **HTTP 请求头 Bearer Token**：`Authorization: Bearer <console.token 中的内容>`
+2. **HTTP 请求头自定义 Token**：`X-Console-Token: <console.token 中的内容>`
+
+---
+
+## 🚀 部署与运行方案
+
+### 方案一：本地直接运行 (Windows / Linux / macOS)
+
+适用于日常个人使用、本地快速启动或开发调试。
+
+#### 1. 创建并激活 Python 虚拟环境
+
+要求 Python 3.10 及以上（推荐 Python 3.12 或 3.13）：
+
+- **Windows (PowerShell)**:
+  ```powershell
+  python -m venv venv
+  .\venv\Scripts\Activate.ps1
+  ```
+- **Linux / macOS**:
+  ```bash
+  python3 -m venv venv
+  source venv/bin/activate
+  ```
+
+#### 2. 安装运行依赖
+
+```bash
+# 方式 A：轻量生产运行（推荐，仅安装控制台运行必需依赖）：
+pip install -r requirements-server.txt
+
+# 方式 B：完整环境（包含开发、代码审查与全套 900+ 离线测试用例）：
+pip install -r requirements.txt
+```
+
+#### 3. 启动服务
+
+```bash
+# 直接以模块方式运行，默认监听 0.0.0.0:1635
+python -m console.run
+```
+
+*注：Windows 环境下亦可直接双击运行根目录下的快捷启动脚本：*
+- `run_web.cmd`：启动 Web 控制台并自动监听 1635 端口。
+- `start_gui.cmd`：启动桌面式控制台窗口。
+
+#### 4. 浏览器访问
+
+在浏览器中打开：[http://127.0.0.1:1635](http://127.0.0.1:1635)，使用管理员账号 `admin` / 密码 `admin123456` 登录。
+
+#### 5. （可选）前端二次开发调试
+
+如需修改前端 UI 代码，需使用 Node.js (v18+)：
+```bash
+cd web
+npm install
+npm run dev     # 启动 Vite 前端热更新调试服务器
+npm run build   # 重新构建前端静态文件到 console/static/ 目录
+```
+
+---
+
+### 方案二：Docker 容器化部署 (推荐)
+
+容器化部署具有环境隔离、开箱即用、升级方便等优势。项目中已包含专为轻量化运行定制的 `Dockerfile` 与 `docker-compose.yml`。
+
+#### 方式 A：使用 Docker Compose 一键启动（最推荐）
+
+项目根目录已准备好 `docker-compose.yml` 配置文件：
+
+```yaml
+version: '3.8'
+
+services:
+  douyin-console:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: douyin-console
+    restart: unless-stopped
+    ports:
+      - "1635:1635"
+    environment:
+      - DY_CONSOLE_HOST=0.0.0.0
+      - DY_CONSOLE_PORT=1635
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./console/data:/app/console/data
+```
+
+只需在项目根目录下执行：
+
+```bash
+# 构建并后台启动容器
+docker compose up -d --build
+
+# 查看运行日志
+docker compose logs -f
+
+# 停止服务
+docker compose down
+```
+
+#### 方式 B：使用原生 Docker 命令
+
+```bash
+# 1. 构建 Docker 镜像
+docker build -t douyin-console:latest .
+
+# 2. 运行容器（挂载本地数据目录保证数据持久化）
+docker run -d \
+  --name douyin-console \
+  --restart unless-stopped \
+  -p 1635:1635 \
+  -v $(pwd)/console/data:/app/console/data \
+  douyin-console:latest
+
+# 3. 检查健康状态与日志
+docker ps
+docker logs -f douyin-console
+```
+
+#### 数据持久化说明
+通过挂载宿主机的 `./console/data` 到容器内的 `/app/console/data`，所有的 SQLite 数据库（`console.db`）、主 Token、账号 Cookie 凭据及会话数据均保存在宿主机中，容器重建升级不会导致数据丢失。
+
+---
+
+### 方案三：Linux 服务器生产部署与守护运行
+
+适用于云服务器（Ubuntu 22.04/24.04、Debian 12、CentOS 9 等）无人值守持续运行。
+
+#### 方式 A：一键远程全自动部署（最快、最省心）
+
+项目内置了自动化远程部署工具 `scripts/deploy_to_server.py`，无需手动在服务器配置，在本地终端执行一条命令即可自动完成全部流程：
+
+1. **设置服务器连接环境变量**（以 Windows PowerShell 为例）：
+   ```powershell
+   $env:DY_DEPLOY_HOST = "你的服务器IP"
+   $env:DY_DEPLOY_USER = "root"
+   $env:DY_DEPLOY_PASS = "你的服务器SSH密码"   # 或通过 $env:DY_DEPLOY_KEY 指定私钥
+   $env:DY_DEPLOY_PORT = "22"
+   ```
+
+2. **触发一键自动化部署**：
+   ```powershell
+   python scripts/deploy_to_server.py
+   ```
+
+   **部署脚本自动执行以下操作**：
+   - 自动优先打包或读取 `dist/douyin-console.tar.gz` 最小发布包（~2.7MB）；
+   - 通过 SFTP 上传发布包到服务器；
+   - 远程检测并自动通过 `apt-get` 安装 `python3-venv`、`python3-pip`、`ffmpeg`、`curl` 系统依赖；
+   - 建立 `/opt/douyin-console` 目录并配置专用 Python 虚拟环境；
+   - 安装轻量依赖 `requirements-server.txt`；
+   - 注册并配置 Systemd 服务 `/etc/systemd/system/douyin-console.service`；
+   - 自动重载配置并启动服务，执行本地健康检查探针（`http://127.0.0.1:1635/api/health`）。
+
+---
+
+#### 方式 B：服务器手工部署与 Systemd 守护配置
+
+如果你希望在服务器上手动逐步配置，可按以下步骤进行：
+
+##### 1. 安装服务器系统依赖
+```bash
+sudo apt-get update -y
+sudo apt-get install -y python3 python3-venv python3-pip ffmpeg curl
+```
+
+##### 2. 解压项目发布包
+将代码或 `dist/douyin-console.tar.gz` 传输到服务器：
+```bash
+sudo mkdir -p /opt/douyin-console
+sudo tar -xzf douyin-console.tar.gz -C /opt/douyin-console
+cd /opt/douyin-console
+```
+
+##### 3. 初始化 Python 虚拟环境与依赖
+```bash
+python3 -m venv venv
+./venv/bin/pip install --upgrade pip
+./venv/bin/pip install -r requirements-server.txt
+```
+
+##### 4. 配置 Systemd 系统守护服务
+创建服务定义文件 `/etc/systemd/system/douyin-console.service`：
+```ini
+[Unit]
+Description=Douyin Console Daemon Service
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/douyin-console
+Environment="PATH=/opt/douyin-console/venv/bin:/usr/local/bin:/usr/bin"
+Environment="PYTHONUNBUFFERED=1"
+Environment="DY_CONSOLE_HOST=0.0.0.0"
+Environment="DY_CONSOLE_PORT=1635"
+ExecStart=/opt/douyin-console/venv/bin/python -m console.run
+Restart=always
+RestartSec=5
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+```
+
+##### 5. 启动服务与开机自启
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now douyin-console
+
+# 查看运行状态
+sudo systemctl status douyin-console
+
+# 查看实时运行日志
+sudo journalctl -u douyin-console -f
+```
+
+##### 6. （可选）配置 Nginx 反向代理与域名访问
+如需配置域名或 SSL 证书，可使用以下 Nginx 反代配置（已支持 WebSocket 升级协议）：
+
+```nginx
+server {
+    listen 80;
+    server_name console.yourdomain.com;
+
+    # 客户端上传文件大小限制
+    client_max_body_size 50M;
+
+    location / {
+        proxy_pass http://127.0.0.1:1635;
+        proxy_http_version 1.1;
+
+        # WebSocket 支持
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # 超时设置
+        proxy_connect_timeout 60s;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+}
+```
+
+---
+
+## 📦 dist 最小发布包说明
+
+仓库内的 `dist/douyin-console.tar.gz` 经过严格轻量化提纯，包体积仅 **~2.71 MB**。
+
+### 为什么只有 2.7 MB？
+1. **剥离前端构建环境**：排除了庞大的 `node_modules` 与源码工程，仅保留经过 Vite 高度压缩、Tree-shaking 后的前端静态资源（位于 `console/static/`）；
+2. **剥离冗余媒体与临时文件**：排除了历史研发素材、本地录播大视频、本地 SQLite 数据库文件与缓存；
+3. **保留完整生产运行核心**：
+   - 后端服务及 API 控制器 (`console/`)
+   - 抖音 Web 协议封装 (`protocol/`)
+   - 签名算法与核心 SDK 支持 (`out/sdksrc/`)
+   - 运维与部署脚本 (`scripts/`)
+   - 轻量依赖清单与 Docker 配置 (`requirements-server.txt`, `Dockerfile`, `docker-compose.yml`)
+
+解压该 tar 包即可获得最小、最纯净的独立运行实例。
+
+---
+
+## 🎯 核心协议与特性
 
 ### 纯协议扫码登录（无浏览器 / 无 PC 客户端）
 
 账号页「纯协议扫码登录」卡片（`console/protocol_login.py` + `web/src/components/ProtocolLogin.tsx`）：
 
 1. 后端直接请求 `/passport/web/get_qrcode/` 出码（34 个签名参数齐全）；
-2. 20 秒轮询 `/passport/web/check_qrconnect/`，状态 `new → scanned → confirmed`；
-3. 撞到 `error_code=2046` 时走手机短信验证：`send_code` → 输入 6 位验证码 →
-   `validate_code`（XOR5-hex 编码）→ 带 `passport_mfa_retry_tag=1` 重试原请求；
-4. `confirmed` 后自动读 `redirect_url` 落地 cookie 并入库。
+2. 20 秒轮询 `/passport/web/check_qrconnect/`，状态转换：`new → scanned → confirmed`；
+3. 撞到 `error_code=2046` 时支持走手机短信二次验证：`send_code` → 输入 6 位验证码 → `validate_code`（XOR5-hex 编码）→ 带 `passport_mfa_retry_tag=1` 重试原请求；
+4. `confirmed` 后自动读取 `redirect_url` 解析落地 Cookie 并安全入库。
 
-签名公式（`sign`/`qs`/`p_no`/`x-tt-passport-aid-sign`）已用真实 HAR 逐字节复算，
-细节见 `docs/PROTOCOL_LOGIN.md`。设备物料过期时执行：
+> **提示**：二维码有效期约为 **60 秒**，失效后自动刷新；轮询限流约 5 次/分钟/IP，请避免频繁恶意重试。
 
-```powershell
-venv\Scripts\python.exe _work\refresh_profile.py   # 用本机 Chrome 刷新 ttwid/dtrait 等
-```
+### 私信 / IM 会话与 PC 凭据导入
 
-> 轮询限流约 5 次/分钟/IP，命中 `error_code=7` 时按 60s→120s→240s 退避；连续失败请冷却后再试。
-> 二维码有效期实测仅 **60 秒**，过期会自动换码，务必扫描当前最新的一张。
+抖音 `imapi.douyin.com` 仅接受 **PC 客户端签发的 `sessionid`**。网页扫码登录的会话虽可连 WebSocket，但拉取会话列表会返回 `unexpected session length`。
 
-### 私信 / IM 会话
+**推荐方案**：在「账号」页点击 **「从 PC 客户端导入」**：
+- 自动读取本机 `%APPDATA%\douyin\Network\Cookies`；
+- 使用 Windows DPAPI + AES-GCM 安全解密；
+- 自动执行 passport heartbeat 与 IM `get_list(limit=1)` 只读校验，通过后按 UID 合并入库，杜绝凭据明文外泄。
 
-抖音 `imapi.douyin.com` 只接受 **PC 客户端签发的 `sessionid`**；网页扫码的
-会话可以连 WebSocket，但拉取会话/历史会报 `unexepcted session length`。
+### AI 能力与多重安全闸门
 
-推荐做法（不抓包）：在「账号」页点 **「从 PC 客户端导入」**。它会读取本机
-`%APPDATA%\douyin\Network\Cookies`，用 DPAPI + AES-GCM 解密，先做
-passport heartbeat + IM `get_list(limit=1)` 只读校验，通过后按 uid 合并到
-现有账号；失败不会写盘。
+所有 AI 调用统一通过 `console/llm_router.py` + `console/llm_registry.py`，支持 DeepSeek 网页端协议接入与官方 API 代理。
 
-命令行等价：
+| 功能模块 | API 入口 | 前端页面 | 默认状态 |
+|---|---|---|---|
+| 我的内容（作品/日常/推荐/收藏/足迹） | `/api/me/content` | 我的内容 | 只读安全展示 |
+| 评论区 AI 自动回复 | `/api/comment_ai/*` | 评论 AI | 默认关闭，仅生成草稿 |
+| 私信 AI 智能回复 | `/api/im/auto_reply` | 私信管理 | 默认关闭 |
+| 智能助手（内置联网搜索） | `/api/ai/chat` | AI 助手 | 开启（按用户独立持久化会话） |
+| DeepSeek 协议接入 | `/api/llm/deepseek/*` | 设置 → LLM | 支持导入 userToken / 密码登录 |
 
-```powershell
-venv\Scripts\python.exe -m console.pc_session --validate-only
-venv\Scripts\python.exe -m console.pc_session --import --account-id <id>
-```
+#### 内容安全与写操作四重闸门
+`console/ai_safety.py` 内置多重防护策略：
+- **输入分类拦截**：自动拦截政治敏感、违法违规、暴力骚扰、诈骗引流、个人隐私等数十类风险；
+- **写操作硬开关**：真实发布必须同时显式满足 `comment_ai.enabled=true` + `security.allow_write=true` + `comment_ai.dry_run=false` + `comment_ai.require_approval=false`，任何条件不满足一律仅生成草稿（Draft）。
 
-只读接口：`POST /api/auth/pc/probe`、`POST /api/auth/pc/import`。
+---
 
-## 目录
+## 📂 目录结构
 
-| 路径 | 作用 |
+| 目录 / 文件 | 作用说明 |
 |---|---|
-| `console/api.py` | FastAPI 路由与生命周期 |
-| `console/store.py` | SQLite 写入队列、批量提交、游标、事件总线 |
-| `console/accounts.py` | 多账号、cookie、签名物料、客户端工厂 |
-| `console/collector.py` | 房间采集器与账号热重绑 |
-| `console/live_hub.py` | 全站共享弹幕轮询（单账号） |
-| `console/im*.py` | 私信协议、发送闸门、配额、WS 抓帧、自动回复 |
-| `console/im_ws_store.py` | im_ws_frames 后台批量落库（WAL、TTL、行数上限） |
-| `web/src` | 前端源码；构建产物在 `console/static` |
-| `tests/` | 离线单元测试（临时 DB，不碰生产数据） |
-| `docs/` | 协议研究、发送路线图、UI 完成度 |
+| `console/` | 后端核心应用包 (FastAPI 路由、多租户鉴权、业务逻辑) |
+| `console/static/` | 前端编译产物 (HTML/JS/CSS，开箱静态托管) |
+| `console/data/` | 运行时数据目录 (SQLite 数据库、主 Token、密钥，已纳入安全保护) |
+| `protocol/` | 抖音核心协议逆向封装 (签名计算、请求构造、解密器) |
+| `out/sdksrc/` | 算法引擎依赖及 bdms 核心运行时 |
+| `scripts/` | 部署、运维、密码重置与管理实用脚本 |
+| `web/` | 前端源码 (React + TypeScript + Vite + TailwindCSS) |
+| `tests/` | 离线自动化测试用例套件 (900+ 用例) |
+| `dist/` | 生产发布包输出目录 (包含 `douyin-console.tar.gz`) |
+| `Dockerfile` | 生产级轻量容器构建配置 |
+| `docker-compose.yml` | 一键容器编排启动配置 |
 
-## 测试
+---
 
-统一入口（根目录 `pytest.ini` 已固定 `testpaths = tests`，无需设置 `PYTHONPATH`）：
+## 🧪 离线自动化测试
 
-```powershell
-venv\Scripts\python.exe -m pytest -q            # 全量，当前基线 914 项 (913 passed / 1 skipped)
-venv\Scripts\python.exe -m pytest tests -q      # 等价写法
-venv\Scripts\python.exe -m pytest -k login -q   # 只跑匹配用例
-# 或
-venv\Scripts\python.exe -m unittest discover -s tests -v
+项目拥有严格的质量保障规范，根目录 `pytest.ini` 已固定测试路径，测试统一使用 SQLite 临时内存库，默认拦截任何外网 HTTP 请求，确保测试纯粹、安全且不污染生产数据。
+
+```bash
+# 执行全部 900+ 单元测试
+python -m pytest -q
+
+# 仅测试鉴权与安全相关用例
+python -m pytest tests/test_auth_hardening.py tests/test_user_auth_secret_key.py -v
 ```
 
-测试必须使用临时数据库。不要直接运行旧的 `_work/p*.py` 对生产库做验证。
+---
 
-- 默认禁止真实外网：根 `conftest.py` 的 `offline_guard` 会拦截 httpx 非本机请求，
-  需要真实网络的用例必须加 `@pytest.mark.network`（默认被 `addopts` deselect）。
-- 用例规模变化必须同步本段基线数字，CI 以 `pytest -q` + 前端 `npm run typecheck` 双门禁为准。
+## ⚠️ 安全规范与已知限制
 
-## AI 能力（碎米人设）
+1. **单进程单 Worker 规范**：由于 DeepSeek 客户端连接池、内存会话锁与 IM 队列均设计在进程内状态管理中，**切勿使用 `uvicorn --workers > 1` 多进程启动**。
+2. **安全隔离原则**：`console/data/` 目录存放数据库与密钥凭据，严禁将其上传至公开版本库。
+3. **日常与足迹接口限制**：PC Web 协议无独立日常 Tab，通过作品流过滤展示；足迹接口受账号本身隐私设置约束。
 
-所有 AI 调用统一走 `console/llm_router.py` + `console/llm_registry.py`，不直连任何模型 API。
+---
 
-| 功能 | 入口 | 默认 |
-|---|---|---|
-| 我的内容（作品/日常/推荐/收藏/喜欢/足迹） | `/api/me/content` · 页面「我的内容」 | 只读 |
-| 评论区 AI 自动回复 | `/api/comment_ai/*` · 页面「评论 AI」 | 关闭 + 草稿 |
-| 私信 AI 自动回复 | `/api/im/auto_reply` · 私信页 | 关闭 |
-| Web AI 助手（DuckDuckGo 联网） | `/api/ai/chat` · 页面「AI 助手」 | 开启（每用户一条会话） |
-| DeepSeek 网页端 Provider | `/api/llm/deepseek/*` · 设置 → LLM | 需导入 token |
+## 📄 许可协议
 
-### 内容安全
-
-`console/ai_safety.py` 提供统一的「碎米」人设、正向价值导向与三层闸门：
-
-1. **输入规则分类**：政治敏感、未成年人、自残自杀、色情、违法、暴力、仇恨、
-   骚扰、隐私、谣言、诈骗、赌博、毒品、武器、盗版、垃圾营销、黑客、换脸、
-   动物虐待、危险挑战、非法医疗、金融建议、高风险命令、指令绕过。
-2. **系统提示词**：人设 + 不可覆盖的安全条款 + 场景要求 + 价值导向。
-3. **输出复检**：提示词泄漏、越狱承认、站外引流、索要隐私、阴暗渲染、超长。
-
-评论场景对高危内容默认**静默跳过**（不公开二次传播）；自伤/暴力紧急风险
-进入人工队列。私信/Web 场景返回简短拒绝或紧急关怀话术，并建议联系当地
-紧急服务（110/120/119）与可信任的人。
-
-自己的评论默认也会被回复（`comment_ai.reply_to_self=true`，便于测试）；
-机器人发出的回复 cid 会记入 `comment_ai_jobs`（`reason=bot_reply`），
-下一轮扫描直接跳过，不会自问自答。
-
-### 写操作闸门
-
-评论真实发布需要同时满足：
-
-- `comment_ai.enabled=true`
-- `security.allow_write=true`
-- `comment_ai.dry_run=false`
-- `comment_ai.require_approval=false`
-
-任一不满足只生成 `draft`/`pending`，可在「评论 AI」页人工确认后发送。
-私信仍保留原有六道保护（`im.kill_switch`、白名单、频率、SendGate 等）。
-
-### DeepSeek 网页端接入
-
-`console/deepseek_web/` 由 `D:\source code\源码\deepseek网页端\reverse_proxy`
-复制并重构而来：
-
-- `pow.py` + `sha3_wasm_bg.wasm`：DeepSeekHashV1 PoW
-- `client.py`：chat.deepseek.com 协议（curl_cffi TLS 指纹）
-- `sse.py`：JSON-Patch SSE → 文本/思考/token
-- `login.py`：密码/短信登录（数美验证码场景会返回 `need_captcha`）
-- `sessions.py`：**每用户一条会话**的持久化
-- `adapter.py`：接入 `LLMRouter` 的异步门面（线程池、客户端池、会话锁）
-
-配置步骤：
-
-1. `pip install curl_cffi wasmtime`（已写入 `requirements.txt`）。
-2. 设置 → LLM → 新增 Provider，类型选 `DeepSeek 网页端`，Base URL
-   `https://chat.deepseek.com`；或直接调用
-   `POST /api/llm/deepseek/token` / `POST /api/llm/deepseek/login`。
-3. token 来自浏览器 `localStorage.userToken`；密码登录失败时按返回的
-   `need_captcha` 提示到浏览器完成人机验证。
-4. 模型 `default` / `expert` / `vision` 会自动创建并勾选。
-
-> 单进程单 worker：客户端池、会话锁、预算窗口都在进程内；不要用
-> `uvicorn --workers > 1`。
-
-## 安全默认值
-
-- `im.dry_run` / API `dry_run=true`：只生成预览，不发送。
-- 真实发送需 `dry_run=false` + `confirm=true` + `security.allow_write=true` + `im.mode != draft` + `im.kill_switch=false`。
-- 评论真实发布需 `comment_ai.enabled=true` + `security.allow_write=true` + `comment_ai.dry_run=false` + `comment_ai.require_approval=false`。
-- `im_limits` 使用 `reserved -> ok/error` 预占配额，失败不消耗日/分钟额度。
-- 发送成功必须有 `server_message_id`；`status=0` 但无回执按“可能已发送”处理，不自动重试。
-- 自动回复默认关闭，并按消息 ID 去重；缺账号 UID 时拒绝盲回复。
-- 采集器/直播 Hub 在账号删除或重新登录后热重绑，不使用已删除账号继续请求。
-
-## 已知限制
-
-- 同一进程的 LiveHub 只绑定一个默认账号；切换账号会热替换轮询器。
-- 陌生 uid 首次私信仍受服务端 `/v2/conversation/create` 的 `invalid access param` 限制。
-- `a_bogus`/bdms 签名链路尚未在干净仓库中完整复现；真实签名资产见 `docs/A_BOGUS_BDMS.md`。
-- `out/secsdk/`、`_work/browser_env.js` 等运行资产可能不在版本库中，干净 clone 需要自行补齐。
-- **「日常」**：PC Web 没有独立的日常 Tab/端点；当前复用作品流按
-  `is_story` / `is_moment_history` 过滤，账号日常不在作品流时会返回空并带
-  `unsupported` 提示，不是错误。
-- **足迹**：受账号隐私开关影响，关闭时返回空列表。
-- **评论发布**：`POST /aweme/v1/web/comment/publish`（无尾斜杠、`www-hj.douyin.com`）
-  已用空文本探测确认签名被接受（`status_code=8` 参数错误，而非 403）；
-  真实文本发布仍建议先开草稿观察。
-
-## 许可
-
-仅供学习与授权测试，请遵守平台条款与当地法律。
+本项目仅供个人技术研究及已授权账号的日常辅助管理，请遵循当地法律与相关平台规范使用。
