@@ -72,10 +72,14 @@ def make_archive(output_path: Path):
     print(f"[+] Archive created successfully: {size_mb:.2f} MB")
 
 def deploy():
-    dist_dir = ROOT / "out" / "dist"
-    dist_dir.mkdir(parents=True, exist_ok=True)
-    tar_path = dist_dir / "douyin-console.tar.gz"
-    make_archive(tar_path)
+    tar_path = ROOT / "dist" / "douyin-console.tar.gz"
+    if not tar_path.exists():
+        tar_path = ROOT / "out" / "dist" / "douyin-console.tar.gz"
+    if not tar_path.exists():
+        tar_path.parent.mkdir(parents=True, exist_ok=True)
+        make_archive(tar_path)
+    else:
+        print(f"[*] Using existing release archive: {tar_path} ({tar_path.stat().st_size / (1024*1024):.2f} MB)")
 
     print(f"[*] Connecting to {host()} via SSH...")
     ssh = ssh_client(timeout=30)
