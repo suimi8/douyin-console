@@ -12,11 +12,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements-server.txt .
 RUN pip install --no-cache-dir -r requirements-server.txt
 
-# 拷贝核心代码与已编译前端
+# 拷贝核心代码与已编译前端与算法引擎
 COPY console/ ./console/
 COPY protocol/ ./protocol/
 COPY scripts/ ./scripts/
 COPY tools/ ./tools/
+COPY out/sdksrc/ ./out/sdksrc/
 
 # 环境变量配置 (默认 0.0.0.0:1635)
 # P3-2: DY_CONSOLE_INJECT_TOKEN 已删除 —— 该注入逻辑 2026-11-05 已从代码移除,

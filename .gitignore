@@ -100,7 +100,6 @@ venv/
 __pycache__/
 
 # 临时调试与IDE目录
-dist/
 scratch/
 recordings/
 .trae/
