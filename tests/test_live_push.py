@@ -110,6 +110,13 @@ class PushStoreTest(unittest.TestCase):
 
 
 class PushCommandTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._orig_ffmpeg = live_push.ffmpeg_path
+        live_push.ffmpeg_path = lambda: 'tools/ffmpeg/bin/ffmpeg.exe'
+
+    def tearDown(self) -> None:
+        live_push.ffmpeg_path = self._orig_ffmpeg
+
     def test_build_command_with_region(self) -> None:
         svc = live_push.LivePushService()
         target = {"push_url": SAMPLE_URL, "ok": True}

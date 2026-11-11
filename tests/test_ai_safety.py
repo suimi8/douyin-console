@@ -79,7 +79,9 @@ class PromptTest(unittest.TestCase):
         self.assertEqual(msgs[0]["role"], "system")
         self.assertEqual([m["role"] for m in msgs[1:]],
                          ["user", "assistant", "user"])
-        self.assertEqual(msgs[-1]["content"], "加油")
+        self.assertIn("加油", msgs[-1]["content"])
+        self.assertIn("测试作品", msgs[-1]["content"])
+        self.assertIn("小明", msgs[-1]["content"])
 
     def test_dm_messages_roles(self):
         msgs = S.build_dm_messages(

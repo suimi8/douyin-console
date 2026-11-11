@@ -1132,9 +1132,10 @@ def test_analyze_contract_additive():
     assert {"task", "room_id", "account_id", "minutes", "output_format",
             "use_cache", "persist", "title"} <= set(apimod.AnalyzeIn.model_fields)
 
-    assert len(ai_analyze.TASKS) == 6
-    assert ai_analyze.TASKS == ("full", "live", "works", "users", "im",
-                                "alerts")
+    assert len(ai_analyze.TASKS) == 9
+    assert set(ai_analyze.TASKS) == {
+        "full", "live", "cart", "profile", "video", "works", "users", "im", "alerts"
+    }
 
     with pytest.raises(HTTPException) as cred:
         asyncio.run(apimod.ai_analyze_custom(

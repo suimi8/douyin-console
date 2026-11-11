@@ -54,8 +54,8 @@ class TestApiCryptoE2E(unittest.TestCase):
 
     def test_encrypted_login_roundtrip(self):
         envelope, aes_key = self._encrypt_envelope({
-            "username": "suimi",
-            "password": "zj980821.a"
+            "username": "admin",
+            "password": "admin123456"
         })
         resp = self.client.post("/api/auth/login", json=envelope)
         self.assertEqual(resp.status_code, 200)
@@ -69,7 +69,7 @@ class TestApiCryptoE2E(unittest.TestCase):
         plain_bytes = AESGCM(aes_key).decrypt(resp_iv, resp_cipher, None)
         plain = json.loads(plain_bytes.decode("utf-8"))
         self.assertTrue(plain.get("ok"))
-        self.assertEqual(plain.get("user", {}).get("username"), "suimi")
+        self.assertEqual(plain.get("user", {}).get("username"), "admin")
 
     def test_replay_attack_rejected_if_timestamp_expired(self):
         # 150 秒前的请求

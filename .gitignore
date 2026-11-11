@@ -107,7 +107,9 @@ recordings/
 .merkle-snapshot.json
 *.mp4
 *.flv
-*.ts
+recordings/*.ts
+!web/**/*.ts
+!web/**/*.d.ts
 *.wav
 
 # 浏览器抓包大文件 (HAR 可能含 Cookie/Token, 一律不入库)

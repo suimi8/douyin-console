@@ -202,3 +202,4 @@ def offline_guard(request, monkeypatch):
     _guard_requests(monkeypatch)
     _guard_curl_cffi(monkeypatch)
     _guard_websockets(monkeypatch)
+

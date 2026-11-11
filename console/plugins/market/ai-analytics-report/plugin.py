@@ -309,7 +309,7 @@ class AiAnalyticsReportPlugin:
         suggestions = data.get("suggestions") or []
 
         lines = [
-            f"# 📊 智能直播与作品全维度数据诊断周报",
+            "# 📊 智能直播与作品全维度数据诊断周报",
             f"> **报告编号**: `{report_id}` | **诊断房间**: `{room_id}` | **生成时间**: `{created_at}` | **综合评级**: **`{grade}` 级 ({score}分)**",
             "",
             "---",

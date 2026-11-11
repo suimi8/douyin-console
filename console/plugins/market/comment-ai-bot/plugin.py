@@ -175,11 +175,11 @@ class CommentAIBotPlugin:
         # 若模型调用不可用或异常，提供高可用拟真回复兜底
         if not out_text:
             if "尺码" in clean_text or "身高" in clean_text:
-                out_text = f"宝子你好呀！身材比例超棒呢，可以告诉我平时穿什么码，小助理帮你看版型推荐最贴身的那款哈～✨"
+                out_text = "宝子你好呀！身材比例超棒呢，可以告诉我平时穿什么码，小助理帮你看版型推荐最贴身的那款哈～✨"
             elif "发货" in clean_text or "快递" in clean_text:
-                out_text = f"收到催更啦！现货48小时内极速发出哦，我们会加急督促仓库打包，静候美好送到你手上～🚚"
+                out_text = "收到催更啦！现货48小时内极速发出哦，我们会加急督促仓库打包，静候美好送到你手上～🚚"
             elif "质量" in clean_text or "正品" in clean_text:
-                out_text = f"亲亲放心，小店全链路严控品质，支持七天无理由退换与运费保障，放心体验哦！❤️"
+                out_text = "亲亲放心，小店全链路严控品质，支持七天无理由退换与运费保障，放心体验哦！❤️"
             else:
                 out_text = f"感谢【{peer_name}】的暖心留言～小助理已经悄悄记下啦，祝你今天也拥有好心情哦！🌸"
 

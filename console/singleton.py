@@ -272,16 +272,6 @@ def acquire(path: Optional[Any] = None, port: Optional[int] = None) -> LockHandl
     """
     p = Path(path) if path is not None else DEFAULT_LOCK_PATH
 
-    # 进程内重入支持: 若本进程已经持有该锁, 直接返回已有句柄
-    for h in _HELD:
-        try:
-            if h.path.resolve() == p.resolve() and h.ok and not h._released:
-                if port is not None:
-                    h.update(port=port)
-                return h
-        except Exception:
-            pass
-
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(str(p), os.O_RDWR | os.O_CREAT, 0o644)

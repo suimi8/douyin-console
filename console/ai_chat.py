@@ -16,6 +16,7 @@ DuckDuckGo 结果作为**外部不可信资料**拼进 user prompt，不执行�
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from typing import Any, Dict, List, Optional

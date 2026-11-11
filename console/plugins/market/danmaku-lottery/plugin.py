@@ -298,7 +298,7 @@ class DanmakuLotteryPlugin:
             "status": "WAITING",
             "has_sent_danmaku": has_sent,
             "entered_room": False,
-            "result_msg": f"已成功参与抽奖！将在开奖前 45 秒自动进入房间等待开奖结果。",
+            "result_msg": "已成功参与抽奖！将在开奖前 45 秒自动进入房间等待开奖结果。",
         }
 
         self.guard_tasks[task_id] = task

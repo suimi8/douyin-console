@@ -433,6 +433,7 @@ def test_proxy_stream_rejects_redirect_to_internal(monkeypatch):
 def test_proxy_stream_content_length_cap(monkeypatch):
     """P3-4: Content-Length 超过 512MB → 413, 不建立流。"""
     monkeypatch.setenv("DY_CONSOLE_TOKEN", ADMIN_TOKEN)
+    monkeypatch.setattr("console.plugin_host._host_permissions_ok", lambda u: (True, ""))
 
     async def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, headers={
@@ -442,7 +443,7 @@ def test_proxy_stream_content_length_cap(monkeypatch):
     from fastapi.testclient import TestClient
     client = TestClient(apimod.app)
     resp = client.get("/api/media/proxy_stream",
-                      params={"url": "https://8.8.8.8/v.mp4"},
+                      params={"url": "https://v3-dy-y.douyinvod.com/v.mp4"},
                       headers=_hdr())
     assert resp.status_code == 413
 
@@ -450,6 +451,7 @@ def test_proxy_stream_content_length_cap(monkeypatch):
 def test_proxy_stream_releases_semaphore(monkeypatch):
     """P3-4: 正常流式回传后并发闸必须归还 (泄漏检测)。"""
     monkeypatch.setenv("DY_CONSOLE_TOKEN", ADMIN_TOKEN)
+    monkeypatch.setattr("console.plugin_host._host_permissions_ok", lambda u: (True, ""))
 
     async def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"chunk" * 128)
@@ -458,7 +460,7 @@ def test_proxy_stream_releases_semaphore(monkeypatch):
     from fastapi.testclient import TestClient
     client = TestClient(apimod.app)
     resp = client.get("/api/media/proxy_stream",
-                      params={"url": "https://8.8.8.8/v.mp4"},
+                      params={"url": "https://v3-dy-y.douyinvod.com/v.mp4"},
                       headers=_hdr())
     assert resp.status_code == 200
     assert resp.content == b"chunk" * 128

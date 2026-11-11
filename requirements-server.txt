@@ -1,4 +1,4 @@
-# 控制台服务器端运行依赖 (Linux / Headless)
+# Console server runtime dependencies (Linux / Headless)
 fastapi>=0.115
 uvicorn[standard]>=0.30
 httpx>=0.27

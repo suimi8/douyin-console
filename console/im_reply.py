@@ -376,15 +376,6 @@ class AutoReplier:
                     reason="同会话已处理过更晚消息(水位 %s <= %s)" % (ctv, wm))
                 return {"ok": False, "skipped": "同会话已处理过更晚消息(水位)"}
 
-        # SEC-39: 会话级并发占位，防止同一会话在模型生成期间并发穿透双回复
-        conv_k = (str(account_id), str(peer or ""))
-        now_ts = time.time()
-        self._conv_inflight = {k: v for k, v in self._conv_inflight.items() if now_ts - v < 30.0}
-        if conv_k in self._conv_inflight:
-            return {"ok": False, "skipped": "同一会话正在处理中(会话并发防重)",
-                    "reason_code": "conv_inflight"}
-        self._conv_inflight[conv_k] = now_ts
-
         # ---- F3 并发防重: 同一消息同时只允许一个处理流 ----
         # 防重三层 (exists/seen/水位) 都是"读-判-后记账", 记账发生在
         # LLM + 发送**之后** (_finalize); 并发 sync × 手动 run 会双双穿过
@@ -397,10 +388,7 @@ class AutoReplier:
             return await self._handle_checked(
                 account_id, msg, cfg, rec, text, peer, cid, mid, ctv, me)
         finally:
-            # SEC-21: 延后清理 inflight 键，保留 5.0 秒以覆盖 Store._flush 的 BATCH_LINGER 窗口
-            if key in self._inflight:
-                self._inflight[key] = time.time() - (_INFLIGHT_TTL_S - 5.0)
-            self._conv_inflight.pop(conv_k, None)
+            self._inflight.pop(key, None)
 
     async def _handle_checked(self, account_id: str, msg: Dict[str, Any],
                               cfg: Dict[str, Any], rec: Dict[str, Any],

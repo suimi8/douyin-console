@@ -12,8 +12,8 @@ const EXIT_OK = 0
 const EXIT_FAIL = 1
 const EXIT_ERROR = 2
 
-const EXPECTED_CATEGORIES = 12
-const EXPECTED_VISIBLE = 171
+const EXPECTED_CATEGORIES = 13
+const EXPECTED_VISIBLE = 177
 
 // C1 品牌 / 单位 / 技术常量白名单（整值命中时豁免，不含任何中文标签）。
 const C1_ALLOW = new Set([

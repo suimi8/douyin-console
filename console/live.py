@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 import threading
 import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -22,10 +24,6 @@ from .features import KNOWN_WEBCAST_PATHS, PROBE_TARGETS
 LIVE_HOST = "live.douyin.com"
 # 备用 host (去重: 不要再包含 LIVE_HOST 本身)
 ALT_HOSTS = ("webcast.amemv.com",)
-
-
-import ssl
-import urllib.request
 
 
 def _opener_for_account(acct: Any):

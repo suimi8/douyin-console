@@ -69,6 +69,7 @@ import sys
 import threading
 import time
 import uuid
+from typing import Optional
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
@@ -1277,16 +1278,6 @@ class ImWsClient:
         self.store_path = store_path
         self.persist_messages = persist_messages
         self._lock = threading.RLock()
-
-    def _resolve_proxy(self) -> Optional[str]:
-        if self.account_id:
-            try:
-                from .accounts import store
-                acct = store().get(self.account_id)
-                return acct.get_websockets_proxy()
-            except Exception:
-                pass
-        return None
         self._thread = None
         self._loop = None
         self._task = None
@@ -1323,6 +1314,16 @@ class ImWsClient:
             "next_retry_in": None,
             "db_total": None,
         }
+
+    def _resolve_proxy(self) -> Optional[str]:
+        if self.account_id:
+            try:
+                from .accounts import store
+                acct = store().get(self.account_id)
+                return acct.get_websockets_proxy()
+            except Exception:
+                pass
+        return None
 
     # ---------------------------------------------------------------- public
     def start(self, **overrides):

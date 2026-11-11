@@ -29,7 +29,7 @@ import secrets
 import struct
 import threading
 import time
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
 __all__ = ["SecretBox", "mask_secret", "SecretBoxError", "ALGO",
            "default_key_path"]
