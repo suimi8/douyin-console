@@ -445,8 +445,9 @@ def validate_manifest(manifest: Any,
     cfg = _check_config(m.get("config", {}), err)
     probe = dict(m.get("requires") or {}) if isinstance(m.get("requires"), dict) else {}
     probe["_self_id"] = pid if _is_str(pid) else None
-    req = _check_requires(m.get("requires", {}), err, known_plugin_ids,
-                          platform_version)
+    req = _check_requires(
+        probe if isinstance(m.get("requires"), dict) else m.get("requires", {}),
+        err, known_plugin_ids, platform_version)
 
     v.ok = not err
     if v.ok:

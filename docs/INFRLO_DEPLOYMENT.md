@@ -8,7 +8,7 @@
 
 1. **推送代码至 GitHub / GitLab**：
    - 确保包含根目录的 `Dockerfile`、`requirements-server.txt`、`console/`、`protocol/`、`tools/`、`scripts/`。
-   - 前端已预先打包至 `console/static/`，部署过程无需在云端执行 `npm install`。
+   - 请确保同时包含 `web/` 目录：`Dockerfile` 采用多阶段构建（multi-stage build），会自动将 `web/` 编译至 `console/static/`，无需预先在本地或云端手动打包。
 
 2. **登录 Infrlo 控制台**：
    - 访问 [Infrlo 官网](https://infrlo.com)，登录或注册账号。
@@ -20,10 +20,9 @@
    ```env
    DY_CONSOLE_HOST=0.0.0.0
    DY_CONSOLE_PORT=1635
-   DY_CONSOLE_INJECT_TOKEN=1
    PYTHONUNBUFFERED=1
    ```
-   > 注：Infrlo 分配 `$PORT` 变量时，系统会自动监听 Infrlo 指定的端口。
+   > 注：Infrlo 分配 `$PORT` 变量时，系统会自动监听 Infrlo 指定的端口。原 `DY_CONSOLE_INJECT_TOKEN=1` 注入逻辑已于 2026-11-05 从代码移除，无需配置。
 
 4. **挂载持久化卷（Persistent Volume，重要）**：
    - 如果需要持久保存已绑定的抖音账号、Token 和业务数据：

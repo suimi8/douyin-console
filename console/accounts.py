@@ -85,8 +85,6 @@ class Account:
         import ssl
         import urllib.request
         ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
         proxy = self.get_proxy_url()
         if proxy:
             handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
@@ -489,7 +487,7 @@ class AccountStore:
     def list(self, owner_id: Optional[str] = None, is_admin: bool = False) -> List[Account]:
         with _STORE_LOCK:
             accts = list(self._accounts.values())
-            if not is_admin and owner_id:
+            if not is_admin and owner_id is not None:
                 accts = [a for a in accts if getattr(a, "owner_id", "admin") == owner_id]
             return sorted(accts, key=lambda a: (a.created_at, a.account_id))
 
@@ -929,12 +927,18 @@ def client_for(account_id: str = None, **kw):
 class MatrixDispatcher:
     """多账号协同联动调度器: 负责分布式采集负载均衡与配额熔断接力"""
 
-    def __init__(self, store: Optional[AccountStore] = None):
-        self._st = store or store()
+    def __init__(self, acc_store: Optional[AccountStore] = None,
+                 owner_id: Optional[str] = None, is_admin: bool = False):
+        self._st = acc_store if acc_store is not None else store()
+        self._owner_id = owner_id
+        self._is_admin = bool(is_admin)
 
     def list_matrix_accounts(self, role: Optional[str] = None, group: Optional[str] = None) -> List[Account]:
         """按矩阵角色与分组筛选可用账号"""
-        all_acc = [a for a in self._st.list() if a.enabled]
+        all_acc = [
+            a for a in self._st.list(owner_id=self._owner_id, is_admin=self._is_admin)
+            if a.enabled
+        ]
         if role:
             all_acc = [a for a in all_acc if role in getattr(a, "role_tags", [])]
         if group:
@@ -945,7 +949,10 @@ class MatrixDispatcher:
         """在多个监控账号间负载均衡均摊直播间采集任务"""
         monitors = self.list_matrix_accounts(role=role)
         if not monitors:
-            monitors = [a for a in self._st.list() if a.enabled]
+            monitors = [
+                a for a in self._st.list(owner_id=self._owner_id, is_admin=self._is_admin)
+                if a.enabled
+            ]
         if not monitors or not room_ids:
             return {}
         
@@ -957,7 +964,7 @@ class MatrixDispatcher:
 
     def get_matrix_summary(self) -> Dict[str, Any]:
         """获取全矩阵账号资产与负载健康大盘"""
-        accounts = self._st.list()
+        accounts = self._st.list(owner_id=self._owner_id, is_admin=self._is_admin)
         roles_count: Dict[str, int] = {}
         groups_count: Dict[str, int] = {}
         for a in accounts:

@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
+import argparse
 import os
 import sys
 import tarfile
 import time
 from pathlib import Path
+from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _deploy_env import host, port, user, ssh_client
@@ -17,8 +19,9 @@ SERVICE_PORT = 1635
 BACKUP_KEEP = 3
 
 EXCLUDE_DIRS = {
-    "__pycache__", ".git", "venv", "archive", "out", "_work", "node_modules",
-    ".pytest_cache", ".trae", ".codeartsdoer", ".workbuddy", ".arts", "out"
+    "__pycache__", ".git", "venv", ".venv", "archive", "out", "_work", "node_modules",
+    ".pytest_cache", ".ruff_cache", ".trae", ".codeartsdoer", ".workbuddy", ".arts",
+    ".security", ".screenshots", "dist",
 }
 
 EXCLUDE_EXTS = {
@@ -35,6 +38,14 @@ EXCLUDE_EXTS = {
 SENSITIVE_DIRS = (
     "console/data/",
 )
+
+# scripts/ 仅打包部署与运行期安全脚本白名单, 绝不打包本地未跟踪或含硬编码凭据的脚本
+RUNTIME_SAFE_SCRIPTS = frozenset({
+    "_deploy_env.py",
+    "deploy_to_server.py",
+    "reset_admin_pwd.py",
+    "live_autopush.py",
+})
 
 def filter_tar(tarinfo):
     name = tarinfo.name.replace("\\", "/")
@@ -54,9 +65,22 @@ def filter_tar(tarinfo):
             return None
     if name.endswith("console.lock"):
         return None
+    # 排除第三方已安装插件目录
+    if (
+        name == "console/plugins/installed"
+        or name.startswith("console/plugins/installed/")
+        or "/console/plugins/installed/" in name
+        or name.endswith("/console/plugins/installed")
+    ):
+        return None
+    # scripts/ 仅保留运行期安全白名单
+    if name.startswith("scripts/"):
+        rel = name[len("scripts/"):]
+        if rel and rel not in RUNTIME_SAFE_SCRIPTS:
+            return None
     # 敏感运行态目录整目录排除 (保留占位文件 .gitkeep)
     for sd in SENSITIVE_DIRS:
-        if name.startswith(sd) or (f"/{sd}" in name and not name.endswith(".gitkeep")):
+        if (name.startswith(sd) or f"/{sd}" in name) and not name.endswith(".gitkeep"):
             return None
     return tarinfo
 
@@ -71,15 +95,24 @@ def make_archive(output_path: Path):
     size_mb = output_path.stat().st_size / (1024 * 1024)
     print(f"[+] Archive created successfully: {size_mb:.2f} MB")
 
-def deploy():
+def deploy(use_existing_tar: Optional[bool] = None):
+    if use_existing_tar is None:
+        use_existing_tar = "--use-existing-tar" in sys.argv[1:]
+
     tar_path = ROOT / "dist" / "douyin-console.tar.gz"
-    if not tar_path.exists():
-        tar_path = ROOT / "out" / "dist" / "douyin-console.tar.gz"
-    if not tar_path.exists():
+    existing_tar = None
+    if use_existing_tar:
+        for candidate in (tar_path, ROOT / "out" / "dist" / "douyin-console.tar.gz"):
+            if candidate.exists():
+                existing_tar = candidate
+                break
+
+    if existing_tar is not None:
+        tar_path = existing_tar
+        print(f"[*] Using existing release archive: {tar_path} ({tar_path.stat().st_size / (1024*1024):.2f} MB)")
+    else:
         tar_path.parent.mkdir(parents=True, exist_ok=True)
         make_archive(tar_path)
-    else:
-        print(f"[*] Using existing release archive: {tar_path} ({tar_path.stat().st_size / (1024*1024):.2f} MB)")
 
     print(f"[*] Connecting to {host()} via SSH...")
     ssh = ssh_client(timeout=30)
@@ -273,4 +306,11 @@ WantedBy=multi-user.target
     print("[+] Deployment completed successfully!")
 
 if __name__ == "__main__":
-    deploy()
+    parser = argparse.ArgumentParser(description="Deploy Douyin Console to remote server")
+    parser.add_argument(
+        "--use-existing-tar",
+        action="store_true",
+        help="Reuse existing release archive instead of building a fresh tarball",
+    )
+    args = parser.parse_args()
+    deploy(use_existing_tar=args.use_existing_tar)

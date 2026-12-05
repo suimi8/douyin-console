@@ -35,6 +35,8 @@ SEED_DEFAULT_PASSWORD = "admin123456"   # 与 user_auth.init_user_db 播种值�
 _FAIL_STORE: "OrderedDict[Tuple[str, str], List[float]]" = OrderedDict()
 # 值结构: [used_count, window_start_epoch]
 _REG_STORE: "OrderedDict[str, List[float]]" = OrderedDict()
+_SEED_CHECK_CACHE: "OrderedDict[Tuple[str, str], bool]" = OrderedDict()
+_SEED_CACHE_MAX = 64
 _MUTEX = threading.Lock()
 
 
@@ -98,19 +100,32 @@ def register_quota_consume(ip: str) -> Optional[int]:
             _REG_STORE.move_to_end(ip)
             return None
         _REG_STORE[ip] = [1, now]
+        _REG_STORE.move_to_end(ip)
         _evict(_REG_STORE, MAX_ENTRIES)
         return None
 
 
 def is_default_seed_password(username: str) -> bool:
     """用户当前密码是否仍是首启播种的默认口令 (提示用, 不阻断)。"""
+    if username != "admin":
+        return False
     try:
         from .user_auth import get_user_by_username, verify_password
         u = get_user_by_username(username, include_password=True)
         if not u:
             return False
         h = u.get("password_hash") or ""
-        return verify_password(SEED_DEFAULT_PASSWORD, h)
+        cache_key = (username, h)
+        with _MUTEX:
+            if cache_key in _SEED_CHECK_CACHE:
+                _SEED_CHECK_CACHE.move_to_end(cache_key)
+                return _SEED_CHECK_CACHE[cache_key]
+        res = bool(verify_password(SEED_DEFAULT_PASSWORD, h))
+        with _MUTEX:
+            _SEED_CHECK_CACHE[cache_key] = res
+            _SEED_CHECK_CACHE.move_to_end(cache_key)
+            _evict(_SEED_CHECK_CACHE, _SEED_CACHE_MAX)
+        return res
     except Exception:
         return False
 
@@ -120,3 +135,4 @@ def reset_all() -> None:
     with _MUTEX:
         _FAIL_STORE.clear()
         _REG_STORE.clear()
+        _SEED_CHECK_CACHE.clear()

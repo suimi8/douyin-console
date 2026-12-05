@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import mpegts from 'mpegts.js'
-import Hls from 'hls.js'
+import type mpegts from 'mpegts.js'
+import type Hls from 'hls.js'
 
 export type DanmakuItem = {
   id: string | number
@@ -68,68 +68,91 @@ export const DanmakuPlayer: React.FC<DanmakuPlayerProps> = ({
   const dragStartRef = useRef({ startX: 0, startY: 0, initialX: 0, initialY: 0 })
 
   // 拉流实例 (FLV / HLS)
-  const playerRef = useRef<any>(null)
+  const playerRef = useRef<ReturnType<typeof mpegts.createPlayer> | Hls | null>(null)
 
   // 1. 初始化视频播放
   useEffect(() => {
     const video = videoRef.current
     if (!video || !src) return
 
-    if (playerRef.current) {
-      try { playerRef.current.destroy() } catch { /* ignore */ }
+    let cancelled = false
+    const destroyCurrent = () => {
+      const cur = playerRef.current
       playerRef.current = null
+      if (cur) {
+        try { cur.destroy() } catch { /* ignore */ }
+      }
     }
 
-    if (isLive || src.includes('.flv')) {
-      if (mpegts.isSupported()) {
+    destroyCurrent()
+
+    const initPlayer = async () => {
+      if (isLive || src.includes('.flv')) {
         try {
-          const flvPlayer = mpegts.createPlayer({
-            type: 'flv',
-            isLive: true,
-            url: src,
-          }, {
-            enableWorker: true,
-            lazyLoad: false,
-            liveBufferLatencyChasing: true,
-          })
-          flvPlayer.attachMediaElement(video)
-          flvPlayer.load()
-          void flvPlayer.play()
-          playerRef.current = flvPlayer
-          return () => {
-            try { flvPlayer.destroy() } catch { /* ignore */ }
+          const { default: mpegtsMod } = await import('mpegts.js')
+          if (cancelled) return
+          if (mpegtsMod.isSupported()) {
+            const flvPlayer = mpegtsMod.createPlayer({
+              type: 'flv',
+              isLive: true,
+              url: src,
+            }, {
+              enableWorker: true,
+              lazyLoad: false,
+              liveBufferLatencyChasing: true,
+            })
+            if (cancelled) {
+              try { flvPlayer.destroy() } catch { /* ignore */ }
+              return
+            }
+            flvPlayer.attachMediaElement(video)
+            flvPlayer.load()
+            void flvPlayer.play()
+            playerRef.current = flvPlayer
+            return
           }
         } catch (e) {
+          if (cancelled) return
           console.warn('mpegts failed, trying native/hls', e)
         }
       }
-    }
 
-    if (src.includes('.m3u8')) {
-      if (Hls.isSupported()) {
-        const hls = new Hls({ enableWorker: true })
-        hls.loadSource(src)
-        hls.attachMedia(video)
-        hls.on(Hls.Events.MANIFEST_PARSED, () => {
-          void video.play()
-        })
-        playerRef.current = hls
-        return () => {
-          try { hls.destroy() } catch { /* ignore */ }
+      if (src.includes('.m3u8')) {
+        try {
+          const { default: HlsMod } = await import('hls.js')
+          if (cancelled) return
+          if (HlsMod.isSupported()) {
+            const hls = new HlsMod({ enableWorker: true })
+            if (cancelled) {
+              try { hls.destroy() } catch { /* ignore */ }
+              return
+            }
+            hls.loadSource(src)
+            hls.attachMedia(video)
+            hls.on(HlsMod.Events.MANIFEST_PARSED, () => {
+              if (!cancelled) void video.play()
+            })
+            playerRef.current = hls
+            return
+          }
+        } catch (e) {
+          if (cancelled) return
+          console.warn('hls failed, trying native', e)
         }
       }
+
+      if (cancelled) return
+      // 标准 MP4 / WebM
+      video.src = src
+      video.load()
+      void video.play()
     }
 
-    // 标准 MP4 / WebM
-    video.src = src
-    video.load()
-    void video.play()
+    void initPlayer()
 
     return () => {
-      if (playerRef.current) {
-        try { playerRef.current.destroy() } catch { /* ignore */ }
-        playerRef.current = null
-      }
+      cancelled = true
+      destroyCurrent()
     }
   }, [src, isLive])
 

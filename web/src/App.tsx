@@ -347,35 +347,6 @@ export default function App() {
     }
   }, [])
 
-  // 商城与广告板块全局状态同步
-  const [mallEnabled, setMallEnabled] = useState<boolean>(true)
-  useEffect(() => {
-    const fetchConfig = () => {
-      api
-        .get<{ ok: boolean; config: { mall_enabled?: boolean } }>('/api/mall/config')
-        .then((res) => {
-          if (res && res.config && typeof res.config.mall_enabled === 'boolean') {
-            setMallEnabled(res.config.mall_enabled)
-          }
-        })
-        .catch(() => {})
-    }
-    fetchConfig()
-
-    const handleUpdate = (e: any) => {
-      if (e?.detail && typeof e.detail.mall_enabled === 'boolean') {
-        setMallEnabled(e.detail.mall_enabled)
-      } else {
-        fetchConfig()
-      }
-    }
-
-    window.addEventListener('mall:config-updated', handleUpdate)
-    return () => {
-      window.removeEventListener('mall:config-updated', handleUpdate)
-    }
-  }, [])
-
   const activeId = activeAccount?.account_id ?? ''
   const [loginWarn, setLoginWarn] = useState<{
     ok?: boolean
@@ -469,7 +440,20 @@ export default function App() {
       subItems: pluginSubItems,
     })
     return [{ title: '工作台', i18n: 'nav.user_workbench', items }]
-  }, [can, mallEnabled, isAdmin])
+  }, [can, installedPlugins])
+
+  // 仅将已启用的插件路由传入 KeepAlivePages，切换标签页时保持页面实例存活
+  const pluginNavItems = useMemo<NavItem[]>(
+    () =>
+      installedPlugins
+        .filter((p) => p && p.plugin_id && p.enabled)
+        .map((p) => ({
+          to: `/plugins/${p.plugin_id}`,
+          label: p.name || p.plugin_id,
+          el: <PluginPageView pluginId={p.plugin_id} />,
+        })),
+    [installedPlugins],
+  )
 
   // 当前视图对应的导航组
   const currentNavGroups = useMemo(() => {
@@ -898,7 +882,10 @@ export default function App() {
           </header>
 
           <main className="main">
-            <KeepAlivePages key={activeAccount?.account_id ?? 'no-account'} />
+            <KeepAlivePages
+              key={activeAccount?.account_id ?? 'no-account'}
+              pluginItems={pluginNavItems}
+            />
           </main>
         </div>
       </div>

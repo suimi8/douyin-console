@@ -3,8 +3,14 @@
 #   python -m venv venv
 #   venv/Scripts/python -m pip install -r requirements.txt -r requirements-dev.txt
 
+# --- Testing ---
+pytest>=8
+
 # --- Lint ---
 ruff>=0.6
 
 # --- Dependency Vulnerability Audit ---
 pip-audit>=2.6
+
+# --- Deployment ---
+paramiko>=3.4

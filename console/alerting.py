@@ -12,13 +12,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urlparse
 
+from . import netguard
 from .analytics import DEFAULT_RULES, AlertRule, RoomAnalytics, evaluate
 from .events import emit as _emit
 from .store import Store
 
+_log = logging.getLogger("console.alerting")
 SEVERITY_ORDER = {"critical": 0, "warn": 1, "info": 2}
 
 
@@ -44,12 +48,17 @@ class Alerter:
     def _allowed(self, item: Dict[str, Any]) -> bool:
         k = "%s|%s|%s" % (item.get("account_id"), item.get("key"),
                           item.get("room_id"))
+        now = time.time()
         cd = float(item.get("cooldown_s") or 300)
+        if len(self._last) > 2000:
+            expired = [ek for ek, ts in self._last.items() if now - ts >= cd]
+            for ek in expired:
+                self._last.pop(ek, None)
         last = self._last.get(k, 0.0)
-        if time.time() - last < cd:
+        if now - last < cd:
             self.suppressed += 1
             return False
-        self._last[k] = time.time()
+        self._last[k] = now
         return True
 
     # ------------------------------------------------------------ 投递
@@ -58,10 +67,25 @@ class Alerter:
             return
         try:
             import httpx
+            parsed = urlparse(self.webhook_url)
+            host = (parsed.hostname or "").strip()
+            if parsed.scheme.lower() not in ("http", "https") or not host:
+                self.errors += 1
+                _log.warning("alert webhook blocked: invalid url %r", self.webhook_url)
+                return
+            lit = netguard.literal_ip_ok(host)
+            if lit is not None:
+                ok, why = lit
+            else:
+                ok, why = await asyncio.to_thread(netguard.resolved_ips_ok, host)
+            if not ok:
+                self.errors += 1
+                _log.warning("alert webhook SSRF blocked (%s): %s", host, why)
+                return
             payload = {k: v for k, v in item.items() if k != "summary"}
             payload["summary"] = {k: v for k, v in (item.get("summary") or {}).items()
                                   if not isinstance(v, (list, dict))}
-            async with httpx.AsyncClient(timeout=8.0) as cl:
+            async with httpx.AsyncClient(timeout=8.0, follow_redirects=False, trust_env=False) as cl:
                 await cl.post(self.webhook_url, json=payload)
         except Exception:                               # noqa: BLE001
             self.errors += 1

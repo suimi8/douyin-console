@@ -364,8 +364,6 @@ BOUNDS: Dict[str, Dict[str, Any]] = {
     "collection.page_size": (1, 100),
     "retention.raw_days": (1, 3650),
     "retention.agg_days": (30, 3650),
-    "ai.max_output_tokens": (256, 32768),
-    "ai.temperature": (0.0, 2.0),
     "im.rate_limit_per_min": (1, 60),
     "im.daily_limit": (1, 5000),
     "im.auto_reply_max_per_hour": (1, 500),

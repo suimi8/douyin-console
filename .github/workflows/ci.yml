@@ -87,6 +87,12 @@ jobs:
       - name: i18n-audit
         working-directory: web
         run: node scripts/check-i18n.mjs
+      - name: markdown-whitelist
+        working-directory: web
+        run: node scripts/verify-markdown-whitelist.mjs
+      - name: unit-tests
+        working-directory: web
+        run: node scripts/run-unit-tests.mjs
       - name: typecheck
         working-directory: web
         run: npm run typecheck
@@ -95,3 +101,22 @@ jobs:
       - name: build
         working-directory: web
         run: npm run build
+
+  linux-docker-smoke:
+    name: linux-docker-smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: install-backend-deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: pytest-offline
+        run: python -m pytest -q
+      - name: docker-build-smoke
+        run: docker build -t douyin-console:ci .

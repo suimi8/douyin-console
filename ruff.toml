@@ -48,14 +48,3 @@ ignore = [
 "console/api.py" = ["E401", "E402", "F811"]
 # import 不在文件顶部
 "console/desktop.py" = ["E402"]
-# 同一字典字面量里重复的 key
-"console/settings.py" = ["F601"]
-"console/user_auth.py" = ["F601"]
-# 同一作用域内重复定义
-"console/singleton.py" = ["F811"]
-# %-格式化里的非法格式字符
-"console/comment_ai.py" = ["F509"]
-# __all__ 里写了不存在的名字
-"console/cryptobox.py" = ["F822"]
-# 调用了本文件未定义的函数
-"console/auth_qr_browser.py" = ["F821"]

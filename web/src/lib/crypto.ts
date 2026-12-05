@@ -9,8 +9,18 @@ interface ServerPublicKeyResponse {
   algo: string
 }
 
+const SPKI_STORAGE_KEY = '__sec_spki__'
+
 let cachedRsaKey: CryptoKey | null = null
 let fetchKeyPromise: Promise<CryptoKey | null> | null = null
+
+/** 清除服务端 RSA 公钥的内存与 sessionStorage 缓存 */
+export function clearServerPublicKeyCache(): void {
+  cachedRsaKey = null
+  try {
+    sessionStorage.removeItem(SPKI_STORAGE_KEY)
+  } catch {}
+}
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer)
@@ -39,7 +49,7 @@ export async function getServerPublicKey(): Promise<CryptoKey | null> {
     try {
       let spki = ''
       try {
-        spki = sessionStorage.getItem('__sec_spki__') || ''
+        spki = sessionStorage.getItem(SPKI_STORAGE_KEY) || ''
       } catch {}
 
       if (!spki) {
@@ -49,7 +59,7 @@ export async function getServerPublicKey(): Promise<CryptoKey | null> {
         if (!data.spki) return null
         spki = data.spki
         try {
-          sessionStorage.setItem('__sec_spki__', spki)
+          sessionStorage.setItem(SPKI_STORAGE_KEY, spki)
         } catch {}
       }
 
@@ -66,6 +76,7 @@ export async function getServerPublicKey(): Promise<CryptoKey | null> {
       )
       return cachedRsaKey
     } catch {
+      clearServerPublicKeyCache()
       return null
     } finally {
       fetchKeyPromise = null

@@ -166,3 +166,10 @@ docs/HAR分析报告_a_bogus与发信链路.md
 # tools/out/ 是逆向提取的中间产物 (endpoints.json / hits.json 等, 约 750KB),
 # 可由 tools/ 下的脚本重新生成, 不入库。
 tools/out/
+
+# 构建发布归档与本地工具/截图目录
+dist/
+.arts/
+.security/
+.codeartsdoer/
+.screenshots/

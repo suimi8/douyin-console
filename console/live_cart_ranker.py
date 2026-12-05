@@ -380,6 +380,19 @@ def fetch_all_cart_products(client, acct, room_id: str,
     }
 
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(val: Any) -> str:
+    """对以公式触发字符开头的文本单元加前导单引号，防止 CSV 公式注入。"""
+    if val is None:
+        return ""
+    s = str(val)
+    if s and (s.startswith(_CSV_FORMULA_PREFIXES) or s.lstrip().startswith(_CSV_FORMULA_PREFIXES)):
+        return "'" + s
+    return s
+
+
 def generate_cart_csv_content(products: List[Dict[str, Any]]) -> str:
     """生成带 UTF-8 BOM 的标准化商品销量报表 CSV 字符串。"""
     buf = io.StringIO()
@@ -405,16 +418,16 @@ def generate_cart_csv_content(products: List[Dict[str, Any]]) -> str:
     for p in products:
         writer.writerow([
             p.get("rank"),
-            p.get("tier_tag"),
-            p.get("product_id"),
-            p.get("title"),
+            _csv_safe(p.get("tier_tag")),
+            _csv_safe(p.get("product_id")),
+            _csv_safe(p.get("title")),
             p.get("price_yuan"),
             p.get("sales_num"),
             p.get("estimated_gmv"),
-            p.get("stock_state"),
-            p.get("shop_name"),
+            _csv_safe(p.get("stock_state")),
+            _csv_safe(p.get("shop_name")),
             p.get("cart_index"),
-            p.get("detail_url")
+            _csv_safe(p.get("detail_url")),
         ])
     
     return buf.getvalue()

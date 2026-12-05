@@ -70,7 +70,7 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 BASE = "https://www.douyin.com"
 HOST_HJ = "www-hj.douyin.com"
 HOST_MAIN = "www.douyin.com"
-CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
+CTX = ssl.create_default_context()
 
 # 客户端真实参数集（Chromium 缓存还原）
 CLIENT_PARAMS = {
@@ -313,7 +313,7 @@ class DouyinClient:
             # URL 里不再带 X-Bogus（它 16 字符，是另一个签名，混带反而可疑）。
             try:
                 r = self.abogus.sign("https://%s%s?%s" % (host, path, qs),
-                                     method="GET")
+                                     method=method.upper(), body=body_bytes)
                 ab = r.get("a_bogus") or ""
             except Exception:
                 ab = ""

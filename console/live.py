@@ -34,8 +34,6 @@ def _opener_for_account(acct: Any):
     if acct is not None:
         proxy = (getattr(acct, "proxy_url", None) or "").strip() or None
     ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
     if proxy:
         handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
         return urllib.request.build_opener(handler, urllib.request.HTTPSHandler(context=ctx))
@@ -224,7 +222,7 @@ CAPTURED_MS_TOKEN = ""
 
 def webreq(client, acct, host: str, path: str, extra: Optional[Dict[str, Any]] = None,
            device_platform: str = "webapp", use_ms_token: bool = True,
-           timeout: int = 25) -> Dict[str, Any]:
+           timeout: int = 25, include_json: bool = False) -> Dict[str, Any]:
     """按真实抓包模板拼 query -> a_bogus 签名 -> 发请求, 返回判定与原文。"""
     import urllib.error
     import urllib.parse
@@ -297,6 +295,8 @@ def webreq(client, acct, host: str, path: str, extra: Optional[Dict[str, Any]] =
         out["verdict"] = _classify(obj)
         out["status_code"] = obj.get("status_code")
         out["resp_keys"] = sorted(obj.keys())[:18]
+        if include_json:
+            out["_json"] = obj
     except Exception:
         out["verdict"] = "non_json"
     return out
@@ -325,39 +325,13 @@ WEB_HEADERS = {
 def _fetch_json(client, acct, host: str, path: str, extra: Dict[str, Any],
                 device_platform: str = "web") -> Dict[str, Any]:
     """webreq 的 JSON 版: 直接返回解析后的 dict (失败时返回带 error 的 dict)。"""
-    import urllib.parse
-    import urllib.request
-    import ssl
-
-    r = webreq(client, acct, host, path, extra, device_platform=device_platform)
+    r = webreq(client, acct, host, path, extra,
+               device_platform=device_platform, include_json=True)
     if r.get("verdict") in ("data", "data_no_status", "json_unknown"):
-        # webreq 只回片段, 这里重取完整 body
-        sm = acct.sign_material
-        q = dict(WEB_COMMON)
-        q["device_platform"] = device_platform
-        q["webid"] = sm.get("webid") or ""
-        q["device_id"] = q["webid"]
-        for k in ("uifid", "verifyFp", "fp"):
-            if sm.get(k):
-                q[k] = sm[k]
-        q["msToken"] = sm.get("msToken") or CAPTURED_MS_TOKEN
-        q.update({k: v for k, v in extra.items() if v is not None})
-        qs = urllib.parse.urlencode(q, safe="|")
-        sig = client.signer.sign(qs)
-        url = "https://%s%s?%s&a_bogus=%s" % (
-            host, path, qs, urllib.parse.quote(sig["X-Bogus"], safe=""))
-        ck = "; ".join("%s=%s" % (k, v) for k, v in acct.cookies.items())
-        h = dict(WEB_HEADERS)
-        h["Referer"] = "https://%s/" % host
-        h["Cookie"] = ck
-        h["X-Bogus"] = sig["X-Bogus"]
-        h["X-MS-STUB"] = sig["msStub"]
-        with _opener_for_account(acct).open(urllib.request.Request(url, headers=h),
-                                    timeout=25) as resp:
-            body = resp.read()
-        obj = json.loads(body.decode("utf-8", "replace"))
-        return {"ok": True, "host": host, "path": path,
-                "status_code": obj.get("status_code"), "data": obj.get("data")}
+        obj = r.get("_json")
+        if isinstance(obj, dict):
+            return {"ok": True, "host": host, "path": path,
+                    "status_code": obj.get("status_code"), "data": obj.get("data")}
     return {"ok": False, "host": host, "path": path, "verdict": r.get("verdict"),
             "http": r.get("http"), "bytes": r.get("bytes"), "snippet": r.get("snippet")}
 

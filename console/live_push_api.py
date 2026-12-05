@@ -26,8 +26,8 @@ class PushStartIn(BaseModel):
 
 @router.get("/url")
 def live_push_url() -> Dict[str, Any]:
-    """解析直播伴侣本地 store 的推流地址（完整地址仅返回给本机前端）。"""
-    target = live_push.read_push_target()
+    """解析直播伴侣本地 store 的推流地址（脱敏视图，不含明文 push_url）。"""
+    target = live_push.public_target(live_push.read_push_target())
     target["ffmpeg"] = live_push.ffmpeg_path() or ""
     return target
 

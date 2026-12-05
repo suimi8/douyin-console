@@ -325,10 +325,11 @@ def _verify_zero_trust_access(user_info: dict, method: str, path: str) -> tuple[
     返回: (allowed: bool, error_msg: str, error_code: str)
     """
     role = user_info.get("role", "user")
-    user_id = user_info.get("id") or "admin"
+    is_admin = (role == "admin")
+    user_id = str(user_info.get("id") or "")
     
     # 1. 管理员拥有全量特权
-    if role == "admin":
+    if is_admin:
         return True, "", ""
 
     # 2. 运营与系统技术运维后台：仅管理员独享
@@ -352,6 +353,9 @@ def _verify_zero_trust_access(user_info: dict, method: str, path: str) -> tuple[
     if path.startswith("/api/plugins/import") or path.startswith("/api/plugins/scaffold"):
         if role != "admin":
             return False, "插件底层代码导入与脚手架开发仅对系统管理员开放", "ADMIN_REQUIRED"
+
+    if not user_id and not is_admin:
+        return False, "需要登录", "AUTH_REQUIRED"
 
     # 3. 基础放行路由 (所有登录用户均可访问)
     if path in (

@@ -103,7 +103,6 @@ def _pid_alive(pid: Any) -> bool:
         return False
     if os.name == "nt":
         try:
-            import ctypes
             k32, ctypes, wintypes = _k32()
             handle = k32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFO
             if not handle:

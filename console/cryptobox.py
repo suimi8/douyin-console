@@ -31,7 +31,7 @@ import threading
 import time
 from typing import Any, Optional, Tuple
 
-__all__ = ["SecretBox", "mask_secret", "SecretBoxError", "ALGO",
+__all__ = ["SecretBox", "mask_secret", "SecretBoxError",
            "default_key_path"]
 
 _KEY_LEN = 32

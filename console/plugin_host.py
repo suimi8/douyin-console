@@ -581,7 +581,12 @@ class PluginContext:
             raise PluginError("插件无归属租户，拒绝全库查询")
         if owner != "admin":
             # SEC-09: 严格禁止非管理员租户插件直接查询系统敏感表 (如 users, settings, audit_logs 等)
-            blocked_tables = {"users", "settings", "audit_logs", "accounts"}
+            blocked_tables = {
+                "users", "settings", "audit_logs", "accounts",
+                "llm_credentials", "llm_providers", "ds_web_sessions",
+                "im_messages", "event_log",
+                "sqlite_master", "sqlite_schema", "sqlite_temp_master",
+            }
             sql_lower = sql.lower()
             for tbl in blocked_tables:
                 if re.search(r'\b' + tbl + r'\b', sql_lower):
@@ -847,9 +852,6 @@ class PluginManager:
         self._harden_store_conn()
 
     # ------------------------------------------------------------ 配置
-    def settings(self) -> Any:
-        return self.settings
-
     def cfg(self, path: str, default: Any = None) -> Any:
         return self.settings.get(path, default)
 
@@ -1059,7 +1061,7 @@ class PluginManager:
 
     def settings_setter(self, path: str, value: Any,
                         by: str = "api") -> Awaitable[Dict[str, Any]]:
-        return self.m.settings.set(path, value, by=by)
+        return self.settings.set(path, value, by=by)
 
     # ------------------------------------------------------------ 发现
     def discover(self) -> List[Dict[str, Any]]:
@@ -1268,26 +1270,65 @@ class PluginManager:
 
     def _stage_from_market(self, plugin_id: str) -> Optional[str]:
         """从 ``plugins.market_dir`` 复制一份到安装目录 (market 目录只读)。"""
+        pid = str(plugin_id or "")
+        if not ID_RE.match(pid):
+            return None
         mraw = self.cfg("plugins.market_dir", "console/plugins/market")
         mp = Path(str(mraw))
         mp = mp if mp.is_absolute() else (REPO_ROOT / mp)
         if not mp.exists():
             return None
-        src_dir = mp / plugin_id
-        src_zip = mp / ("%s.zip" % plugin_id)
-        dest = self.install_dir() / plugin_id
+        install_root = self.install_dir().resolve()
+        dest = (install_root / pid).resolve()
+        if dest.parent != install_root:
+            return None
+        candidates = [pid]
+        hyphen = pid.replace(".", "-")
+        if hyphen != pid:
+            candidates.append(hyphen)
+        src_dir: Optional[Path] = None
+        src_zip: Optional[Path] = None
+        for cand in candidates:
+            d = mp / cand
+            z = mp / ("%s.zip" % cand)
+            if d.is_dir() and (d / MANIFEST_NAME).is_file():
+                src_dir = d
+                break
+            if z.is_file():
+                src_zip = z
+                break
+        if src_dir is None and src_zip is None:
+            try:
+                for entry in sorted(mp.iterdir()):
+                    if entry.is_dir() and (entry / MANIFEST_NAME).is_file():
+                        desc = self._describe_dir(entry)
+                        if desc.get("plugin_id") == pid:
+                            src_dir = entry
+                            break
+                    elif entry.is_file() and entry.suffix.lower() == ".zip":
+                        desc = self._describe_zip(entry)
+                        if desc and desc.get("plugin_id") == pid:
+                            src_zip = entry
+                            break
+            except OSError:
+                pass
+        if src_dir is None and src_zip is None:
+            return None
         self.install_dir().mkdir(parents=True, exist_ok=True)
         try:
-            if src_dir.is_dir() and (src_dir / MANIFEST_NAME).is_file():
+            if src_dir is not None:
                 if dest.exists():
                     shutil.rmtree(dest, ignore_errors=True)
                 shutil.copytree(src_dir, dest)
                 return str(dest)
-            if src_zip.is_file():
+            if src_zip is not None:
+                zip_dest = (install_root / src_zip.name).resolve()
+                if zip_dest.parent != install_root:
+                    return None
                 if dest.exists():
                     shutil.rmtree(dest, ignore_errors=True)
-                shutil.copy2(src_zip, self.install_dir() / src_zip.name)
-                return str(self.install_dir() / src_zip.name)
+                shutil.copy2(src_zip, zip_dest)
+                return str(zip_dest)
         except OSError:
             return None
         return None
@@ -1668,22 +1709,25 @@ class PluginManager:
         if not rec:
             return {"ok": True, "plugin_id": plugin_id, "message": "本来就没加载"}
         was_enabled = rec.enabled
-        # P4: 子进程必须在停机前收到 on_unload, 关停后再补一次兜底 stop
+        if was_enabled:
+            await self.disable(plugin_id, persist=False)
+        # P4: 子进程必须在停机前收到 on_unload (只调用一次), 关停后再补一次兜底 stop
         if rec.isolation == "subprocess" and rec.sandbox is not None:
             if rec.sandbox.is_running:
                 try:
                     await rec.sandbox.call_lifecycle("on_unload",
                                                      timeout=self.hook_timeout())
+                except asyncio.CancelledError:
+                    raise
                 except Exception as exc:
                     rec.last_error = "on_unload: %s" % exc
-        if was_enabled:
-            await self.disable(plugin_id, persist=False)
-        try:
-            await self._call_hook(rec, "on_unload")
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            rec.last_error = "on_unload: %s" % exc
+        else:
+            try:
+                await self._call_hook(rec, "on_unload")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                rec.last_error = "on_unload: %s" % exc
         if rec.isolation == "subprocess" and rec.sandbox is not None:
             try:
                 await asyncio.wait_for(rec.sandbox.stop(),

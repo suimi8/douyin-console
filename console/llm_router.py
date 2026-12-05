@@ -782,7 +782,25 @@ class LLMRouter:
             self._budget_push()
 
         # HD-03: 读取 ai.max_ctx_chars 并截断上下文，防止超长上下文 DoS 或溢出
-        max_ctx = int(self.store.get_setting("ai.max_ctx_chars", 12000) or 12000)
+        max_ctx = 12000
+        raw_ctx = None
+        if callable(self._settings_get):
+            try:
+                raw_ctx = self._settings_get("ai.max_ctx_chars", None)
+            except Exception:                       # noqa: BLE001
+                raw_ctx = None
+        if raw_ctx is None:
+            try:
+                raw_ctx = self.store.get_setting("cfg.ai.max_ctx_chars", None)
+                if raw_ctx is None:
+                    raw_ctx = self.store.get_setting("ai.max_ctx_chars", None)
+            except Exception:                       # noqa: BLE001
+                raw_ctx = None
+        if raw_ctx is not None and raw_ctx != "":
+            try:
+                max_ctx = int(raw_ctx)
+            except Exception:                       # noqa: BLE001
+                max_ctx = 12000
         if max_ctx > 0 and messages:
             sys_msgs = [m for m in messages if m.get("role") == "system"]
             non_sys = [m for m in messages if m.get("role") != "system"]

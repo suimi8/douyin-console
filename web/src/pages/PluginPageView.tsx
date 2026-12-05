@@ -1,18 +1,23 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState, type ReactNode } from 'react'
 import { api, useQuery } from '../api'
 import { Page, Button } from '../components/ui'
-import AudienceMessengerTab from '../components/AudienceMessengerTab'
-import LiveCartRanker from '../components/LiveCartRanker'
-import Analytics from './Analytics'
-import Live from './Live'
-import LiveRank from './LiveRank'
-import Rank from './Rank'
-import Recordings from './Recordings'
-import Discover from './Discover'
-import CommentAI from './CommentAI'
-import AIReports from './AIReports'
-import DanmakuLotteryView from '../components/DanmakuLotteryView'
-import { PanelViewer } from './Plugins'
+
+const AudienceMessengerTab = lazy(() => import('../components/AudienceMessengerTab'))
+const LiveCartRanker = lazy(() => import('../components/LiveCartRanker'))
+const Analytics = lazy(() => import('./Analytics'))
+const Live = lazy(() => import('./Live'))
+const LiveRank = lazy(() => import('./LiveRank'))
+const Rank = lazy(() => import('./Rank'))
+const Recordings = lazy(() => import('./Recordings'))
+const Discover = lazy(() => import('./Discover'))
+const CommentAI = lazy(() => import('./CommentAI'))
+const AIReports = lazy(() => import('./AIReports'))
+const DanmakuLotteryView = lazy(() => import('../components/DanmakuLotteryView'))
+const PanelViewer = lazy(() => import('./Plugins').then((m) => ({ default: m.PanelViewer })))
+
+function LazySlot({ children }: { children: ReactNode }) {
+  return <Suspense fallback={<div className="loading">加载中...</div>}>{children}</Suspense>
+}
 
 export interface InstalledPluginRecord {
   plugin_id: string
@@ -111,7 +116,7 @@ export default function PluginPageView(props: { pluginId: string }) {
     return (
       <Page fullWidth title="🎯 直播间在线观众获客与批量私信" actions={actionsNode}>
         {renderDisabledBanner()}
-        <AudienceMessengerTab />
+        <LazySlot><AudienceMessengerTab /></LazySlot>
       </Page>
     )
   }
@@ -137,7 +142,7 @@ export default function PluginPageView(props: { pluginId: string }) {
             带货运营综合分析
           </Button>
         </div>
-        {activeTab === 'analytics' ? <Analytics /> : <LiveCartRanker />}
+        <LazySlot>{activeTab === 'analytics' ? <Analytics /> : <LiveCartRanker />}</LazySlot>
       </Page>
     )
   }
@@ -163,7 +168,7 @@ export default function PluginPageView(props: { pluginId: string }) {
             跨房间横向大盘
           </Button>
         </div>
-        {activeTab === 'cross' ? <Rank /> : <LiveRank />}
+        <LazySlot>{activeTab === 'cross' ? <Rank /> : <LiveRank />}</LazySlot>
       </Page>
     )
   }
@@ -173,7 +178,7 @@ export default function PluginPageView(props: { pluginId: string }) {
     return (
       <Page fullWidth title="📹 直播全自动录制与切片归档" actions={actionsNode}>
         {renderDisabledBanner()}
-        <Recordings />
+        <LazySlot><Recordings /></LazySlot>
       </Page>
     )
   }
@@ -183,7 +188,7 @@ export default function PluginPageView(props: { pluginId: string }) {
     return (
       <Page fullWidth title="🚀 直播伴侣推流与一键开播" actions={actionsNode}>
         {renderDisabledBanner()}
-        <Live />
+        <LazySlot><Live /></LazySlot>
       </Page>
     )
   }
@@ -193,7 +198,7 @@ export default function PluginPageView(props: { pluginId: string }) {
     return (
       <Page fullWidth title="🔥 全网热点与爆款创作雷达" actions={actionsNode}>
         {renderDisabledBanner()}
-        <Discover />
+        <LazySlot><Discover /></LazySlot>
       </Page>
     )
   }
@@ -203,7 +208,7 @@ export default function PluginPageView(props: { pluginId: string }) {
     return (
       <Page fullWidth title="💬 评论区 AI 智能获客与自动回复" actions={actionsNode}>
         {renderDisabledBanner()}
-        <CommentAI embedded={true} />
+        <LazySlot><CommentAI embedded={true} /></LazySlot>
       </Page>
     )
   }
@@ -213,7 +218,7 @@ export default function PluginPageView(props: { pluginId: string }) {
     return (
       <Page fullWidth title="📊 AI 直播带货全维复盘周报" actions={actionsNode}>
         {renderDisabledBanner()}
-        <AIReports />
+        <LazySlot><AIReports /></LazySlot>
       </Page>
     )
   }
@@ -223,7 +228,7 @@ export default function PluginPageView(props: { pluginId: string }) {
     return (
       <Page fullWidth title="🎁 直播间弹幕抽奖与开奖守护" actions={actionsNode}>
         {renderDisabledBanner()}
-        <DanmakuLotteryView />
+        <LazySlot><DanmakuLotteryView /></LazySlot>
       </Page>
     )
   }
@@ -248,7 +253,9 @@ export default function PluginPageView(props: { pluginId: string }) {
           {plugin?.description || `版本: v${plugin?.version ?? '1.0.0'} · 作者: ${plugin?.author ?? '官方'}`}
         </p>
         <div style={{ borderTop: '1px solid var(--line)', paddingTop: 16 }}>
-          <PanelViewer pluginId={plugin?.plugin_id || pluginId} panelKey={firstPanel} />
+          <LazySlot>
+            <PanelViewer pluginId={plugin?.plugin_id || pluginId} panelKey={firstPanel} />
+          </LazySlot>
         </div>
       </div>
     </Page>

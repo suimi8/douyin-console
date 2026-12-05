@@ -88,8 +88,6 @@ def _fast_http_probe(web_rid: str) -> Optional[Dict[str, str]]:
     """极速无头 HTTP GET 探针 (耗时仅 200~500ms)。"""
     url = f"https://live.douyin.com/{web_rid}"
     ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
 
     headers = {
         "User-Agent": (
@@ -265,8 +263,12 @@ async def resolve_any_live_input(raw: str, account_id: Optional[str] = None) -> 
         try:
             from .accounts import client_for
             from .live import follow_feed
-            c, a = client_for(account_id)
-            ff = follow_feed(c, a)
+
+            def _fetch_follow_feed() -> Dict[str, Any]:
+                c, a = client_for(account_id)
+                return follow_feed(c, a)
+
+            ff = await asyncio.to_thread(_fetch_follow_feed)
             for item in ((ff.get("data") or {}).get("data") or []):
                 rm = item.get("room") or {}
                 owner = rm.get("owner") or {}

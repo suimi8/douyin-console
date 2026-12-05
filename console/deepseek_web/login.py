@@ -340,9 +340,12 @@ class LoginService:
 
     def wechat_close(self, session_id: str):
         with self._wx_lock:
-            client = self._wx_clients.pop(session_id, None)
-        if client:
-            client.close()
+            entry = self._wx_clients.pop(session_id, None)
+        if entry:
+            try:
+                entry[0].close()
+            except Exception:
+                pass
 
     # ------------------------------------------------------------ 用户信息
     def current_user(self, token: str) -> dict:
@@ -354,13 +357,18 @@ class LoginService:
         return data.get("data", {}).get("biz_data") or {}
 
     def close(self):
-        self._client.close()
-        for c, _created in list(self._wx_clients.values()):
+        try:
+            self._client.close()
+        except Exception:
+            pass
+        with self._wx_lock:
+            entries = list(self._wx_clients.values())
+            self._wx_clients.clear()
+        for c, _created in entries:
             try:
                 c.close()
             except Exception:
                 pass
-        self._wx_clients.clear()
 
 
 # 说明: 原项目的 token.txt 存取已移除。登录成功后 token 由调用方写入

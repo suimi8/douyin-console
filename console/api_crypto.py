@@ -13,11 +13,15 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
+import math
 import os
 import secrets
+import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -27,6 +31,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+
+from .cryptobox import secure_file_permissions
 
 logger = logging.getLogger("console.api_crypto")
 
@@ -93,6 +99,7 @@ class ApiCryptoManager:
         )
         with open(self.private_key_path, "wb") as f:
             f.write(priv_pem)
+        secure_file_permissions(self.private_key_path)
         with open(self.public_key_path, "wb") as f:
             f.write(pub_pem)
         logger.info("[api_crypto] 已生成新 RSA 密钥对并保存至 %s", self.private_key_path)
@@ -157,6 +164,11 @@ EXEMPT_PATHS = {
     "/favicon.ico",
 }
 
+_REPLAY_CACHE: "OrderedDict[str, float]" = OrderedDict()
+_REPLAY_LOCK = threading.Lock()
+_REPLAY_MAX = 10000
+_REPLAY_TTL = 120.0
+
 
 class ApiCryptoMiddleware(BaseHTTPMiddleware):
     """FastAPI 传输层全量加解密中间件。"""
@@ -179,6 +191,8 @@ class ApiCryptoMiddleware(BaseHTTPMiddleware):
         if hdr_enc_key:
             try:
                 client_aes_key = self.manager.decrypt_aes_key(hdr_enc_key)
+                if len(client_aes_key) not in (16, 24, 32):
+                    return JSONResponse(status_code=400, content={"detail": "AES密钥长度无效，解密失败"})
                 request.state.client_aes_key = client_aes_key
             except Exception as e:
                 logger.warning("[api_crypto] 解密请求头 AES 密钥失败: %s", e)
@@ -199,14 +213,36 @@ class ApiCryptoMiddleware(BaseHTTPMiddleware):
                     d_b64 = payload.get("d")
                     t = payload.get("t")
 
-                    # 防重放：120 秒时效性检查
-                    if t is not None:
-                        now = time.time()
-                        if abs(now - float(t)) > 120.0:
-                            return JSONResponse(status_code=400, content={"detail": "请求时戳失效，防重放拦截"})
+                    # 防重放：必须提供合法有限数值时戳且在 120 秒窗口内
+                    if t is None or isinstance(t, bool):
+                        return JSONResponse(status_code=400, content={"detail": "缺少请求时戳，防重放拦截"})
+                    try:
+                        ts = float(t)
+                    except (TypeError, ValueError):
+                        return JSONResponse(status_code=400, content={"detail": "请求时戳无效，防重放拦截"})
+                    now = time.time()
+                    if math.isnan(ts) or math.isinf(ts) or abs(now - ts) > 120.0:
+                        return JSONResponse(status_code=400, content={"detail": "请求时戳失效，防重放拦截"})
 
                     if not k_b64 or not iv_b64 or not d_b64:
                         return JSONResponse(status_code=400, content={"detail": "加密信封字段缺失"})
+
+                    # 防重放缓存：拦截 120 秒内重复出现的密文信封
+                    replay_key = hashlib.sha256(f"{k_b64}:{iv_b64}".encode("utf-8")).hexdigest()
+                    with _REPLAY_LOCK:
+                        while _REPLAY_CACHE:
+                            _, oldest_ts = next(iter(_REPLAY_CACHE.items()))
+                            if now - oldest_ts > _REPLAY_TTL:
+                                _REPLAY_CACHE.popitem(last=False)
+                            else:
+                                break
+                        prev_ts = _REPLAY_CACHE.get(replay_key)
+                        if prev_ts is not None and (now - prev_ts) <= _REPLAY_TTL:
+                            return JSONResponse(status_code=400, content={"detail": "重复请求，防重放拦截"})
+                        _REPLAY_CACHE[replay_key] = now
+                        _REPLAY_CACHE.move_to_end(replay_key)
+                        while len(_REPLAY_CACHE) > _REPLAY_MAX:
+                            _REPLAY_CACHE.popitem(last=False)
 
                     try:
                         client_aes_key = self.manager.decrypt_aes_key(k_b64)
@@ -223,9 +259,14 @@ class ApiCryptoMiddleware(BaseHTTPMiddleware):
         # 3. 执行后续路由和业务逻辑
         response = await call_next(request)
 
-        # 4. 如果客户端启用了端到端加密，对输出响应进行统一加密
+        # 4. 如果客户端启用了端到端加密，对输出响应进行统一加密（跳过流式 SSE）
         active_aes_key = getattr(request.state, "client_aes_key", None)
-        if active_aes_key is not None and response.status_code != 204:
+        content_type = response.headers.get("content-type", "").lower()
+        if (
+            active_aes_key is not None
+            and response.status_code != 204
+            and "text/event-stream" not in content_type
+        ):
             # 读取原始响应体
             resp_body_chunks = []
             async for chunk in response.body_iterator:
@@ -258,6 +299,6 @@ class ApiCryptoMiddleware(BaseHTTPMiddleware):
                 )
             except Exception as e:
                 logger.error("[api_crypto] 响应加密异常: %s", e)
-                return response
+                return JSONResponse(status_code=500, content={"ok": False, "detail": "响应加密失败"})
 
         return response

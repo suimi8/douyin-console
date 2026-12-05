@@ -125,8 +125,6 @@ class AutoReplier:
         # 防重三层都查 DB, 但记账在发送之后; 进程内占位填补
         # "检查→发送→落账"窗口内的竞态 (同一消息并发 sync 双处理)。
         self._inflight: Dict[Tuple[str, str], float] = {}
-        # SEC-39: 会话级并发防重映射 (account_id, peer) -> start_ts
-        self._conv_inflight: Dict[Tuple[str, str], float] = {}
 
     # ------------------------------------------------------------ 配置
     def cfg(self, account_id: Optional[str] = None) -> Dict[str, Any]:
@@ -388,7 +386,11 @@ class AutoReplier:
             return await self._handle_checked(
                 account_id, msg, cfg, rec, text, peer, cid, mid, ctv, me)
         finally:
-            self._inflight.pop(key, None)
+            try:
+                if hasattr(self.store, "flush"):
+                    await self.store.flush()
+            finally:
+                self._inflight.pop(key, None)
 
     async def _handle_checked(self, account_id: str, msg: Dict[str, Any],
                               cfg: Dict[str, Any], rec: Dict[str, Any],
@@ -498,16 +500,18 @@ class AutoReplier:
                     "reason_code": "no_conversation"}
 
         try:
-            acct = account_store().get(account_id)
-            im_ck = account_store().im_cookies(acct) if acct else {}
-            if not isinstance(im_ck, dict):
-                im_ck = {}
+            acct_store = account_store()
+            acct = acct_store.get(account_id)
+            _im_cookies_fn = getattr(acct_store, "im_cookies", None)
+            cookies = (_im_cookies_fn(acct) if callable(_im_cookies_fn)
+                       else getattr(acct, "cookies", {})) if acct else {}
+            im_ck = dict(cookies) if isinstance(cookies, dict) else {}
             dry = bool(cfg.get("dry_run"))
             # SEC-28: 检查人工确认开关，若开启则禁止自动传入 confirm=True
             require_confirm = bool(self.settings.get("im.require_human_confirm", False) or cfg.get("require_approval", False))
             confirm_val = (not dry) and (not require_confirm)
             res = await reply_in_conversation(
-                dict(im_ck or {}), cid, out,
+                im_ck, cid, out,
                 self_uid=me, peer_uid=peer,
                 settings_get=self.settings.get, account_id=account_id,
                 dry_run=dry, confirm=confirm_val)
@@ -539,47 +543,6 @@ class AutoReplier:
                 model=model, engine=engine, reason="发送闸门拦截",
                 error=str(e)[:300])
             return {"ok": False, "pending": str(e)}
-        except AttributeError as e:
-            # 测试替身/精简 store 可能没有 im_cookies(): 退回账号自带 cookies,
-            # 绝不让整个回复链因 cookie 读取器缺失而崩掉。
-            try:
-                fallback_ck = dict(getattr(acct, "cookies", {}) or {})
-            except Exception:                               # noqa: BLE001
-                fallback_ck = {}
-            try:
-                dry2 = bool(self.cfg(account_id).get("dry_run"))
-                res = await reply_in_conversation(
-                    fallback_ck, cid, out,
-                    self_uid=me, peer_uid=peer,
-                    settings_get=self.settings.get, account_id=account_id,
-                    dry_run=dry2, confirm=not dry2)
-            except Exception as e2:                         # noqa: BLE001
-                await self._finalize(
-                    account_id, rec, msg, status="failed", out_text=out,
-                    model=model, engine=engine,
-                    error="%s: %s" % (type(e2).__name__, e2))
-                return {"ok": False, "error": str(e2)}
-            ok = bool((res or {}).get("server_message_id"))
-            if ok:
-                rec["sent_at"] = time.time()
-                self._last[(account_id, peer)] = time.time()
-                self._sent.setdefault(account_id, []).append(time.time())
-                await self._finalize(
-                    account_id, rec, msg, status="sent", out_text=out,
-                    model=model, engine=engine)
-            elif dry2:
-                await self._finalize(
-                    account_id, rec, msg, status="dry_run", out_text=out,
-                    model=model, engine=engine,
-                    reason="auto_reply_dry_run=true，仅生成草稿未发送")
-                return {"ok": False, "dry_run": True, "result": res}
-            else:
-                await self._finalize(
-                    account_id, rec, msg, status="failed", out_text=out,
-                    model=model, engine=engine,
-                    reason="send 未返回 server_message_id",
-                    error=str(res)[:300])
-            return {"ok": ok, "result": res}
         except Exception as e:                                  # noqa: BLE001
             await self._finalize(
                 account_id, rec, msg, status="failed", out_text=out,

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import csv
 import io
 import json
@@ -23,6 +24,7 @@ import threading
 import time
 import uuid
 import httpx
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Callable, Dict, List, Optional, Tuple, Union
@@ -408,98 +410,129 @@ async def lifespan(app: FastAPI):
                 type(exc).__name__, exc)
     yield
     try:
-        _state["schedule_task"].cancel()
-    except Exception:
-        pass
-    try:
-        _state["maintenance_task"].cancel()
-    except Exception:
-        pass
-    _fol = _state.get("follow")
-    if _fol is not None:
+        for _tkey in ("schedule_task", "maintenance_task"):
+            try:
+                _t = _state.get(_tkey)
+                if _t is not None:
+                    _t.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await _t
+            except Exception:
+                pass
+        _fol = _state.get("follow")
+        if _fol is not None:
+            try:
+                await _fol.stop()
+            except Exception:
+                pass
+        _rec = _state.get("recorder")
+        if _rec is not None:
+            try:
+                await _rec.stop()
+            except Exception:
+                pass
+        _rank = _state.get("live_rank")
+        if _rank is not None:
+            try:
+                await _rank.stop()
+            except Exception:
+                pass
         try:
-            await _fol.stop()
+            from . import live_push as _lp
+            await asyncio.to_thread(_lp.get_service().stop)
         except Exception:
             pass
-    _rec = _state.get("recorder")
-    if _rec is not None:
+        for m in all_managers():
+            try:
+                await m.stop_all()
+            except Exception:
+                pass
+        pm = _state.get("plugin_manager")
+        if pm is not None:
+            try:
+                await pm.stop_all()
+            except Exception:
+                pass
         try:
-            await _rec.stop()
+            await sup.stop_all()
         except Exception:
             pass
-    _rank = _state.get("live_rank")
-    if _rank is not None:
         try:
-            await _rank.stop()
+            await LiveHub.stop_all_hubs()
         except Exception:
             pass
-    for m in all_managers():
         try:
-            await m.stop_all()
+            from . import live_thumb as _thumb
+            if hasattr(_thumb, "all_feeds"):
+                for _feed in _thumb.all_feeds():
+                    try:
+                        await _feed.stop()
+                    except Exception:
+                        pass
         except Exception:
             pass
-    pm = _state.get("plugin_manager")
-    if pm is not None:
         try:
-            await pm.stop_all()
+            from . import live_browser
+            await live_browser.shutdown()
         except Exception:
             pass
-    await sup.stop_all()
-    try:
-        await LiveHub.stop_all_hubs()
-    except Exception:
-        pass
-    try:
-        from . import live_browser
-        await live_browser.shutdown()
-    except Exception:
-        pass
-    # 大肥鱼宿主（8017）：external 实例不接管，managed 实例在此停掉。
-    _lhost = _state.get("live_host")
-    if _lhost is not None:
+        # 大肥鱼宿主（8017）：external 实例不接管，managed 实例在此停掉。
+        _lhost = _state.get("live_host")
+        if _lhost is not None:
+            try:
+                await asyncio.wait_for(asyncio.to_thread(_lhost.stop), timeout=10.0)
+            except Exception as exc:                        # noqa: BLE001
+                logging.getLogger(__name__).warning(
+                    "live_bridge: 关闭失败: %s: %s", type(exc).__name__, exc)
         try:
-            await asyncio.wait_for(asyncio.to_thread(_lhost.stop), timeout=10.0)
-        except Exception as exc:                            # noqa: BLE001
-            logging.getLogger(__name__).warning(
-                "live_bridge: 关闭失败: %s: %s", type(exc).__name__, exc)
-    try:
-        from . import im_ws as _imws
-        _imws.stop_all_clients()
-    except Exception:
-        pass
-    try:
-        from . import verify_official as _vo
-        _vo.stop_all_official_hosts()
-    except Exception:
-        pass
-    set_manager(None)
-    _state.pop("manager", None)
-    try:
-        az = _state.get("ai_scheduler")
-        if az is not None:
-            await az.stop()
-    except Exception:
-        pass
-    try:
-        ev = _state.get("comment_ai_stop")
-        if ev is not None:
-            ev.set()
-        t = _state.get("comment_ai_task")
-        if t is not None:
-            t.cancel()
-    except Exception:
-        pass
-    try:
-        ds = _state.get("ds_web")
-        if ds is not None:
-            ds.close()
-    except Exception:
-        pass
-    await st.flush()
-    await close_http()
-    await st.close()
-    if _lock_handle is not None and _lock_handle.ok:
-        _lock_handle.release()
+            from . import im_ws as _imws
+            await asyncio.to_thread(_imws.stop_all_clients)
+        except Exception:
+            pass
+        try:
+            from . import verify_official as _vo
+            _vo.stop_all_official_hosts()
+        except Exception:
+            pass
+        try:
+            set_manager(None)
+            _state.pop("manager", None)
+        except Exception:
+            pass
+        try:
+            az = _state.get("ai_scheduler")
+            if az is not None:
+                await az.stop()
+        except Exception:
+            pass
+        try:
+            ev = _state.get("comment_ai_stop")
+            if ev is not None:
+                ev.set()
+            t = _state.get("comment_ai_task")
+            if t is not None:
+                t.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await t
+        except Exception:
+            pass
+        try:
+            ds = _state.get("ds_web")
+            if ds is not None:
+                ds.close()
+        except Exception:
+            pass
+    finally:
+        for _cleanup in (st.flush, close_http, st.close):
+            try:
+                await _cleanup()
+            except Exception:
+                pass
+        if _lock_handle is not None and _lock_handle.ok:
+            try:
+                _lock_handle.release()
+            except Exception:
+                pass
 
 
 app = FastAPI(title="Douyin Console API", version="0.2.0", lifespan=lifespan)
@@ -1345,7 +1378,10 @@ async def user_batch_task_items(task_id: str, kind: str, limit: int = 50,
             "missing": int(res.get("missing") or 0), "items": items}
 
 
-_FEED_CACHE: Dict[str, Any] = {}
+_FEED_CACHE: "OrderedDict[str, Any]" = OrderedDict()
+_FEED_CACHE_MAX = 256
+_FEED_CACHE_TTL = 45.0
+
 
 @app.get("/api/feed")
 async def feed(n: int = 16, rounds: int = 2,
@@ -1353,9 +1389,24 @@ async def feed(n: int = 16, rounds: int = 2,
     """推荐流 (含轻量前置缓存与异常自愈，秒级响应)。"""
     import time as _t
     target = max(4, min(int(n) or 16, 200))
-    cache_key = f"{account_id or 'default'}_{target}"
+    try:
+        ac, _c, _a = await _aw(account_id)
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            raise
+        import logging
+        logging.getLogger("douyin.feed").warning("Feed _aw init failed: %s", exc.detail)
+        return {"count": 0, "items": [], "rounds": 0, "requested": n, "hint": str(exc.detail)}
+    except Exception as e:
+        import logging
+        logging.getLogger("douyin.feed").warning("Feed _aw init failed: %s", e)
+        return {"count": 0, "items": [], "rounds": 0, "requested": n, "hint": str(e)}
+
+    cache_key = f"{getattr(_a, 'owner_id', 'admin')}:{_a.account_id}:{target}"
+    now = _t.time()
     cached = _FEED_CACHE.get(cache_key)
-    if cached and (_t.time() - cached.get("ts", 0) < 45.0) and cached.get("items"):
+    if cached and (now - cached.get("ts", 0) < _FEED_CACHE_TTL) and cached.get("items"):
+        _FEED_CACHE.move_to_end(cache_key)
         return {
             "count": len(cached["items"]),
             "items": cached["items"],
@@ -1363,13 +1414,6 @@ async def feed(n: int = 16, rounds: int = 2,
             "requested": target,
             "cached": True
         }
-
-    try:
-        ac, _c, _a = await _aw(account_id)
-    except Exception as e:
-        import logging
-        logging.getLogger("douyin.feed").warning("Feed _aw init failed: %s", e)
-        return {"count": 0, "items": [], "rounds": 0, "requested": n, "hint": str(e)}
 
     # 控制在 1~2 轮，首轮拿到即走，消除无意义的 16s 超长等待
     max_rounds = min(max(int(rounds) or 1, 1), 3)
@@ -1405,7 +1449,14 @@ async def feed(n: int = 16, rounds: int = 2,
     out = {"count": len(items), "items": items,
            "rounds": used_rounds, "requested": target}
     if items:
-        _FEED_CACHE[cache_key] = {"ts": _t.time(), "items": items, "rounds": used_rounds}
+        now = _t.time()
+        expired = [k for k, v in _FEED_CACHE.items() if now - v.get("ts", 0) >= _FEED_CACHE_TTL]
+        for k in expired:
+            _FEED_CACHE.pop(k, None)
+        _FEED_CACHE[cache_key] = {"ts": now, "items": items, "rounds": used_rounds}
+        _FEED_CACHE.move_to_end(cache_key)
+        while len(_FEED_CACHE) > _FEED_CACHE_MAX:
+            _FEED_CACHE.popitem(last=False)
     return out
 
 
@@ -5166,7 +5217,10 @@ def export_audit_csv_api(
 def get_matrix_summary(request: Request) -> Dict[str, Any]:
     from .accounts import MatrixDispatcher
     st = store()
-    disp = MatrixDispatcher(st)
+    u = _current_user(request)
+    is_adm = (u.get("role") == "admin")
+    owner_id = "" if is_adm else (u.get("id") or "")
+    disp = MatrixDispatcher(st, owner_id=owner_id, is_admin=is_adm)
     return {"ok": True, "matrix": disp.get_matrix_summary()}
 
 
@@ -5174,7 +5228,10 @@ def get_matrix_summary(request: Request) -> Dict[str, Any]:
 def dispatch_matrix_tasks(body: MatrixDispatchIn, request: Request) -> Dict[str, Any]:
     from .accounts import MatrixDispatcher
     st = store()
-    disp = MatrixDispatcher(st)
+    u = _current_user(request)
+    is_adm = (u.get("role") == "admin")
+    owner_id = "" if is_adm else (u.get("id") or "")
+    disp = MatrixDispatcher(st, owner_id=owner_id, is_admin=is_adm)
     allocation = disp.dispatch_rooms(body.room_ids, role=body.role)
     return {"ok": True, "allocation": allocation}
 
@@ -6170,17 +6227,27 @@ def video_detail(aweme_id: str = "", short_url: str = "",
         if is_guest:
             from .accounts import store as _acc_store, AccountClient
             st = _acc_store()
-            a = st.default(is_admin=True) or next((acc for acc in st.list() if acc.enabled), None)
+            a = st.default(owner_id="admin", is_admin=False) or next(
+                (acc for acc in st.list() if getattr(acc, "owner_id", "admin") == "admin" and acc.enabled),
+                None,
+            )
             if a is None:
                 raise RuntimeError("系统解析探针初始化中，请稍后再试")
             c = AccountClient.build(a)
         else:
             try:
                 c, a = client_for(account_id)
-            except (RuntimeError, PermissionError):
+            except PermissionError as e:
+                raise HTTPException(status_code=403, detail=str(e))
+            except RuntimeError:
+                if account_id:
+                    raise
                 from .accounts import store as _acc_store, AccountClient
                 st = _acc_store()
-                a = st.default(is_admin=True) or next((acc for acc in st.list() if acc.enabled), None)
+                a = next(
+                    (acc for acc in st.list() if getattr(acc, "owner_id", "admin") == "admin" and acc.enabled),
+                    None,
+                )
                 if a is None:
                     raise RuntimeError("系统解析探针初始化中，请稍后再试")
                 c = AccountClient.build(a)
@@ -6485,17 +6552,27 @@ def image_text_detail(aweme_id: str, account_id: Optional[str] = None, request: 
         if is_guest:
             from .accounts import store as _acc_store, AccountClient
             st = _acc_store()
-            a = st.default(is_admin=True) or next((acc for acc in st.list() if acc.enabled), None)
+            a = st.default(owner_id="admin", is_admin=False) or next(
+                (acc for acc in st.list() if getattr(acc, "owner_id", "admin") == "admin" and acc.enabled),
+                None,
+            )
             if a is None:
                 raise RuntimeError("系统解析探针初始化中，请稍后再试")
             c = AccountClient.build(a)
         else:
             try:
                 c, a = client_for(account_id)
-            except (RuntimeError, PermissionError):
+            except PermissionError as e:
+                raise HTTPException(status_code=403, detail=str(e))
+            except RuntimeError:
+                if account_id:
+                    raise
                 from .accounts import store as _acc_store, AccountClient
                 st = _acc_store()
-                a = st.default(is_admin=True) or next((acc for acc in st.list() if acc.enabled), None)
+                a = next(
+                    (acc for acc in st.list() if getattr(acc, "owner_id", "admin") == "admin" and acc.enabled),
+                    None,
+                )
                 if a is None:
                     raise RuntimeError("系统解析探针初始化中，请稍后再试")
                 c = AccountClient.build(a)

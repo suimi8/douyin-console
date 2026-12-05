@@ -21,6 +21,7 @@ secure_sdk_config.consumerPathList, 每次发送都需要 native bdms + dTrait �
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from typing import Any, Dict, List, Optional
@@ -992,11 +993,12 @@ class IMClient:
             _parsed = parse_send_response(r.content)
         except Exception:
             _parsed = None
-        try:
-            from pathlib import Path as _P
-            (_P(__file__).resolve().parent.parent / "_work" / "im_send_last.bin").write_bytes(r.content or b"")
-        except Exception:
-            pass
+        if os.environ.get("DY_IM_DEBUG_DUMP") == "1":
+            try:
+                from pathlib import Path as _P
+                (_P(__file__).resolve().parent.parent / "_work" / "im_send_last.bin").write_bytes(r.content or b"")
+            except Exception:
+                pass
         self.stats["ok" if r.status_code < 300 else "err"] += 1
         if _parsed is not None:
             if _parsed.get("kind") == "json":
@@ -1005,23 +1007,24 @@ class IMClient:
                                                 or _parsed.get("raw_text") or "")[:200],
                     status=_parsed.get("status"))
             st = int(_parsed.get("status") or 0)
+            _msg = str(_parsed.get("message") or "")
             if st != 0:
-                raise IMError("%s -> status=%s %s" % (SEND_PATH, st,
-                                                     _parsed.get("message") or ""),
+                raise IMError("%s -> status=%s %s" % (SEND_PATH, st, _msg),
                               status=st)
             server_id = _parsed.get("server_message_id")
             _log_id = _parsed.get("log_id")
         else:
             d = pb_decode(r.content)
             st = d.get(3, 0)
+            _msg = str(d.get(4, "") or "")
             if st != 0:
-                raise IMError("%s -> status=%s %s" % (SEND_PATH, st, d.get(4, "")),
+                raise IMError("%s -> status=%s %s" % (SEND_PATH, st, _msg),
                               status=st)
             server_id = _extract_server_msg_id(r.content)
             _log_id = None
         return {
             "status": st,
-            "message": str(d.get(4, "") or ""),
+            "message": _msg,
             "server_message_id": server_id,
             "log_id": _log_id,
             "ok": bool(server_id),

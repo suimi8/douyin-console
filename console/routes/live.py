@@ -725,8 +725,13 @@ async def live_cart_analytics(room_id: str,
             pass
 
     try:
-        c, a = _h().client_for(account_id)
-        return lcr.fetch_all_cart_products(c, a, clean_rid, author_id=author_id, max_products=max_products)
+        def _fetch_cart() -> Dict[str, Any]:
+            c, a = _h().client_for(account_id)
+            return lcr.fetch_all_cart_products(
+                c, a, clean_rid, author_id=author_id, max_products=max_products
+            )
+
+        return await asyncio.to_thread(_fetch_cart)
     except Exception as exc:
         return {
             "ok": False,

@@ -97,7 +97,9 @@ class AIAnalyzer:
         if router is None:
             raise LLMCallError("LLM router 未初始化", "no_router")
         scope = _scope_text(task, room_id, account_id)
-        prompt = PROMPT_TMPL.format(scope=scope, minutes=minutes, blob=blob)
+        # SEC-26: 转义不可信数据块中的 <data> 与 </data> 闭合标签
+        safe_blob = blob.replace("</data>", "&lt;/data&gt;").replace("<data>", "&lt;data&gt;")
+        prompt = PROMPT_TMPL.format(scope=scope, minutes=minutes, blob=safe_blob)
         budget = int(self.sg.get("ai.budget_per_hour_calls", 0) or 0)
         try:
             parsed, meta = await router.chat_json(
@@ -352,15 +354,21 @@ def _filter_task(data: Dict[str, Any], task: str, room_id, account_id
     """按任务类型裁剪上下文, 避免无关数据占用 prompt。"""
     if task == "full":
         return data
-    keep = {
+    mapping = {
         "live": ["rooms", "live", "danmaku", "speakers", "gifts", "ranks",
                  "lottery", "runtime", "stats"],
+        "cart": ["rooms", "live", "works", "stats"],
+        "profile": ["users", "works", "stats"],
+        "video": ["works", "users", "stats"],
         "works": ["works", "users", "stats"],
         "users": ["users", "works", "stats"],
         "im": ["im", "stats"],
         "alerts": ["alerts", "runtime", "stats"],
-    }[task]
-    out = {"generated_at": data.get("generated_at"), "scope": data["scope"]}
+    }
+    keep = mapping.get(task)
+    if keep is None:
+        return data
+    out = {"generated_at": data.get("generated_at"), "scope": data.get("scope")}
     for k in keep:
         if k in data:
             out[k] = data[k]

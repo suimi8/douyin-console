@@ -57,6 +57,7 @@ class WASMSolver:
         self._wasm_solve = exports["wasm_solve"]
         self._add_stack = exports["__wbindgen_add_to_stack_pointer"]
         self._malloc = exports["__wbindgen_export_0"]
+        self._free = exports["__wbindgen_export_2"]
         # wasm_deepseek_hash_v1: 单独哈希函数(用于校验/调试)
         self._hash = exports["wasm_deepseek_hash_v1"]
 
@@ -86,13 +87,20 @@ class WASMSolver:
     def hash_hex(self, data: bytes) -> str:
         """调用 wasm_deepseek_hash_v1, 返回 32 字节哈希的 hex 字符串(64 字符)。"""
         with self._lock:
-            out = self._malloc(self._store, 8, 8)
-            inp, ln = self._encode(data)
-            self._hash(self._store, out, inp, ln)
-            mem = self._memory.data_ptr(self._store)
-            bufptr = struct.unpack("<I", bytes(mem[out:out + 4]))[0]
-            buflen = struct.unpack("<I", bytes(mem[out + 4:out + 8]))[0]
-            return bytes(mem[bufptr:bufptr + buflen]).decode("utf-8")
+            sp = self._add_stack(self._store, -16)
+            bufptr = 0
+            buflen = 0
+            try:
+                inp, ln = self._encode(data)
+                self._hash(self._store, sp, inp, ln)
+                mem = self._memory.data_ptr(self._store)
+                bufptr = struct.unpack("<I", bytes(mem[sp:sp + 4]))[0]
+                buflen = struct.unpack("<I", bytes(mem[sp + 4:sp + 8]))[0]
+                return bytes(mem[bufptr:bufptr + buflen]).decode("utf-8")
+            finally:
+                if bufptr and buflen:
+                    self._free(self._store, bufptr, buflen, 1)
+                self._add_stack(self._store, 16)
 
     # ---------- 对外 ----------
     def solve(self, challenge: str, salt: str, expire_at: int, difficulty: int = 144000) -> int:

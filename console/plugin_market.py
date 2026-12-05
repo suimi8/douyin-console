@@ -329,7 +329,10 @@ class PluginMarket:
         (fail-open 只降功能, 不降安全)。
         """
         url = str(self._g("plugins.market_index_url", "") or "")
-        if not url or not str(self._g("plugins.allow_remote_index", False)):
+        raw_allow = self._g("plugins.allow_remote_index", False)
+        allow = (raw_allow if isinstance(raw_allow, bool)
+                 else str(raw_allow).strip().lower() in ("1", "true", "yes", "on"))
+        if not url or not allow:
             self.last_remote_error = None
             return []
         # 函数内 import: plugin_host 不 import plugin_market, 无环; 但

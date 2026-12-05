@@ -186,7 +186,7 @@ class CommentAI:
                     mr = self.store.query_one(
                         "SELECT payload FROM my_content WHERE kind='posts' "
                         "AND payload LIKE ? ORDER BY updated_at DESC LIMIT 1",
-                        ('%"uid": "%s"%' % uid,))
+                        (f'%"uid": "{uid}"%',))
                     if mr:
                         p = _json.loads(mr.get("payload") or "{}")
                         sec = str(((p.get("author") or {}).get("sec_uid")) or "")
@@ -590,9 +590,7 @@ class CommentAI:
             return {"ok": True, "status": "skipped"}
         if action != "send":
             return {"ok": False, "error": "action 必须是 send/dismiss"}
-        # SEC-20: 并发防护，使用原子 CAS 占用任务，防止并发双发
-        if not self.store.claim_comment_ai(rid):
-            return {"ok": False, "error": "该任务已被处理或正在发送中"}
+        orig_status = str(job.get("status") or "pending")
         out = (text or job.get("out_text") or "").strip()
         if not out:
             return {"ok": False, "error": "没有可发送的文本"}
@@ -608,19 +606,49 @@ class CommentAI:
             cfg = {}
         if not cfg.get("enabled", False):
             return {"ok": False, "error": "评论 AI 未启用, 无法发布"}
-        ac = await self._aw_getter(job["account_id"])
-        root = None
-        if job.get("parent_cid"):
-            root = {"cid": job["parent_cid"]}
-        ok, res = await self._publish(ac, job["aweme_id"], job["cid"],
-                                      root, out)
-        if ok:
-            await self._mark_bot_reply(job["account_id"], job["aweme_id"],
-                                       job["cid"], root, out, res,
-                                       str(job.get("peer_uid") or ""))
-        await self.store.resolve_comment_ai(
-            rid, "sent" if ok else "failed", out, by)
-        return {"ok": ok, "result": res}
+        # SEC-20: 并发防护，使用原子 CAS 占用任务，防止并发双发
+        if not self.store.claim_comment_ai(rid):
+            return {"ok": False, "error": "该任务已被处理或正在发送中"}
+
+        phase = "aw_getter"
+        ok = False
+        try:
+            ac = await self._aw_getter(job["account_id"])
+            root = None
+            if job.get("parent_cid"):
+                root = {"cid": job["parent_cid"]}
+            phase = "publish"
+            ok, res = await self._publish(ac, job["aweme_id"], job["cid"],
+                                          root, out)
+            if ok:
+                phase = "mark"
+                await self._mark_bot_reply(job["account_id"], job["aweme_id"],
+                                           job["cid"], root, out, res,
+                                           str(job.get("peer_uid") or ""))
+            await self.store.resolve_comment_ai(
+                rid, "sent" if ok else "failed", out, by)
+            return {"ok": ok, "result": res}
+        except asyncio.CancelledError:
+            revert_status = "sent" if ok else orig_status
+            try:
+                await asyncio.shield(self.store.resolve_comment_ai(
+                    rid, revert_status, out if ok else "", by))
+            except Exception:
+                pass
+            raise
+        except BaseException:
+            if ok:
+                revert_status = "sent"
+            elif phase == "aw_getter":
+                revert_status = orig_status
+            else:
+                revert_status = "failed"
+            try:
+                await self.store.resolve_comment_ai(
+                    rid, revert_status, out if ok else "", by)
+            except Exception:
+                pass
+            raise
 
     # ------------------------------------------------------------ 后台循环
     async def run_forever(self, account_ids_getter, stop: asyncio.Event

@@ -7,10 +7,11 @@
     "dev": "vite",
     "predev": "node scripts/check-stale-artifacts.mjs",
     "build": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit && vite build",
-    "prebuild": "node scripts/check-stale-artifacts.mjs",
+    "prebuild": "node scripts/verify-markdown-whitelist.mjs && node scripts/check-stale-artifacts.mjs",
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit",
-    "pretypecheck": "node scripts/check-i18n.mjs && node scripts/check-stale-artifacts.mjs"
+    "pretypecheck": "node scripts/verify-markdown-whitelist.mjs && node scripts/check-i18n.mjs && node scripts/check-stale-artifacts.mjs",
+    "test": "node scripts/verify-markdown-whitelist.mjs && node scripts/check-i18n.mjs && node scripts/run-unit-tests.mjs"
   },
   "dependencies": {
     "dompurify": "^3.2.4",

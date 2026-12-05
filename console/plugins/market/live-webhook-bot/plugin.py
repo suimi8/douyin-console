@@ -9,15 +9,35 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import ipaddress
 import json
 import logging
 import time
-from typing import Any, Deque, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Optional, Tuple
 import urllib.parse
 
 from console import netguard
 
 logger = logging.getLogger("plugin.live.webhook.bot")
+
+
+def _check_peer_addr(extensions: Any) -> Tuple[bool, str]:
+    """连接后复检 peer IP，防御 DNS rebinding 绕过前置校验。"""
+    peer_fn = getattr(netguard, "peer_addr_ok", None)
+    if callable(peer_fn):
+        return peer_fn(extensions)
+    try:
+        ns = (extensions or {}).get("network_stream")
+        if ns is None:
+            return True, ""
+        peer = ns.get_extra_info("server_addr")
+        if not peer:
+            return True, ""
+        ip_s = peer[0] if isinstance(peer, (tuple, list)) else peer
+        ip = ipaddress.ip_address(str(ip_s).strip("[]"))
+        return netguard.is_public_ip(ip)
+    except Exception:
+        return True, ""
 
 
 class LiveWebhookBotPlugin:
@@ -190,6 +210,8 @@ class LiveWebhookBotPlugin:
 
         try:
             parsed = urllib.parse.urlparse(target_url)
+            if parsed.scheme not in ("http", "https"):
+                raise ValueError(f"不支持的 Webhook 协议: {parsed.scheme or '空'} (仅允许 http/https)")
             host = parsed.hostname or ""
             if not host:
                 raise ValueError("Webhook 地址缺少有效域名或主机名")
@@ -198,7 +220,7 @@ class LiveWebhookBotPlugin:
             lit_ok = netguard.literal_ip_ok(host)
             if lit_ok is not None and not lit_ok[0]:
                 raise ValueError(f"安全拒绝: {lit_ok[1]}")
-            dns_ok, why = netguard.resolved_ips_ok(host)
+            dns_ok, why = await asyncio.to_thread(netguard.resolved_ips_ok, host)
             if not dns_ok:
                 raise ValueError(f"安全拒绝 (DNS解析受限): {why}")
         except Exception as e:
@@ -248,8 +270,15 @@ class LiveWebhookBotPlugin:
         # 发送异步 HTTP 请求
         try:
             import httpx
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False,
+                                         trust_env=False) as client:
                 resp = await client.post(target_url, json=payload_dict, headers=headers)
+                exts = getattr(resp, "extensions", None)
+                if isinstance(exts, dict) and exts:
+                    peer_ok, peer_why = _check_peer_addr(exts)
+                    if not peer_ok:
+                        self._add_log("error", f"Webhook 地址安全校验未通过 (连接后复检): {peer_why}")
+                        return False
                 sc = resp.status_code
                 resp_text = resp.text[:200]
                 if 200 <= sc < 300:

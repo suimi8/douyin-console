@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   douyin-console:
     build:
@@ -8,11 +6,16 @@ services:
     container_name: douyin-console
     restart: unless-stopped
     ports:
-      - "1635:1635"
+      # 默认仅绑定本机回环；如需公网访问请改为 "1635:1635"
+      - "127.0.0.1:1635:1635"
     environment:
       - DY_CONSOLE_HOST=0.0.0.0
       - DY_CONSOLE_PORT=1635
-
       - PYTHONUNBUFFERED=1
     volumes:
       - ./console/data:/app/console/data
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: '2.0'

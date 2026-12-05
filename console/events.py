@@ -35,11 +35,17 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import os
 import time
 from collections import deque
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Callable, Deque, Dict, List, Optional, Set
+
+_log = logging.getLogger("console.events")
+_PUBLISH_DEPTH: ContextVar[int] = ContextVar("_eventbus_publish_depth", default=0)
+MAX_PUBLISH_DEPTH = 16
 
 # ====================================================================== 登记表
 # payload: 约定字段名 (不是强 schema, 只是给插件作者看的契约 + 前端展示用)
@@ -327,6 +333,11 @@ class EventBus:
         ``event`` 可以是 :class:`Event`, 也可以直接给事件名字符串 (payload 等
         走关键字)。零订阅者时立即返回, 不抛异常、不分配 handler。
         """
+        depth = _PUBLISH_DEPTH.get()
+        if depth >= MAX_PUBLISH_DEPTH:
+            _log.warning("EventBus.publish max recursion depth (%d) exceeded: %s",
+                         MAX_PUBLISH_DEPTH, getattr(event, "name", event))
+            return 0
         if not isinstance(event, Event):
             event = Event.make(str(event), payload, **kw)
         st = self.stats
@@ -340,16 +351,20 @@ class EventBus:
             return 0
         self._buffer(event)
         n = 0
-        for sub in subs:
-            n += 1
-            sub.delivered += 1
-            try:
-                r = sub.handler(event)
-            except Exception as exc:                      # 同步 handler 就地隔离
-                self._note_error(sub, event, exc)
-                continue
-            if inspect.isawaitable(r):
-                self._spawn(r, sub, event)
+        token = _PUBLISH_DEPTH.set(depth + 1)
+        try:
+            for sub in subs:
+                n += 1
+                sub.delivered += 1
+                try:
+                    r = sub.handler(event)
+                except Exception as exc:                      # 同步 handler 就地隔离
+                    self._note_error(sub, event, exc)
+                    continue
+                if inspect.isawaitable(r):
+                    self._spawn(r, sub, event)
+        finally:
+            _PUBLISH_DEPTH.reset(token)
         st["delivered"] += n
         return n
 

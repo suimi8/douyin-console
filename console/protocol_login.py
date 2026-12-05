@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import hashlib
 import hmac
 import json
@@ -244,7 +245,7 @@ async def _get_qr(profile: Dict[str, Any], key: str) -> ProtocolSession:
         q["ts"], "/passport/web/get_qrcode/")
     _sign_params(q, {})
     headers["Cookie"] = _cookie_header(s, profile)
-    ab = _make_abogus(q, "", "/passport/web/get_qrcode/", headers["Cookie"])
+    ab = _make_abogus(q, "", "/passport/web/get_qrcode/", headers["Cookie"], method="GET")
     if ab:
         q["a_bogus"] = ab
     url = GET_QRCODE + "?" + urllib.parse.urlencode(q, safe="|")
@@ -279,6 +280,27 @@ _ABOGUS_SIGNERS: Dict[str, Any] = {}
 _ABOGUS_LOCK = None
 
 
+def _close_abogus_signers_unlocked() -> None:
+    """关闭当前缓存的所有 ABogusSigner 子进程并清空缓存。"""
+    for _old in list(_ABOGUS_SIGNERS.values()):
+        try:
+            _old.close()
+        except Exception:
+            pass
+    _ABOGUS_SIGNERS.clear()
+
+
+def _cleanup_abogus_signers() -> None:
+    if _ABOGUS_LOCK is not None:
+        with _ABOGUS_LOCK:
+            _close_abogus_signers_unlocked()
+    else:
+        _close_abogus_signers_unlocked()
+
+
+atexit.register(_cleanup_abogus_signers)
+
+
 def _cookie_string(jar: Any) -> str:
     """从请求所用的 cookie jar 还原浏览器会发送的 Cookie 头（顺序即 jar 顺序）。"""
     try:
@@ -299,7 +321,7 @@ def _abogus_signer(cookie: str) -> Any:
         if signer is None:
             from protocol.abogus_bridge import ABogusSigner
             if len(_ABOGUS_SIGNERS) >= 4:
-                _ABOGUS_SIGNERS.clear()
+                _close_abogus_signers_unlocked()
             signer = ABogusSigner(cookie=cookie)
             _ABOGUS_SIGNERS[key] = signer
         return signer
@@ -307,14 +329,17 @@ def _abogus_signer(cookie: str) -> Any:
 
 def _make_abogus(q: Dict[str, str], body: str,
                  path: str = "/passport/web/check_qrconnect/",
-                 cookie: str = "") -> str:
+                 cookie: str = "",
+                 method: str = "POST") -> str:
     """用真实 bdms SDK 生成 a_bogus；cookie 必须与本次请求的 Cookie 头一致。"""
     try:
         import urllib.parse
         qq = dict(q)
         qq.pop("a_bogus", None)
         url = BASE + path + "?" + urllib.parse.urlencode(qq, safe="|")
-        r = _abogus_signer(cookie).sign(url, method="POST", body=body)
+        m = (method or "POST").upper()
+        r = _abogus_signer(cookie).sign(
+            url, method=m, body=(body if m == "POST" else None))
         return str(r.get("a_bogus") or "")
     except Exception:
         return ""
@@ -772,6 +797,7 @@ def _import(s: ProtocolSession, label: str = "") -> Dict[str, Any]:
                 pass
             if _dev:
                 a.sign_material["identity_security_device_id"] = _dev
+            st._save()
     except Exception:
         pass
     s.validate = {"heartbeat": hb, "im": im}

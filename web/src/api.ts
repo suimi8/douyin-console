@@ -7,6 +7,7 @@ import { useLocation } from 'react-router-dom'
 import { isStale } from './lib/querySeq'
 import {
   getServerPublicKey,
+  clearServerPublicKeyCache,
   createEncryptedSession,
   encryptPayload,
   decryptResponse,
@@ -302,7 +303,9 @@ async function request<T>(
         init.headers = { ...init.headers, 'Content-Type': 'application/json' }
         init.body = JSON.stringify(opts.body)
       }
-    } catch {
+    } catch (e) {
+      activeSession = null
+      console.warn('[crypto] 请求加密降级为明文:', e)
       if (opts.body !== undefined) {
         init.headers = { ...init.headers, 'Content-Type': 'application/json' }
         init.body = JSON.stringify(opts.body)
@@ -367,6 +370,13 @@ async function request<T>(
       )
     } catch (e) {
       console.warn('[crypto] 响应解密失败:', e)
+      clearServerPublicKeyCache()
+      throw new ApiError(
+        500,
+        '响应解密失败（密钥可能已轮换，请重试）',
+        ['响应解密失败（密钥可能已轮换，请重试）'],
+        'server',
+      )
     }
   }
   if (res.status === 401) {

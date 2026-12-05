@@ -20,10 +20,11 @@ import hashlib
 import json
 import os
 import sqlite3
+import threading
 import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Dict, Optional, Set, Tuple, Union
 
 from fastapi import Request
 
@@ -37,35 +38,65 @@ DB_PATH = str(CONSOLE_DATA / "guest_quota.sqlite3")
 
 DEFAULT_GUEST_LIMIT = int(os.environ.get("GUEST_DAILY_LIMIT", "30"))
 
+_DEFAULT_TRUSTED_PROXIES = frozenset({"127.0.0.1", "::1", "testclient"})
+_INIT_LOCK = threading.Lock()
+_INITIALIZED_PATHS: Set[str] = set()
+_WRITE_LOCK = threading.Lock()
 
-def _get_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, timeout=10.0)
+
+def _trusted_proxies() -> Set[str]:
+    trusted = set(_DEFAULT_TRUSTED_PROXIES)
+    extra = os.environ.get("DY_TRUSTED_PROXIES", "")
+    for part in extra.split(","):
+        p = part.strip()
+        if p:
+            trusted.add(p)
+    return trusted
+
+
+def _ensure_schema(db_path: str) -> None:
+    if db_path in _INITIALIZED_PATHS:
+        return
+    with _INIT_LOCK:
+        if db_path in _INITIALIZED_PATHS:
+            return
+        conn = sqlite3.connect(db_path, timeout=10.0)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            # Multi-dimensional quota storage
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS guest_quota_v2 (
+                    subject_type TEXT,       -- 'composite' | 'fp' | 'ip'
+                    subject_id TEXT,         -- hash or identifier
+                    date TEXT,               -- YYYY-MM-DD (UTC+8)
+                    count INTEGER DEFAULT 0,
+                    meta TEXT,               -- json: ip, ua, fp info
+                    updated_at REAL,
+                    PRIMARY KEY (subject_type, subject_id, date)
+                )
+            """)
+            # Compatibility table for existing legacy queries if any
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS guest_quota (
+                    ip TEXT,
+                    date TEXT,
+                    count INTEGER DEFAULT 0,
+                    updated_at REAL,
+                    PRIMARY KEY (ip, date)
+                )
+            """)
+            conn.commit()
+            _INITIALIZED_PATHS.add(db_path)
+        finally:
+            conn.close()
+
+
+def _get_conn(*, isolation_level: Optional[str] = "") -> sqlite3.Connection:
+    db_path = str(DB_PATH)
+    _ensure_schema(db_path)
+    conn = sqlite3.connect(db_path, timeout=10.0, isolation_level=isolation_level)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    # Multi-dimensional quota storage
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS guest_quota_v2 (
-            subject_type TEXT,       -- 'composite' | 'fp' | 'ip'
-            subject_id TEXT,         -- hash or identifier
-            date TEXT,               -- YYYY-MM-DD (UTC+8)
-            count INTEGER DEFAULT 0,
-            meta TEXT,               -- json: ip, ua, fp info
-            updated_at REAL,
-            PRIMARY KEY (subject_type, subject_id, date)
-        )
-    """)
-    # Compatibility table for existing legacy queries if any
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS guest_quota (
-            ip TEXT,
-            date TEXT,
-            count INTEGER DEFAULT 0,
-            updated_at REAL,
-            PRIMARY KEY (ip, date)
-        )
-    """)
-    conn.commit()
     return conn
 
 
@@ -113,33 +144,37 @@ def get_guest_settings() -> Dict[str, Any]:
 
 
 def get_client_ip(request: Optional[Request]) -> str:
-    """Extract real client IP considering Cloudflare and reverse proxies."""
+    """Extract real client IP, trusting proxy headers only from trusted peers."""
     if not request:
         return "127.0.0.1"
 
-    # 1. Cloudflare connecting IP
-    cf_ip = request.headers.get("CF-Connecting-IP")
-    if cf_ip and cf_ip.strip():
-        return cf_ip.strip()
+    peer_host = ""
+    if request.client and request.client.host:
+        peer_host = request.client.host.strip()
 
-    # 2. X-Real-IP
-    real_ip = request.headers.get("X-Real-IP")
-    if real_ip and real_ip.strip():
-        return real_ip.strip()
+    if peer_host in _trusted_proxies():
+        # 1. Cloudflare connecting IP
+        cf_ip = request.headers.get("CF-Connecting-IP")
+        if cf_ip and cf_ip.strip():
+            return cf_ip.strip()
 
-    # 3. X-Forwarded-For (first non-internal IP)
-    xff = request.headers.get("X-Forwarded-For")
-    if xff and xff.strip():
-        parts = [p.strip() for p in xff.split(",") if p.strip()]
-        if parts:
-            return parts[0]
+        # 2. X-Real-IP
+        real_ip = request.headers.get("X-Real-IP")
+        if real_ip and real_ip.strip():
+            return real_ip.strip()
+
+        # 3. X-Forwarded-For (first non-internal IP)
+        xff = request.headers.get("X-Forwarded-For")
+        if xff and xff.strip():
+            parts = [p.strip() for p in xff.split(",") if p.strip()]
+            if parts:
+                return parts[0]
 
     # 4. Direct socket client host
-    if request.client and request.client.host:
-        host = request.client.host.strip()
-        if host == "::1":
+    if peer_host:
+        if peer_host == "::1":
             return "127.0.0.1"
-        return host
+        return peer_host
 
     return "127.0.0.1"
 
@@ -220,7 +255,8 @@ def get_guest_quota(
     used_fp = 0
     used_ip = 0
 
-    with _get_conn() as conn:
+    conn = _get_conn()
+    try:
         # 1. Composite count
         r1 = conn.execute(
             "SELECT count FROM guest_quota_v2 WHERE subject_type='composite' AND subject_id=? AND date=?",
@@ -251,6 +287,8 @@ def get_guest_quota(
             ).fetchone()
             if r_old:
                 used_ip = r_old["count"]
+    finally:
+        conn.close()
 
     if anti_abuse == "strict":
         used = max(used_comp, used_fp, used_ip)
@@ -295,6 +333,9 @@ def consume_guest_quota(
     Returns:
         (ok, message, remaining)
     """
+    if isinstance(amount, bool) or amount <= 0:
+        raise ValueError("amount must be > 0")
+
     signals = extract_visitor_signals(request_or_ip, ua=ua, device_fp=device_fp)
     settings = get_guest_settings()
     daily_limit = limit if limit is not None else settings["daily_limit"]
@@ -313,74 +354,94 @@ def consume_guest_quota(
     now_ts = time.time()
     meta_json = json.dumps({"ip": signals["ip"], "ua_hash": signals["ua_hash"], "dfp": signals["device_fp"]})
 
-    with _get_conn() as conn:
-        # Read current counts
-        r_comp = conn.execute(
-            "SELECT count FROM guest_quota_v2 WHERE subject_type='composite' AND subject_id=? AND date=?",
-            (signals["composite_id"], date_str)
-        ).fetchone()
-        curr_comp = r_comp["count"] if r_comp else 0
+    with _WRITE_LOCK:
+        conn = _get_conn(isolation_level=None)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            # Read current counts
+            r_comp = conn.execute(
+                "SELECT count FROM guest_quota_v2 WHERE subject_type='composite' AND subject_id=? AND date=?",
+                (signals["composite_id"], date_str)
+            ).fetchone()
+            curr_comp = r_comp["count"] if r_comp else 0
 
-        r_fp = conn.execute(
-            "SELECT count FROM guest_quota_v2 WHERE subject_type='fp' AND subject_id=? AND date=?",
-            (signals["device_fp"], date_str)
-        ).fetchone()
-        curr_fp = r_fp["count"] if r_fp else 0
+            r_fp = conn.execute(
+                "SELECT count FROM guest_quota_v2 WHERE subject_type='fp' AND subject_id=? AND date=?",
+                (signals["device_fp"], date_str)
+            ).fetchone()
+            curr_fp = r_fp["count"] if r_fp else 0
 
-        r_ip = conn.execute(
-            "SELECT count FROM guest_quota_v2 WHERE subject_type='ip' AND subject_id=? AND date=?",
-            (signals["ip"], date_str)
-        ).fetchone()
-        curr_ip = r_ip["count"] if r_ip else 0
+            r_ip = conn.execute(
+                "SELECT count FROM guest_quota_v2 WHERE subject_type='ip' AND subject_id=? AND date=?",
+                (signals["ip"], date_str)
+            ).fetchone()
+            curr_ip = r_ip["count"] if r_ip else 0
 
-        # Check limits
-        if curr_comp + amount > daily_limit:
-            rem = max(0, daily_limit - curr_comp)
-            return False, f"今日游客试用次数已用完（{daily_limit}/{daily_limit} 次），登录后即可继续使用！", rem
+            # Check limits
+            if curr_comp + amount > daily_limit:
+                conn.execute("ROLLBACK")
+                rem = max(0, daily_limit - curr_comp)
+                return False, f"今日游客试用次数已用完（{daily_limit}/{daily_limit} 次），登录后即可继续使用！", rem
 
-        if anti_abuse in ("strict", "standard") and (curr_fp + amount > fp_limit):
-            rem = max(0, fp_limit - curr_fp)
-            return False, f"当前设备今日免费试用次数已用完（{fp_limit}/{fp_limit} 次），登录后即可继续使用！", rem
+            if anti_abuse in ("strict", "standard") and (curr_fp + amount > fp_limit):
+                conn.execute("ROLLBACK")
+                rem = max(0, fp_limit - curr_fp)
+                return False, f"当前设备今日免费试用次数已用完（{fp_limit}/{fp_limit} 次），登录后即可继续使用！", rem
 
-        if anti_abuse == "strict" and (curr_ip + amount > ip_limit):
-            rem = max(0, ip_limit - curr_ip)
-            return False, f"当前网络 IP 今日免费试用次数已用完（{ip_limit}/{ip_limit} 次），登录后即可继续使用！", rem
+            if anti_abuse == "strict" and (curr_ip + amount > ip_limit):
+                conn.execute("ROLLBACK")
+                rem = max(0, ip_limit - curr_ip)
+                return False, f"当前网络 IP 今日免费试用次数已用完（{ip_limit}/{ip_limit} 次），登录后即可继续使用！", rem
 
-        # Increment all 3 dimensions atomically
-        for stype, sid in [
-            ("composite", signals["composite_id"]),
-            ("fp", signals["device_fp"]),
-            ("ip", signals["ip"]),
-        ]:
+            # Increment all 3 dimensions atomically
+            for stype, sid in [
+                ("composite", signals["composite_id"]),
+                ("fp", signals["device_fp"]),
+                ("ip", signals["ip"]),
+            ]:
+                conn.execute("""
+                    INSERT INTO guest_quota_v2 (subject_type, subject_id, date, count, meta, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(subject_type, subject_id, date) DO UPDATE SET
+                        count = count + ?,
+                        updated_at = ?
+                """, (stype, sid, date_str, amount, meta_json, now_ts, amount, now_ts))
+
+            # Also update legacy table for backward compatibility
             conn.execute("""
-                INSERT INTO guest_quota_v2 (subject_type, subject_id, date, count, meta, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(subject_type, subject_id, date) DO UPDATE SET
+                INSERT INTO guest_quota (ip, date, count, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(ip, date) DO UPDATE SET
                     count = count + ?,
                     updated_at = ?
-            """, (stype, sid, date_str, amount, meta_json, now_ts, amount, now_ts))
+            """, (signals["ip"], date_str, amount, now_ts, amount, now_ts))
 
-        # Also update legacy table for backward compatibility
-        conn.execute("""
-            INSERT INTO guest_quota (ip, date, count, updated_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(ip, date) DO UPDATE SET
-                count = count + ?,
-                updated_at = ?
-        """, (signals["ip"], date_str, amount, now_ts, amount, now_ts))
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+            raise
+        finally:
+            if conn.in_transaction:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+            conn.close()
 
-        conn.commit()
+    new_comp = curr_comp + amount
+    new_fp = curr_fp + amount
+    new_ip = curr_ip + amount
 
-        new_comp = curr_comp + amount
-        new_fp = curr_fp + amount
-        new_ip = curr_ip + amount
+    if anti_abuse == "strict":
+        new_used = max(new_comp, new_fp, new_ip)
+    elif anti_abuse == "standard":
+        new_used = max(new_comp, new_fp)
+    else:
+        new_used = new_comp
 
-        if anti_abuse == "strict":
-            new_used = max(new_comp, new_fp, new_ip)
-        elif anti_abuse == "standard":
-            new_used = max(new_comp, new_fp)
-        else:
-            new_used = new_comp
-
-        rem = max(0, daily_limit - new_used)
-        return True, "OK", rem
+    rem = max(0, daily_limit - new_used)
+    return True, "OK", rem

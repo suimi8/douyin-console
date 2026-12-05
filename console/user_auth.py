@@ -45,7 +45,6 @@ VIP_TIERS: Dict[int, Dict[str, Any]] = {
         "daily_quota": 20,
         "max_accounts": 1,
         "max_concurrency": 1,
-        "features": ["base_parse"],
         "limits": {
             "batch_scrape": False,
             "batch_max_items": 0,

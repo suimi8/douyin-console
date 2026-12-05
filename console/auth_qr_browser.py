@@ -687,6 +687,7 @@ async def _cli() -> int:
             p = ROOT / "out" / "qr_login.png"
             p.parent.mkdir(parents=True, exist_ok=True)
             try:
+                from .passport_qr import parse_qr_png
                 p.write_bytes(parse_qr_png(res["qr_png_b64"]))
                 print("二维码已存:", p)
             except Exception as e:
