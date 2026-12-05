@@ -25,8 +25,8 @@
   - [纯协议扫码登录（无浏览器）](#纯协议扫码登录无浏览器--无-pc-客户端)
   - [PC 客户端 Session 导入](#私信--im-会话与-pc-凭据导入)
   - [AI 运营与多重内容安全闸门](#ai-能力与多重安全闸门)
+- [插件生态与开发规范（必须提 PR）](#-插件生态与开发规范必须提-pr)
 - [目录结构](#-目录结构)
-- [离线自动化测试](#-离线自动化测试)
 - [安全规范与已知限制](#-安全规范与已知限制)
 
 ---
@@ -371,35 +371,33 @@ server {
 
 ---
 
+## 🧩 插件生态与开发规范（必须提 PR）
+
+控制台内置 **5 大官方整合插件套件**（全部上架市场，支持停用、删除/卸载与一键重新安装，并实行「管理员全局最高权 + 普通用户默认空列表自由装卸」的双层多租户治理）：
+
+- `live.ops.suite` — 🎬 直播全能运维套件（推流 / 录制切片 / 人气榜投屏与跨房大盘 / 弹幕抽奖 / 告警机器人）
+- `commerce.insights.suite` — 📊 电商带货与数据洞察（小黄车销量榜 / 带货分析 / AI 复盘周报 / 热点灵感 / 16688 供货）
+- `douyin.engagement.suite` — 🎯 抖音私域互动获客（直播间观众私信 / 评论区 AI 互动）
+- `growth.outbound.suite` — 📡 线索雷达与 AI 外呼中心（网约车线索雷达 / 司机 CRM & AI 语音外呼）
+- `ai.proxy.hub` — 🤖 AI 反代网关中心（Claude / Mistral / DeepSeek 三大独立多 Tab 工作台 + DuckDuckGo 联网搜索）
+
+> **⚠️ 插件开发强制要求**：新增或修改任何插件，**必须严格遵守插件专用规则文档 [console/plugins/README.md](console/plugins/README.md) 编写，并通过 Pull Request (PR) 提交审核后方可合入**。
+
+---
+
 ## 📂 目录结构
 
 | 目录 / 文件 | 作用说明 |
 |---|---|
 | `console/` | 后端核心应用包 (FastAPI 路由、多租户鉴权、业务逻辑) |
-| `console/static/` | 前端编译产物 (HTML/JS/CSS，开箱静态托管) |
-| `console/data/` | 运行时数据目录 (SQLite 数据库、主 Token、密钥，已纳入安全保护) |
+| `console/plugins/README.md` | **插件创建规范、安全红线与强制 PR 提交流程** |
+| `console/plugins/market/` | 官方插件市场目录（5 大整合插件套件） |
+| `console/data/` | 运行时数据目录 (SQLite 数据库、主 Token、密钥，已纳入 `.gitignore` 安全保护) |
 | `protocol/` | 抖音核心协议逆向封装 (签名计算、请求构造、解密器) |
-| `out/sdksrc/` | 算法引擎依赖及 bdms 核心运行时 |
 | `scripts/` | 部署、运维、密码重置与管理实用脚本 |
-| `web/` | 前端源码 (React + TypeScript + Vite + TailwindCSS) |
-| `tests/` | 离线自动化测试用例套件 (900+ 用例) |
-| `dist/` | 生产发布包输出目录 (包含 `douyin-console.tar.gz`) |
+| `web/` | 前端源码 (React + TypeScript + Vite) |
 | `Dockerfile` | 生产级轻量容器构建配置 |
 | `docker-compose.yml` | 一键容器编排启动配置 |
-
----
-
-## 🧪 离线自动化测试
-
-项目拥有严格的质量保障规范，根目录 `pytest.ini` 已固定测试路径，测试统一使用 SQLite 临时内存库，默认拦截任何外网 HTTP 请求，确保测试纯粹、安全且不污染生产数据。
-
-```bash
-# 执行全部 900+ 单元测试
-python -m pytest -q
-
-# 仅测试鉴权与安全相关用例
-python -m pytest tests/test_auth_hardening.py tests/test_user_auth_secret_key.py -v
-```
 
 ---
 
