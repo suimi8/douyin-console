@@ -89,7 +89,7 @@ export default function DanmakuLotteryView() {
   const loadGuardTasks = useCallback(async () => {
     try {
       const res = await api.post<{ ok: boolean; tasks?: GuardTask[] }>(
-        '/api/plugins/danmaku.lottery/action/list_guard_tasks',
+        '/api/plugins/live.ops.suite/action/list_guard_tasks',
         {},
       )
       if (res?.ok && Array.isArray(res.tasks)) {
@@ -110,7 +110,7 @@ export default function DanmakuLotteryView() {
         participants_count?: number
         keyword?: string
         prize?: string
-      }>('/api/plugins/danmaku.lottery/action/get_state', {})
+      }>('/api/plugins/live.ops.suite/action/get_state', {})
       if (res?.ok) {
         if (res.status) setHostStatus(res.status)
         if (res.remaining_seconds !== undefined) setHostRemainingSeconds(res.remaining_seconds)
@@ -143,7 +143,7 @@ export default function DanmakuLotteryView() {
     setMsg('')
     try {
       const res = await api.post<DetectRoomResult>(
-        '/api/plugins/danmaku.lottery/action/detect_room',
+        '/api/plugins/live.ops.suite/action/detect_room',
         { room_input: roomInput.trim(), account_id: selectedAccount },
       )
       if (res?.ok) {
@@ -173,7 +173,7 @@ export default function DanmakuLotteryView() {
     try {
       const seconds = Math.max(10, parseInt(countdownMinutes || '5', 10) * 60)
       const res = await api.post<{ ok: boolean; message?: string; error?: string; task?: GuardTask }>(
-        '/api/plugins/danmaku.lottery/action/join_lottery',
+        '/api/plugins/live.ops.suite/action/join_lottery',
         {
           room_input: roomInput.trim(),
           keyword: keyword.trim(),
@@ -200,7 +200,7 @@ export default function DanmakuLotteryView() {
   const handleCancelTask = async (taskId: string) => {
     setBusy(true)
     try {
-      await api.post('/api/plugins/danmaku.lottery/action/cancel_guard_task', { task_id: taskId })
+      await api.post('/api/plugins/live.ops.suite/action/cancel_guard_task', { task_id: taskId })
       await loadGuardTasks()
     } finally {
       setBusy(false)
@@ -211,7 +211,7 @@ export default function DanmakuLotteryView() {
   const handleTriggerTaskDraw = async (taskId: string) => {
     setBusy(true)
     try {
-      await api.post('/api/plugins/danmaku.lottery/action/trigger_task_draw', { task_id: taskId })
+      await api.post('/api/plugins/live.ops.suite/action/trigger_task_draw', { task_id: taskId })
       await loadGuardTasks()
     } finally {
       setBusy(false)
@@ -225,7 +225,7 @@ export default function DanmakuLotteryView() {
     setMsg('')
     try {
       const res = await api.post<{ ok: boolean }>(
-        '/api/plugins/danmaku.lottery/action/trigger_lottery',
+        '/api/plugins/live.ops.suite/action/trigger_lottery',
         {
           keyword: hostKeyword.trim(),
           prize: hostPrize.trim(),
@@ -251,7 +251,7 @@ export default function DanmakuLotteryView() {
     setMsg('')
     try {
       const res = await api.post<{ ok: boolean; winners?: WinnerItem[] }>(
-        '/api/plugins/danmaku.lottery/action/draw_winners',
+        '/api/plugins/live.ops.suite/action/draw_winners',
         {},
       )
       if (res?.ok && Array.isArray(res.winners)) {

@@ -23,7 +23,7 @@ export default function LiveCenter(_props?: { defaultTab?: TabKey }) {
           📡 直播间监控与采集调度中心
         </span>
         <span style={{ fontSize: 12, color: 'var(--text-muted, #888)' }}>
-          💡 提示：直播人气榜投屏、伴侣推流、全自动录制、小黄车榜单已彻底拆解为独立插件，请在左侧边栏「插件功能」中访问专属工作台。
+          💡 提示：直播伴侣推流、自动录制、人气榜投屏、弹幕抽奖、告警推送与小黄车榜单已整合至「插件功能」中的「直播全能运维套件」与「电商带货与数据洞察」，可前往插件市场按需安装。
         </span>
       </div>
 

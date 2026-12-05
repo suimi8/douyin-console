@@ -68,6 +68,7 @@ web/.env.*.local
 # 插件: 市场目录里的第三方插件不进仓库, 但本仓自带的示例插件要跟踪
 console/plugins/installed/
 console/plugins/**/*.zip
+console/plugins/**/node_modules/
 
 # 从抖音 CDN 抓下来的第三方 chunk (243KB minified), 用 _work/download_chunks.py 可复现
 _work/im_capture/

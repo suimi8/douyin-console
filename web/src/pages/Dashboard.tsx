@@ -26,6 +26,7 @@ import type { Tone } from '../components/ui'
 import { roomStat } from '../components/RoomTable'
 import type { CollectorRoom } from '../components/RoomTable'
 import DashboardPlugins from '../components/DashboardPlugins'
+import { RadarIcon, PhoneBotIcon } from '../components/Icons'
 
 // 后端真实形状, 与 types.ts 里的旧假设不一致 (见报告)。
 interface CollectorStatusResp {
@@ -293,6 +294,40 @@ export default function Dashboard() {
             >
               {isAdmin ? '会员配置 →' : '会员权益与升级 →'}
             </button>
+          </div>
+        </div>
+
+        {/* 新增业务工作台快捷入口 */}
+        <div
+          className="card"
+          style={{
+            padding: '12px 18px',
+            display: 'flex',
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 12,
+            borderColor: 'color-mix(in srgb, var(--accent) 28%, var(--line))',
+            background: 'linear-gradient(135deg, color-mix(in srgb, var(--accent) 6%, var(--bg2)), var(--bg2))',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', minWidth: 0 }}>
+            <Badge tone="info">新增业务工作台快捷入口</Badge>
+            <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--fg)' }}>
+              全网评论/弹幕线索获客闭环 &amp; AI 智能外呼回访
+            </span>
+            <span className="hint">关键词线索雷达 → 拟人防封互动 → 主页钩子引流私信 → AI 语音外呼</span>
+          </div>
+          <div className="hstack" style={{ gap: 8 }}>
+            <Button size="sm" kind="primary" onClick={() => nav('/plugins/lead.growth.radar')}>
+              <RadarIcon size={14} />
+              <span>线索获客闭环</span>
+            </Button>
+            <Button size="sm" onClick={() => nav('/plugins/ai.outbound.bot')}>
+              <PhoneBotIcon size={14} />
+              <span>AI 外呼中心</span>
+            </Button>
           </div>
         </div>
 

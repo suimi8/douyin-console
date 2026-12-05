@@ -1,0 +1,80 @@
+{
+  "plugin_id": "ai.proxy.hub",
+  "name": "AI 反代网关中心",
+  "version": "2.0.0",
+  "author": "Douyin Console Suite",
+  "description": "三合一内置多模型 AI 反代网关中心：统一集成 Claude 反代网关（OpenAI/Responses/Anthropic 三协议与 5h/7d 账号池）、Mistral 反代网关（Pro/Free 轮询池与多模态桥接）及 DeepSeek 反代网关（网页端 PoW WASM 适配器与本地集群），内置 DuckDuckGo 联网搜索与双重 RBAC 权限隔离。",
+  "entrypoint": "plugin:AIProxyHubPlugin",
+  "permissions": [
+    "net:http",
+    "read:store",
+    "llm:call",
+    "settings:read",
+    "events:publish",
+    "ui:panel"
+  ],
+  "event_subscriptions": [],
+  "config": {
+    "claude_port": 8787,
+    "mistral_proxy_port": 8799,
+    "mistral_gui_port": 8790,
+    "deepseek_proxy_url": "http://127.0.0.1:8761/v1"
+  },
+  "requires": {
+    "platform": "1.0.0"
+  },
+  "tags": [
+    "Claude反代",
+    "Mistral反代",
+    "DeepSeek反代",
+    "AI网关",
+    "DuckDuckGo联网"
+  ],
+  "ui": [
+    {
+      "key": "overview",
+      "title": "AI 反代网关中心状态总览",
+      "description": "Claude / Mistral / DeepSeek 三大反代引擎运行状态与兼容端点",
+      "refresh_interval_s": 15,
+      "components": [
+        {
+          "key": "kpi_claude",
+          "type": "card",
+          "title": "Claude 反代引擎",
+          "data_source": "kpi_claude",
+          "refresh_interval_s": 10,
+          "props": {
+            "label": "Claude 状态"
+          }
+        },
+        {
+          "key": "kpi_mistral",
+          "type": "card",
+          "title": "Mistral 反代引擎",
+          "data_source": "kpi_mistral",
+          "refresh_interval_s": 10,
+          "props": {
+            "label": "Mistral 状态"
+          }
+        },
+        {
+          "key": "kpi_deepseek",
+          "type": "card",
+          "title": "DeepSeek 反代引擎",
+          "data_source": "kpi_deepseek",
+          "refresh_interval_s": 10,
+          "props": {
+            "label": "DeepSeek 状态"
+          }
+        },
+        {
+          "key": "guide_markdown",
+          "type": "markdown",
+          "title": "三引擎能力与权限隔离说明",
+          "data_source": "guide_markdown",
+          "refresh_interval_s": 0
+        }
+      ]
+    }
+  ]
+}

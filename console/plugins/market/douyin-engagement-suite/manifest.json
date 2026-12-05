@@ -1,0 +1,73 @@
+{
+  "plugin_id": "douyin.engagement.suite",
+  "name": "抖音私域互动获客",
+  "version": "2.0.0",
+  "author": "Douyin Console Suite",
+  "description": "二合一抖音精准私域互动工作台：整合直播间在线观众 200+ 实时抓取与高价值用户批量私信触达，以及作品评论区 AI 人设智能回复、意图识别与防违规草稿审校。",
+  "entrypoint": "plugin:DouyinEngagementSuitePlugin",
+  "permissions": [
+    "read:store",
+    "write:store",
+    "read:accounts",
+    "llm:call",
+    "net:http",
+    "settings:read",
+    "ui:panel"
+  ],
+  "event_subscriptions": [
+    "room.sample"
+  ],
+  "config": {
+    "batch_interval_s": 5,
+    "dry_run": true
+  },
+  "requires": {
+    "platform": "1.0.0"
+  },
+  "tags": [
+    "直播观众私信",
+    "评论区AI互动",
+    "私域获客"
+  ],
+  "ui": [
+    {
+      "key": "overview",
+      "title": "抖音私域互动概览",
+      "description": "直播间观众采集批量私信与评论区 AI 智能互动运行状态",
+      "refresh_interval_s": 20,
+      "components": [
+        {
+          "key": "kpi_sent_count",
+          "type": "card",
+          "title": "本次累计私信触达",
+          "data_source": "kpi_sent_count",
+          "refresh_interval_s": 15,
+          "props": {
+            "label": "私信触达",
+            "unit": "人",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_audience_cached",
+          "type": "card",
+          "title": "最近抓取在线观众",
+          "data_source": "kpi_audience_cached",
+          "refresh_interval_s": 15,
+          "props": {
+            "label": "观众数",
+            "unit": "人",
+            "format": "int"
+          }
+        },
+        {
+          "key": "guide_markdown",
+          "type": "markdown",
+          "title": "使用说明",
+          "data_source": "guide_markdown",
+          "refresh_interval_s": 0
+        }
+      ]
+    }
+  ]
+}

@@ -787,6 +787,176 @@ CREATE TABLE IF NOT EXISTS self_products (
 );
 CREATE INDEX IF NOT EXISTS ix_self_prod_cat ON self_products(category, enabled);
 CREATE INDEX IF NOT EXISTS ix_self_prod_pinned ON self_products(is_pinned, sort_order);
+
+-- ------------------------------------------------- 评论区/弹幕线索雷达 (Lead Radar)
+CREATE TABLE IF NOT EXISTS lead_campaigns (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL DEFAULT '',
+    account_id TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL,
+    industry TEXT NOT NULL DEFAULT 'ride_hailing',
+    status TEXT NOT NULL DEFAULT 'active',
+    keywords_json TEXT NOT NULL DEFAULT '[]',
+    exclude_keywords_json TEXT NOT NULL DEFAULT '[]',
+    source_modes_json TEXT NOT NULL DEFAULT '["video_search","live_danmaku"]',
+    target_aweme_ids_json TEXT NOT NULL DEFAULT '[]',
+    profile_hook TEXT NOT NULL DEFAULT '',
+    reply_style TEXT NOT NULL DEFAULT 'peer_helper',
+    reply_prompt TEXT NOT NULL DEFAULT '',
+    city TEXT NOT NULL DEFAULT '',
+    max_per_hour INTEGER NOT NULL DEFAULT 8,
+    max_per_day INTEGER NOT NULL DEFAULT 30,
+    max_per_video INTEGER NOT NULL DEFAULT 2,
+    min_interval_s REAL NOT NULL DEFAULT 25.0,
+    max_interval_s REAL NOT NULL DEFAULT 55.0,
+    min_score INTEGER NOT NULL DEFAULT 20,
+    dry_run INTEGER NOT NULL DEFAULT 1,
+    auto_reply_enabled INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_scan_at REAL,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_lead_camp_owner ON lead_campaigns(owner_id, account_id, enabled);
+CREATE INDEX IF NOT EXISTS ix_lead_camp_acct ON lead_campaigns(account_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS lead_captures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id TEXT NOT NULL DEFAULT '',
+    account_id TEXT NOT NULL DEFAULT '',
+    campaign_id TEXT NOT NULL DEFAULT '',
+    source_type TEXT NOT NULL DEFAULT 'video_search',
+    aweme_id TEXT NOT NULL DEFAULT '',
+    aweme_desc TEXT DEFAULT '',
+    aweme_author TEXT NOT NULL DEFAULT '',
+    room_id TEXT DEFAULT '',
+    cid TEXT NOT NULL DEFAULT '',
+    comment_id TEXT NOT NULL DEFAULT '',
+    root_cid TEXT DEFAULT '',
+    parent_cid TEXT DEFAULT '',
+    peer_uid TEXT DEFAULT '',
+    peer_sec_uid TEXT DEFAULT '',
+    peer_name TEXT DEFAULT '',
+    peer_nickname TEXT NOT NULL DEFAULT '',
+    comment_text TEXT NOT NULL DEFAULT '',
+    matched_keywords_json TEXT NOT NULL DEFAULT '[]',
+    intent_score INTEGER NOT NULL DEFAULT 0,
+    intent_reason TEXT DEFAULT '',
+    score INTEGER NOT NULL DEFAULT 0,
+    score_reason TEXT NOT NULL DEFAULT '',
+    reply_draft TEXT DEFAULT '',
+    draft_reply TEXT NOT NULL DEFAULT '',
+    draft_model TEXT NOT NULL DEFAULT '',
+    reply_status TEXT NOT NULL DEFAULT 'new',
+    like_status TEXT NOT NULL DEFAULT 'not_supported',
+    reply_cid TEXT DEFAULT '',
+    reply_error TEXT DEFAULT '',
+    dm_inbound INTEGER NOT NULL DEFAULT 0,
+    dm_conversation_id TEXT DEFAULT '',
+    dm_inbound_at REAL,
+    converted_at REAL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    replied_at REAL,
+    updated_at REAL NOT NULL,
+    UNIQUE(campaign_id, comment_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_lead_cap_cid
+    ON lead_captures(owner_id, account_id, source_type, aweme_id, cid)
+    WHERE cid <> '';
+CREATE INDEX IF NOT EXISTS ix_lead_cap_owner_status ON lead_captures(owner_id, account_id, reply_status, created_at);
+CREATE INDEX IF NOT EXISTS ix_lead_cap_camp ON lead_captures(campaign_id, score DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_lead_cap_peer ON lead_captures(account_id, peer_uid, peer_sec_uid);
+
+-- ------------------------------------------------- 司机线索库 & AI 外呼机器人 (Outbound Bot)
+CREATE TABLE IF NOT EXISTS driver_leads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL,
+    phone_masked TEXT NOT NULL DEFAULT '',
+    city TEXT DEFAULT '',
+    vehicle_status TEXT DEFAULT '',
+    platform TEXT DEFAULT '',
+    tags TEXT DEFAULT '',
+    notes TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    call_count INTEGER NOT NULL DEFAULT 0,
+    last_call_at REAL,
+    last_summary TEXT DEFAULT '',
+    wechat_added INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    UNIQUE(owner_id, phone)
+);
+CREATE INDEX IF NOT EXISTS ix_driver_leads_owner_status ON driver_leads(owner_id, status, updated_at);
+CREATE INDEX IF NOT EXISTS ix_driver_leads_city ON driver_leads(owner_id, city);
+
+CREATE TABLE IF NOT EXISTS outbound_campaigns (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL,
+    industry TEXT NOT NULL DEFAULT 'ride_hailing',
+    mode TEXT NOT NULL DEFAULT 'simulator',
+    opening_template TEXT NOT NULL,
+    reward_policy TEXT NOT NULL DEFAULT '',
+    wechat_hook TEXT NOT NULL DEFAULT '',
+    persona_prompt TEXT NOT NULL DEFAULT '',
+    voice_style TEXT NOT NULL DEFAULT 'warm_colleague',
+    gateway_url TEXT NOT NULL DEFAULT '',
+    gateway_token_enc TEXT NOT NULL DEFAULT '',
+    call_window_start TEXT NOT NULL DEFAULT '09:00',
+    call_window_end TEXT NOT NULL DEFAULT '20:00',
+    max_concurrency INTEGER NOT NULL DEFAULT 3,
+    cooldown_days INTEGER NOT NULL DEFAULT 3,
+    max_turns INTEGER NOT NULL DEFAULT 8,
+    status TEXT NOT NULL DEFAULT 'idle',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_outbound_camp_owner ON outbound_campaigns(owner_id, status, updated_at);
+
+CREATE TABLE IF NOT EXISTS outbound_calls (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL DEFAULT '',
+    campaign_id TEXT NOT NULL DEFAULT '',
+    driver_id INTEGER,
+    driver_name TEXT DEFAULT '',
+    driver_phone_masked TEXT DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'simulator',
+    call_status TEXT NOT NULL DEFAULT 'queued',
+    outcome TEXT DEFAULT '',
+    stage TEXT NOT NULL DEFAULT 'opening',
+    transcript_json TEXT NOT NULL DEFAULT '[]',
+    summary TEXT DEFAULT '',
+    turns_count INTEGER NOT NULL DEFAULT 0,
+    external_call_id TEXT DEFAULT '',
+    started_at REAL NOT NULL,
+    ended_at REAL
+);
+CREATE INDEX IF NOT EXISTS ix_outbound_calls_owner ON outbound_calls(owner_id, campaign_id, started_at);
+CREATE INDEX IF NOT EXISTS ix_outbound_calls_driver ON outbound_calls(owner_id, driver_id, started_at);
+
+-- ---------------------------------------------------------------- 多租户插件治理 (每用户独立装卸启停 + 管理员全局策略)
+CREATE TABLE IF NOT EXISTS user_plugins (
+    user_id      TEXT NOT NULL,
+    plugin_id    TEXT NOT NULL,
+    installed    INTEGER NOT NULL DEFAULT 1,
+    enabled      INTEGER NOT NULL DEFAULT 1,
+    installed_at REAL NOT NULL DEFAULT 0,
+    updated_at   REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, plugin_id)
+);
+CREATE INDEX IF NOT EXISTS ix_user_plugins_uid ON user_plugins(user_id, installed);
+
+CREATE TABLE IF NOT EXISTS plugin_policies (
+    plugin_id    TEXT PRIMARY KEY,
+    allow_users  INTEGER NOT NULL DEFAULT 1,
+    note         TEXT DEFAULT '',
+    updated_by   TEXT DEFAULT '',
+    updated_at   REAL NOT NULL DEFAULT 0
+);
 """
 
 # 账号维度表的索引统一在迁移之后创建: 旧库的表还没有 account_id 列,
@@ -1281,6 +1451,31 @@ class Store:
             "ALTER TABLE user_profiles ADD COLUMN owner_id TEXT",
             "ALTER TABLE user_batch_results ADD COLUMN owner_id TEXT",
             "ALTER TABLE ai_chat_messages ADD COLUMN owner_id TEXT",
+            # Lead Radar 兼容补列 (同时满足 store.SCHEMA 与 LeadRadarService)
+            "ALTER TABLE lead_campaigns ADD COLUMN status TEXT NOT NULL DEFAULT 'active'",
+            "ALTER TABLE lead_campaigns ADD COLUMN reply_prompt TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE lead_campaigns ADD COLUMN city TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE lead_campaigns ADD COLUMN min_score INTEGER NOT NULL DEFAULT 20",
+            "ALTER TABLE lead_campaigns ADD COLUMN last_error TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE lead_campaigns ADD COLUMN auto_reply_enabled INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE lead_campaigns ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE lead_captures ADD COLUMN aweme_author TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE lead_captures ADD COLUMN comment_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE lead_captures ADD COLUMN peer_nickname TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE lead_captures ADD COLUMN score INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE lead_captures ADD COLUMN score_reason TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE lead_captures ADD COLUMN draft_reply TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE lead_captures ADD COLUMN draft_model TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE lead_captures ADD COLUMN dm_inbound INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE lead_captures ADD COLUMN dm_inbound_at REAL",
+            "ALTER TABLE lead_captures ADD COLUMN converted_at REAL",
+            "ALTER TABLE lead_captures ADD COLUMN note TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE lead_captures ADD COLUMN cid TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE lead_captures ADD COLUMN peer_name TEXT DEFAULT ''",
+            "ALTER TABLE lead_captures ADD COLUMN intent_score INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE lead_captures ADD COLUMN intent_reason TEXT DEFAULT ''",
+            "ALTER TABLE lead_captures ADD COLUMN reply_draft TEXT DEFAULT ''",
+            "ALTER TABLE lead_captures ADD COLUMN like_status TEXT NOT NULL DEFAULT 'not_supported'",
         ):
             try:
                 self._conn.execute(_sql)
@@ -3866,6 +4061,207 @@ class Store:
             n = cur.rowcount
             self._conn.commit()
         return int(n)
+
+    # ------------------------------------------------- 通用单写封装 & 获客线索辅助
+    async def execute_write(self, sql: str, args: Sequence[Any] = ()) -> None:
+        """通用异步写操作：投递单写队列并立即刷盘。"""
+        await self.submit(sql, tuple(args or ()))
+        await self.flush()
+
+    def lead_context_for_peer(self, account_id: str, peer_uid: str = "",
+                              peer_sec_uid: str = "") -> Optional[Dict[str, Any]]:
+        """按 peer_uid / peer_sec_uid 查询最近一条获客线索上下文（供私信跟进联动）。"""
+        aid = str(account_id or "").strip()
+        puid = str(peer_uid or "").strip()
+        psec = str(peer_sec_uid or "").strip()
+        if not aid or (not puid and not psec):
+            return None
+        conds: List[str] = []
+        args: List[Any] = [aid]
+        if puid:
+            conds.append("c.peer_uid=?")
+            args.append(puid)
+        if psec:
+            conds.append("c.peer_sec_uid=?")
+            args.append(psec)
+        row = self.query_one(
+            "SELECT c.*, g.name AS campaign_name, g.industry AS campaign_industry, "
+            "g.profile_hook AS campaign_profile_hook, g.reply_style AS campaign_reply_style "
+            "FROM lead_captures c "
+            "LEFT JOIN lead_campaigns g ON g.id = c.campaign_id "
+            "WHERE c.account_id=? AND (" + " OR ".join(conds) + ") "
+            "ORDER BY c.created_at DESC, c.id DESC LIMIT 1",
+            tuple(args),
+        )
+        if not row:
+            return None
+        try:
+            row["matched_keywords"] = json.loads(row.get("matched_keywords_json") or "[]")
+        except Exception:
+            row["matched_keywords"] = []
+        return row
+
+    async def lead_mark_dm_inbound(self, account_id: str, peer_uid: str = "",
+                                     conversation_id: str = "",
+                                     peer_sec_uid: str = "",
+                                     dm_conversation_id: str = "") -> int:
+        """评论区触达用户进线私信后，关联会话 ID 并更新状态为 dm_inbound。"""
+        aid = str(account_id or "").strip()
+        puid = str(peer_uid or "").strip()
+        psec = str(peer_sec_uid or "").strip()
+        cid = str(conversation_id or dm_conversation_id or "").strip()
+        if not aid or (not puid and not psec):
+            return 0
+        conds: List[str] = []
+        match_args: List[Any] = [aid]
+        if puid:
+            conds.append("peer_uid=?")
+            match_args.append(puid)
+        if psec:
+            conds.append("peer_sec_uid=?")
+            match_args.append(psec)
+        where = "account_id=? AND (" + " OR ".join(conds) + ")"
+        hits = self.query("SELECT id FROM lead_captures WHERE " + where, tuple(match_args))
+        if not hits:
+            return 0
+        now = time.time()
+        await self.execute_write(
+            "UPDATE lead_captures SET "
+            "dm_conversation_id=CASE WHEN ?<>'' THEN ? ELSE dm_conversation_id END, "
+            "dm_inbound=1, "
+            "dm_inbound_at=COALESCE(dm_inbound_at, ?), "
+            "reply_status=CASE WHEN reply_status IN ('new','captured','draft','sent','replied','pending') "
+            "THEN 'dm_inbound' ELSE reply_status END, "
+            "updated_at=? WHERE " + where,
+            tuple([cid, cid, now, now] + match_args),
+        )
+        return len(hits)
+
+    # ------------------------------------------------------------ 多租户插件状态与管理员全局策略
+    def get_user_plugins(self, user_id: str) -> Dict[str, Dict[str, Any]]:
+        uid = str(user_id or "").strip()
+        if not uid:
+            return {}
+        rows = self.query(
+            "SELECT plugin_id, installed, enabled, installed_at, updated_at "
+            "FROM user_plugins WHERE user_id=?",
+            (uid,),
+        )
+        return {
+            str(r["plugin_id"]): {
+                "plugin_id": str(r["plugin_id"]),
+                "installed": bool(r.get("installed")),
+                "enabled": bool(r.get("enabled")),
+                "installed_at": float(r.get("installed_at") or 0),
+                "updated_at": float(r.get("updated_at") or 0),
+            }
+            for r in rows
+            if r.get("plugin_id")
+        }
+
+    def get_user_plugin(self, user_id: str, plugin_id: str) -> Optional[Dict[str, Any]]:
+        uid = str(user_id or "").strip()
+        pid = str(plugin_id or "").strip()
+        if not uid or not pid:
+            return None
+        r = self.query_one(
+            "SELECT plugin_id, installed, enabled, installed_at, updated_at "
+            "FROM user_plugins WHERE user_id=? AND plugin_id=?",
+            (uid, pid),
+        )
+        if not r:
+            return None
+        return {
+            "plugin_id": str(r["plugin_id"]),
+            "installed": bool(r.get("installed")),
+            "enabled": bool(r.get("enabled")),
+            "installed_at": float(r.get("installed_at") or 0),
+            "updated_at": float(r.get("updated_at") or 0),
+        }
+
+    async def set_user_plugin(
+        self, user_id: str, plugin_id: str, *, installed: bool, enabled: bool
+    ) -> Dict[str, Any]:
+        uid = str(user_id or "").strip()
+        pid = str(plugin_id or "").strip()
+        now = time.time()
+        cur = self.get_user_plugin(uid, pid)
+        inst_at = float((cur or {}).get("installed_at") or now) if installed else 0.0
+        await self.execute_write(
+            "INSERT INTO user_plugins(user_id, plugin_id, installed, enabled, installed_at, updated_at) "
+            "VALUES(?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(user_id, plugin_id) DO UPDATE SET "
+            "installed=excluded.installed, enabled=excluded.enabled, "
+            "installed_at=CASE WHEN excluded.installed=1 AND user_plugins.installed=0 "
+            "THEN excluded.updated_at ELSE user_plugins.installed_at END, "
+            "updated_at=excluded.updated_at",
+            (uid, pid, 1 if installed else 0, 1 if (installed and enabled) else 0, inst_at, now),
+        )
+        return {
+            "user_id": uid,
+            "plugin_id": pid,
+            "installed": bool(installed),
+            "enabled": bool(installed and enabled),
+            "updated_at": now,
+        }
+
+    def get_plugin_policies(self) -> Dict[str, Dict[str, Any]]:
+        rows = self.query(
+            "SELECT plugin_id, allow_users, note, updated_by, updated_at FROM plugin_policies"
+        )
+        return {
+            str(r["plugin_id"]): {
+                "plugin_id": str(r["plugin_id"]),
+                "allow_users": bool(r.get("allow_users", 1)),
+                "note": str(r.get("note") or ""),
+                "updated_by": str(r.get("updated_by") or ""),
+                "updated_at": float(r.get("updated_at") or 0),
+            }
+            for r in rows
+            if r.get("plugin_id")
+        }
+
+    def get_plugin_policy(self, plugin_id: str) -> Dict[str, Any]:
+        pid = str(plugin_id or "").strip()
+        r = self.query_one(
+            "SELECT plugin_id, allow_users, note, updated_by, updated_at "
+            "FROM plugin_policies WHERE plugin_id=?",
+            (pid,),
+        )
+        if not r:
+            return {"plugin_id": pid, "allow_users": True, "note": "", "updated_by": "", "updated_at": 0.0}
+        return {
+            "plugin_id": str(r["plugin_id"]),
+            "allow_users": bool(r.get("allow_users", 1)),
+            "note": str(r.get("note") or ""),
+            "updated_by": str(r.get("updated_by") or ""),
+            "updated_at": float(r.get("updated_at") or 0),
+        }
+
+    async def set_plugin_policy(
+        self, plugin_id: str, *, allow_users: bool, note: str = "", updated_by: str = "admin"
+    ) -> Dict[str, Any]:
+        pid = str(plugin_id or "").strip()
+        now = time.time()
+        await self.execute_write(
+            "INSERT INTO plugin_policies(plugin_id, allow_users, note, updated_by, updated_at) "
+            "VALUES(?, ?, ?, ?, ?) "
+            "ON CONFLICT(plugin_id) DO UPDATE SET "
+            "allow_users=excluded.allow_users, note=excluded.note, "
+            "updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+            (pid, 1 if allow_users else 0, str(note or "")[:300], str(updated_by or "admin"), now),
+        )
+        return self.get_plugin_policy(pid)
+
+    async def purge_legacy_plugins(self, legacy_ids: Sequence[str]) -> int:
+        ids = [str(x).strip() for x in legacy_ids if str(x).strip()]
+        if not ids:
+            return 0
+        ph = ",".join("?" for _ in ids)
+        await self.execute_write(f"DELETE FROM plugins WHERE plugin_id IN ({ph})", tuple(ids))
+        await self.execute_write(f"DELETE FROM user_plugins WHERE plugin_id IN ({ph})", tuple(ids))
+        await self.execute_write(f"DELETE FROM plugin_policies WHERE plugin_id IN ({ph})", tuple(ids))
+        return len(ids)
 
 
 _store: Optional[Store] = None

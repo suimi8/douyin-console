@@ -1,0 +1,141 @@
+{
+  "plugin_id": "live.ops.suite",
+  "name": "直播全能运维套件",
+  "version": "2.0.0",
+  "author": "Douyin Console Suite",
+  "description": "五合一全能直播间运维工作台：整合直播伴侣免装推流、7x24 无损录制切片、实时人气榜投屏与跨房大盘 TTS 播报、弹幕口令抽奖/福袋守护，以及企微/飞书/Telegram 开播与大额打赏告警推送机器人。",
+  "entrypoint": "plugin:LiveOpsSuitePlugin",
+  "permissions": [
+    "read:store",
+    "read:accounts",
+    "analytics:read",
+    "events:subscribe",
+    "net:http",
+    "settings:read",
+    "ui:panel"
+  ],
+  "event_subscriptions": [
+    "room.danmaku",
+    "room.sample",
+    "room.lottery",
+    "room.rank",
+    "rank.changed",
+    "alert.fired"
+  ],
+  "config": {
+    "lottery_keyword": "我要中大奖",
+    "prize_name": "精选宠粉礼包",
+    "winner_count": 3,
+    "countdown_seconds": 60,
+    "webhook_type": "wechat",
+    "webhook_url": "",
+    "tg_chat_id": "",
+    "notify_on_live": true,
+    "notify_on_large_gift": true
+  },
+  "requires": {
+    "platform": "1.0.0"
+  },
+  "tags": [
+    "直播推流",
+    "自动录制",
+    "人气榜投屏",
+    "弹幕抽奖",
+    "告警机器人"
+  ],
+  "ui": [
+    {
+      "key": "webhook_bot_overview",
+      "title": "开播与打赏告警推送机器人",
+      "description": "企业微信、飞书与 Telegram 告警推送通道配置及实时推送日志",
+      "refresh_interval_s": 15,
+      "components": [
+        {
+          "key": "kpi_pushed_count",
+          "type": "card",
+          "title": "已推送消息数",
+          "data_source": "kpi_pushed_count",
+          "refresh_interval_s": 10,
+          "props": {
+            "label": "累计投递次数",
+            "unit": "次",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_bot_status",
+          "type": "card",
+          "title": "机器人连接状态",
+          "data_source": "kpi_bot_status",
+          "refresh_interval_s": 10,
+          "props": {
+            "label": "通道就绪度"
+          }
+        },
+        {
+          "key": "webhook_config_form",
+          "type": "form",
+          "title": "机器人推送规则配置",
+          "data_source": "webhook_config_form",
+          "refresh_interval_s": 0,
+          "props": {
+            "save_key": "live.ops.suite",
+            "submit_label": "保存并更新推送规则",
+            "fields": [
+              {
+                "key": "webhook_type",
+                "label": "推送通道平台",
+                "type": "select",
+                "options": [
+                  "wechat",
+                  "feishu",
+                  "telegram"
+                ],
+                "default": "wechat"
+              },
+              {
+                "key": "webhook_url",
+                "label": "Webhook 地址 / TG Token",
+                "type": "text",
+                "default": ""
+              },
+              {
+                "key": "tg_chat_id",
+                "label": "Telegram Chat ID (TG 专用)",
+                "type": "text",
+                "default": ""
+              },
+              {
+                "key": "notify_on_live",
+                "label": "直播开播 / 下播通知",
+                "type": "bool",
+                "default": true
+              },
+              {
+                "key": "notify_on_large_gift",
+                "label": "大额打赏提醒 (≥1000 钻石)",
+                "type": "bool",
+                "default": true
+              }
+            ]
+          }
+        },
+        {
+          "key": "bot_event_logs",
+          "type": "log",
+          "title": "推送事件日志流",
+          "data_source": "bot_event_logs",
+          "refresh_interval_s": 5,
+          "props": {
+            "max_lines": 200,
+            "level_filter": [
+              "info",
+              "warn",
+              "error"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

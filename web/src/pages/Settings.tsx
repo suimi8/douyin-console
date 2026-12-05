@@ -26,7 +26,6 @@ import { Badge, Button, Card, Confirm, ErrorBox, Grid, Mono, Page, Stack, Tabs }
 import { CategoryCard, ResetDialog } from '../components/settings/CategoryPanels'
 import { DOMAIN_ROUTES } from '../components/settings/PageSettings'
 import { LlmSection } from '../components/settings/LlmSection'
-import { DeepSeekSection } from '../components/settings/DeepSeekSection'
 import { RuntimeSection } from '../components/settings/RuntimeSection'
 import { TokenSection } from '../components/settings/TokenSection'
 import { pickPaths } from '../components/settings/shared'
@@ -287,7 +286,6 @@ export default function Settings() {
 
       {/* ---------------- LLM / 运行时 ---------------- */}
       <LlmSection />
-      <DeepSeekSection />
       <RuntimeSection />
 
       <Confirm

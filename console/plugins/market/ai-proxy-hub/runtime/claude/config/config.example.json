@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "server": {
+    "port": 8787,
+    "host": "127.0.0.1"
+  },
+  "settings": {
+    "pricePerMillionTokens": 0
+  },
+  "keys": [
+    {
+      "id": "k_example",
+      "name": "调用 Key（示例已停用）",
+      "key": "sk-your-random-generated-key",
+      "enabled": false,
+      "createdAt": 1700000000000,
+      "expiresAt": null,
+      "models": [],
+      "rpm": 0,
+      "tpm": 0,
+      "ipWhitelist": [],
+      "quota": {
+        "limitTokens": 0,
+        "usedTokens": 0,
+        "limitRequests": 0,
+        "usedRequests": 0
+      },
+      "lastUsedAt": null,
+      "lastIp": null,
+      "role": "inference"
+    },
+    {
+      "name": "管理 Key（示例已停用，请生成独立随机值）",
+      "id": "k_admin_example",
+      "role": "admin",
+      "key": "replace-with-a-new-random-admin-key",
+      "enabled": false
+    }
+  ]
+}

@@ -585,6 +585,7 @@ class PluginContext:
                 "users", "settings", "audit_logs", "accounts",
                 "llm_credentials", "llm_providers", "ds_web_sessions",
                 "im_messages", "event_log",
+                "driver_leads", "outbound_campaigns", "outbound_calls",
                 "sqlite_master", "sqlite_schema", "sqlite_temp_master",
             }
             sql_lower = sql.lower()

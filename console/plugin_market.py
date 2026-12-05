@@ -250,9 +250,10 @@ class PluginMarket:
         try:
             mf = json.loads((d / MANIFEST_NAME).read_text("utf-8"))
             entry["manifest"] = mf
+            entry["manifest_plugin_id"] = str(mf.get("plugin_id") or d.name)
             entry.update({k: mf.get(k) for k in
                           ("name", "version", "author", "description",
-                           "permissions", "event_subscriptions", "ui")})
+                           "permissions", "event_subscriptions", "ui", "tags")})
             entry["valid"] = True
         except Exception as e:                      # noqa: BLE001
             entry["valid"] = False
@@ -275,9 +276,10 @@ class PluginMarket:
                     return entry
                 mf = json.loads(zf.read(mfname).decode("utf-8"))
                 entry["manifest"] = mf
+                entry["manifest_plugin_id"] = str(mf.get("plugin_id") or z.stem)
                 entry.update({k: mf.get(k) for k in
                               ("name", "version", "author", "description",
-                               "permissions", "event_subscriptions", "ui")})
+                               "permissions", "event_subscriptions", "ui", "tags")})
                 entry["valid"] = True
                 entry["zip_files"] = len(names)
         except Exception as e:                      # noqa: BLE001
@@ -390,8 +392,12 @@ class PluginMarket:
 
     def get(self, plugin_id: str) -> Optional[Dict[str, Any]]:
         pid = self._resolve_id(plugin_id)
+        alt_dot = pid.replace("-", ".")
+        alt_dash = pid.replace(".", "-")
         for e in self.index():
-            if e["plugin_id"] == pid:
+            eid = str(e.get("plugin_id") or "")
+            mf_id = str(e.get("manifest_plugin_id") or (e.get("manifest") or {}).get("plugin_id") or "")
+            if pid in (eid, mf_id) or alt_dot in (eid, mf_id) or alt_dash in (eid, mf_id):
                 return e
         return None
 
@@ -610,18 +616,20 @@ class PluginMarket:
         if not e:
             return {"ok": False, "plugin_id": plugin_id,
                     "errors": ["市场里没有这个插件"]}
+        dir_slug = str(e.get("plugin_id") or pid)
+        mf_pid = str(e.get("manifest_plugin_id") or (e.get("manifest") or {}).get("plugin_id") or dir_slug)
         gate = self._trust_gate(e)
         if gate:
             return {"ok": False, "plugin_id": plugin_id, "errors": [gate]}
-        chk = self.static_check(pid)
+        chk = self.static_check(dir_slug)
         if not chk["ok"]:
             return {"ok": False, "plugin_id": plugin_id,
                     "errors": chk["errors"]}
         actual = e.get("sha256")
 
-        # 第二道闸: AI 研判
+        # 第二道闸: AI 研判 (同时兼容按目录名或 manifest plugin_id 保存的研判记录)
         require_ai = bool(self._g("plugins.require_ai_review", False))
-        rv = self._get_review(pid)
+        rv = self._get_review(dir_slug) or self._get_review(mf_pid) or self._get_review(pid)
         if require_ai:
             if not rv:
                 return {"ok": False, "plugin_id": plugin_id, "errors": [
@@ -643,9 +651,9 @@ class PluginMarket:
                                % (expect_sha256[:12], str(actual)[:12])]}
         # (W2c) 来源路径取条目自带的 path (official=市场根目录,
         # imported=market/imported/ 子目录, zip=具体 .zip 文件),
-        # 不再假设所有条目都躺在市场根目录下。
-        src_path = Path(e.get("path") or (self.market_dir() / pid))
-        dest = self.install_dir() / pid
+        # 目标目录统一落到 dir_slug，杜绝同一插件按 slug 与 dotted id 装出双份目录。
+        src_path = Path(e.get("path") or (self.market_dir() / dir_slug))
+        dest = self.install_dir() / dir_slug
         try:
             self.install_dir().mkdir(parents=True, exist_ok=True)
             if e.get("kind") == "zip":

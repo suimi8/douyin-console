@@ -28,6 +28,8 @@ import {
   AIAssistantIcon,
   CommentAIIcon,
   IMIcon,
+  RadarIcon,
+  PhoneBotIcon,
   PluginsIcon,
   AccountsIcon,
   SettingsIcon,
@@ -99,7 +101,6 @@ const PERSONAL_NAV: NavGrp[] = [
       { to: '/user/profile', label: '个人概况与资料', icon: DashboardIcon, el: <PersonalCenter defaultTab="profile" /> },
       { to: '/user/vip', label: '我的会员与特权', icon: AnalyticsIcon, el: <PersonalCenter defaultTab="vip" /> },
       { to: '/user/accounts', label: '托管抖音账号', icon: AccountsIcon, el: <PersonalCenter defaultTab="accounts" /> },
-      { to: '/user/deepseek', label: 'DeepSeek 账号与模型', icon: AIAssistantIcon, el: <PersonalCenter defaultTab="deepseek" /> },
       { to: '/user/audit', label: '我的操作审计', icon: AlertsIcon, el: <PersonalCenter defaultTab="audit" /> },
       { to: '/user/security', label: '账号安全与密码', icon: SettingsIcon, el: <PersonalCenter defaultTab="security" /> },
     ],
@@ -139,20 +140,23 @@ const LEGACY_ROUTES: NavItem[] = [
   { to: '/mall', label: '自营优选', icon: ShoppingBagIcon, el: <PromoteCenter /> },
   { to: '/commerce', label: '自营优选', icon: ShoppingBagIcon, el: <PromoteCenter /> },
   { to: '/user/center', label: '个人管理中心', icon: DashboardIcon, el: <PersonalCenter defaultTab="profile" /> },
+  { to: '/user/deepseek', label: 'DeepSeek 反代网关', icon: AIAssistantIcon, el: <PluginPageView pluginId="ai.proxy.hub" initialTab="deepseek" /> },
   { to: '/parse', label: '视频/图文解析', icon: ParseIcon, el: <ContentStudio defaultTab="parse" /> },
   { to: '/user', label: '用户批量采集', icon: UserBatchIcon, el: <ContentStudio defaultTab="user" /> },
   { to: '/library', label: '本地资料库', icon: LibraryIcon, el: <ContentStudio defaultTab="library" /> },
   { to: '/me', label: '我的内容', icon: MyContentIcon, el: <ContentStudio defaultTab="me" /> },
-  { to: '/discover', label: '全网热点创作雷达', icon: DiscoverIcon, el: <PluginPageView pluginId="trending-discover" /> },
+  { to: '/discover', label: '全网热点创作雷达', icon: DiscoverIcon, el: <PluginPageView pluginId="commerce.insights.suite" initialTab="discover" /> },
   { to: '/rooms', label: '采集房间', icon: RoomsIcon, el: <LiveCenter /> },
-  { to: '/recordings', label: '直播自动录制', icon: RecordingsIcon, el: <PluginPageView pluginId="live-recorder" /> },
-  { to: '/analytics', label: '小黄车数据分析', icon: AnalyticsIcon, el: <PluginPageView pluginId="live-cart-analytics" /> },
-  { to: '/live-rank', label: '直播人气榜', icon: LiveRankIcon, el: <PluginPageView pluginId="live-rank-cast" /> },
-  { to: '/rank', label: '横向大盘排行', icon: RankIcon, el: <PluginPageView pluginId="live-rank-cast" /> },
+  { to: '/recordings', label: '直播自动录制', icon: RecordingsIcon, el: <PluginPageView pluginId="live.ops.suite" initialTab="recorder" /> },
+  { to: '/analytics', label: '小黄车数据分析', icon: AnalyticsIcon, el: <PluginPageView pluginId="commerce.insights.suite" initialTab="analytics" /> },
+  { to: '/live-rank', label: '直播人气榜', icon: LiveRankIcon, el: <PluginPageView pluginId="live.ops.suite" initialTab="rank" /> },
+  { to: '/rank', label: '横向大盘排行', icon: RankIcon, el: <PluginPageView pluginId="live.ops.suite" initialTab="rank" /> },
   { to: '/im', label: '私信', icon: IMIcon, el: <InteractionCenter defaultTab="im" /> },
-  { to: '/comment-ai', label: '评论 AI', icon: CommentAIIcon, el: <PluginPageView pluginId="comment-ai-bot" /> },
+  { to: '/comment-ai', label: '评论 AI', icon: CommentAIIcon, el: <PluginPageView pluginId="douyin.engagement.suite" initialTab="comment" /> },
+  { to: '/leads', label: '线索获客', i18n: 'nav.leads', icon: RadarIcon, el: <PluginPageView pluginId="growth.outbound.suite" initialTab="radar" /> },
+  { to: '/outbound', label: 'AI 外呼', i18n: 'nav.outbound', icon: PhoneBotIcon, el: <PluginPageView pluginId="growth.outbound.suite" initialTab="outbound" /> },
   { to: '/assistant', label: 'AI 助手', icon: AIAssistantIcon, el: <InteractionCenter defaultTab="assistant" /> },
-  { to: '/ai', label: 'AI 带货复盘报告', icon: AIReportsIcon, el: <PluginPageView pluginId="ai-analytics-report" /> },
+  { to: '/ai', label: 'AI 带货复盘报告', icon: AIReportsIcon, el: <PluginPageView pluginId="commerce.insights.suite" initialTab="reports" /> },
   { to: '/settings', label: '设置', icon: SettingsIcon, el: <Settings /> },
   { to: '/capability', label: '能力总览', icon: CapabilityIcon, el: <Capability /> },
   { to: '/alerts', label: '告警', icon: AlertsIcon, el: <Alerts /> },
@@ -203,6 +207,9 @@ function KeepAlivePages(props: { pluginItems?: NavItem[] }) {
     }
     if (to === '/interaction' || to === '/im' || to === '/comment-ai' || to === '/assistant' || to === '/ai') {
       return can('im_bot') || can('ai_copywriting')
+    }
+    if (to === '/leads' || to === '/outbound') {
+      return can('ai_copywriting')
     }
     if (to.startsWith('/admin') || to.startsWith('/system') || ['/settings', '/capability', '/alerts'].includes(to)) {
       return isAdmin
@@ -273,12 +280,15 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (!isAuthenticated) return
+    if (!isAuthenticated) {
+      setInstalledPlugins([])
+      return
+    }
     fetchInstalledPlugins()
     const onPluginChanged = () => fetchInstalledPlugins()
     window.addEventListener('plugin:changed', onPluginChanged)
     return () => window.removeEventListener('plugin:changed', onPluginChanged)
-  }, [isAuthenticated, fetchInstalledPlugins])
+  }, [isAuthenticated, user?.id, user?.role, fetchInstalledPlugins])
 
 
   // 四大独立管理工作台：'creator' (创作者工作台) | 'personal' (个人管理面板) | 'admin' (管理员面板) | 'system' (系统管理面板)
@@ -311,6 +321,8 @@ export default function App() {
     if (p === '/live' && !can('live_monitor')) {
       navigate('/dashboard', { replace: true })
     } else if (p === '/interaction' && !can('im_bot') && !can('ai_copywriting')) {
+      navigate('/dashboard', { replace: true })
+    } else if ((p === '/leads' || p === '/outbound') && !can('ai_copywriting')) {
       navigate('/dashboard', { replace: true })
     } else if (p === '/admin/plugins') {
       navigate('/plugins', { replace: true })
@@ -396,32 +408,22 @@ export default function App() {
       .map((p) => {
         let label = p.name || p.plugin_id
         const pid = p.plugin_id.toLowerCase()
-        if (pid.includes('audience') || pid.includes('messenger')) {
-          label = '🎯 ' + (p.name || '直播间获客群发')
-        } else if (pid.includes('cart') || pid.includes('ranker')) {
-          label = '🛒 ' + (p.name || '小黄车销量榜单')
-        } else if (pid.includes('1688') || pid.includes('merchant')) {
-          label = '🏪 ' + (p.name || '1688商家对接')
-        } else if (pid.includes('rank') && pid.includes('cast')) {
-          label = '🏆 ' + (p.name || '直播人气榜投屏')
-        } else if (pid.includes('recorder')) {
-          label = '📹 ' + (p.name || '直播自动录制')
-        } else if (pid.includes('push') || pid.includes('direct')) {
-          label = '🚀 ' + (p.name || '直播伴侣推流')
-        } else if (pid.includes('discover') || pid.includes('trending')) {
-          label = '🔥 ' + (p.name || '全网热点创作')
-        } else if (pid.includes('comment')) {
-          label = '💬 ' + (p.name || '评论区AI获客')
-        } else if (pid.includes('report') || (pid.includes('analytics') && pid.includes('ai'))) {
-          label = '📊 ' + (p.name || '带货复盘周报')
-        } else if (pid.includes('lottery') || pid.includes('danmaku')) {
-          label = '🎁 ' + (p.name || '弹幕抽奖互动')
-        } else if (pid.includes('webhook') || pid.includes('bot')) {
-          label = '🤖 ' + (p.name || '风控告警机器人')
+        if (pid === 'live.ops.suite') {
+          label = '🎬 ' + (p.name || '直播全能运维套件')
+        } else if (pid === 'commerce.insights.suite') {
+          label = '📊 ' + (p.name || '电商带货与数据洞察')
+        } else if (pid === 'douyin.engagement.suite') {
+          label = '🎯 ' + (p.name || '抖音私域互动获客')
+        } else if (pid === 'growth.outbound.suite') {
+          label = '📡 ' + (p.name || '线索雷达与 AI 外呼中心')
+        } else if (pid === 'ai.proxy.hub') {
+          label = '🤖 ' + (p.name || 'AI 反代网关中心')
         } else {
           label = '🔌 ' + label
         }
-        if (!p.enabled) {
+        if (p.blocked_by_admin) {
+          label += ' (已禁用)'
+        } else if (!p.enabled) {
           label += ' (停用)'
         }
         return {

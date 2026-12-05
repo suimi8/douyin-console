@@ -97,7 +97,7 @@ export default function AudienceMessengerTab() {
     setLoadingRooms(true)
     try {
       const res = await api.post<{ ok: boolean; data?: { rooms?: ActiveRoom[] } }>(
-        '/api/plugins/live.audience.messenger/action/get_active_rooms',
+        '/api/plugins/douyin.engagement.suite/action/get_active_rooms',
         {}
       )
       const list = res.data?.rooms || []
@@ -130,7 +130,7 @@ export default function AudienceMessengerTab() {
           room?: RoomInfo
           users?: AudienceUser[]
         }
-      }>('/api/plugins/live.audience.messenger/action/fetch_audience', {
+      }>('/api/plugins/douyin.engagement.suite/action/fetch_audience', {
         room_input: inputVal.trim(),
         account_id: selectedAccountId || undefined,
       })
@@ -269,7 +269,7 @@ export default function AudienceMessengerTab() {
           fail_count: number
           logs: DispatchLog[]
         }
-      }>('/api/plugins/live.audience.messenger/action/send_batch', {
+      }>('/api/plugins/douyin.engagement.suite/action/send_batch', {
         users: targetUsers,
         template,
         account_id: selectedAccountId || undefined,

@@ -348,11 +348,24 @@ def _verify_zero_trust_access(user_info: dict, method: str, path: str) -> tuple[
     if any(path.startswith(p) for p in admin_paths):
         return False, "无权访问系统管理与运营面板，该模块仅对系统管理员开放", "ADMIN_REQUIRED"
 
-    # 插件市场与生态：面向全体登录用户开放查看、安装、启停、卸载、升级与动作执行；
-    # 仅底层代码导入与脚手架开发限制系统管理员
-    if path.startswith("/api/plugins/import") or path.startswith("/api/plugins/scaffold"):
+    # 插件市场与生态：普通用户可自由浏览市场、安装/停用/删除/重装自己工作区内的插件；
+    # 管理员独享最高治理权（全局策略封禁/放行、本地/GitHub 代码导入、脚手架开发、直接装包、重载、升级）
+    if (
+        path.startswith("/api/plugins/import")
+        or path.startswith("/api/plugins/scaffold")
+        or path == "/api/plugins/install"
+        or (path.startswith("/api/plugins/") and (
+            path.endswith("/reload")
+            or path.endswith("/upgrade")
+            or "/admin/" in path
+        ))
+    ):
         if role != "admin":
-            return False, "插件底层代码导入与脚手架开发仅对系统管理员开放", "ADMIN_REQUIRED"
+            return False, "插件全局治理、底层代码导入、重载升级与脚手架开发仅对系统管理员开放", "ADMIN_REQUIRED"
+
+    # 内置 AI 反代插件 (Claude / Mistral / DeepSeek) 的特权运维端点仅限系统管理员
+    if path.startswith(("/api/ai_proxies/claude/admin", "/api/ai_proxies/mistral/admin", "/api/ai_proxies/deepseek/admin")):
+        return False, "该内置 AI 反代高级管理功能仅对系统管理员开放", "ADMIN_REQUIRED"
 
     if not user_id and not is_admin:
         return False, "需要登录", "AUTH_REQUIRED"
@@ -426,8 +439,8 @@ def _verify_zero_trust_access(user_info: dict, method: str, path: str) -> tuple[
     if path.startswith(("/api/llm/providers", "/api/llm/models")) and method in ("POST", "PUT", "PATCH", "DELETE"):
         return False, "无权配置大模型底座与供应商，该操作仅对系统管理员开放", "ADMIN_REQUIRED"
 
-    # 9. AI 创作与文案大模型特权 (只要用户登录即可使用 DeepSeek 反代模型)
-    if path.startswith(("/api/ai/", "/api/llm/", "/api/comment_ai/")):
+    # 9. AI 创作与文案大模型特权 (只要用户登录即可使用内置 AI 反代模型)
+    if path.startswith(("/api/ai/", "/api/llm/", "/api/comment_ai/", "/api/leads/", "/api/outbound/", "/api/ai_proxies/")):
         # 只要经过 TokenAuthMiddleware 认证的合法用户 (包括 VIP0/VIP1/VIP2/VIP3 及 Admin)，直接放行
         return True, "", ""
 

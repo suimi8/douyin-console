@@ -1,0 +1,90 @@
+{
+  "plugin_id": "growth.outbound.suite",
+  "name": "线索雷达与 AI 外呼中心",
+  "version": "2.0.0",
+  "author": "Douyin Console Suite",
+  "description": "二合一全链路获客转化工作台：整合网约车全网视频评论/直播弹幕线索雷达（含「测试演练 / 真实发评」强显开关与 5 层防封流控）与司机 CRM & 5 阶段拟人 AI 语音外呼试拨/外部网关调度。",
+  "entrypoint": "plugin:GrowthOutboundSuitePlugin",
+  "permissions": [
+    "read:store",
+    "read:accounts",
+    "llm:call",
+    "net:http",
+    "settings:read",
+    "events:publish",
+    "ui:panel"
+  ],
+  "event_subscriptions": [
+    "room.danmaku",
+    "im.message"
+  ],
+  "config": {
+    "dry_run": true,
+    "industry": "ride_hailing",
+    "max_per_hour": 8,
+    "max_per_day": 30,
+    "default_mode": "simulator",
+    "test_dry_run": true,
+    "call_window_start": "09:00",
+    "call_window_end": "20:00",
+    "cooldown_days": 3
+  },
+  "requires": {
+    "platform": "1.0.0"
+  },
+  "tags": [
+    "线索雷达",
+    "私信获客",
+    "司机CRM",
+    "AI语音外呼"
+  ],
+  "ui": [
+    {
+      "key": "overview",
+      "title": "线索获客与 AI 外呼概览",
+      "description": "线索雷达演练/真发状态、入库转化与外呼时段状态总览",
+      "refresh_interval_s": 20,
+      "components": [
+        {
+          "key": "kpi_mode",
+          "type": "card",
+          "title": "发评与外呼运行模式",
+          "data_source": "kpi_mode",
+          "refresh_interval_s": 15,
+          "props": {
+            "label": "运行模式"
+          }
+        },
+        {
+          "key": "kpi_captured",
+          "type": "card",
+          "title": "累计雷达线索",
+          "data_source": "kpi_captured",
+          "refresh_interval_s": 15,
+          "props": {
+            "label": "已入库线索",
+            "unit": "条",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_window",
+          "type": "card",
+          "title": "外呼合规时段",
+          "data_source": "kpi_window",
+          "refresh_interval_s": 30,
+          "props": {
+            "label": "允许外呼时段"
+          }
+        },
+        {
+          "key": "guide_markdown",
+          "type": "markdown",
+          "title": "闭环操作指引",
+          "data_source": "guide_markdown",
+          "refresh_interval_s": 0
+        }
+      ]
+    }
+  ]
+}

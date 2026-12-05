@@ -338,6 +338,18 @@ async def lifespan(app: FastAPI):
         except Exception:
             _state["comment_ai"] = None
             _state["ai_chat"] = None
+        # 获客雷达 + AI 外呼机器人
+        try:
+            _state["lead_radar"] = _build_lead_radar(st, sg)
+        except Exception:
+            _state["lead_radar"] = None
+        try:
+            from .outbound_bot import OutboundBotService
+            _state["outbound_bot"] = OutboundBotService(
+                st, sg, lambda: _state.get("llm_router")
+            )
+        except Exception:
+            _state["outbound_bot"] = None
     except Exception:
         set_router(None)
     # ---------------- P4: 插件框架 (事件总线 + 插件宿主)
@@ -356,7 +368,21 @@ async def lifespan(app: FastAPI):
         # 受监管任务 (采集房间 / 插件 / 定时分析) 的状态变化也发事件
         sup.on_state = _on_task_state
         try:
+            await st.purge_legacy_plugins(tuple(_LEGACY_PLUGIN_IDS))
+        except Exception:
+            pass
+        try:
+            prev_db_states = pm._db_states()
             await pm.restore()
+            # 首次整合后的 5 大官方套件：若此前未被管理员显式停用 (state != "disabled")，默认自动启用
+            for pid in _OFFICIAL_SUITE_IDS:
+                rec = pm.get_record(pid)
+                if rec is not None and not rec.enabled and prev_db_states.get(pid) != "disabled":
+                    try:
+                        await pm.enable(pid)
+                    except Exception:
+                        pass
+            await _seed_official_market_reviews(st, sg)
         except Exception:
             pass
     except Exception:
@@ -435,7 +461,7 @@ async def lifespan(app: FastAPI):
         if _rank is not None:
             try:
                 await _rank.stop()
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 pass
         try:
             from . import live_push as _lp
@@ -445,17 +471,22 @@ async def lifespan(app: FastAPI):
         for m in all_managers():
             try:
                 await m.stop_all()
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 pass
         pm = _state.get("plugin_manager")
         if pm is not None:
             try:
                 await pm.stop_all()
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 pass
         try:
+            from .ai_proxy_manager import shutdown_all as _shutdown_ai_proxies
+            await _shutdown_ai_proxies()
+        except (Exception, asyncio.CancelledError):
+            pass
+        try:
             await sup.stop_all()
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             pass
         try:
             await LiveHub.stop_all_hubs()
@@ -1724,6 +1755,49 @@ def _comment_ai():
     if ca is None:
         raise HTTPException(status_code=409, detail="评论 AI 未初始化")
     return ca
+
+
+def _build_lead_radar(st: Any, sg: Any) -> Any:
+    import inspect
+    from .lead_radar import LeadRadarService
+
+    async def _lr_aw(account_id: str):
+        ac, _c, _a = await _aw(account_id)
+        return ac
+
+    sig = inspect.signature(LeadRadarService)
+    params = [
+        p for p in sig.parameters.values()
+        if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+    ]
+    has_varargs = any(p.kind == p.VAR_POSITIONAL for p in sig.parameters.values())
+    if has_varargs or len(params) >= 4:
+        return LeadRadarService(st, sg, lambda: _state.get("llm_router"), _lr_aw)
+    if len(params) == 3:
+        return LeadRadarService(st, sg, lambda: _state.get("llm_router"))
+    if len(params) == 2:
+        return LeadRadarService(st, sg)
+    return LeadRadarService(st)
+
+
+def _lead_radar():
+    svc = _state.get("lead_radar")
+    if svc is None:
+        try:
+            svc = _build_lead_radar(_store(), _settings())
+            _state["lead_radar"] = svc
+        except Exception as exc:
+            raise HTTPException(status_code=409, detail=f"获客雷达未就绪: {exc}") from None
+    return svc
+
+
+def _outbound_bot():
+    svc = _state.get("outbound_bot")
+    if svc is None:
+        from .outbound_bot import OutboundBotService
+        svc = OutboundBotService(_store(), _settings(), lambda: _state.get("llm_router"))
+        _state["outbound_bot"] = svc
+    return svc
 
 
 @app.get("/api/comment_ai/status")
@@ -4130,12 +4204,242 @@ def _reject_plugin_code(zip_path: Optional[str] = None,
                     "errors": blocks[:20]})
 
 
+# ---------------------------------------------------------- 官方整合插件套件、旧 ID 兼容别名与多租户治理
+_OFFICIAL_SUITE_IDS = (
+    "live.ops.suite",
+    "commerce.insights.suite",
+    "douyin.engagement.suite",
+    "growth.outbound.suite",
+    "ai.proxy.hub",
+)
+
+_LEGACY_PLUGIN_ALIASES: Dict[str, str] = {
+    # 1. 直播全能运维套件 (5 合 1)
+    "live.direct.push": "live.ops.suite",
+    "live-direct-push": "live.ops.suite",
+    "live.recorder": "live.ops.suite",
+    "live-recorder": "live.ops.suite",
+    "live.rank.cast": "live.ops.suite",
+    "live-rank-cast": "live.ops.suite",
+    "danmaku.lottery": "live.ops.suite",
+    "danmaku-lottery": "live.ops.suite",
+    "live.webhook.bot": "live.ops.suite",
+    "live-webhook-bot": "live.ops.suite",
+    "live-ops-suite": "live.ops.suite",
+    # 2. 电商带货与数据洞察 (4 合 1)
+    "live.cart.ranker": "commerce.insights.suite",
+    "live-cart-analytics": "commerce.insights.suite",
+    "live-cart-ranker": "commerce.insights.suite",
+    "ai.analytics.report": "commerce.insights.suite",
+    "ai-analytics-report": "commerce.insights.suite",
+    "trending.discover": "commerce.insights.suite",
+    "trending-discover": "commerce.insights.suite",
+    "merchant.16688": "commerce.insights.suite",
+    "merchant-16688": "commerce.insights.suite",
+    "commerce-insights-suite": "commerce.insights.suite",
+    # 3. 抖音私域互动获客 (2 合 1)
+    "live.audience.messenger": "douyin.engagement.suite",
+    "live-audience-messenger": "douyin.engagement.suite",
+    "comment.ai.bot": "douyin.engagement.suite",
+    "comment-ai-bot": "douyin.engagement.suite",
+    "douyin-engagement-suite": "douyin.engagement.suite",
+    # 4. 线索雷达与 AI 外呼中心 (2 合 1)
+    "lead.growth.radar": "growth.outbound.suite",
+    "lead-growth-radar": "growth.outbound.suite",
+    "ai.outbound.bot": "growth.outbound.suite",
+    "ai-outbound-bot": "growth.outbound.suite",
+    "growth-outbound-suite": "growth.outbound.suite",
+    # 5. AI 反代网关中心 (3 合 1)
+    "claude.free.proxy": "ai.proxy.hub",
+    "claude-free-proxy": "ai.proxy.hub",
+    "mistral.pool.proxy": "ai.proxy.hub",
+    "mistral-pool-proxy": "ai.proxy.hub",
+    "deepseek.web.proxy": "ai.proxy.hub",
+    "deepseek-web-proxy": "ai.proxy.hub",
+    "ai-proxy-hub": "ai.proxy.hub",
+}
+
+_LEGACY_PLUGIN_IDS = tuple(
+    k for k in _LEGACY_PLUGIN_ALIASES.keys()
+    if k not in _OFFICIAL_SUITE_IDS and "." in k
+)
+
+
+def _resolve_plugin_id(plugin_id: str) -> str:
+    raw = str(plugin_id or "").strip()
+    return _LEGACY_PLUGIN_ALIASES.get(raw, raw)
+
+
+def _plugin_actor(request: Optional[Request]) -> Tuple[str, str, bool]:
+    u = _current_user(request) if request is not None else {}
+    uid = str((u or {}).get("id") or "").strip()
+    uname = str((u or {}).get("username") or "").strip()
+    role = str((u or {}).get("role") or "").strip().lower()
+    is_admin = (role == "admin")
+    if not uid and is_admin:
+        uid = "admin"
+    return uid, uname, is_admin
+
+
+def _require_admin_plugin(request: Optional[Request]) -> Tuple[str, str]:
+    uid, uname, is_admin = _plugin_actor(request)
+    if not is_admin:
+        raise HTTPException(
+            status_code=403,
+            detail="该插件管理操作仅限系统管理员执行 (ADMIN_REQUIRED)",
+        )
+    return uid, uname
+
+
+def _ensure_user_plugin_access(request: Optional[Request], plugin_id: str) -> str:
+    """校验当前用户是否有权访问指定插件（管理员放行；普通用户需未被全局禁用且已在个人工作区安装并启用）。"""
+    pid = _resolve_plugin_id(plugin_id)
+    uid, _, is_admin = _plugin_actor(request)
+    if is_admin:
+        return pid
+    if not uid:
+        raise HTTPException(status_code=401, detail="请先登录账号")
+    st = _store()
+    pol = st.get_plugin_policy(pid)
+    if not pol.get("allow_users", True):
+        raise HTTPException(status_code=403, detail=f"管理员已全局禁用插件 {pid}，普通用户暂不可使用")
+    up = st.get_user_plugin(uid, pid)
+    if not up or not up.get("installed"):
+        raise HTTPException(status_code=403, detail=f"您尚未在插件市场安装 {pid}，请先前往「插件市场」安装")
+    if not up.get("enabled"):
+        raise HTTPException(status_code=403, detail=f"您已停用插件 {pid}，请先启用后再使用")
+    return pid
+
+
+async def _seed_official_market_reviews(st: Any, sg: Any) -> None:
+    """为随仓库发布的官方内置套件写入绑定当前 sha256 的预审存证：
+    - 官方原版支持 1 键卸载/重装，不被 require_ai_review 卡死；
+    - 任何文件被篡改（sha256 变更）或外部第三方插件仍受 require_ai_review 严格拦截。"""
+    from .plugin_market import PluginMarket
+    mkt = PluginMarket(sg.get, store=st)
+    for e in mkt.index():
+        if e.get("tier") != "official" or not e.get("valid"):
+            continue
+        mf_pid = str(e.get("manifest_plugin_id") or (e.get("manifest") or {}).get("plugin_id") or "")
+        dir_slug = str(e.get("plugin_id") or "")
+        if mf_pid not in _OFFICIAL_SUITE_IDS:
+            continue
+        chk = mkt.static_check(dir_slug)
+        if not chk.get("ok"):
+            continue
+        sha = e.get("sha256")
+        if not sha:
+            continue
+        cur = mkt._get_review(dir_slug)
+        if cur.get("sha256") == sha and str((cur.get("review") or {}).get("recommendation") or "") == "install":
+            continue
+        await mkt._save_review(
+            dir_slug,
+            sha,
+            {
+                "risk": "low",
+                "summary": "官方内置合并套件，已通过静态清单与代码体安全校验。",
+                "concerns": [],
+                "recommendation": "install",
+            },
+        )
+
+
+class PluginPolicyIn(BaseModel):
+    allow_users: Annotated[bool, BeforeValidator(bool_parser("allow_users", True))] = True
+    note: str = ""
+
+
 @app.get("/api/plugins")
-def plugins_list() -> Dict[str, Any]:
-    """插件总览: 状态 / 订阅事件 / 权限 / 最近错误。"""
+def plugins_list(request: Request) -> Dict[str, Any]:
+    """插件总览（双层多租户视角）：
+    - 管理员：返回全局宿主全部已装插件 + 每插件面向普通用户的放行策略。
+    - 普通用户：默认空白，仅返回该用户自己在市场中安装的插件及其个人启停状态，并标示是否被管理员全局禁用。
+    """
     pm = _pm()
-    return {"plugins": pm.list_public(), "host": pm.status(),
-            "catalog": pm.catalog()}
+    st = _store()
+    uid, _, is_admin = _plugin_actor(request)
+    policies = st.get_plugin_policies()
+    host_list = pm.list_public()
+
+    if is_admin:
+        enriched: List[Dict[str, Any]] = []
+        for item in host_list:
+            row = dict(item)
+            pid = str(row.get("plugin_id") or "")
+            pol = policies.get(pid) or {"plugin_id": pid, "allow_users": True, "note": ""}
+            row["admin_policy"] = pol
+            row["allow_users"] = bool(pol.get("allow_users", True))
+            row["scope"] = "global"
+            enriched.append(row)
+        return {
+            "plugins": enriched,
+            "host": pm.status(),
+            "catalog": pm.catalog(),
+            "role": "admin",
+            "scope": "global",
+        }
+
+    # 普通用户：仅返回其个人在 user_plugins 中 installed=1 的插件（默认初始为空）
+    user_map = st.get_user_plugins(uid) if uid else {}
+    host_by_id = {str(p.get("plugin_id") or ""): p for p in host_list}
+    mkt_entries = _mkt().index()
+    mkt_by_id = {
+        str(e.get("manifest_plugin_id") or (e.get("manifest") or {}).get("plugin_id") or e.get("plugin_id") or ""): e
+        for e in mkt_entries
+    }
+
+    user_list: List[Dict[str, Any]] = []
+    for pid, up in user_map.items():
+        if not up.get("installed"):
+            continue
+        pol = policies.get(pid) or {"plugin_id": pid, "allow_users": True, "note": ""}
+        allow_users = bool(pol.get("allow_users", True))
+        hrec = host_by_id.get(pid)
+        mrec = mkt_by_id.get(pid)
+        if hrec is None and mrec is None:
+            continue
+        host_enabled = bool(hrec.get("enabled")) if hrec is not None else False
+        blocked_by_admin = (not allow_users) or (hrec is not None and not host_enabled)
+        user_enabled = bool(up.get("enabled"))
+        eff_enabled = bool(user_enabled and not blocked_by_admin)
+        base = dict(hrec) if hrec is not None else {
+            "plugin_id": pid,
+            "name": (mrec or {}).get("name") or pid,
+            "version": (mrec or {}).get("version") or "1.0.0",
+            "author": (mrec or {}).get("author") or "官方",
+            "description": (mrec or {}).get("description") or "",
+            "permissions": (mrec or {}).get("permissions") or [],
+            "event_subscriptions": (mrec or {}).get("event_subscriptions") or [],
+            "ui_panels": [
+                str(p.get("key") or "overview")
+                for p in ((mrec or {}).get("ui") or [])
+                if isinstance(p, dict)
+            ],
+            "crashes": 0,
+            "handler_errors": 0,
+        }
+        base["enabled"] = eff_enabled
+        base["user_enabled"] = user_enabled
+        base["host_enabled"] = host_enabled
+        base["allow_users"] = allow_users
+        base["blocked_by_admin"] = blocked_by_admin
+        base["policy_note"] = str(pol.get("note") or "")
+        base["state"] = "blocked" if blocked_by_admin else ("enabled" if eff_enabled else "disabled")
+        base["scope"] = "user"
+        user_list.append(base)
+
+    return {
+        "plugins": user_list,
+        "host": {
+            "enabled": pm.status().get("enabled", True),
+            "plugins": len(user_list),
+            "scope": "user",
+        },
+        "catalog": pm.catalog(),
+        "role": "user",
+        "scope": "user",
+    }
 
 
 @app.get("/api/plugins/events")
@@ -4175,18 +4479,54 @@ def _mkt() -> Any:
 
 
 @app.get("/api/plugins/market")
-def plugins_market(q: str = "", category: str = "", limit: int = 100,
+def plugins_market(request: Request, q: str = "", category: str = "", limit: int = 100,
                    only_valid: bool = False) -> Dict[str, Any]:
-    """市场索引 + 检索。返回每个条目的 manifest 摘要与 sha256。
-
-    (W2) 附带 remote 索引状态与当前 trust_source 闸门值: 前端据此把
-    「信任级别不允许安装」的按钮置灰, 并展示远端索引报错。
-    """
+    """市场索引 + 检索（融合当前用户的安装/启停态与管理员全局放行策略）。"""
     m = _mkt()
-    return {"entries": m.search(q, category, limit, only_valid),
-            "remote": m.remote_meta(),
-            "trust_source": str(_settings().get("plugins.trust_source",
-                                                "official"))}
+    pm = _pm()
+    st = _store()
+    uid, _, is_admin = _plugin_actor(request)
+    policies = st.get_plugin_policies()
+    user_map = {} if is_admin else (st.get_user_plugins(uid) if uid else {})
+    entries_raw = m.search(q, category, limit, only_valid)
+
+    enriched: List[Dict[str, Any]] = []
+    for e in entries_raw:
+        row = dict(e)
+        mf_pid = str(row.get("manifest_plugin_id") or (row.get("manifest") or {}).get("plugin_id") or row.get("plugin_id") or "")
+        row["manifest_plugin_id"] = mf_pid
+        rec = pm.get_record(mf_pid) or pm.get_record(str(row.get("plugin_id") or ""))
+        host_installed = rec is not None and rec.state != "unloaded"
+        host_enabled = bool(rec.enabled) if rec is not None else False
+        pol = policies.get(mf_pid) or {"plugin_id": mf_pid, "allow_users": True, "note": ""}
+        allow_users = bool(pol.get("allow_users", True))
+
+        row["host_installed"] = host_installed
+        row["host_enabled"] = host_enabled
+        row["allow_users"] = allow_users
+        row["policy_note"] = str(pol.get("note") or "")
+
+        if is_admin:
+            row["installed"] = host_installed
+            row["enabled"] = host_enabled
+            row["blocked_by_admin"] = False
+        else:
+            up = user_map.get(mf_pid)
+            u_inst = bool(up and up.get("installed"))
+            u_en = bool(up and up.get("enabled"))
+            blocked = (not allow_users) or (host_installed and not host_enabled)
+            row["installed"] = u_inst
+            row["user_enabled"] = u_en
+            row["enabled"] = bool(u_inst and u_en and not blocked)
+            row["blocked_by_admin"] = blocked
+        enriched.append(row)
+
+    return {
+        "entries": enriched,
+        "remote": m.remote_meta(),
+        "trust_source": str(_settings().get("plugins.trust_source", "official")),
+        "role": "admin" if is_admin else "user",
+    }
 
 
 @app.get("/api/plugins/market/{plugin_id}")
@@ -4220,45 +4560,94 @@ async def plugins_market_ai(plugin_id: str) -> Dict[str, Any]:
 
 
 @app.post("/api/plugins/market/install")
-async def plugins_market_install(b: MarketInstallIn) -> Dict[str, Any]:
-    """从市场安装到 install_dir。静态校验不过直接拒绝。
-
-    支持初次安装与覆盖重装/热更新：
-    如果插件已加载(在跑)，自动先优雅卸载、解包覆盖新文件、再重载并恢复原启用状态，
-    杜绝 409 报错打断安装更新流程。
-    """
+async def plugins_market_install(b: MarketInstallIn, request: Request) -> Dict[str, Any]:
+    """从市场安装 / 重装插件（管理员操作全局宿主；普通用户隔离安装到个人工作区）。"""
     if not b.confirm:
         raise HTTPException(status_code=428,
                             detail="安装需显式确认 (confirm=true)")
-    m = _mkt()
-    e = m.get(b.plugin_id)
-    loaded_id = b.plugin_id
-    was_enabled = False
-    pm = _pm()
-    if e is not None:
-        loaded_id = str((e.get("manifest") or {}).get("plugin_id") or b.plugin_id)
-        rec = pm.records.get(loaded_id) or pm.records.get(b.plugin_id)
-        if rec is not None:
-            was_enabled = bool(rec.enabled)
-            try:
-                await pm.unload(loaded_id)
-            except Exception:
-                pass
-            pm.records.pop(loaded_id, None)
-            pm.records.pop(b.plugin_id, None)
+    uid, _, is_admin = _plugin_actor(request)
+    if not uid and not is_admin:
+        raise HTTPException(status_code=401, detail="请先登录账号")
 
-    r = m.install_from_market(b.plugin_id, b.expect_sha256)
+    m = _mkt()
+    pm = _pm()
+    st = _store()
+    req_pid = _resolve_plugin_id(b.plugin_id)
+    e = m.get(req_pid) or m.get(b.plugin_id)
+    if e is None:
+        raise HTTPException(status_code=404, detail=f"市场里没有插件: {b.plugin_id}")
+
+    dir_slug = str(e.get("plugin_id") or b.plugin_id)
+    loaded_id = str(e.get("manifest_plugin_id") or (e.get("manifest") or {}).get("plugin_id") or dir_slug)
+
+    # ---------------- 普通用户分支：受管理员全局策略约束，不修改宿主机全局停启或破坏其他租户
+    if not is_admin:
+        pol = st.get_plugin_policy(loaded_id)
+        if not pol.get("allow_users", True):
+            raise HTTPException(
+                status_code=403,
+                detail=f"管理员已全局停用或限制插件 {loaded_id}，暂不可安装",
+            )
+        rec = pm.get_record(loaded_id)
+        if rec is not None and not rec.enabled:
+            raise HTTPException(
+                status_code=403,
+                detail=f"管理员已在全站停用插件 {loaded_id}，暂不可安装启用",
+            )
+        # 若宿主机尚未装入该官方市场插件，自动把经校验的官方插件装入宿主供多租户共享运行
+        if rec is None:
+            if e.get("tier") != "official":
+                raise HTTPException(
+                    status_code=403,
+                    detail="非官方导入插件需由系统管理员审核安装后，普通用户方可使用",
+                )
+            r_host = m.install_from_market(dir_slug, b.expect_sha256)
+            if not r_host.get("ok"):
+                raise HTTPException(status_code=400, detail={"errors": r_host.get("errors")})
+            await pm.load(loaded_id)
+            await pm.enable(loaded_id)
+        else:
+            # 校验 sha256（若前端显式传入）
+            actual_sha = str(e.get("sha256") or "")
+            if b.expect_sha256 and actual_sha and b.expect_sha256 != actual_sha:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"errors": [f"sha256 不匹配: 期望 {b.expect_sha256[:12]} 实际 {actual_sha[:12]}"]},
+                )
+        up = await st.set_user_plugin(uid, loaded_id, installed=True, enabled=True)
+        return {
+            "ok": True,
+            "scope": "user",
+            "plugin_id": loaded_id,
+            "manifest_plugin_id": loaded_id,
+            "dir_slug": dir_slug,
+            "sha256": e.get("sha256"),
+            "user_plugin": up,
+        }
+
+    # ---------------- 管理员分支：物理安装/重装到宿主 install_dir 并自动加载启用
+    rec = pm.get_record(loaded_id) or pm.records.get(b.plugin_id)
+    if rec is not None:
+        try:
+            await pm.unload(rec.plugin_id)
+        except Exception:
+            pass
+        pm.records.pop(rec.plugin_id, None)
+        pm.records.pop(loaded_id, None)
+        pm.records.pop(b.plugin_id, None)
+
+    r = m.install_from_market(dir_slug, b.expect_sha256)
     if not r.get("ok"):
         raise HTTPException(status_code=400,
                             detail={"errors": r.get("errors")})
 
-    # 安装完成后，自动加载 (如果此前已启用，则恢复启用)
     try:
         await pm.load(loaded_id)
-        if was_enabled:
-            await pm.enable(loaded_id)
-    except Exception:
-        pass
+        await pm.enable(loaded_id)
+    except Exception as exc:
+        _log.warning("market install load/enable %s warn: %s", loaded_id, exc)
+    r["scope"] = "global"
+    r["plugin_id"] = loaded_id
     return r
 
 
@@ -4669,42 +5058,93 @@ async def plugins_install(b: PluginInstallIn) -> Dict[str, Any]:
 
 
 @app.get("/api/plugins/{plugin_id}")
-def plugins_get(plugin_id: str) -> Dict[str, Any]:
+def plugins_get(plugin_id: str, request: Request) -> Dict[str, Any]:
+    pid = _resolve_plugin_id(plugin_id)
     pm = _pm()
-    rec = pm.get_record(plugin_id)
+    rec = pm.get_record(pid)
     if not rec:
-        raise HTTPException(status_code=404, detail="插件未加载: %s" % plugin_id)
+        raise HTTPException(status_code=404, detail="插件未加载: %s" % pid)
+    uid, _, is_admin = _plugin_actor(request)
+    st = _store()
+    pol = st.get_plugin_policy(rec.plugin_id)
     out = rec.public()
     out["manifest"] = rec.manifest
     out["review"] = rec.review
+    out["allow_users"] = bool(pol.get("allow_users", True))
+    if not is_admin:
+        up = st.get_user_plugin(uid, rec.plugin_id) if uid else None
+        blocked = (not out["allow_users"]) or (not rec.enabled)
+        out["installed"] = bool(up and up.get("installed"))
+        out["user_enabled"] = bool(up and up.get("enabled"))
+        out["blocked_by_admin"] = blocked
+        out["enabled"] = bool(out["installed"] and out["user_enabled"] and not blocked)
     return out
 
 
+@app.post("/api/plugins/{plugin_id}/admin/policy")
+async def plugins_admin_policy(plugin_id: str, b: PluginPolicyIn, request: Request) -> Dict[str, Any]:
+    """仅系统管理员：设置插件对普通用户的全局开放/禁用策略（最高管理权限）。"""
+    _, uname = _require_admin_plugin(request)
+    pid = _resolve_plugin_id(plugin_id)
+    st = _store()
+    pol = await st.set_plugin_policy(pid, allow_users=b.allow_users, note=b.note, updated_by=uname or "admin")
+    return {"ok": True, "plugin_id": pid, "policy": pol}
+
+
 @app.post("/api/plugins/{plugin_id}/enable")
-async def plugins_enable(plugin_id: str) -> Dict[str, Any]:
-    # (W2) 未安装的插件 enable/disab 会抛 PluginLoadError -> 之前变 500;
-    # 插件不存在是用户输入问题, 明确回 404。
+async def plugins_enable(plugin_id: str, request: Request) -> Dict[str, Any]:
     from .plugin_host import PluginLoadError
+    pid = _resolve_plugin_id(plugin_id)
+    uid, _, is_admin = _plugin_actor(request)
+    if not is_admin:
+        if not uid:
+            raise HTTPException(status_code=401, detail="请先登录账号")
+        st = _store()
+        pol = st.get_plugin_policy(pid)
+        if not pol.get("allow_users", True):
+            raise HTTPException(status_code=403, detail=f"管理员已全局禁用插件 {pid}，暂不可启用")
+        pm = _pm()
+        rec = pm.get_record(pid)
+        if rec is None or not rec.enabled:
+            raise HTTPException(status_code=403, detail=f"管理员已在全站停用插件 {pid}，暂不可启用")
+        cur = st.get_user_plugin(uid, pid)
+        if not cur or not cur.get("installed"):
+            raise HTTPException(status_code=404, detail=f"您尚未安装插件 {pid}，请先在插件市场安装")
+        up = await st.set_user_plugin(uid, pid, installed=True, enabled=True)
+        return {"ok": True, "scope": "user", "plugin_id": pid, "enabled": True, "state": "enabled", "user_plugin": up}
     try:
-        return await _pm().enable(plugin_id)
+        return await _pm().enable(pid)
     except PluginLoadError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
 
 @app.post("/api/plugins/{plugin_id}/disable")
-async def plugins_disable(plugin_id: str) -> Dict[str, Any]:
+async def plugins_disable(plugin_id: str, request: Request) -> Dict[str, Any]:
     from .plugin_host import PluginLoadError
+    pid = _resolve_plugin_id(plugin_id)
+    uid, _, is_admin = _plugin_actor(request)
+    if not is_admin:
+        if not uid:
+            raise HTTPException(status_code=401, detail="请先登录账号")
+        st = _store()
+        cur = st.get_user_plugin(uid, pid)
+        if not cur or not cur.get("installed"):
+            raise HTTPException(status_code=404, detail=f"您尚未安装插件 {pid}")
+        up = await st.set_user_plugin(uid, pid, installed=True, enabled=False)
+        return {"ok": True, "scope": "user", "plugin_id": pid, "enabled": False, "state": "disabled", "user_plugin": up}
     try:
-        return await _pm().disable(plugin_id)
+        return await _pm().disable(pid)
     except PluginLoadError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
 
 @app.post("/api/plugins/{plugin_id}/reload")
-async def plugins_reload(plugin_id: str) -> Dict[str, Any]:
+async def plugins_reload(plugin_id: str, request: Request) -> Dict[str, Any]:
+    _require_admin_plugin(request)
+    pid = _resolve_plugin_id(plugin_id)
     from .plugin_manifest import ManifestError
     try:
-        return await _pm().reload(plugin_id)
+        return await _pm().reload(pid)
     except ManifestError as e:
         raise HTTPException(status_code=400,
                             detail={"error": str(e), "errors": e.errors})
@@ -4715,25 +5155,36 @@ async def plugins_reload(plugin_id: str) -> Dict[str, Any]:
 
 @app.post("/api/plugins/{plugin_id}/uninstall")
 async def plugins_uninstall(plugin_id: str,
+                            request: Request,
                             remove_files: bool = True) -> Dict[str, Any]:
-    return await _pm().uninstall(plugin_id, remove_files=remove_files)
+    pid = _resolve_plugin_id(plugin_id)
+    uid, _, is_admin = _plugin_actor(request)
+    if not is_admin:
+        if not uid:
+            raise HTTPException(status_code=401, detail="请先登录账号")
+        st = _store()
+        up = await st.set_user_plugin(uid, pid, installed=False, enabled=False)
+        return {"ok": True, "scope": "user", "plugin_id": pid, "removed": [], "user_plugin": up}
+    return await _pm().uninstall(pid, remove_files=remove_files)
 
 
 @app.get("/api/plugins/{plugin_id}/health")
 def plugins_health(plugin_id: str) -> Dict[str, Any]:
     """健康状态: 崩溃次数 / 最后错误 / 重启次数 / 订阅投递统计。"""
-    return _pm().health(plugin_id)
+    return _pm().health(_resolve_plugin_id(plugin_id))
 
 
 @app.get("/api/plugins/{plugin_id}/ui")
-async def plugins_ui(plugin_id: str) -> Dict[str, Any]:
+async def plugins_ui(plugin_id: str, request: Request) -> Dict[str, Any]:
     """面板 schema + 实际数据 (前端纯渲染)。"""
-    return await _pm().resolve_panels(plugin_id)
+    pid = _ensure_user_plugin_access(request, plugin_id)
+    return await _pm().resolve_panels(pid)
 
 
 @app.get("/api/plugins/{plugin_id}/ui/{panel_key}")
-async def plugins_ui_panel(plugin_id: str, panel_key: str) -> Dict[str, Any]:
-    j = await _pm().resolve_panel(plugin_id, panel_key)
+async def plugins_ui_panel(plugin_id: str, panel_key: str, request: Request) -> Dict[str, Any]:
+    pid = _ensure_user_plugin_access(request, plugin_id)
+    j = await _pm().resolve_panel(pid, panel_key)
     if not j.get("ok"):
         raise HTTPException(status_code=404,
                             detail={"error": j.get("error"),
@@ -4742,66 +5193,65 @@ async def plugins_ui_panel(plugin_id: str, panel_key: str) -> Dict[str, Any]:
 
 
 @app.post("/api/plugins/{plugin_id}/config")
-async def plugins_set_config(plugin_id: str, b: PluginConfigIn) -> Dict[str, Any]:
-    """保存插件自定义配置 (供 form 组件调用)。
-
-    这是**用户在控制台点保存**, 由宿主代写, 因此不走插件自己的权限声明;
-    插件想自己改配置仍然需要 ``settings:write``。路径是服务端拼的
-    (``plugin_config.<plugin_id>``), 与 ``security.*`` 无交集, 插件也永远写不到那里。
-    """
+async def plugins_set_config(plugin_id: str, b: PluginConfigIn, request: Request) -> Dict[str, Any]:
+    """保存插件自定义配置 (供 form 组件调用，普通用户需已启用该插件；管理员全局可写)。"""
+    pid = _ensure_user_plugin_access(request, plugin_id)
     pm = _pm()
-    rec = pm.records.get(plugin_id)
+    rec = pm.get_record(pid)
     if not rec:
-        raise HTTPException(status_code=404, detail="插件未加载: %s" % plugin_id)
-    path = "plugin_config.%s" % plugin_id
+        raise HTTPException(status_code=404, detail="插件未加载: %s" % pid)
+    path = "plugin_config.%s" % rec.plugin_id
     if not path.startswith("plugin_config."):
         raise HTTPException(status_code=400, detail="非法配置路径")
-    r = await _settings().set(path, b.values, by="plugin-config:%s" % plugin_id)
+    r = await _settings().set(path, b.values, by="plugin-config:%s" % rec.plugin_id)
     if rec.ctx is not None:
         rec.ctx.config = dict(b.values)
     return {"ok": bool(r.get("ok")), "path": path, "result": r}
 
 
 @app.post("/api/plugins/{plugin_id}/upgrade")
-async def plugins_upgrade(plugin_id: str) -> Dict[str, Any]:
-    """从市场检查并升级已安装插件，重新加载。"""
+async def plugins_upgrade(plugin_id: str, request: Request) -> Dict[str, Any]:
+    """仅系统管理员：从市场检查并升级已安装插件，重新加载。"""
+    _require_admin_plugin(request)
+    pid = _resolve_plugin_id(plugin_id)
     pm = _pm()
     m = _mkt()
     try:
-        await pm.disable(plugin_id)
+        await pm.disable(pid)
     except Exception:
         pass
-    r = m.install_from_market(plugin_id)
+    r = m.install_from_market(pid)
     if not r.get("ok"):
         try:
-            await pm.enable(plugin_id)
+            await pm.enable(pid)
         except Exception:
             pass
         raise HTTPException(status_code=400, detail={"errors": r.get("errors")})
-    rel = await pm.reload(plugin_id)
-    return {"ok": True, "plugin_id": plugin_id, "reload": rel}
+    rel = await pm.reload(pid)
+    return {"ok": True, "plugin_id": pid, "reload": rel}
 
 
 @app.post("/api/plugins/{plugin_id}/action/{action_name}")
 async def plugins_action(plugin_id: str, action_name: str, body: Optional[Dict[str, Any]] = None, request: Request = None) -> Dict[str, Any]:
-    """调用插件暴露的方法或动作 (支持 action_<name> 或直接 <name>)。"""
+    """调用插件暴露的方法或动作 (支持旧插件 ID 自动映射至合并套件与多租户权限校验)。"""
     from .auth import current_user_var
+    pid = _ensure_user_plugin_access(request, plugin_id) if request is not None else _resolve_plugin_id(plugin_id)
     u = _current_user(request) if request else None
     cv_tok = current_user_var.set(u) if u else None
     pm = _pm()
-    rec = pm.records.get(plugin_id)
+    rec = pm.get_record(pid)
     if not rec:
-        raise HTTPException(status_code=404, detail=f"插件未安装或未加载: {plugin_id}")
+        raise HTTPException(status_code=404, detail=f"插件未安装或未加载: {pid}")
     if not rec.enabled:
-        raise HTTPException(status_code=400, detail=f"插件已停用，请先启用插件: {plugin_id}")
+        raise HTTPException(status_code=400, detail=f"插件已停用，请先启用插件: {pid}")
     if not rec.instance:
-        raise HTTPException(status_code=400, detail=f"插件实例未就绪: {plugin_id}")
+        raise HTTPException(status_code=400, detail=f"插件实例未就绪: {pid}")
 
     inst = rec.instance
     method_name = f"action_{action_name}" if hasattr(inst, f"action_{action_name}") else action_name
     fn = getattr(inst, method_name, None)
     if not fn or not callable(fn):
-        raise HTTPException(status_code=404, detail=f"插件 {plugin_id} 未定义动作: {action_name}")
+        raise HTTPException(status_code=404, detail=f"插件 {pid} 未定义动作: {action_name}")
 
     import inspect
     sig = inspect.signature(fn)
@@ -4819,10 +5269,10 @@ async def plugins_action(plugin_id: str, action_name: str, body: Optional[Dict[s
 
         if inspect.isawaitable(res):
             res = await res
-        return {"ok": True, "plugin_id": plugin_id, "action": action_name, "data": res}
+        return {"ok": True, "plugin_id": rec.plugin_id, "action": action_name, "data": res}
     except Exception as e:
-        _log.error("Plugin action %s.%s error: %s", plugin_id, action_name, e, exc_info=True)
-        return {"ok": False, "plugin_id": plugin_id, "action": action_name, "error": str(e)}
+        _log.error("Plugin action %s.%s error: %s", pid, action_name, e, exc_info=True)
+        return {"ok": False, "plugin_id": rec.plugin_id, "action": action_name, "error": str(e)}
     finally:
         if cv_tok is not None:
             current_user_var.reset(cv_tok)
@@ -8551,6 +9001,14 @@ def security_public_key() -> Dict[str, Any]:
 from .routes.auth import router as _auth_router
 from .routes.im import router as _im_router
 from .routes.live import router as _live_router
+from .routes.outbound import router as _outbound_router
+from .routes.ai_proxies import router as _ai_proxies_router
+try:
+    from .routes.lead import router as _lead_router
+except ModuleNotFoundError as _exc:
+    if _exc.name not in ("console.routes.lead", "routes.lead"):
+        raise
+    _lead_router = None
 
 # FastAPI 0.143 的 include_router 会把 router 收成嵌套 _IncludedRouter，
 # app.routes 里只剩一个 path="" 的壳 —— 这里直接把路由对象摊平并入，
@@ -8558,6 +9016,10 @@ from .routes.live import router as _live_router
 app.router.routes.extend(_auth_router.routes)
 app.router.routes.extend(_im_router.routes)
 app.router.routes.extend(_live_router.routes)
+if _lead_router is not None:
+    app.router.routes.extend(_lead_router.routes)
+app.router.routes.extend(_outbound_router.routes)
+app.router.routes.extend(_ai_proxies_router.routes)
 
 _spa_routes = [r for r in app.router.routes
                if getattr(r, "path", "") == "/{spa_path:path}"]
@@ -8569,16 +9031,18 @@ if _spa_routes:
 from .routes import auth as _auth_routes_mod
 from .routes import im as _im_routes_mod
 from .routes import live as _live_routes_mod
+from .routes import outbound as _outbound_routes_mod
+if _lead_router is not None:
+    from .routes import lead as _lead_routes_mod
+else:
+    _lead_routes_mod = None
 
-for _name in getattr(_auth_routes_mod, "__all__", ()):
-    if _name not in globals():
-        globals()[_name] = getattr(_auth_routes_mod, _name)
-for _name in getattr(_im_routes_mod, "__all__", ()):
-    if _name not in globals():
-        globals()[_name] = getattr(_im_routes_mod, _name)
-for _name in getattr(_live_routes_mod, "__all__", ()):
-    if _name not in globals():
-        globals()[_name] = getattr(_live_routes_mod, _name)
+for _mod in (_auth_routes_mod, _im_routes_mod, _live_routes_mod, _lead_routes_mod, _outbound_routes_mod):
+    if _mod is None:
+        continue
+    for _name in getattr(_mod, "__all__", ()):
+        if _name not in globals():
+            globals()[_name] = getattr(_mod, _name)
 
 
 

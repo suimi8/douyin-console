@@ -93,6 +93,7 @@ const ACCOUNT_SCOPE_EXCLUDE = [
   '/api/settings',
   '/api/health',
   '/api/features',
+  '/api/ai_proxies',
 ]
 
 function withAccountScope(

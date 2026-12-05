@@ -225,6 +225,32 @@ export function IMIcon({ size, className, ...rest }: IconProps) {
   )
 }
 
+/** 线索获客 Radar: 目标靶心与雷达扫描 */
+export function RadarIcon({ size, className, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)} {...rest}>
+      <circle cx="12" cy="12" r="9" />
+      <circle cx="12" cy="12" r="5" />
+      <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
+      <path d="M12 12l6.36-6.36" />
+      <path d="M12 3v2" />
+      <path d="M21 12h-2" />
+    </svg>
+  )
+}
+
+/** AI 外呼 PhoneBot: 智能通话与声波波形 */
+export function PhoneBotIcon({ size, className, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)} {...rest}>
+      <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.362 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.338 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" />
+      <path d="M14.5 3.5v4" />
+      <path d="M17.5 2v7" />
+      <path d="M20.5 4v3" />
+    </svg>
+  )
+}
+
 // ============================================================
 // 3. 系统类图标 (System & Config)
 // ============================================================

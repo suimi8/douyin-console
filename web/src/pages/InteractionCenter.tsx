@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { t } from '../i18n'
 import IM from './IM'
 import AIAssistant from './AIAssistant'
 import { usePermissions } from '../hooks/usePermissions'
+import { Button } from '../components/ui'
 import {
   IMIcon,
   AIAssistantIcon,
@@ -13,6 +14,7 @@ type TabKey = 'im' | 'assistant'
 
 export default function InteractionCenter(props: { defaultTab?: TabKey }) {
   const { can } = usePermissions()
+  const navigate = useNavigate()
   const canIM = can('im_bot')
   const canAI = can('ai_copywriting')
 
@@ -74,9 +76,21 @@ export default function InteractionCenter(props: { defaultTab?: TabKey }) {
           )}
         </div>
 
-        <span style={{ fontSize: 12, color: 'var(--text-muted, #888)' }}>
-          💡 提示：评论区 AI 获客、带货复盘周报已拆解为独立插件，请在左侧边栏「插件功能」中访问。
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginLeft: 'auto' }}>
+          <span style={{ fontSize: 12, color: 'var(--text-muted, #888)' }}>
+            💡 提示：已接入全链路引流闭环，可直达线索挖掘与 AI 外呼工作台：
+          </span>
+          {canAI && (
+            <>
+              <Button size="sm" onClick={() => navigate('/plugins/growth.outbound.suite?tab=radar')}>
+                🎯 线索获客雷达
+              </Button>
+              <Button size="sm" onClick={() => navigate('/plugins/growth.outbound.suite?tab=outbound')}>
+                📞 AI 外呼机器人
+              </Button>
+            </>
+          )}
+        </div>
       </div>
 
       <div className="studio-content">

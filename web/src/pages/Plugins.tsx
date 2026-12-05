@@ -25,6 +25,7 @@
 //   * 卸载一定会删本机安装目录, 必须 Confirm 且写明后果。
 
 import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { ApiError, api, useAction, useQuery } from '../api'
 import { useAuth } from '../AuthContext'
 import { t , useLang } from '../i18n'
@@ -98,6 +99,12 @@ interface InstalledPlugin {
   source?: string
   state?: string
   enabled?: boolean
+  user_enabled?: boolean
+  host_enabled?: boolean
+  allow_users?: boolean
+  blocked_by_admin?: boolean
+  policy_note?: string
+  scope?: 'global' | 'user'
   loaded_at?: number | null
   enabled_at?: number | null
   last_error?: string | null
@@ -170,6 +177,7 @@ interface PluginsListResp {
 /** console/plugin_market.py 的市场条目。manifest 解析失败时这些字段是**缺失**的。 */
 interface MarketEntry {
   plugin_id: string
+  manifest_plugin_id?: string
   manifest?: Record<string, any>
   source?: string
   kind?: string
@@ -181,6 +189,7 @@ interface MarketEntry {
   version?: string
   author?: string
   description?: string
+  tags?: string[]
   permissions?: string[]
   event_subscriptions?: string[]
   ui?: unknown[]
@@ -190,6 +199,14 @@ interface MarketEntry {
   categories?: string[]
   license?: string
   homepage?: string
+  installed?: boolean
+  enabled?: boolean
+  user_enabled?: boolean
+  host_installed?: boolean
+  host_enabled?: boolean
+  allow_users?: boolean
+  blocked_by_admin?: boolean
+  policy_note?: string
 }
 
 /** console/plugin_market.py static_check() */
@@ -444,9 +461,14 @@ export default function Plugins() {
   return (
     <Page
       title="插件与市场"
+      desc={
+        isAdmin
+          ? '管理员全局最高权限视图：统一管理全站 5 大整合插件套件的上架放行、禁普通用户、全局启停、卸载重装与底层导入'
+          : '个人插件自选工作台：初始列表为空，可从市场按需安装、停用、删除或一键重新安装插件（租户隔离，不影响他人）'
+      }
       actions={
         <>
-          <PageSettings prefixes={['plugins.']} />
+          {isAdmin && <PageSettings prefixes={['plugins.']} />}
           {isAdmin && (
             <Button size="sm" onClick={() => setWizard(true)}>
               {t('plugin.btn.new')}
@@ -456,19 +478,44 @@ export default function Plugins() {
       }
     >
       <Stack>
+      <div
+        style={{
+          padding: '10px 14px',
+          borderRadius: 10,
+          border: '1px solid var(--line)',
+          background: isAdmin ? 'rgba(139, 92, 246, 0.08)' : 'rgba(59, 130, 246, 0.08)',
+          fontSize: 12.5,
+          color: 'var(--fg)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 8,
+        }}
+      >
+        <span>
+          {isAdmin
+            ? '🛡️ 管理员最高管理权限：您可直接控制插件对普通用户的开放/禁用策略、全局启停、物理卸载与一键重装。'
+            : '👤 多租户自定义插件空间：您可以自由决定安装、停用、删除或从市场重新安装插件；被管理员全局禁用的插件将自动锁定。'}
+        </span>
+        <Badge tone={isAdmin ? 'info' : 'ok'}>
+          {isAdmin ? '全局最高权限 (admin)' : '个人自选模式 (user)'}
+        </Badge>
+      </div>
       <Tabs
         tabs={[
           { key: 'market', label: '🛍️ 插件市场' },
-          { key: 'installed', label: '🧩 插件管理', count: plugins.length },
+          { key: 'installed', label: isAdmin ? '🧩 全局插件管理' : '🧩 我的已装插件', count: plugins.length },
         ]}
         active={tab}
         onChange={(k) => setTab(k as 'market' | 'installed')}
       />
 
       {tab === 'market' ? (
-        <MarketTab catalog={catalog} installed={plugins} onInstalled={refreshAll} />
+        <MarketTab isAdmin={isAdmin} catalog={catalog} installed={plugins} onInstalled={refreshAll} />
       ) : (
         <InstalledTab
+          isAdmin={isAdmin}
           loading={listQ.loading}
           error={listQ.error}
           plugins={listQ.data ? plugins : null}
@@ -476,16 +523,19 @@ export default function Plugins() {
           catalogBroken={!!catalogQ.error && !catalog}
           host={host}
           onChanged={refreshAll}
+          onGoMarket={() => setTab('market')}
         />
       )}
 
-      <EventLogSection />
+      {isAdmin && <EventLogSection />}
 
-      <PluginWizard
-        open={wizard}
-        onClose={() => setWizard(false)}
-        onCreated={refreshAll}
-      />
+      {isAdmin && (
+        <PluginWizard
+          open={wizard}
+          onClose={() => setWizard(false)}
+          onCreated={refreshAll}
+        />
+      )}
       </Stack>
     </Page>
   )
@@ -580,6 +630,7 @@ function ImportCard(props: { onInstalled: () => void }) {
 // ================================================================= 已安装
 
 function InstalledTab(props: {
+  isAdmin: boolean
   loading: boolean
   error: unknown
   plugins: InstalledPlugin[] | null
@@ -587,7 +638,10 @@ function InstalledTab(props: {
   catalogBroken: boolean
   host?: HostStatus
   onChanged: () => void
-}) {  const plugins = props.plugins ?? []
+  onGoMarket: () => void
+}) {
+  const navigate = useNavigate()
+  const plugins = props.plugins ?? []
   const [selected, setSelected] = useState<string | null>(null)
   const [uninstallId, setUninstallId] = useState<string | null>(null)
 
@@ -620,23 +674,40 @@ function InstalledTab(props: {
 
   // 动作只用一个 useAction: 行内按钮把目标 id 记在 pending 里, 避免每行都建 hooks。
   const [pending, setPending] = useState('')
-  const act = useAction(async (arg: { id: string; action: 'enable' | 'disable' | 'reload' | 'uninstall' | 'upgrade' }) => {
-    const r = await api.post<WriteResult>(
-      `/api/plugins/${encodeURIComponent(arg.id)}/${arg.action}`,
-      undefined,
-      arg.action === 'uninstall' ? { remove_files: true } : undefined,
-    )
-    const bad = writeProblem(r)
-    // 200 + ok:false 也是失败, 必须抛出来, 否则 UI 会当成成功。
-    if (bad)
-      throw new ApiError(200, t('plugin.err.action_failed', { action: arg.action, err: bad }), [bad], 'validation', r)
-    refresh()
-    return r
-  })
+  const act = useAction(
+    async (arg: {
+      id: string
+      action: 'enable' | 'disable' | 'reload' | 'uninstall' | 'upgrade' | 'policy'
+      allowUsers?: boolean
+    }) => {
+      let r: WriteResult
+      if (arg.action === 'policy') {
+        r = await api.post<WriteResult>(`/api/plugins/${encodeURIComponent(arg.id)}/admin/policy`, {
+          allow_users: Boolean(arg.allowUsers),
+        })
+      } else {
+        r = await api.post<WriteResult>(
+          `/api/plugins/${encodeURIComponent(arg.id)}/${arg.action}`,
+          undefined,
+          arg.action === 'uninstall' ? { remove_files: true } : undefined,
+        )
+      }
+      const bad = writeProblem(r)
+      // 200 + ok:false 也是失败, 必须抛出来, 否则 UI 会当成成功。
+      if (bad)
+        throw new ApiError(200, t('plugin.err.action_failed', { action: arg.action, err: bad }), [bad], 'validation', r)
+      refresh()
+      return r
+    },
+  )
 
-  const runAct = (id: string, action: 'enable' | 'disable' | 'reload' | 'uninstall' | 'upgrade') => {
+  const runAct = (
+    id: string,
+    action: 'enable' | 'disable' | 'reload' | 'uninstall' | 'upgrade' | 'policy',
+    allowUsers?: boolean,
+  ) => {
     setPending(`${id}:${action}`)
-    void act.run({ id, action })
+    void act.run({ id, action, allowUsers })
   }
   const busyOf = (id: string, action: string) => act.busy && pending === `${id}:${action}`
 
@@ -647,38 +718,56 @@ function InstalledTab(props: {
 
   return (
     <>
-      <ImportCard onInstalled={props.onChanged} />
-      <Card title={t('plugin.host.title')} subtitle={t('plugin.host.subtitle')}>
-        <Async
-          loading={props.loading && !props.host}
-          error={props.error}
-          data={props.host ?? null}
-          onRetry={props.onChanged}
+      {props.isAdmin && <ImportCard onInstalled={props.onChanged} />}
+      {props.isAdmin ? (
+        <Card title={t('plugin.host.title')} subtitle={t('plugin.host.subtitle')}>
+          <Async
+            loading={props.loading && !props.host}
+            error={props.error}
+            data={props.host ?? null}
+            onRetry={props.onChanged}
+          >
+            {(h) => (
+              <StatRow>
+                <StatTile label={t('plugin.host.stat_installed')} value={plugins.length} />
+                <StatTile label={t('plugin.host.stat_enabled')} value={enabledCount} />
+                <StatTile label={t('plugin.host.stat_broken')} value={brokenCount} />
+                <StatTile label={t('plugin.host.stat_bus_errors')} value={h.bus?.stats?.errors ?? 0} />
+                <StatTile
+                  label="full_trust"
+                  value={<Mono>{String(h.full_trust ?? false)}</Mono>}
+                  hint={t('plugin.host.full_trust_hint')}
+                />
+                <StatTile
+                  label={t('plugin.host.platform')}
+                  value={<Mono>{props.catalog?.platform_version ?? '—'}</Mono>}
+                />
+              </StatRow>
+            )}
+          </Async>
+          <div className="muted hint">
+            {t('plugin.host.install_dir')}{' '}
+            <Mono>{props.host?.install_dir ?? '—'}</Mono>
+            {props.host?.install_dir_exists === false ? t('plugin.host.not_exists') : ''}
+          </div>
+        </Card>
+      ) : (
+        <Card
+          title="我的工作区插件概览"
+          subtitle="仅展示您自己在插件市场安装的插件；停用或删除仅作用于您个人账号"
+          actions={
+            <Button size="sm" kind="primary" onClick={props.onGoMarket}>
+              🛍️ 前往市场挑选安装
+            </Button>
+          }
         >
-          {(h) => (
-            <StatRow>
-              <StatTile label={t('plugin.host.stat_installed')} value={plugins.length} />
-              <StatTile label={t('plugin.host.stat_enabled')} value={enabledCount} />
-              <StatTile label={t('plugin.host.stat_broken')} value={brokenCount} />
-              <StatTile label={t('plugin.host.stat_bus_errors')} value={h.bus?.stats?.errors ?? 0} />
-              <StatTile
-                label="full_trust"
-                value={<Mono>{String(h.full_trust ?? false)}</Mono>}
-                hint={t('plugin.host.full_trust_hint')}
-              />
-              <StatTile
-                label={t('plugin.host.platform')}
-                value={<Mono>{props.catalog?.platform_version ?? '—'}</Mono>}
-              />
-            </StatRow>
-          )}
-        </Async>
-        <div className="muted hint">
-          {t('plugin.host.install_dir')}{' '}
-          <Mono>{props.host?.install_dir ?? '—'}</Mono>
-          {props.host?.install_dir_exists === false ? t('plugin.host.not_exists') : ''}
-        </div>
-      </Card>
+          <StatRow>
+            <StatTile label="已安装插件" value={plugins.length} />
+            <StatTile label="启用中" value={enabledCount} />
+            <StatTile label="已停用 / 锁定" value={Math.max(0, plugins.length - enabledCount)} />
+          </StatRow>
+        </Card>
+      )}
 
       {props.catalogBroken && (
         <div className="errbox" style={{ marginTop: 10 }} role="alert">
@@ -768,8 +857,18 @@ function InstalledTab(props: {
                   label: t('plugin.col.state'),
                   shrink: true,
                   render: (p) => {
+                    if (p.blocked_by_admin && !props.isAdmin) {
+                      return <Badge tone="bad">管理员禁用</Badge>
+                    }
                     const s = stateOf(p)
-                    return <Badge tone={s.tone}>{s.text}</Badge>
+                    return (
+                      <div className="hstack" style={{ gap: 4 }}>
+                        <Badge tone={s.tone}>{s.text}</Badge>
+                        {props.isAdmin && p.allow_users === false && (
+                          <Badge tone="warn">仅管理员</Badge>
+                        )}
+                      </div>
+                    )
                   },
                 },
                 {
@@ -811,48 +910,71 @@ function InstalledTab(props: {
                   shrink: true,
                   render: (p) => {
                     const id = p.plugin_id
+                    const blockedUser = !props.isAdmin && Boolean(p.blocked_by_admin)
                     return (
                       <div className="hstack">
                         <Button
                           size="sm"
+                          kind="primary"
+                          disabled={blockedUser || !p.enabled}
+                          onClick={() => navigate(`/plugins/${encodeURIComponent(id)}`)}
+                        >
+                          打开
+                        </Button>
+                        <Button
+                          size="sm"
                           busy={busyOf(id, p.enabled ? 'disable' : 'enable')}
-                          disabled={act.busy && !busyOf(id, p.enabled ? 'disable' : 'enable')}
+                          disabled={blockedUser || (act.busy && !busyOf(id, p.enabled ? 'disable' : 'enable'))}
                           onClick={() => runAct(id, p.enabled ? 'disable' : 'enable')}
                         >
                           {p.enabled ? t('plugin.btn.disable') : t('plugin.btn.enable')}
                         </Button>
-                        <Button
-                          size="sm"
-                          busy={busyOf(id, 'reload')}
-                          disabled={act.busy && !busyOf(id, 'reload')}
-                          onClick={() => runAct(id, 'reload')}
-                        >
-                          {t('plugin.btn.reload')}
-                        </Button>
-                        <Button
-                          size="sm"
-                          kind="ghost"
-                          busy={busyOf(id, 'upgrade')}
-                          disabled={act.busy && !busyOf(id, 'upgrade')}
-                          onClick={() => runAct(id, 'upgrade')}
-                          title="从市场检查最新代码并覆盖升级"
-                        >
-                          ⚡ 升级
-                        </Button>
-                        <Button
-                          size="sm"
-                          kind="ghost"
-                          onClick={() => setSelected((cur) => (cur === id ? null : id))}
-                        >
-                          {selected === id ? t('plugin.btn.collapse') : t('plugin.btn.details')}
-                        </Button>
+                        {props.isAdmin && (
+                          <>
+                            <Button
+                              size="sm"
+                              kind="ghost"
+                              busy={busyOf(id, 'policy')}
+                              disabled={act.busy && !busyOf(id, 'policy')}
+                              onClick={() => runAct(id, 'policy', p.allow_users === false)}
+                              title="管理员最高权限：控制普通用户是否可安装与使用该插件"
+                            >
+                              {p.allow_users === false ? '🌐 开放用户' : '🚫 禁普通用户'}
+                            </Button>
+                            <Button
+                              size="sm"
+                              busy={busyOf(id, 'reload')}
+                              disabled={act.busy && !busyOf(id, 'reload')}
+                              onClick={() => runAct(id, 'reload')}
+                            >
+                              {t('plugin.btn.reload')}
+                            </Button>
+                            <Button
+                              size="sm"
+                              kind="ghost"
+                              busy={busyOf(id, 'upgrade')}
+                              disabled={act.busy && !busyOf(id, 'upgrade')}
+                              onClick={() => runAct(id, 'upgrade')}
+                              title="从市场检查最新代码并覆盖升级"
+                            >
+                              ⚡ 升级
+                            </Button>
+                            <Button
+                              size="sm"
+                              kind="ghost"
+                              onClick={() => setSelected((cur) => (cur === id ? null : id))}
+                            >
+                              {selected === id ? t('plugin.btn.collapse') : t('plugin.btn.details')}
+                            </Button>
+                          </>
+                        )}
                         <Button
                           size="sm"
                           kind="danger"
                           disabled={act.busy}
                           onClick={() => setUninstallId(id)}
                         >
-                          {t('plugin.btn.uninstall')}
+                          {props.isAdmin ? t('plugin.btn.uninstall') : '删除'}
                         </Button>
                       </div>
                     )
@@ -903,15 +1025,23 @@ function InstalledTab(props: {
         }}
         body={
           <>
-            <p>
-              {t('plugin.uninstall.step_1')}{' '}
-              <Mono>plugins</Mono> {t('plugin.uninstall.step_2')}{' '}
-              <strong>{t('plugin.uninstall.step_3')}</strong>
-            </p>
-            <p className="muted">
-              {t('plugin.uninstall.market_note_before')}{' '}
-              <Mono>plugins.market_dir</Mono> {t('plugin.uninstall.market_note_after')}
-            </p>
+            {props.isAdmin ? (
+              <>
+                <p>
+                  {t('plugin.uninstall.step_1')}{' '}
+                  <Mono>plugins</Mono> {t('plugin.uninstall.step_2')}{' '}
+                  <strong>{t('plugin.uninstall.step_3')}</strong>
+                </p>
+                <p className="muted">
+                  {t('plugin.uninstall.market_note_before')}{' '}
+                  <Mono>plugins.market_dir</Mono> {t('plugin.uninstall.market_note_after')}
+                </p>
+              </>
+            ) : (
+              <p>
+                将从您的个人插件列表中删除 <strong>{uninstallTarget?.name || uninstallTarget?.plugin_id}</strong>（不会删除系统文件或影响其他用户），随时可在「插件市场」一键重新安装。
+              </p>
+            )}
             {(uninstallTarget?.permissions ?? []).length > 0 && (
               <div style={{ marginTop: 6 }}>
                 <div className="muted hint">{t('plugin.uninstall.former_perms')}</div>
@@ -1666,10 +1796,12 @@ function PanelForm(props: { pluginId: string; data: unknown }) {
 // ================================================================= 市场
 
 function MarketTab(props: {
+  isAdmin: boolean
   catalog?: Catalog
   installed: InstalledPlugin[]
   onInstalled: () => void
 }) {
+  const navigate = useNavigate()
   const [q, setQ] = useState('')
   const [query, setQuery] = useState('')
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -1679,31 +1811,71 @@ function MarketTab(props: {
   const [checkBusy, setCheckBusy] = useState<string | null>(null)
   const [aiBusy, setAiBusy] = useState<string | null>(null)
   const [installTarget, setInstallTarget] = useState<MarketEntry | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<MarketEntry | null>(null)
+  const [cardBusyKey, setCardBusyKey] = useState<string | null>(null)
 
   const listQ = useQuery<{ entries?: MarketEntry[] }>(
     () => api.get<{ entries?: MarketEntry[] }>('/api/plugins/market', { q: query, limit: 200 }),
     [query],
   )
   const entries = listQ.data?.entries ?? []
-  const installedIds = useMemo(() => {
-    const s = new Set<string>()
+  const installedById = useMemo(() => {
+    const m = new Map<string, InstalledPlugin>()
     for (const p of props.installed) {
       if (p.plugin_id) {
-        s.add(p.plugin_id)
-        s.add(p.plugin_id.replace(/\./g, '-'))
-        s.add(p.plugin_id.replace(/-/g, '.'))
+        m.set(p.plugin_id, p)
+        m.set(p.plugin_id.replace(/\./g, '-'), p)
+        m.set(p.plugin_id.replace(/-/g, '.'), p)
       }
     }
-    return s
+    return m
   }, [props.installed])
 
-  const isInstalled = (e: MarketEntry): boolean => {
-    if (installedIds.has(e.plugin_id)) return true
-    if (e.manifest?.plugin_id && installedIds.has(e.manifest.plugin_id)) return true
-    const normalized = e.plugin_id.replace(/-/g, '.')
-    if (installedIds.has(normalized)) return true
-    return false
+  const canonicalIdOf = (e: MarketEntry): string =>
+    e.manifest_plugin_id || String(e.manifest?.plugin_id || e.plugin_id)
+
+  const installedRecordOf = (e: MarketEntry): InstalledPlugin | undefined => {
+    const cid = canonicalIdOf(e)
+    return installedById.get(cid) || installedById.get(e.plugin_id) || installedById.get(e.plugin_id.replace(/-/g, '.'))
   }
+
+  const isInstalled = (e: MarketEntry): boolean => {
+    if (typeof e.installed === 'boolean') return e.installed
+    return Boolean(installedRecordOf(e))
+  }
+
+  const isEnabledEntry = (e: MarketEntry): boolean => {
+    if (typeof e.enabled === 'boolean') return e.enabled
+    return Boolean(installedRecordOf(e)?.enabled)
+  }
+
+  const lifecycleA = useAction(
+    async (arg: { cid: string; kind: 'enable' | 'disable' | 'uninstall' | 'policy'; allowUsers?: boolean }) => {
+      setCardBusyKey(`${arg.cid}:${arg.kind}`)
+      try {
+        let r: WriteResult
+        if (arg.kind === 'policy') {
+          r = await api.post<WriteResult>(`/api/plugins/${encodeURIComponent(arg.cid)}/admin/policy`, {
+            allow_users: Boolean(arg.allowUsers),
+          })
+        } else {
+          r = await api.post<WriteResult>(
+            `/api/plugins/${encodeURIComponent(arg.cid)}/${arg.kind}`,
+            undefined,
+            arg.kind === 'uninstall' ? { remove_files: true } : undefined,
+          )
+        }
+        const bad = writeProblem(r)
+        if (bad) throw new ApiError(200, bad, [bad], 'validation', r)
+        setDeleteTarget(null)
+        props.onInstalled()
+        listQ.reload()
+        return r
+      } finally {
+        setCardBusyKey(null)
+      }
+    },
+  )
 
   const checkA = useAction((id: string) =>
     api.post<StaticCheck>(`/api/plugins/market/${encodeURIComponent(id)}/check`),
@@ -1743,6 +1915,7 @@ function MarketTab(props: {
     if (bad) throw new ApiError(200, t('plugin.market.install_failed', { err: bad }), [bad], 'validation', r)
     setInstallTarget(null)
     props.onInstalled()
+    listQ.reload()
     return r
   })
 
@@ -1823,7 +1996,10 @@ function MarketTab(props: {
               <div className="scroll" style={{ maxHeight: 560 }}>
                 <div className="stack-sm">
                   {entries.map((e) => {
+                    const cid = canonicalIdOf(e)
                     const installed = isInstalled(e)
+                    const enabled = isEnabledEntry(e)
+                    const blockedByAdmin = !props.isAdmin && Boolean(e.blocked_by_admin)
                     const block = installBlock(
                       e,
                       checks[e.plugin_id],
@@ -1832,29 +2008,39 @@ function MarketTab(props: {
                     const verdict = aiVerdict(reviews[e.plugin_id]?.review)
                     const perms = e.permissions ?? []
                     const danger = perms.filter((n) => isDangerous(props.catalog, n))
+                    const tags = Array.isArray(e.tags) ? e.tags : []
                     return (
                       <div
                         key={e.plugin_id}
                         style={{
                           border: '1px solid var(--line)',
                           borderRadius: 'var(--radius)',
-                          padding: '10px 12px',
+                          padding: '12px 14px',
                         }}
                       >
-                        {/* 头部: id + 版本 + sha */}
-                        <div className="hstack">
+                        {/* 头部: id + 版本 + 状态 + 管理员策略 */}
+                        <div className="hstack" style={{ flexWrap: 'wrap', gap: 6 }}>
                           <strong style={{ minWidth: 0 }} className="clamp-1">
                             {e.name || e.plugin_id}
                           </strong>
+                          <Mono>{cid}</Mono>
                           <span className="muted hint shrink">v{e.version ?? '—'}</span>
-                          {e.kind ? <span className="muted hint shrink">{e.kind}</span> : null}
                           <span className="muted hint shrink">sha {shortSha(e.sha256)}</span>
-                          {installed ? (
-                            <Badge tone="ok">{t('plugin.market.installed')}</Badge>
+                          {blockedByAdmin ? (
+                            <Badge tone="bad">🚫 管理员已全局禁用</Badge>
+                          ) : installed ? (
+                            <Badge tone={enabled ? 'ok' : 'warn'}>
+                              {enabled ? `${t('plugin.market.installed')} · 运行中` : `${t('plugin.market.installed')} · 已停用`}
+                            </Badge>
                           ) : e.valid === false ? (
                             <Badge tone="bad">{t('plugin.market.invalid')}</Badge>
                           ) : (
                             <Badge tone="neutral">{t('plugin.market.installable')}</Badge>
+                          )}
+                          {props.isAdmin && (
+                            <Badge tone={e.allow_users === false ? 'warn' : 'info'}>
+                              {e.allow_users === false ? '🔒 仅管理员可用' : '🌐 开放普通用户'}
+                            </Badge>
                           )}
                           {verdict && <Badge tone={verdict.tone}>AI {verdict.text.split(' ')[0]}</Badge>}
                           {danger.length > 0 && (
@@ -1862,7 +2048,17 @@ function MarketTab(props: {
                           )}
                         </div>
 
-                        <div className="muted hint clamp-2" style={{ marginTop: 4, fontSize: 12.5 }}>
+                        {tags.length > 0 && (
+                          <div className="hstack" style={{ marginTop: 6, gap: 4, flexWrap: 'wrap' }}>
+                            {tags.map((tg) => (
+                              <Badge key={tg} tone="neutral">
+                                {tg}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="muted hint clamp-2" style={{ marginTop: 6, fontSize: 12.5 }}>
                           {e.description ||
                             (e.valid === false
                               ? t('plugin.market.manifest_unreadable', {
@@ -1871,35 +2067,104 @@ function MarketTab(props: {
                               : t('plugin.market.no_desc'))}
                         </div>
 
-                        <div className="hstack" style={{ marginTop: 7 }}>
+                        <div className="hstack" style={{ marginTop: 9, flexWrap: 'wrap', gap: 6 }}>
+                          {installed && enabled && !blockedByAdmin && (
+                            <Button
+                              size="sm"
+                              kind="primary"
+                              onClick={() => navigate(`/plugins/${encodeURIComponent(cid)}`)}
+                            >
+                              打开工作台
+                            </Button>
+                          )}
+                          {installed ? (
+                            <>
+                              {!blockedByAdmin && (
+                                <Button
+                                  size="sm"
+                                  busy={cardBusyKey === `${cid}:${enabled ? 'disable' : 'enable'}`}
+                                  disabled={lifecycleA.busy}
+                                  onClick={() =>
+                                    void lifecycleA.run({ cid, kind: enabled ? 'disable' : 'enable' })
+                                  }
+                                >
+                                  {enabled ? '停用' : '启用'}
+                                </Button>
+                              )}
+                              <Button
+                                size="sm"
+                                kind="ghost"
+                                disabled={block !== null || blockedByAdmin}
+                                title={block ?? '重新安装 / 覆盖更新'}
+                                onClick={() => {
+                                  installA.clear()
+                                  setInstallTarget(e)
+                                }}
+                              >
+                                重新安装
+                              </Button>
+                              <Button
+                                size="sm"
+                                kind="danger"
+                                disabled={lifecycleA.busy}
+                                onClick={() => setDeleteTarget(e)}
+                              >
+                                {props.isAdmin ? '全局卸载' : '删除插件'}
+                              </Button>
+                            </>
+                          ) : (
+                            <Button
+                              size="sm"
+                              kind="primary"
+                              disabled={block !== null || blockedByAdmin}
+                              title={blockedByAdmin ? '管理员已全局禁用该插件' : (block ?? t('plugin.market.install_title'))}
+                              onClick={() => {
+                                installA.clear()
+                                setInstallTarget(e)
+                              }}
+                            >
+                              {t('plugin.market.btn_install')}
+                            </Button>
+                          )}
+
+                          {props.isAdmin && (
+                            <Button
+                              size="sm"
+                              kind="ghost"
+                              busy={cardBusyKey === `${cid}:policy`}
+                              disabled={lifecycleA.busy}
+                              onClick={() =>
+                                void lifecycleA.run({
+                                  cid,
+                                  kind: 'policy',
+                                  allowUsers: e.allow_users === false,
+                                })
+                              }
+                            >
+                              {e.allow_users === false ? '🌐 允许普通用户' : '🚫 禁普通用户'}
+                            </Button>
+                          )}
+
                           <Button
                             size="sm"
+                            kind="ghost"
                             busy={checkBusy === e.plugin_id}
                             disabled={checkA.busy && checkBusy !== e.plugin_id}
                             onClick={() => void runCheck(e.plugin_id)}
                           >
                             {t('plugin.market.btn_static_check')}
                           </Button>
-                          <Button
-                            size="sm"
-                            busy={aiBusy === e.plugin_id}
-                            disabled={aiA.busy && aiBusy !== e.plugin_id}
-                            onClick={() => void runAi(e.plugin_id)}
-                          >
-                            {t('plugin.market.btn_ai_review')}
-                          </Button>
-                          <Button
-                            size="sm"
-                            kind={installed ? 'ghost' : 'primary'}
-                            disabled={block !== null}
-                            title={block ?? (installed ? '重新安装 / 覆盖更新' : t('plugin.market.install_title'))}
-                            onClick={() => {
-                              installA.clear()
-                              setInstallTarget(e)
-                            }}
-                          >
-                            {installed ? '更新 / 重装' : t('plugin.market.btn_install')}
-                          </Button>
+                          {props.isAdmin && (
+                            <Button
+                              size="sm"
+                              kind="ghost"
+                              busy={aiBusy === e.plugin_id}
+                              disabled={aiA.busy && aiBusy !== e.plugin_id}
+                              onClick={() => void runAi(e.plugin_id)}
+                            >
+                              {t('plugin.market.btn_ai_review')}
+                            </Button>
+                          )}
                           <span className="muted hint">
                             {e.author || t('plugin.unknown_author')}
                           </span>
@@ -1916,6 +2181,12 @@ function MarketTab(props: {
               </div>
             )}
           </Async>
+
+        {lifecycleA.error && (
+          <div style={{ marginTop: 8 }}>
+            <ErrorBox error={lifecycleA.error} onRetry={lifecycleA.clear} />
+          </div>
+        )}
 
         {checkA.error && (
           <div style={{ marginTop: 8 }}>
@@ -1960,6 +2231,29 @@ function MarketTab(props: {
               error={installA.error}
             />
           ) : null
+        }
+      />
+      <Confirm
+        open={deleteTarget !== null}
+        danger
+        title={
+          props.isAdmin
+            ? `全局卸载 ${deleteTarget ? canonicalIdOf(deleteTarget) : ''}`
+            : `删除个人插件 ${deleteTarget ? canonicalIdOf(deleteTarget) : ''}`
+        }
+        confirmLabel={props.isAdmin ? '确认全局卸载' : '确认删除'}
+        busy={lifecycleA.busy}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (!deleteTarget) return
+          void lifecycleA.run({ cid: canonicalIdOf(deleteTarget), kind: 'uninstall' })
+        }}
+        body={
+          <p>
+            {props.isAdmin
+              ? '将从宿主机 installed 目录卸载并停止该插件，它仍保留在插件市场中，随时可一键重新安装。'
+              : '仅从您个人工作区移除该插件（不影响管理员和其他用户），您随时可以在插件市场一键重新安装。'}
+          </p>
         }
       />
     </>
