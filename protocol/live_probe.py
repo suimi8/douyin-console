@@ -1,6 +1,6 @@
 import json, urllib.request, urllib.parse, time, ssl, os
 
-TTWID = "1|uFepjA_Pf0x3U7G1JKSVz3GyrvD0_FLIvnbovY_vJFA|1791478316|865af9a2efaeceed1ba9a8cede61fba56a4f515c2dd13a84baf6690888b4fb94"
+TTWID = "<REDACTED_TTWID>"
 WEBID = "7630150606146504226"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/138.0.0.0 Safari/537.36")

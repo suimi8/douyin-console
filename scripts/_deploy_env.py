@@ -8,7 +8,9 @@
     DY_DEPLOY_USER      SSH 用户 (默认 root)
     DY_DEPLOY_PASS      SSH 密码 (与 DY_DEPLOY_KEY 二选一)
     DY_DEPLOY_KEY       私钥文件路径 (设置后优先于密码)
-    DY_DEPLOY_HOSTKEY   known_hosts 路径 (设置后严格校验主机密钥)
+    DY_DEPLOY_HOSTKEY   附加 known_hosts 路径 (默认加载系统 known_hosts 并严格校验主机密钥)
+    DY_DEPLOY_INSECURE_HOSTKEY
+                        设为 1 时显式降级为 AutoAddPolicy (仅限临时排障, 存在 MITM 风险)
     DY_DEPLOY_API_PORT  生产站点端口 (默认 1635, 仅用于拼 base_url)
     DY_DEPLOY_URL       生产站点 base url, 显式设置时优先于上面两项
 
@@ -82,26 +84,31 @@ def base_url() -> str:
 def ssh_client(hostname: str | None = None, timeout: int = 15, **kwargs):
     """建一个已连接的 paramiko.SSHClient。
 
-    主机密钥策略:
-      * 设置了 DY_DEPLOY_HOSTKEY -> 严格校验 (RejectPolicy), 未知主机直接失败;
-      * 未设置 -> 退回 AutoAddPolicy, 但打印显式告警 —— 静默接受未知
-        主机密钥等于把 root 账号交给中间人。
+    主机密钥策略 (默认 fail-closed, 防中间人攻击):
+      * 默认加载系统 known_hosts (load_system_host_keys), 设置了
+        DY_DEPLOY_HOSTKEY 时追加加载该 known_hosts 文件, 并始终使用
+        paramiko.RejectPolicy() 严格校验, 未知或变更的主机密钥直接拒绝;
+      * 仅当显式设置 DY_DEPLOY_INSECURE_HOSTKEY=1 时才降级为
+        AutoAddPolicy(), 并打印显式严重安全告警。
     """
     import paramiko
 
     h = hostname or host()
     ssh = paramiko.SSHClient()
+    ssh.load_system_host_keys()
     hostkey_path = _opt("DY_DEPLOY_HOSTKEY")
     if hostkey_path:
-        ssh.load_system_host_keys()
         ssh.load_host_keys(hostkey_path)
-        ssh.set_missing_host_key_policy(paramiko.RejectPolicy())
-    else:
+
+    if _opt("DY_DEPLOY_INSECURE_HOSTKEY") == "1":
         ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         sys.stderr.write(
-            "[deploy] 警告: 未设置 DY_DEPLOY_HOSTKEY, 主机密钥不做校验"
-            "(存在中间人风险)。\n"
+            "[deploy] !!! 严重安全警告: 已显式设置 DY_DEPLOY_INSECURE_HOSTKEY=1, "
+            "SSH 主机密钥校验已降级为 AutoAddPolicy (存在中间人 MITM 攻击风险)!"
+            " 请尽快将主机指纹加入 known_hosts 或设置 DY_DEPLOY_HOSTKEY 并取消该变量。\n"
         )
+    else:
+        ssh.set_missing_host_key_policy(paramiko.RejectPolicy())
 
     kwargs.setdefault("port", port())
     kwargs.setdefault("username", user())

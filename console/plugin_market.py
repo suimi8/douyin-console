@@ -15,6 +15,7 @@ sha256 校验也能挡住。
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import logging
@@ -24,7 +25,7 @@ import shutil
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .plugin_manifest import (ManifestError, permission_catalog,
                               validate_manifest)
@@ -36,88 +37,313 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 MANIFEST_NAME = "manifest.json"
 INDEX_NAME = "index.json"
 
-# ====================================================================== P1-8 代码体扫描
-# 审计 (2026-11-06 P1-8): 原先 ai_review/static_check 只审 manifest,
-# "manifest 干净、代码体 os.system(...)" 的插件可过全部检查, 安装后在
-# 主进程 (无沙箱) 执行任意代码。现在安装闸必须看到 .py 源码本身。
-#
-# 分级:
-#   block —— 拒绝级: 进程级逃逸/任意执行原语, 出现即拒绝安装 (确定性闸,
-#           不依赖模型研判);
-#   warn  —— 警告级: 记录不阻断 (import os / socket 属常见合法用法,
-#           例如 os.path 拼路径), 由 AI 研判与人工复核兜底。
-_SCAN_BLOCK_RE = re.compile(
-    r"(?im)\b(?:import\s+(?:subprocess|ctypes|pickle)"
-    r"|from\s+(?:subprocess|ctypes|pickle)\s+import"
-    r"|os\.system\s*\(|os\.popen\s*\("
-    r"|\b__import__\s*\("
-    r"|\b(?:eval|exec)\s*\()")
-_SCAN_WARN_RE = re.compile(r"(?im)\b(?:import\s+(?:socket|os)\b)")
+# ====================================================================== P1-8 / CRIT-07 AST 代码体扫描
+# 审计 (2026-11-06 P1-8 + CRIT-07):
+# 原先正则扫描可被 `import sys, subprocess`、`importlib.import_module("subprocess")`、
+# `from os import system`、`asyncio.create_subprocess_exec`、截断超长文件或超限文件数绕过。
+# 现升级为 Python AST 静态审计，覆盖全部 Import / ImportFrom / Call / Attribute / Subscript 节点，
+# 并在文件数超限、单文件体积超限、或 SyntaxError 时强制 fail-closed (返回 block: 拒绝)。
+_SCAN_MAX_FILES = 200               # 最多读 200 个 .py (超出则 fail-closed 拒绝)
+_SCAN_MAX_FILE_BYTES = 512 * 1024   # 单文件上限 (超出则 fail-closed 拒绝)
 
-_SCAN_MAX_FILES = 200          # 最多读 200 个 .py (防 zip 炸弹拖死扫描)
-_SCAN_MAX_FILE_BYTES = 512 * 1024   # 单文件截断阈值
+# 拒绝级模块 (顶层模块名)
+_AST_BLOCKED_MODULES = frozenset({
+    "subprocess",
+    "ctypes",
+    "pickle",
+    "_pickle",
+    "cPickle",
+    "marshal",
+    "importlib",
+    "sqlite3",
+    "pty",
+    "shelve",
+})
+
+# 拒绝级宿主核心安全模块
+_AST_BLOCKED_CONSOLE_MODULES = frozenset({
+    "console.auth",
+    "console.cryptobox",
+    "console.user_auth",
+})
+_AST_BLOCKED_CONSOLE_ATTRS = frozenset({"auth", "cryptobox", "user_auth"})
+
+# 警告级模块 (记录到 warnings 供 AI 研判与人工复核)
+_AST_WARN_MODULES = frozenset({"os", "socket"})
+
+# 拒绝级内置动态执行函数
+_AST_BLOCKED_BUILTINS = frozenset({"eval", "exec", "compile", "__import__"})
+
+# 拒绝级高危属性反射 (getattr 第二参数或属性访问)
+_AST_BLOCKED_REFLECT_ATTRS = frozenset({
+    "eval", "exec", "compile", "__import__",
+    "system", "popen", "modules",
+    "create_subprocess_exec", "create_subprocess_shell",
+    "__subclasses__", "__globals__", "__builtins__",
+})
 
 
-def scan_plugin_code(py_sources: List[str]) -> List[str]:
-    """扫描插件 .py 源码体, 返回违规项列表 (``block:`` / ``warn:`` 前缀)。
+class _ScanViolationSentinel(str):
+    """fail-closed 读取超限/损坏哨兵 (str 子类, 兼容既有 List[str] 契约)。"""
 
-    P1-8 的确定性闸: 调用方按前缀分级 —— ``block:`` 拒绝安装,
-    ``warn:`` 记录到 warnings 供 AI 研判与人工复核。行号随违规项一并
-    返回, 方便定位。
+
+def _is_os_exec_name(attr: str) -> bool:
+    return attr in ("system", "popen") or attr.startswith(("exec", "spawn"))
+
+
+def _scan_single_ast(src: str, tag: str) -> List[str]:
+    """对单份 Python 源码做 AST 静态安全扫描, 返回 block:/warn: 违规列表。"""
+    if isinstance(src, _ScanViolationSentinel):
+        return ["block: %s" % str(src)]
+    raw_bytes = len(src.encode("utf-8", "replace"))
+    if raw_bytes > _SCAN_MAX_FILE_BYTES:
+        return [
+            "block: %s 文件体积超过扫描上限 (%d > %d 字节)"
+            % (tag, raw_bytes, _SCAN_MAX_FILE_BYTES)
+        ]
+    try:
+        tree = ast.parse(src, filename=tag)
+    except SyntaxError as exc:
+        line = getattr(exc, "lineno", 0) or 0
+        return [
+            "block: %s:%d 语法解析失败 (fail-closed 拒绝未通过 AST 审计的代码): %s"
+            % (tag, line, exc.msg or str(exc))
+        ]
+    except Exception as exc:                      # noqa: BLE001
+        return ["block: %s AST 解析异常: %s" % (tag, exc)]
+
+    findings: List[str] = []
+    seen: set = set()
+
+    def _emit(level: str, line: int, key: str, msg: str) -> None:
+        sig = (level, line, key)
+        if sig in seen:
+            return
+        seen.add(sig)
+        findings.append("%s: %s:%d %s" % (level, tag, line, msg))
+
+    # 第一遍: 收集模块别名与直接导入符号, 捕捉 `import os as _o; _o.system(...)` 等变形
+    mod_aliases: Dict[str, str] = {}
+    direct_imports: Dict[str, Tuple[str, str]] = {}
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                name = str(alias.name or "")
+                top = name.split(".", 1)[0]
+                asname = alias.asname or top
+                mod_aliases[asname] = name if alias.asname else top
+                if (
+                    top in _AST_BLOCKED_MODULES
+                    or name in _AST_BLOCKED_CONSOLE_MODULES
+                    or any(name.startswith(m + ".") for m in _AST_BLOCKED_CONSOLE_MODULES)
+                ):
+                    _emit("block", node.lineno, "imp:" + name,
+                          "禁止导入高危模块: %s" % name)
+                elif top in _AST_WARN_MODULES:
+                    _emit("warn", node.lineno, "warn_imp:" + name,
+                          "中危模块引用: %s" % name)
+
+        elif isinstance(node, ast.ImportFrom):
+            if (node.level or 0) > 0:
+                continue
+            mod = str(node.module or "")
+            top = mod.split(".", 1)[0]
+            if (
+                top in _AST_BLOCKED_MODULES
+                or mod in _AST_BLOCKED_CONSOLE_MODULES
+                or any(mod.startswith(m + ".") for m in _AST_BLOCKED_CONSOLE_MODULES)
+            ):
+                _emit("block", node.lineno, "from:" + mod,
+                      "禁止从高危模块导入: from %s import ..." % mod)
+                continue
+            if mod == "console":
+                for alias in node.names:
+                    if alias.name in _AST_BLOCKED_CONSOLE_ATTRS:
+                        _emit("block", node.lineno, "console." + alias.name,
+                              "禁止导入核心安全模块: console.%s" % alias.name)
+                continue
+            if top in _AST_WARN_MODULES:
+                _emit("warn", node.lineno, "warn_from:" + mod,
+                      "中危模块引用: from %s import ..." % mod)
+            for alias in node.names:
+                orig = str(alias.name or "")
+                local = alias.asname or orig
+                direct_imports[local] = (mod, orig)
+                if mod == "os" and _is_os_exec_name(orig):
+                    _emit("block", node.lineno, "os." + orig,
+                          "禁止导入高危系统调用: os.%s" % orig)
+                elif (mod == "asyncio" or mod.startswith("asyncio.")) and orig in (
+                    "create_subprocess_exec", "create_subprocess_shell"
+                ):
+                    _emit("block", node.lineno, "asyncio." + orig,
+                          "禁止导入子进程原语: asyncio.%s" % orig)
+                elif mod == "sys" and orig == "modules":
+                    _emit("block", node.lineno, "sys.modules",
+                          "禁止直接导入 sys.modules")
+                elif mod in ("builtins", "__builtin__") and orig in _AST_BLOCKED_BUILTINS:
+                    _emit("block", node.lineno, "builtins." + orig,
+                          "禁止导入动态执行原语: %s.%s" % (mod, orig))
+
+    # 第二遍: 检查所有 Call / Attribute / Subscript 节点
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            attr = node.attr
+            line = getattr(node, "lineno", 0) or 0
+            if attr in ("__subclasses__", "__globals__", "__builtins__"):
+                _emit("block", line, "dunder:" + attr,
+                      "禁止访问沙箱逃逸属性: .%s" % attr)
+            if attr in ("create_subprocess_exec", "create_subprocess_shell"):
+                _emit("block", line, "subproc:" + attr,
+                      "禁止引用子进程原语: .%s" % attr)
+            if isinstance(node.value, ast.Name):
+                base = mod_aliases.get(node.value.id, node.value.id)
+                base_top = base.split(".", 1)[0]
+                if base_top == "os" and _is_os_exec_name(attr):
+                    _emit("block", line, "os." + attr,
+                          "禁止引用高危系统调用: os.%s" % attr)
+                elif base_top == "sys" and attr == "modules":
+                    _emit("block", line, "sys.modules",
+                          "禁止访问 sys.modules")
+                elif base_top in ("builtins", "__builtin__") and attr in _AST_BLOCKED_BUILTINS:
+                    _emit("block", line, "builtins." + attr,
+                          "禁止引用动态执行原语: %s.%s" % (base_top, attr))
+                elif base_top in _AST_BLOCKED_MODULES:
+                    _emit("block", line, "mod." + base_top,
+                          "禁止访问高危模块属性: %s.%s" % (base_top, attr))
+
+        elif isinstance(node, ast.Subscript):
+            line = getattr(node, "lineno", 0) or 0
+            if isinstance(node.value, ast.Name) and node.value.id in ("__builtins__",):
+                _emit("block", line, "sub:__builtins__",
+                      "禁止下标访问 __builtins__")
+
+        elif isinstance(node, ast.Call):
+            line = getattr(node, "lineno", 0) or 0
+            fn = node.func
+            if isinstance(fn, ast.Name):
+                if fn.id in _AST_BLOCKED_BUILTINS:
+                    _emit("block", line, "call:" + fn.id,
+                          "禁止调用高危内置函数: %s()" % fn.id)
+                elif fn.id == "getattr" and len(node.args) >= 2:
+                    arg2 = node.args[1]
+                    if (
+                        isinstance(arg2, ast.Constant)
+                        and isinstance(arg2.value, str)
+                        and arg2.value in _AST_BLOCKED_REFLECT_ATTRS
+                    ):
+                        _emit("block", line, "getattr:" + arg2.value,
+                              "禁止反射获取高危属性: getattr(..., %r)" % arg2.value)
+                elif fn.id in direct_imports:
+                    imod, iorig = direct_imports[fn.id]
+                    if imod == "os" and _is_os_exec_name(iorig):
+                        _emit("block", line, "os." + iorig,
+                              "禁止调用高危系统命令: os.%s()" % iorig)
+                    elif imod in ("builtins", "__builtin__") and iorig in _AST_BLOCKED_BUILTINS:
+                        _emit("block", line, "builtins." + iorig,
+                              "禁止调用动态执行原语: %s()" % iorig)
+            elif isinstance(fn, ast.Attribute):
+                attr = fn.attr
+                if attr == "__import__":
+                    _emit("block", line, "call:__import__",
+                          "禁止调用动态导入: .__import__()")
+                elif attr in ("create_subprocess_exec", "create_subprocess_shell"):
+                    _emit("block", line, "subproc:" + attr,
+                          "禁止调用子进程原语: .%s()" % attr)
+
+    return findings
+
+
+def scan_plugin_code(py_sources: List[str],
+                     names: Optional[List[str]] = None) -> List[str]:
+    """基于 Python AST 扫描插件 .py 源码体, 返回违规项列表 (``block:`` / ``warn:`` 前缀)。
+
+    fail-closed 保障:
+      * 源码数量超过 _SCAN_MAX_FILES → block;
+      * 单文件体积超过 _SCAN_MAX_FILE_BYTES → block;
+      * SyntaxError 无法通过 AST 解析 → block;
+      * 命中高危模块/系统调用/反射/核心安全模块导入 → block。
     """
     findings: List[str] = []
-    for i, src in enumerate(py_sources):
-        tag = "py[%d]" % i
-        for m in _SCAN_BLOCK_RE.finditer(src):
-            line = src.count("\n", 0, m.start()) + 1
-            findings.append("block: %s:%d 高危代码: %s"
-                            % (tag, line, m.group(0).strip()))
-        for m in _SCAN_WARN_RE.finditer(src):
-            line = src.count("\n", 0, m.start()) + 1
-            findings.append("warn: %s:%d 中危引用: %s"
-                            % (tag, line, m.group(0).strip()))
+    if len(py_sources) > _SCAN_MAX_FILES:
+        findings.append(
+            "block: Python 文件数超过扫描上限 (%d > %d)"
+            % (len(py_sources), _SCAN_MAX_FILES)
+        )
+    for i, src in enumerate(py_sources[:_SCAN_MAX_FILES]):
+        tag = (names[i] if names and i < len(names) else ("py[%d]" % i))
+        findings.extend(_scan_single_ast(src, tag))
     return findings
 
 
 def read_dir_py_sources(root: Any) -> List[str]:
-    """读取插件目录下全部 .py 源码文本 (条数/单文件体量有上限)。"""
+    """读取插件目录下全部 .py 源码文本 (超限或不可读时返回 fail-closed 哨兵)。"""
     base = Path(root)
     if not base.is_dir():
         return []
     out: List[str] = []
     try:
-        files = sorted(base.rglob("*.py"))
-    except OSError:
-        return []
+        files = sorted(
+            f for f in base.rglob("*.py")
+            if "__pycache__" not in f.parts
+        )
+    except OSError as exc:
+        return [_ScanViolationSentinel("扫描插件目录失败: %s" % exc)]
+    if len(files) > _SCAN_MAX_FILES:
+        out.append(_ScanViolationSentinel(
+            "Python 文件数超过扫描上限 (%d > %d)" % (len(files), _SCAN_MAX_FILES)
+        ))
     for f in files[:_SCAN_MAX_FILES]:
         try:
-            out.append(f.read_text("utf-8", errors="replace")
-                       [:_SCAN_MAX_FILE_BYTES])
-        except OSError:
-            continue
+            st = f.stat()
+            if st.st_size > _SCAN_MAX_FILE_BYTES:
+                out.append(_ScanViolationSentinel(
+                    "%s 体积超过扫描上限 (%d > %d 字节)"
+                    % (f.name, st.st_size, _SCAN_MAX_FILE_BYTES)
+                ))
+                continue
+            out.append(f.read_text("utf-8", errors="replace"))
+        except OSError as exc:
+            out.append(_ScanViolationSentinel("%s 读取失败: %s" % (f.name, exc)))
     return out
 
 
 def read_zip_py_sources(zip_path: Any) -> List[str]:
-    """读取插件 zip 内全部 .py 源码文本 (仅读不落盘, 条数/体量有上限)。"""
+    """读取插件 zip 内全部 .py 源码文本 (流式限长读取, 超限/异常返回 fail-closed 哨兵)。"""
     out: List[str] = []
     try:
         with zipfile.ZipFile(zip_path) as zf:
-            names = [n for n in zf.namelist()
-                     if n.lower().endswith(".py") and not n.endswith("/")]
-            for n in names[:_SCAN_MAX_FILES]:
+            infos = [
+                info for info in zf.infolist()
+                if not info.is_dir() and info.filename.lower().endswith(".py")
+            ]
+            if len(infos) > _SCAN_MAX_FILES:
+                out.append(_ScanViolationSentinel(
+                    "zip 内 Python 文件数超过扫描上限 (%d > %d)"
+                    % (len(infos), _SCAN_MAX_FILES)
+                ))
+            for info in infos[:_SCAN_MAX_FILES]:
                 try:
-                    out.append(zf.read(n).decode("utf-8", "replace")
-                               [:_SCAN_MAX_FILE_BYTES])
-                except Exception:                # noqa: BLE001
-                    continue
-    except Exception:                            # noqa: BLE001
-        return []
+                    with zf.open(info) as fp:
+                        raw = fp.read(_SCAN_MAX_FILE_BYTES + 1)
+                    if len(raw) > _SCAN_MAX_FILE_BYTES:
+                        out.append(_ScanViolationSentinel(
+                            "%s 解压体积超过扫描上限 (>%d 字节)"
+                            % (info.filename, _SCAN_MAX_FILE_BYTES)
+                        ))
+                        continue
+                    out.append(raw.decode("utf-8", "replace"))
+                except Exception as exc:          # noqa: BLE001
+                    out.append(_ScanViolationSentinel(
+                        "%s 读取失败: %s" % (info.filename, exc)
+                    ))
+    except Exception as exc:                      # noqa: BLE001
+        return [_ScanViolationSentinel("zip 源码扫描读取失败: %s" % exc)]
     return out
 
 
 def _entry_py_pairs(entry: Dict[str, Any]) -> List[tuple]:
-    """按市场条目返回 ``[(相对路径, 源码文本), ...]`` (条数/单文件有上限)。"""
+    """按市场条目返回 ``[(相对路径, 源码文本), ...]`` (超限时返回 fail-closed 哨兵)。"""
     path = entry.get("path")
     if not path:
         return []
@@ -126,27 +352,72 @@ def _entry_py_pairs(entry: Dict[str, Any]) -> List[tuple]:
     try:
         if entry.get("kind") == "zip" or p.is_file():
             with zipfile.ZipFile(p) as zf:
-                names = [n for n in zf.namelist()
-                         if n.lower().endswith(".py") and not n.endswith("/")]
-                for n in names[:_SCAN_MAX_FILES]:
-                    pairs.append((n, zf.read(n).decode("utf-8", "replace")
-                                  [:_SCAN_MAX_FILE_BYTES]))
+                infos = [
+                    info for info in zf.infolist()
+                    if not info.is_dir() and info.filename.lower().endswith(".py")
+                ]
+                if len(infos) > _SCAN_MAX_FILES:
+                    pairs.append((
+                        "<limit>",
+                        _ScanViolationSentinel(
+                            "zip 内 Python 文件数超过扫描上限 (%d > %d)"
+                            % (len(infos), _SCAN_MAX_FILES)
+                        ),
+                    ))
+                for info in infos[:_SCAN_MAX_FILES]:
+                    with zf.open(info) as fp:
+                        raw = fp.read(_SCAN_MAX_FILE_BYTES + 1)
+                    if len(raw) > _SCAN_MAX_FILE_BYTES:
+                        pairs.append((
+                            info.filename,
+                            _ScanViolationSentinel(
+                                "%s 解压体积超过扫描上限 (>%d 字节)"
+                                % (info.filename, _SCAN_MAX_FILE_BYTES)
+                            ),
+                        ))
+                    else:
+                        pairs.append((info.filename, raw.decode("utf-8", "replace")))
         elif p.is_dir():
-            for f in sorted(p.rglob("*.py"))[:_SCAN_MAX_FILES]:
+            files = sorted(
+                f for f in p.rglob("*.py")
+                if "__pycache__" not in f.parts
+            )
+            if len(files) > _SCAN_MAX_FILES:
+                pairs.append((
+                    "<limit>",
+                    _ScanViolationSentinel(
+                        "Python 文件数超过扫描上限 (%d > %d)"
+                        % (len(files), _SCAN_MAX_FILES)
+                    ),
+                ))
+            for f in files[:_SCAN_MAX_FILES]:
+                rel = str(f.relative_to(p)).replace("\\", "/")
                 try:
-                    rel = str(f.relative_to(p)).replace("\\", "/")
-                    pairs.append((rel, f.read_text("utf-8", errors="replace")
-                                  [:_SCAN_MAX_FILE_BYTES]))
-                except OSError:
-                    continue
-    except Exception:                            # noqa: BLE001
-        return pairs
+                    st = f.stat()
+                    if st.st_size > _SCAN_MAX_FILE_BYTES:
+                        pairs.append((
+                            rel,
+                            _ScanViolationSentinel(
+                                "%s 体积超过扫描上限 (%d > %d 字节)"
+                                % (rel, st.st_size, _SCAN_MAX_FILE_BYTES)
+                            ),
+                        ))
+                    else:
+                        pairs.append((rel, f.read_text("utf-8", errors="replace")))
+                except OSError as exc:
+                    pairs.append((
+                        rel,
+                        _ScanViolationSentinel("%s 读取失败: %s" % (rel, exc)),
+                    ))
+    except Exception as exc:                      # noqa: BLE001
+        pairs.append(("<error>", _ScanViolationSentinel("源码扫描失败: %s" % exc)))
     return pairs
 
 
 def scan_entry_code(entry: Dict[str, Any]) -> List[str]:
     """按市场条目 (dir / zip) 定位实体并扫描其 .py 源码体。"""
-    return scan_plugin_code([t for _p, t in _entry_py_pairs(entry)])
+    pairs = _entry_py_pairs(entry)
+    return scan_plugin_code([t for _p, t in pairs], names=[p for p, _t in pairs])
 
 
 def _p(v: str, default: Path) -> Path:

@@ -1,46 +1,95 @@
-// 设置页外壳: 拉 panel、汇总草稿、一次 PATCH 提交、接安全开关与 LLM/运行时分区。
+// 系统设置工作台（4 顶层工作区 + 参数双栏主从 + 全量 177 项瞬时搜索）：
+//   Tab 1 (?section=safety)  : 🛡️ 安全与总控 — 精简 2×2 总控开关 + 折叠底层闸门 + 紧凑鉴权 Token 条
+//   Tab 2 (?section=params)  : ⚙️ 参数配置  — 全局瞬时搜索 + 左栏分类导航(核心 4 + 业务 9) + 右栏原地编辑 + 粘底保存条
+//   Tab 3 (?section=llm)     : 🧠 模型与密钥 — 仅激活时挂载 LlmSection（避免后台无效轮询）
+//   Tab 4 (?section=runtime) : 📊 运行监控  — 仅激活时挂载 RuntimeSection（避免后台无效轮询）
 //
-//   GET  /api/settings/panel -> {revision, categories:[{key,label,desc,fields:[...]}], danger_flags}
-//        field = {path,key,value,type,min,max,danger}
-//   GET  /api/settings       -> {revision, values:{cat:{key:val}}}
-//   PATCH /api/settings      body {patch:{path:val}, confirm:bool}
-//        恒 HTTP 200; 生效情况在 results[].ok / .error 里, 必须逐条检查。
-//   POST /api/settings/reset/{category} -> {ok, category, reset_to}
-//
-// R2 (2026-10-21): 页面改为"门户概览 + 分级编辑"。
-//   顶部 DomainPortal 列出每个设置域 -> 一键「前往页面」跳到该功能页 (各页内有 PageSettings 弹层),
-//   或「本页编辑」直达下方对应分类 tab (保留旧的全量编辑能力, 不删任何表单)。
-//   域 -> 页面路由表在 components/settings/PageSettings.tsx 的 DOMAIN_ROUTES。
+// 后端契约:
+//   GET  /api/settings/panel             -> {revision, categories:[{key,label,desc,fields:[...]}], danger_flags}
+//   GET  /api/settings                   -> {revision, values:{cat:{key:val}}}
+//   PATCH /api/settings                  -> body {patch:{path:val}, confirm:bool}; 恒 HTTP 200, 逐条检查 results[]
+//   POST /api/settings/reset/{category}  -> {ok, category, reset_to}
 
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { ApiError, api, useQuery } from '../api'
-import { getLang, t, useLang } from '../i18n'
 import SecuritySwitches, {
   HIGH_RISK,
   patchSettings,
   riskyPathsOf,
 } from '../components/SecuritySwitches'
-import type { SettingsPanelCategory, SettingsPanelResp } from '../components/SecuritySwitches'
-import { Badge, Button, Card, Confirm, ErrorBox, Grid, Mono, Page, Stack, Tabs } from '../components/ui'
-import { CategoryCard, ResetDialog } from '../components/settings/CategoryPanels'
-import { DOMAIN_ROUTES } from '../components/settings/PageSettings'
+import type {
+  SettingsPanelCategory,
+  SettingsPanelField,
+  SettingsPanelResp,
+} from '../components/SecuritySwitches'
+import { CategoryCard, FieldEditor, ResetDialog, isWideText } from '../components/settings/CategoryPanels'
 import { LlmSection } from '../components/settings/LlmSection'
+import { DOMAIN_META, DOMAIN_ROUTES } from '../components/settings/PageSettings'
 import { RuntimeSection } from '../components/settings/RuntimeSection'
 import { TokenSection } from '../components/settings/TokenSection'
-import { pickPaths } from '../components/settings/shared'
+import {
+  FIELD_HINTS,
+  FIELD_HINTS_EN,
+  FIELD_LABELS,
+  FIELD_LABELS_EN,
+  kindOf,
+  pickPaths,
+} from '../components/settings/shared'
 import type { Dict, SettingValue } from '../components/settings/shared'
+import { toast } from '../components/Toast'
+import { Badge, Button, Card, Confirm, ErrorBox, Mono, Page, Stack } from '../components/ui'
+import { getLang, t, useLang } from '../i18n'
+import '../styles/ops.css'
 
-// ---------------------------------------------------------------- 页面
+type SectionKey = 'safety' | 'params' | 'llm' | 'runtime'
+const VALID_SECTIONS = new Set<SectionKey>(['safety', 'params', 'llm', 'runtime'])
+
+/** 核心系统基础设施分类（4 类）。 */
+const CORE_CATEGORY_ORDER = ['security', 'scheduler', 'retention', 'guest'] as const
+const CORE_CATEGORY_SET = new Set<string>(CORE_CATEGORY_ORDER)
+
+/** 业务工具域分类（9 类）。 */
+const BUSINESS_CATEGORY_ORDER = [
+  'room',
+  'record',
+  'collection',
+  'ai',
+  'im',
+  'comment_ai',
+  'websearch',
+  'plugins',
+  'alerts',
+] as const
 
 export default function Settings() {
-  // 订阅语言切换：让 t() 的文案随中/EN 切换重渲染
   useLang()
+  const en = getLang() === 'en'
+  const [searchParams, setSearchParams] = useSearchParams()
+
+  const rawSection = searchParams.get('section')
+  const section: SectionKey =
+    rawSection && VALID_SECTIONS.has(rawSection as SectionKey)
+      ? (rawSection as SectionKey)
+      : 'safety'
+
+  const setSection = (nextSection: SectionKey) => {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        next.set('section', nextSection)
+        return next
+      },
+      { replace: true },
+    )
+  }
+
   const panelQ = useQuery<SettingsPanelResp>(
     () => api.get<SettingsPanelResp>('/api/settings/panel'),
     [],
   )
-  const [tab, setTab] = useState('')
+  const [selectedCat, setSelectedCat] = useState('security')
+  const [search, setSearch] = useState('')
   const [draft, setDraft] = useState<Record<string, SettingValue>>({})
   const [confirmPatch, setConfirmPatch] = useState<Dict | null>(null)
   const [resetCat, setResetCat] = useState<string | null>(null)
@@ -50,19 +99,62 @@ export default function Settings() {
     rej: [],
   })
   const [verifyErr, setVerifyErr] = useState<ApiError | null>(null)
-  const [verified, setVerified] = useState<{ revision: number | null; picked: [string, string][] } | null>(
-    null,
-  )
+  const [verified, setVerified] = useState<{
+    revision: number | null
+    picked: [string, string][]
+  } | null>(null)
   const reset = useReset()
 
   const categories = panelQ.data?.categories ?? []
+
+  // 核心 4 类
+  const coreCategories = useMemo(() => {
+    const byKey = new Map(categories.map((c) => [c.key, c]))
+    const ordered: SettingsPanelCategory[] = []
+    for (const k of CORE_CATEGORY_ORDER) {
+      const c = byKey.get(k)
+      if (c) ordered.push(c)
+    }
+    return ordered
+  }, [categories])
+
+  // 业务工具 9 类（含任何未来后端新增的非核心分类）
+  const businessCategories = useMemo(() => {
+    const byKey = new Map(categories.map((c) => [c.key, c]))
+    const ordered: SettingsPanelCategory[] = []
+    const seen = new Set<string>()
+    for (const k of BUSINESS_CATEGORY_ORDER) {
+      const c = byKey.get(k)
+      if (c) {
+        ordered.push(c)
+        seen.add(k)
+      }
+    }
+    for (const c of categories) {
+      if (!CORE_CATEGORY_SET.has(c.key) && !seen.has(c.key)) {
+        ordered.push(c)
+      }
+    }
+    return ordered
+  }, [categories])
+
+  const allOrderedCategories = useMemo(
+    () => [...coreCategories, ...businessCategories],
+    [coreCategories, businessCategories],
+  )
+
+  const totalFieldCount = useMemo(
+    () => allOrderedCategories.reduce((acc, c) => acc + (c.fields?.length ?? 0), 0),
+    [allOrderedCategories],
+  )
+
   const serverValues = useMemo(() => {
     const m: Record<string, SettingValue> = {}
     for (const c of categories) for (const f of c.fields ?? []) m[f.path] = f.value
     return m
   }, [categories])
 
-  // 面板刷新后, 把已经与服务端一致的草稿丢掉 —— 保存失败时不至于一直挂着脏值。
+  // 面板刷新后丢弃已与服务端一致的草稿值
   useEffect(() => {
     if (!panelQ.data) return
     setDraft((prev) => {
@@ -78,7 +170,50 @@ export default function Settings() {
     })
   }, [panelQ.data, serverValues])
 
-  const activeTab = tab || categories[0]?.key || ''
+  const activeCatKey = useMemo(() => {
+    if (selectedCat && allOrderedCategories.some((c) => c.key === selectedCat)) return selectedCat
+    return allOrderedCategories[0]?.key || ''
+  }, [selectedCat, allOrderedCategories])
+
+  const activeCategory = useMemo(
+    () => allOrderedCategories.find((c) => c.key === activeCatKey),
+    [allOrderedCategories, activeCatKey],
+  )
+
+  // 全局瞬时搜索（支持中文名 / 英文名 / 配置路径 / 悬浮说明 / 分类名，多关键词空格 AND 匹配）
+  const searchQuery = search.trim().toLowerCase()
+  const searchResults = useMemo(() => {
+    if (!searchQuery) return []
+    const tokens = searchQuery.split(/\s+/).filter(Boolean)
+    const groups: { cat: SettingsPanelCategory; fields: SettingsPanelField[] }[] = []
+    for (const cat of allOrderedCategories) {
+      const catHay = `${cat.key} ${cat.label ?? ''} ${cat.label_en ?? ''}`.toLowerCase()
+      const matched = (cat.fields ?? []).filter((f) => {
+        const hay = [
+          catHay,
+          f.path,
+          f.key,
+          FIELD_LABELS[f.path] ?? '',
+          FIELD_LABELS_EN[f.path] ?? '',
+          FIELD_HINTS[f.path] ?? '',
+          FIELD_HINTS_EN[f.path] ?? '',
+        ]
+          .join(' ')
+          .toLowerCase()
+        return tokens.every((tk) => hay.includes(tk))
+      })
+      if (matched.length > 0) {
+        groups.push({ cat, fields: matched })
+      }
+    }
+    return groups
+  }, [allOrderedCategories, searchQuery])
+
+  const searchHitCount = useMemo(
+    () => searchResults.reduce((acc, g) => acc + g.fields.length, 0),
+    [searchResults],
+  )
+
   const changedPaths = Object.keys(draft).filter((p) => p in serverValues)
   const risky = riskyPathsOf(draft)
   const flags = panelQ.data?.danger_flags ?? {}
@@ -90,13 +225,12 @@ export default function Settings() {
       const r = await patchSettings(patch, confirm)
       setConfirmPatch(null)
       if (r.rejections.length) {
-        // HTTP 200 + 部分拒绝: 必须回读, 且不能当成功。
         setSave({ busy: false, err: null, rej: r.rejections })
+        toast.error(r.rejections[0])
         panelQ.reload()
         return
       }
       panelQ.reload()
-      // 再回 GET /api/settings 复核服务端真值 —— 避免"200 却没生效"被当成成功。
       const paths = Object.keys(patch)
       try {
         const back = await api.get<{ revision?: number; values?: Record<string, Dict> }>(
@@ -104,12 +238,19 @@ export default function Settings() {
         )
         setVerified({ revision: back.revision ?? null, picked: pickPaths(back.values, paths) })
         setSave({ busy: false, err: null, rej: [] })
+        toast.success(
+          en
+            ? `Saved & verified ${paths.length} setting(s) (rev ${back.revision ?? '—'})`
+            : `已保存并回读复核 ${paths.length} 项参数（rev ${back.revision ?? '—'}）`,
+        )
       } catch (e) {
         setSave({ busy: false, err: null, rej: [] })
         setVerifyErr(e instanceof ApiError ? e : new ApiError(0, String(e)))
       }
     } catch (e) {
-      setSave({ busy: false, err: e instanceof ApiError ? e : new ApiError(0, String(e)), rej: [] })
+      const apiErr = e instanceof ApiError ? e : new ApiError(0, String(e))
+      setSave({ busy: false, err: apiErr, rej: [] })
+      toast.error(apiErr.message)
     }
   }
 
@@ -124,217 +265,450 @@ export default function Settings() {
   const booleans: Record<string, boolean | undefined> = {}
   for (const d of HIGH_RISK) booleans[d.path] = serverValues[d.path] as boolean | undefined
 
+  const catLabel = (c: SettingsPanelCategory) => (en ? (c.label_en ?? c.label) : c.label) || c.key
+
+  const toolLinkFor = (catKey: string) => {
+    const route = DOMAIN_ROUTES[catKey] ?? DOMAIN_META[catKey]?.route
+    if (!route || route === '/admin/settings') return null
+    const meta = DOMAIN_META[catKey]
+    const label =
+      catKey === 'guest'
+        ? en
+          ? 'Users & Tenants →'
+          : '租户与会员管理 →'
+        : en
+          ? `Open ${meta?.toolNameEn ?? 'Tool Page'} →`
+          : '前往所属工具页 →'
+    return { route, label, toolName: en ? (meta?.toolNameEn ?? route) : (meta?.toolName ?? route) }
+  }
+
+  const workspaceTabs: { key: SectionKey; icon: string; label: string; count?: number }[] = [
+    { key: 'safety', icon: '🛡️', label: en ? 'Safety & Master Controls' : '安全与总控' },
+    {
+      key: 'params',
+      icon: '⚙️',
+      label: en ? 'Parameters' : '参数配置',
+      count: changedPaths.length > 0 ? changedPaths.length : undefined,
+    },
+    { key: 'llm', icon: '🧠', label: en ? 'LLM & Keys' : '模型与密钥' },
+    { key: 'runtime', icon: '📊', label: en ? 'Runtime Monitor' : '运行监控' },
+  ]
+
+  const renderNavGroup = (title: string, list: SettingsPanelCategory[], showJump: boolean) => (
+    <div className="set-nav-group">
+      <div className="set-nav-group-label">{title}</div>
+      {list.map((c) => {
+        const active = c.key === activeCatKey
+        const dirty = (c.fields ?? []).some((f) => f.path in draft)
+        const jump = showJump ? toolLinkFor(c.key) : null
+        return (
+          <div key={c.key} className={'set-nav-row' + (active ? ' is-active' : '')}>
+            <button
+              type="button"
+              className="set-nav-btn"
+              onClick={() => setSelectedCat(c.key)}
+            >
+              <span className="set-nav-btn-left">
+                {dirty && <span className="set-nav-dirty" title={en ? 'Unsaved changes' : '有未保存更改'} />}
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{catLabel(c)}</span>
+              </span>
+              <span className="set-nav-count">{(c.fields ?? []).length}</span>
+            </button>
+            {jump && (
+              <Link
+                to={jump.route}
+                className="set-nav-jump"
+                title={en ? `Jump to ${jump.toolName}` : `前往所属工具页：${jump.toolName}`}
+                aria-label={jump.toolName}
+              >
+                ↗
+              </Link>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+
   return (
     <Page
       title={t('set.title')}
+      desc={
+        en
+          ? 'Real-send master switches, searchable system parameters, LLM credentials, and live runtime metrics.'
+          : '真实发送总控、全量参数秒搜配置、模型密钥与运行时监控（悬停任意 ? 图标可看参数说明）。'
+      }
       actions={
-        <div className="hstack">
+        <div className="hstack" style={{ gap: 8 }}>
           <Badge tone="neutral">revision {panelQ.data?.revision ?? '—'}</Badge>
-          <Badge tone="neutral">{t('set.categories', { n: categories.length })}</Badge>
           {changedPaths.length > 0 && (
             <Badge tone="warn">{t('set.pending', { n: changedPaths.length })}</Badge>
           )}
+          <Button size="sm" kind="ghost" busy={panelQ.loading} onClick={panelQ.reload}>
+            {t('common.refresh')}
+          </Button>
         </div>
       }
     >
       <Stack>
-      {/* ---------------- R2: 设置域门户概览 (每域 -> 功能页 / 本页分类) ---------------- */}
-      <DomainPortal categories={categories} onPick={(k) => setTab(k)} />
+        {/* 顶层 4 工作区标签栏（URL 同步 ?section=...） */}
+        <nav className="set-workspace-tabs" role="tablist" aria-label={t('set.title')}>
+          {workspaceTabs.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              role="tab"
+              aria-selected={section === item.key}
+              className={'set-ws-tab' + (section === item.key ? ' is-active' : '')}
+              onClick={() => setSection(item.key)}
+            >
+              <span>{item.icon}</span>
+              <span>{item.label}</span>
+              {item.count !== undefined && (
+                <span className="set-ws-tab-badge">{item.count}</span>
+              )}
+            </button>
+          ))}
+        </nav>
 
-      {/* ---------------- 控制台鉴权 (阶段1-③) ---------------- */}
-      {/* 不依赖 panelQ 数据: 即使后端 401 (Token 未配置), 用户也能在本页粘贴 Token。 */}
-      <TokenSection />
+        {/* ==================== Tab 1: 安全与总控 ==================== */}
+        {section === 'safety' && (
+          <Stack>
+            {panelQ.error ? (
+              <>
+                <TokenSection forceExpanded onTokenChanged={panelQ.reload} />
+                <ErrorBox error={panelQ.error} onRetry={panelQ.reload} />
+              </>
+            ) : panelQ.loading && !panelQ.data ? (
+              <Card title={t('set.security.loading_title')}>
+                <div className="state muted">{t('set.loading')}</div>
+              </Card>
+            ) : (
+              <>
+                <SecuritySwitches
+                  loading={panelQ.loading}
+                  error={null}
+                  onRetry={panelQ.reload}
+                  values={booleans}
+                  panel={panelQ.data}
+                  allValues={serverValues}
+                  allowOrderSwitch={booleans['security.allow_order']}
+                  orderReady={flags.allow_order as boolean | undefined}
+                  onApplied={() => {
+                    setVerified(null)
+                    panelQ.reload()
+                  }}
+                />
+                <TokenSection onTokenChanged={panelQ.reload} />
+              </>
+            )}
+          </Stack>
+        )}
 
-      {/* ---------------- 高危安全开关 ---------------- */}
-      {panelQ.error ? (
-        <ErrorBox error={panelQ.error} onRetry={panelQ.reload} />
-      ) : panelQ.loading && !panelQ.data ? (
-        <Card title={t('set.security.loading_title')}>
-          <div className="state muted">{t('set.loading')}</div>
-        </Card>
-      ) : (
-        <SecuritySwitches
-          loading={panelQ.loading}
-          error={null}
-          onRetry={panelQ.reload}
-          values={booleans}
-          allowOrderSwitch={booleans['security.allow_order']}
-          // danger_flags.allow_order 其实是 order_allowed() = allow_write && allow_order
-          orderReady={flags.allow_order as boolean | undefined}
-          onApplied={() => {
-            setVerified(null)
-            panelQ.reload()
+        {/* ==================== Tab 2: 参数配置 ==================== */}
+        {section === 'params' && (
+          <Stack>
+            {panelQ.error ? (
+              <>
+                <TokenSection forceExpanded onTokenChanged={panelQ.reload} />
+                <ErrorBox error={panelQ.error} onRetry={panelQ.reload} />
+              </>
+            ) : !panelQ.data ? (
+              <Card title={t('set.title')}>
+                <div className="state muted">{t('set.loading')}</div>
+              </Card>
+            ) : (
+              <>
+                {/* 保存反馈条 */}
+                {save.err && (
+                  <ErrorBox
+                    error={save.err}
+                    onRetry={() => setSave((s) => ({ ...s, err: null }))}
+                  />
+                )}
+                {save.rej.length > 0 && (
+                  <div className="errbox" role="alert">
+                    <div className="errbox-hd">
+                      <strong>{t('set.rejected_title')}</strong>
+                    </div>
+                    <ul>
+                      {save.rej.map((r, i) => (
+                        <li key={i}>{r}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {verifyErr && (
+                  <div>
+                    <ErrorBox
+                      error={verifyErr}
+                      onRetry={() => {
+                        setVerifyErr(null)
+                        panelQ.reload()
+                      }}
+                    />
+                    <div className="muted hint">{t('set.verify_read_failed_hint')}</div>
+                  </div>
+                )}
+                {verified && (
+                  <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
+                    <Badge tone="ok">
+                      {t('set.saved_verified', { revision: verified.revision ?? '—' })}
+                    </Badge>
+                    {verified.picked.map(([p, v]) => (
+                      <Badge key={p} tone="neutral">
+                        {p} = {v}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+
+                {/* 全局瞬时搜索框 */}
+                <div className="set-search-wrap">
+                  <span className="set-search-icon" aria-hidden>
+                    🔍
+                  </span>
+                  <input
+                    type="text"
+                    className="set-search-input"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder={
+                      en
+                        ? `Search all ${totalFieldCount || 177} parameters (Chinese/English label or path, e.g. qps, dry_run, record)...`
+                        : `搜索全部 ${totalFieldCount || 177} 项参数（支持中文名 / 英文名 / 配置路径，如 qps、dry_run、录像）...`
+                    }
+                  />
+                  {searchQuery && (
+                    <>
+                      <Badge tone={searchHitCount > 0 ? 'info' : 'warn'}>
+                        {en ? `${searchHitCount} hits` : `${searchHitCount} 项匹配`}
+                      </Badge>
+                      <button
+                        type="button"
+                        className="set-search-clear"
+                        aria-label={en ? 'Clear search' : '清空搜索'}
+                        onClick={() => setSearch('')}
+                      >
+                        ×
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {/* 搜索模式：跨全部 13 类按分类分组原地编辑 */}
+                {searchQuery ? (
+                  searchResults.length === 0 ? (
+                    <div className="set-search-empty">
+                      <strong>
+                        {en
+                          ? `No parameters match "${search.trim()}"`
+                          : `未找到与「${search.trim()}」匹配的参数`}
+                      </strong>
+                      <span className="muted hint">
+                        {en
+                          ? 'Try searching by config path (e.g. im., qps, dry_run) or Chinese/English keyword.'
+                          : '可尝试输入配置路径关键字（如 im.、qps、dry_run）或中文功能词。'}
+                      </span>
+                      <Button size="sm" kind="ghost" onClick={() => setSearch('')}>
+                        {en ? 'Clear Search' : '清空搜索'}
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="set-search-groups">
+                      {searchResults.map(({ cat, fields }) => {
+                        const link = toolLinkFor(cat.key)
+                        return (
+                          <Card
+                            key={cat.key}
+                            className="settings-card"
+                            title={
+                              <span className="hstack" style={{ gap: 8 }}>
+                                <span>{catLabel(cat)}</span>
+                                <Badge tone="info">
+                                  {en ? `${fields.length} matched` : `命中 ${fields.length} 项`}
+                                </Badge>
+                              </span>
+                            }
+                            subtitle={en ? (cat.desc_en ?? cat.desc) : cat.desc}
+                            actions={
+                              <div className="hstack" style={{ gap: 6 }}>
+                                {link && (
+                                  <Link className="set-tool-pill" to={link.route}>
+                                    {link.label}
+                                  </Link>
+                                )}
+                                <Button
+                                  size="sm"
+                                  kind="ghost"
+                                  onClick={() => {
+                                    setSelectedCat(cat.key)
+                                    setSearch('')
+                                  }}
+                                >
+                                  {en ? 'Open Category' : '定位该分类'}
+                                </Button>
+                              </div>
+                            }
+                          >
+                            <div className="form-grid">
+                              {fields.map((f) => {
+                                const wide =
+                                  f.type === 'text' ||
+                                  kindOf(f) === 'list' ||
+                                  isWideText(f.value)
+                                return (
+                                  <div key={f.path} className={wide ? 'full' : undefined}>
+                                    <FieldEditor
+                                      field={f}
+                                      value={f.path in draft ? draft[f.path] : f.value}
+                                      onChange={(v) =>
+                                        setDraft((p) => ({ ...p, [f.path]: v }))
+                                      }
+                                    />
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          </Card>
+                        )
+                      })}
+                    </div>
+                  )
+                ) : (
+                  /* 默认模式：2 栏主从布局（左栏核心 4 + 业务 9，右栏选中分类详情） */
+                  <div className="set-master-detail">
+                    <aside className="set-nav-rail" aria-label={en ? 'Setting Categories' : '参数分类导航'}>
+                      {renderNavGroup(
+                        en
+                          ? `Core Infrastructure (${coreCategories.length})`
+                          : `核心基础设施 (${coreCategories.length})`,
+                        coreCategories,
+                        false,
+                      )}
+                      {renderNavGroup(
+                        en
+                          ? `Business Tool Domains (${businessCategories.length})`
+                          : `各业务工具域 (${businessCategories.length})`,
+                        businessCategories,
+                        true,
+                      )}
+                    </aside>
+
+                    <div className="set-detail-pane">
+                      {activeCategory ? (
+                        <CategoryCard
+                          cat={activeCategory}
+                          draft={draft}
+                          setDraft={setDraft}
+                          onReset={() => setResetCat(activeCategory.key)}
+                          resetting={reset.busy}
+                          extraActions={(() => {
+                            const link = toolLinkFor(activeCategory.key)
+                            return link ? (
+                              <Link className="set-tool-pill" to={link.route}>
+                                {link.label}
+                              </Link>
+                            ) : undefined
+                          })()}
+                        />
+                      ) : (
+                        <div className="muted">{t('set.no_categories')}</div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* 粘底保存/放弃操作条 */}
+                {changedPaths.length > 0 && (
+                  <div className="set-sticky-save">
+                    <strong>{t('set.pending', { n: changedPaths.length })}</strong>
+                    <span className="muted hint">
+                      {changedPaths.slice(0, 5).join(' · ')}
+                      {changedPaths.length > 5 ? ' …' : ''}
+                    </span>
+                    {risky.length > 0 && (
+                      <Badge tone="bad">{t('set.risky_badge', { n: risky.length })}</Badge>
+                    )}
+                    <div style={{ flex: 1 }} />
+                    <Button
+                      kind="ghost"
+                      size="sm"
+                      onClick={() => setDraft({})}
+                      disabled={save.busy}
+                    >
+                      {t('set.btn.discard')}
+                    </Button>
+                    <Button kind="primary" size="sm" busy={save.busy} onClick={commit}>
+                      {t('set.btn.save')}
+                    </Button>
+                  </div>
+                )}
+              </>
+            )}
+          </Stack>
+        )}
+
+        {/* ==================== Tab 3: 模型与密钥（按需挂载） ==================== */}
+        {section === 'llm' && <LlmSection />}
+
+        {/* ==================== Tab 4: 运行监控（按需挂载） ==================== */}
+        {section === 'runtime' && <RuntimeSection />}
+
+        {/* 高危参数保存二次确认弹窗 */}
+        <Confirm
+          open={!!confirmPatch}
+          danger={risky.length > 0}
+          busy={save.busy}
+          title={t('set.confirm.title')}
+          confirmLabel={t('set.confirm.confirm_label')}
+          onCancel={() => setConfirmPatch(null)}
+          onConfirm={() => confirmPatch && void doSave(confirmPatch, true)}
+          body={
+            <>
+              <p>
+                {t('set.confirm.body', { n: risky.length })} <Mono>confirm=true</Mono>{' '}
+                {t('set.confirm.by')}:
+              </p>
+              <ul>
+                {risky.map((r) => (
+                  <li key={r.path}>
+                    <Mono>{r.path}</Mono> → <strong>{String(draft[r.path])}</strong>: {r.effect}
+                  </li>
+                ))}
+              </ul>
+              <p className="muted hint">
+                {t('set.confirm.others', { n: changedPaths.length - risky.length })}
+              </p>
+            </>
+          }
+        />
+
+        {/* 分类恢复默认弹窗 */}
+        <ResetDialog
+          cat={resetCat}
+          busy={reset.busy}
+          error={reset.err}
+          onCancel={() => {
+            setResetCat(null)
+            reset.clear()
+          }}
+          onConfirm={() => {
+            if (!resetCat) return
+            void reset.run(resetCat).then((r) => {
+              if (r) {
+                toast.success(
+                  en
+                    ? `Category "${resetCat}" reset to defaults`
+                    : `分类「${resetCat}」已恢复为内置默认值`,
+                )
+                setResetCat(null)
+                setVerified(null)
+                panelQ.reload()
+              }
+            })
           }}
         />
-      )}
-
-      {/* ---------------- 保存反馈 ---------------- */}
-      {save.err && (
-        <ErrorBox error={save.err} onRetry={() => setSave((s) => ({ ...s, err: null }))} />
-      )}
-      {save.rej.length > 0 && (
-        <div className="errbox" role="alert">
-          <div className="errbox-hd">
-            <strong>{t('set.rejected_title')}</strong>
-          </div>
-          <ul>
-            {save.rej.map((r, i) => (
-              <li key={i}>{r}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {verifyErr && (
-        <div>
-          <ErrorBox
-            error={verifyErr}
-            onRetry={() => {
-              setVerifyErr(null)
-              panelQ.reload()
-            }}
-          />
-          <div className="muted hint">{t('set.verify_read_failed_hint')}</div>
-        </div>
-      )}
-      {verified && (
-        <div className="hstack">
-          <Badge tone="ok">
-            {t('set.saved_verified', { revision: verified.revision ?? '—' })}
-          </Badge>
-          {verified.picked.map(([p, v]) => (
-            <Badge key={p} tone="neutral">
-              {p} = {v}
-            </Badge>
-          ))}
-        </div>
-      )}
-
-      {/* ---------------- 分类面板 ---------------- */}
-      {categories.length > 0 && (
-        <div
-          style={{
-            position: 'sticky',
-            top: 0,
-            background: 'var(--bg)',
-            zIndex: 2,
-            paddingBottom: 4,
-          }}
-        >
-          <Tabs
-            tabs={categories.map((c) => ({
-              key: c.key,
-              // 英文模式下优先用后端给的 label_en
-              label:
-                (getLang() === 'en' ? c.label_en : c.label) || c.key || '',
-              count: (c.fields ?? []).filter((f) => f.path in draft).length || undefined,
-            }))}
-            active={activeTab}
-            onChange={setTab}
-          />
-        </div>
-      )}
-
-      {panelQ.error ? null : !panelQ.data ? (
-        <Card title={t('set.title')}>
-          <div className="state muted">{t('set.loading')}</div>
-        </Card>
-      ) : (
-        (() => {
-          const cat = categories.find((c) => c.key === activeTab)
-          if (!cat) return <div className="muted">{t('set.no_categories')}</div>
-          return (
-            <CategoryCard
-              cat={cat}
-              draft={draft}
-              setDraft={setDraft}
-              onReset={() => setResetCat(cat.key)}
-              resetting={reset.busy}
-            />
-          )
-        })()
-      )}
-
-      {/* ---------------- 粘底保存条 ---------------- */}
-      {changedPaths.length > 0 && (
-        <div
-          className="hstack"
-          style={{
-            position: 'sticky',
-            bottom: 0,
-            padding: '8px 10px',
-            border: '1px solid var(--warn)',
-            borderRadius: 'var(--radius)',
-          }}
-        >
-          <strong>{t('set.pending', { n: changedPaths.length })}</strong>
-          <span className="muted hint">
-            {changedPaths.slice(0, 6).join(' · ')}
-            {changedPaths.length > 6 ? ' …' : ''}
-          </span>
-          {risky.length > 0 && (
-            <Badge tone="bad">{t('set.risky_badge', { n: risky.length })}</Badge>
-          )}
-          <div style={{ flex: 1 }} />
-          <Button kind="ghost" size="sm" onClick={() => setDraft({})} disabled={save.busy}>
-            {t('set.btn.discard')}
-          </Button>
-          <Button kind="primary" busy={save.busy} onClick={commit}>
-            {t('set.btn.save')}
-          </Button>
-        </div>
-      )}
-
-      {/* ---------------- LLM / 运行时 ---------------- */}
-      <LlmSection />
-      <RuntimeSection />
-
-      <Confirm
-        open={!!confirmPatch}
-        danger={risky.length > 0}
-        busy={save.busy}
-        title={t('set.confirm.title')}
-        confirmLabel={t('set.confirm.confirm_label')}
-        onCancel={() => setConfirmPatch(null)}
-        onConfirm={() => confirmPatch && void doSave(confirmPatch, true)}
-        body={
-          <>
-            <p>
-              {t('set.confirm.body', { n: risky.length })} <Mono>confirm=true</Mono>{' '}
-              {t('set.confirm.by')}:
-            </p>
-            <ul>
-              {risky.map((r) => (
-                <li key={r.path}>
-                  <Mono>{r.path}</Mono> → <strong>{String(draft[r.path])}</strong>: {r.effect}
-                </li>
-              ))}
-            </ul>
-            <p className="muted hint">
-              {t('set.confirm.others', { n: changedPaths.length - risky.length })}
-            </p>
-          </>
-        }
-      />
-
-      <ResetDialog
-        cat={resetCat}
-        busy={reset.busy}
-        error={reset.err}
-        onCancel={() => {
-          setResetCat(null)
-          reset.clear()
-        }}
-        onConfirm={() => {
-          if (!resetCat) return
-          void reset.run(resetCat).then((r) => {
-            if (r) {
-              setResetCat(null)
-              setVerified(null)
-              panelQ.reload()
-            }
-          })
-        }}
-      />
       </Stack>
     </Page>
   )
@@ -352,7 +726,9 @@ function useReset() {
         `/api/settings/reset/${encodeURIComponent(cat)}`,
       )
       if (r.ok === false)
-        throw new ApiError(200, r.error ?? t('set.reset_failed'), [r.error ?? t('set.unknown_error')])
+        throw new ApiError(200, r.error ?? t('set.reset_failed'), [
+          r.error ?? t('set.unknown_error'),
+        ])
       return r
     } catch (e) {
       setErr(e instanceof ApiError ? e : new ApiError(0, String(e)))
@@ -362,64 +738,4 @@ function useReset() {
     }
   }
   return { busy, err, run, clear: () => setErr(null) }
-}
-
-/**
- * R2 门户概览: 每个设置域一张小卡。
- * - 有归属页面的域 (DOMAIN_ROUTES): 「前往页面」直达该功能页 (页内 PageSettings 弹层)。
- * - 每个域同时保留「本页编辑」: 切到下方对应分类 tab, 兼容旧的全量编辑习惯。
- * - security.* 的开关就在本页 (SecuritySwitches), 没有外跳按钮, 只标「本页项」。
- * - live.* 若未来后端新增该分类也不在 DOMAIN_ROUTES 里, 只提供本页编辑, 不会有虚假跳转。
- */
-function DomainPortal(props: {
-  categories: SettingsPanelCategory[]
-  onPick: (key: string) => void
-}) {
-  useLang()
-  if (!props.categories.length) return null
-  return (
-    <Card title={t('setp.portalTitle')} subtitle={t('setp.portalDesc')}>
-      <Grid min={240}>
-        {props.categories.map((c) => {
-          const en = getLang() === 'en'
-          const name = (en ? (c.label_en ?? c.label) : c.label) || c.key
-          const desc = en ? (c.desc_en ?? c.desc) : c.desc
-          const count = (c.fields ?? []).length
-          const route = DOMAIN_ROUTES[c.key]
-          const hasRoute = !!route && route !== '/settings'
-          return (
-            <div
-              key={c.key}
-              style={{
-                border: '1px solid var(--line)',
-                borderRadius: 'var(--radius)',
-                padding: 10,
-              }}
-            >
-              <div className="hstack" style={{ marginBottom: 4 }}>
-                <strong>{name}</strong>
-                <Badge tone="neutral">{t('setp.fieldsCount', { n: count })}</Badge>
-              </div>
-              {desc && (
-                <div className="muted hint" style={{ marginBottom: 4 }}>
-                  {desc}
-                </div>
-              )}
-              <Mono>{c.key}.*</Mono>
-              <div className="hstack" style={{ marginTop: 8 }}>
-                {hasRoute && (
-                  <Link className="btn btn-sm" to={route as string}>
-                    {t('setp.gotoPage')}
-                  </Link>
-                )}
-                <Button size="sm" kind={hasRoute ? 'ghost' : 'default'} onClick={() => props.onPick(c.key)}>
-                  {t('setp.editHere')}
-                </Button>
-              </div>
-            </div>
-          )
-        })}
-      </Grid>
-    </Card>
-  )
 }

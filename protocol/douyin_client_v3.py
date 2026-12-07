@@ -24,8 +24,8 @@ COMMON = {
     "webid": "7630150606146504226", "device_platform": "webapp",
 }
 
-SEC_UID = "MS4wLjABAAAAGuWZCPfCWiYLUsCYB5o4rpYeYXr4XaxgcrRn71oPq_A"
-IID = "MS4wLjABAAAANwkJuWIRFOzg5uCpDRpMj4OX-QryoDgn-yYlXQnRwQQ"
+SEC_UID = "MS4wLjABAAAA_REDACTED_SEC_UID"
+IID = "MS4wLjABAAAA_REDACTED_IID"
 
 
 class DouyinClient:

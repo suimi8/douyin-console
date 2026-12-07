@@ -1,6 +1,6 @@
 import os, re, struct
 
-CC = r"C:\Users\suimi\AppData\Roaming\douyin\Code Cache\js"
+CC = os.path.expanduser(r"~\AppData\Roaming\douyin\Code Cache\js")
 out = []
 def W(s): out.append(str(s))
 
@@ -53,6 +53,6 @@ if __name__ == "__main__":
     for p, sz in sorted(targets, key=lambda x: -x[1])[:4]:
         dump(p, "UIFID SDK")
 
-    dst = r"D:\Downloads\抖音逆向\out\cc_uifid_strings.txt"
+    dst = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\cc_uifid_strings.txt")
     open(dst, "w", encoding="utf-8").write("\n".join(out))
     print("wrote %s (%d lines)" % (dst, len(out)))

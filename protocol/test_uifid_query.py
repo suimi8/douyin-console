@@ -1,8 +1,9 @@
+import os
 import json, ssl, urllib.parse, urllib.request, urllib.error, time
 
-U = json.load(open(r"D:\Downloads\抖音yin\out\real_urls.json", encoding="utf-8")) if False else \
-  json.load(open(r"D:\Downloads\抖音逆向\out\real_urls.json", encoding="utf-8"))
-C = json.load(open(r"D:\Downloads\抖音逆向\out\cookie_parsed.json", encoding="utf-8"))
+U = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\real_urls.json"), encoding="utf-8")) if False else \
+  json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\real_urls.json"), encoding="utf-8"))
+C = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\cookie_parsed.json"), encoding="utf-8"))
 
 uifid_q = sorted(U.get("/aweme/v1/web/page/turn/offline", {}).get("query", {}).get("uifid", []), key=len, reverse=True)
 fp_q = sorted(U.get("/aweme/v1/web/page/turn/offline", {}).get("query", {}).get("fp", []), key=len, reverse=True)
@@ -73,7 +74,7 @@ if "UIFID_TEMP" in C:
 print("\n=== 其它接口带 uifid ===")
 time.sleep(0.6)
 go("/aweme/v1/web/aweme/post/", "post+uifid",
-   {"uifid": uifid_q[0], "sec_user_id": "MS4wLjABAAAAGuWZCPfCWiYLUsCYB5o4rpYeYXr4XaxgcrRn71oPq_A",
+   {"uifid": uifid_q[0], "sec_user_id": "MS4wLjABAAAA_REDACTED_SEC_UID",
     "max_cursor": 0, "count": 20}, aweme=None)
 time.sleep(0.6)
 go("/aweme/v1/web/aweme/favorite/", "favorite+uifid",

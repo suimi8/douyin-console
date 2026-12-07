@@ -1,14 +1,14 @@
 import os, re, glob
 
 ROOTS = [
-    r"C:\Users\suimi\AppData\Roaming\douyin\Cache",
-    r"C:\Users\suimi\AppData\Roaming\douyin\Code Cache",
-    r"C:\Users\suimi\AppData\Roaming\douyin\Network",
-    r"C:\Users\suimi\AppData\Roaming\douyin\Session Storage",
-    r"C:\Users\suimi\AppData\Roaming\douyin\Local Storage",
-    r"C:\Users\suimi\AppData\Roaming\douyin\Service Worker",
-    r"C:\Users\suimi\AppData\Roaming\douyin\WebStorage",
-    r"C:\Users\suimi\AppData\Roaming\douyin\GPUCache",
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Cache"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Code Cache"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Network"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Session Storage"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Local Storage"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Service Worker"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\WebStorage"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\GPUCache"),
 ]
 
 NEEDLES = [b"set-cookie", b"Set-Cookie", b"sessionid_ss", b"sessionid=",
@@ -43,7 +43,7 @@ for n, lst in sorted(hits.items(), key=lambda x: -len(x[1])):
     shown = 0
     for p, i, pr in lst:
         # 过滤纯键名噪声（后面不是 = 或 :）
-        print("  [%s @0x%x]" % (p.replace("C:\\Users\\suimi\\AppData\\Roaming\\douyin\\", ""), i))
+        print("  [%s @0x%x]" % (p.replace(os.path.expanduser(r"~\AppData\Roaming\douyin") + os.sep, ""), i))
         print("    %s" % pr[:600])
         shown += 1
         if shown >= 5:

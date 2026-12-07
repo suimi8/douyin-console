@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from . import im_emoji
+from .session_guard import CANONICAL_WEB_UA as UA
 
 IM_BASE = "https://imapi.douyin.com"
 SESSION_AUTH = 1
@@ -55,12 +56,8 @@ GET_INFO_LIST_PATH = "/v2/conversation/get_info_list"
 # AuthType
 SessionAuth = 1
 
-UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-      "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
-
-# 实测 UA(与服务端回读一致, 浏览器指纹 kv 会带它)
-UA_CHROME155 = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 Edg/155.0.0.0")
+# 兼容导出：保持历史符号名不破坏外部导入，底层对齐全链路统一 Chrome UA
+UA_CHROME155 = UA
 
 
 
@@ -195,9 +192,7 @@ def envelope(cmd: int, inner: bytes, field: int) -> bytes:
         ("browser_platform", "Win32"),
         ("browser_name", "Mozilla"),
         ("browser_version",
-         "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-         "(KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 "
-         "Edg/155.0.0.0"),
+         UA.removeprefix("Mozilla/") if UA.startswith("Mozilla/") else UA),
         ("browser_online", "true"),
         ("screen_width", "1707"),
         ("screen_height", "1067"),

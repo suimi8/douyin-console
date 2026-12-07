@@ -8,6 +8,7 @@ import { api, useAction, useQuery } from '../api'
 import { t, useLang } from '../i18n'
 import { Markdown } from '../components/Markdown'
 import PageSettings from '../components/settings/PageSettings'
+import { safeExternalUrl } from '../lib/safeUrl'
 import {
   Badge,
   Button,
@@ -88,11 +89,12 @@ interface PersonaResp {
 }
 
 // 模块级缓存：StrictMode 下 useState 初始化器会被调用两次，
-// 若每次都生成新 key 并写 localStorage，内存里的 key 会和磁盘上的不一致。
+// 若每次都生成新 key 并写 localStorage，内存里的 key 会和磁盘上的不一致；
+// 同时优先读 localStorage，确保退出登录清除 console.ai.user 后立刻隔离新租户会话。
 let cachedUserKey = ''
+let storageAvailable = true
 
 function ensureUserKey(): string {
-  if (cachedUserKey) return cachedUserKey
   try {
     const saved = localStorage.getItem(USER_KEY_STORAGE)
     if (saved) {
@@ -100,8 +102,10 @@ function ensureUserKey(): string {
       return saved
     }
   } catch {
-    /* localStorage 不可用（隐私模式）时继续生成临时 key */
+    storageAvailable = false
+    if (cachedUserKey) return cachedUserKey
   }
+  if (!storageAvailable && cachedUserKey) return cachedUserKey
   let raw = ''
   try {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -115,6 +119,7 @@ function ensureUserKey(): string {
   try {
     localStorage.setItem(USER_KEY_STORAGE, key)
   } catch {
+    storageAvailable = false
     /* 存不进去时本次会话仍可用 */
   }
   cachedUserKey = key
@@ -125,7 +130,9 @@ function MessageBubble(props: { m: ChatMessage }) {
   const m = props.m
   const mine = m.role === 'user'
   const meta = m.meta
-  const sources = (meta?.sources ?? []).filter((u) => /^https?:\/\//i.test(u))
+  const sources = (meta?.sources ?? [])
+    .map((u) => safeExternalUrl(u))
+    .filter((u): u is string => Boolean(u))
   const bits: string[] = []
   if (meta?.model) bits.push(String(meta.model))
   if (meta?.latency_ms) bits.push(t('aichat.meta.latency', { n: meta.latency_ms }))

@@ -26,6 +26,8 @@ __all__ = [
     "router",
     "LeadCampaignCreateIn",
     "LeadCampaignUpdateIn",
+    "LeadVideoDiscoverIn",
+    "LeadVideoBatchCommentIn",
     "LeadScanIn",
     "LeadGenerateDraftsIn",
     "LeadPublishIn",
@@ -37,6 +39,8 @@ __all__ = [
     "leads_create_campaign",
     "leads_update_campaign",
     "leads_delete_campaign",
+    "leads_discover_videos",
+    "leads_batch_comment_videos",
     "leads_scan_campaign",
     "leads_list_items",
     "leads_generate_drafts",
@@ -57,12 +61,60 @@ def _bool_parser_optional(field: str):
     return _parse
 
 
+_GROWTH_PLUGIN_ID = "growth.outbound.suite"
+
+
+def _enforce_growth_plugin(uid: str, is_admin: bool) -> None:
+    """校验 growth.outbound.suite 插件治理策略与用户装启状态（非 admin 生效）。"""
+    if is_admin:
+        return
+    h = _h()
+    st = None
+    try:
+        st = h._store()
+    except Exception:
+        st = None
+    if st is not None and callable(getattr(st, "get_plugin_policy", None)):
+        pol = st.get_plugin_policy(_GROWTH_PLUGIN_ID) or {}
+        if not bool(pol.get("allow_users", True)):
+            raise HTTPException(
+                status_code=403,
+                detail="管理员已禁止普通用户使用「%s」插件能力" % _GROWTH_PLUGIN_ID,
+            )
+    state = getattr(h, "_state", None)
+    pm = state.get("plugin_manager") if isinstance(state, dict) else None
+    if pm is not None:
+        rec = (
+            pm.get_record(_GROWTH_PLUGIN_ID)
+            if callable(getattr(pm, "get_record", None))
+            else None
+        )
+        if rec is not None and not getattr(rec, "enabled", False):
+            raise HTTPException(
+                status_code=403,
+                detail="插件「%s」当前未启用，请联系管理员开启" % _GROWTH_PLUGIN_ID,
+            )
+        if (
+            rec is not None
+            and st is not None
+            and callable(getattr(st, "get_user_plugins", None))
+        ):
+            up_map = st.get_user_plugins(uid) or {}
+            up = up_map.get(_GROWTH_PLUGIN_ID) or {}
+            if not (bool(up.get("installed")) and bool(up.get("enabled"))):
+                raise HTTPException(
+                    status_code=403,
+                    detail="请先在插件市场安装并启用「%s」插件后再使用该功能" % _GROWTH_PLUGIN_ID,
+                )
+
+
 def _user_ctx(request: Request) -> Tuple[str, bool]:
     u = _h()._current_user(request)
     uid = str((u or {}).get("id") or "").strip()
     is_admin = ((u or {}).get("role") == "admin")
     if not uid and not is_admin:
         raise HTTPException(status_code=403, detail="缺少有效用户上下文，请先登录")
+    _enforce_growth_plugin(uid, is_admin)
     return uid, is_admin
 
 
@@ -118,6 +170,9 @@ class LeadCampaignCreateIn(BaseModel):
     reply_style: Optional[str] = None
     reply_prompt: Optional[str] = None
     persona: Optional[str] = None
+    topic: str = Field("", max_length=200)
+    reply_mode: str = "ai_topic"
+    script_templates: Optional[Union[List[str], str]] = None
     profile_hook: Optional[Union[str, Dict[str, Any]]] = None
     city: str = ""
     dry_run: Annotated[bool, BeforeValidator(bool_parser("dry_run", True))] = True
@@ -149,6 +204,9 @@ class LeadCampaignUpdateIn(BaseModel):
     reply_style: Optional[str] = None
     reply_prompt: Optional[str] = None
     persona: Optional[str] = None
+    topic: Optional[str] = Field(None, max_length=200)
+    reply_mode: Optional[str] = None
+    script_templates: Optional[Union[List[str], str]] = None
     profile_hook: Optional[Union[str, Dict[str, Any]]] = None
     city: Optional[str] = None
     dry_run: Annotated[Optional[bool], BeforeValidator(_bool_parser_optional("dry_run"))] = None
@@ -161,15 +219,63 @@ class LeadCampaignUpdateIn(BaseModel):
     risk_config: Optional[Dict[str, Any]] = None
 
 
+class LeadVideoDiscoverIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    account_id: Optional[str] = None
+    campaign_id: Optional[str] = None
+    keywords: Optional[Union[List[str], str]] = None
+    target_aweme_ids: Optional[Union[List[str], str]] = None
+    max_keywords: int = Field(4, ge=1, le=20)
+    max_videos_per_kw: int = Field(8, ge=1, le=30)
+    sort_by: str = "comments"
+    min_comments: int = Field(0, ge=0, le=1000000)
+    days: int = Field(0, ge=0, le=3650)
+    min_relevance: int = Field(0, ge=0, le=100)
+    page: int = Field(1, ge=1, le=1000)
+    page_size: int = Field(12, ge=4, le=40)
+    cursor: Optional[Dict[str, Any]] = None
+    seen_aweme_ids: Optional[List[str]] = None
+    industry: Optional[str] = None
+
+
+class LeadVideoBatchCommentIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    account_id: Optional[str] = None
+    campaign_id: Optional[str] = None
+    videos: List[Dict[str, Any]] = Field(default_factory=list)
+    topic: str = Field("", max_length=200)
+    reply_mode: str = "ai_topic"
+    script_templates: Optional[Union[List[str], str]] = None
+    dry_run: Annotated[bool, BeforeValidator(bool_parser("dry_run", True))] = True
+    confirm: Annotated[bool, BeforeValidator(bool_parser("confirm", False))] = False
+    pace_sleep: Annotated[bool, BeforeValidator(bool_parser("pace_sleep", True))] = True
+    custom_texts: Optional[Dict[str, str]] = None
+
+
 class LeadScanIn(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     account_id: Optional[str] = None
     max_keywords: int = Field(5, ge=1, le=20)
     max_videos_per_kw: int = Field(6, ge=1, le=30)
-    comments_per_video: int = Field(25, ge=1, le=100)
+    comments_per_video: int = Field(25, ge=1, le=200)
     room_id: Optional[str] = None
     target_rooms: Optional[List[str]] = None
+    selected_aweme_ids: Optional[Union[List[str], str]] = None
+    video_meta: Optional[Dict[str, Dict[str, Any]]] = None
+    match_mode: Optional[str] = None
+    ip_filter: Optional[str] = None
+    time_budget_s: float = 75.0
+    only_high_relevance: Annotated[
+        bool, BeforeValidator(bool_parser("only_high_relevance", False))
+    ] = False
+    min_relevance_score: int = Field(65, ge=0, le=100)
+    comment_cursors: Optional[Dict[str, int]] = None
+    auto_generate_drafts: Annotated[
+        bool, BeforeValidator(bool_parser("auto_generate_drafts", False))
+    ] = False
 
 
 class LeadGenerateDraftsIn(BaseModel):
@@ -180,6 +286,10 @@ class LeadGenerateDraftsIn(BaseModel):
     item_ids: Optional[List[Union[int, str]]] = None
     limit: int = Field(20, ge=1, le=100)
     persona: Optional[str] = None
+    topic: Optional[str] = Field(None, max_length=200)
+    reply_mode: Optional[str] = None
+    script_templates: Optional[Union[List[str], str]] = None
+    rewrite: Annotated[bool, BeforeValidator(bool_parser("rewrite", False))] = False
 
 
 class LeadPublishIn(BaseModel):
@@ -234,7 +344,8 @@ class SyncImPersonaIn(BaseModel):
 
 # ====================================================================== 路由端点
 @router.get("/presets")
-def leads_presets() -> Dict[str, Any]:
+def leads_presets(request: Request) -> Dict[str, Any]:
+    _user_ctx(request)
     return {
         "ok": True,
         "presets": LEAD_PRESETS,
@@ -259,7 +370,9 @@ def leads_list_campaigns(
         logger.warning("leads_list_campaigns error: %s", type(exc).__name__)
         raise HTTPException(status_code=400, detail="查询获客任务失败")
     for camp in items:
-        camp["risk"] = svc.risk_assessment(camp.get("account_id"), camp)
+        camp["risk"] = svc.risk_assessment(
+            camp.get("account_id"), camp, owner_id=uid, is_admin=is_admin
+        )
     return {"ok": True, "campaigns": items, "count": len(items)}
 
 
@@ -268,7 +381,7 @@ def leads_create_campaign(
     request: Request,
     b: LeadCampaignCreateIn,
 ) -> Dict[str, Any]:
-    uid, _is_admin = _user_ctx(request)
+    uid, is_admin = _user_ctx(request)
     payload = b.model_dump()
     if payload.get("account_id"):
         acct = _account_or_409(payload["account_id"])
@@ -284,7 +397,9 @@ def leads_create_campaign(
     return {
         "ok": True,
         "campaign": camp,
-        "risk": svc.risk_assessment(camp.get("account_id"), camp),
+        "risk": svc.risk_assessment(
+            camp.get("account_id"), camp, owner_id=uid, is_admin=is_admin
+        ),
     }
 
 
@@ -314,7 +429,9 @@ def leads_update_campaign(
     return {
         "ok": True,
         "campaign": camp,
-        "risk": svc.risk_assessment(camp.get("account_id"), camp),
+        "risk": svc.risk_assessment(
+            camp.get("account_id"), camp, owner_id=uid, is_admin=is_admin
+        ),
     }
 
 
@@ -337,6 +454,124 @@ def leads_delete_campaign(
     return {"ok": True, "deleted": True, "id": cid}
 
 
+@router.post("/videos/discover")
+async def leads_discover_videos(
+    request: Request,
+    b: Optional[LeadVideoDiscoverIn] = Body(default=None),
+) -> Dict[str, Any]:
+    uid, is_admin = _user_ctx(request)
+    body = b or LeadVideoDiscoverIn()
+    svc = _lead_service()
+
+    camp = None
+    if body.campaign_id:
+        try:
+            camp = svc.get_campaign(body.campaign_id, uid, is_admin)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        if camp is None:
+            raise HTTPException(status_code=404, detail="获客任务不存在")
+
+    eff_aid = str(body.account_id or (camp or {}).get("account_id") or "").strip() or None
+    acct = _account_or_409(eff_aid)
+    eff_aid = acct.account_id
+
+    try:
+        res = await svc.discover_videos(
+            uid,
+            is_admin,
+            account_id=eff_aid,
+            campaign_id=body.campaign_id,
+            keywords=body.keywords,
+            target_aweme_ids=body.target_aweme_ids,
+            max_keywords=body.max_keywords,
+            max_videos_per_kw=body.max_videos_per_kw,
+            sort_by=body.sort_by,
+            min_comments=body.min_comments,
+            days=body.days,
+            min_relevance=body.min_relevance,
+            page=body.page,
+            page_size=body.page_size,
+            cursor=body.cursor,
+            seen_aweme_ids=body.seen_aweme_ids,
+            industry=body.industry,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.warning("leads_discover_videos error: %s", type(exc).__name__)
+        raise HTTPException(status_code=400, detail="发现候选视频失败，请稍后重试")
+
+    if res.get("not_found"):
+        raise HTTPException(status_code=404, detail=res.get("error") or "获客任务不存在")
+    if not res.get("ok"):
+        raise HTTPException(status_code=409, detail=res.get("error") or "无法发现视频")
+    return res
+
+
+@router.post("/videos/batch-comment")
+async def leads_batch_comment_videos(
+    request: Request,
+    b: LeadVideoBatchCommentIn,
+) -> Dict[str, Any]:
+    uid, is_admin = _user_ctx(request)
+    svc = _lead_service()
+
+    camp = None
+    if b.campaign_id:
+        try:
+            camp = svc.get_campaign(b.campaign_id, uid, is_admin)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        if camp is None:
+            raise HTTPException(status_code=404, detail="获客任务不存在")
+
+    eff_aid = str(b.account_id or (camp or {}).get("account_id") or "").strip() or None
+    acct = _account_or_409(eff_aid)
+    eff_aid = acct.account_id
+
+    try:
+        res = await svc.batch_comment_videos(
+            uid,
+            is_admin,
+            account_id=eff_aid,
+            videos=b.videos,
+            topic=b.topic,
+            reply_mode=b.reply_mode,
+            script_templates=b.script_templates,
+            campaign_id=b.campaign_id,
+            dry_run=b.dry_run,
+            confirm=b.confirm,
+            pace_sleep=b.pace_sleep,
+            custom_texts=b.custom_texts,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("leads_batch_comment_videos error: %s", type(exc).__name__)
+        raise HTTPException(status_code=400, detail="批量发表视频评论失败")
+
+    if res.get("blocked"):
+        reason = res.get("blocked_reason")
+        if reason in ("allow_write_disabled", "comment_real_send_disabled"):
+            raise HTTPException(
+                status_code=403,
+                detail=res.get("error") or "评论真实发送安全总闸未开启",
+            )
+        raise HTTPException(status_code=400, detail=res.get("error") or "批量发评被拦截")
+    return res
+
+
 @router.post("/campaigns/{cid}/scan")
 async def leads_scan_campaign(
     cid: str,
@@ -355,11 +590,12 @@ async def leads_scan_campaign(
 
     eff_aid = str(body.account_id or camp.get("account_id") or "").strip() or None
     modes = list(camp.get("source_modes") or [])
-    need_aw = any(m in ("video_search", "video_targets") for m in modes)
+    has_sel = bool(body.selected_aweme_ids)
+    need_aw = has_sel or any(m in ("video_search", "video_targets") for m in modes)
     if eff_aid is not None:
         acct = _account_or_409(eff_aid)
         eff_aid = acct.account_id
-    elif need_aw and "live_danmaku" not in modes:
+    elif need_aw and (has_sel or "live_danmaku" not in modes):
         acct = _account_or_409(None)
         eff_aid = acct.account_id
     else:
@@ -380,6 +616,15 @@ async def leads_scan_campaign(
             max_videos_per_kw=body.max_videos_per_kw,
             comments_per_video=body.comments_per_video,
             room_id=room_id,
+            selected_aweme_ids=body.selected_aweme_ids,
+            video_meta=body.video_meta,
+            match_mode=body.match_mode,
+            ip_filter=body.ip_filter,
+            time_budget_s=body.time_budget_s,
+            only_high_relevance=body.only_high_relevance,
+            min_relevance_score=body.min_relevance_score,
+            comment_cursors=body.comment_cursors,
+            auto_generate_drafts=body.auto_generate_drafts,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
@@ -403,9 +648,15 @@ def leads_list_items(
     request: Request,
     campaign_id: Optional[str] = None,
     account_id: Optional[str] = None,
+    aweme_id: Optional[str] = None,
     status: Optional[str] = None,
     q: Optional[str] = None,
     limit: int = 100,
+    offset: int = 0,
+    min_score: Optional[int] = None,
+    recommended_action: Optional[str] = None,
+    intent_tag: Optional[str] = None,
+    ip_filter: Optional[str] = None,
 ) -> Dict[str, Any]:
     uid, is_admin = _user_ctx(request)
     svc = _lead_service()
@@ -418,22 +669,38 @@ def leads_list_items(
             raise HTTPException(status_code=404, detail="获客任务不存在")
     if account_id:
         _account_or_409(account_id)
+    eff_limit = max(1, min(int(limit or 100), 500))
+    eff_offset = max(0, int(offset or 0))
     try:
-        items = svc.list_leads(
+        items, total = svc.list_leads_page(
             uid,
             is_admin,
             campaign_id=campaign_id,
             account_id=account_id,
             status=status,
             q=q,
-            limit=max(1, min(int(limit or 100), 500)),
+            limit=eff_limit,
+            aweme_id=aweme_id,
+            offset=eff_offset,
+            min_score=min_score,
+            recommended_action=recommended_action,
+            intent_tag=intent_tag,
+            ip_filter=ip_filter,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     except Exception as exc:
         logger.warning("leads_list_items error: %s", type(exc).__name__)
         raise HTTPException(status_code=400, detail="查询线索列表失败")
-    return {"ok": True, "items": items, "count": len(items)}
+    return {
+        "ok": True,
+        "items": items,
+        "count": len(items),
+        "total": total,
+        "offset": eff_offset,
+        "limit": eff_limit,
+        "has_more": (eff_offset + len(items)) < total,
+    }
 
 
 @router.post("/generate-drafts")
@@ -453,13 +720,18 @@ async def leads_generate_drafts(
                 pass
     svc = _lead_service()
     try:
-        return await svc.generate_drafts(
+        res = await svc.generate_drafts(
             uid,
             is_admin,
             campaign_id=body.campaign_id,
             lead_ids=lead_ids,
             limit=body.limit,
             persona_override=body.persona,
+            time_budget_s=25.0,
+            topic=body.topic,
+            reply_mode=body.reply_mode,
+            script_templates=body.script_templates,
+            rewrite=body.rewrite,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
@@ -470,6 +742,9 @@ async def leads_generate_drafts(
     except Exception as exc:
         logger.warning("leads_generate_drafts error: %s", type(exc).__name__)
         raise HTTPException(status_code=400, detail="生成回复草稿失败")
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error") or "生成回复草稿失败")
+    return res
 
 
 @router.post("/publish")
@@ -546,8 +821,11 @@ async def leads_publish(
 
     if res.get("blocked"):
         reason = res.get("blocked_reason")
-        if reason == "allow_write_disabled":
-            raise HTTPException(status_code=403, detail=res.get("error") or "安全总闸未开启")
+        if reason in ("allow_write_disabled", "comment_real_send_disabled"):
+            raise HTTPException(
+                status_code=403,
+                detail=res.get("error") or "评论真实发送安全总闸未开启",
+            )
         raise HTTPException(status_code=400, detail=res.get("error") or "发布被拦截")
     return res
 

@@ -1,24 +1,116 @@
 # -*- coding: utf-8 -*-
-"""直播间在线观众获客与批量私信插件。"""
+"""直播间在线观众获客与批量私信插件。
+
+多租户隔离与安全加固 (HIGH-06):
+- last_audience / last_room_info / sent_count 严格按租户 owner_id 分桶隔离并施加容量上限；
+- 所有账号解析统一经由 client_for(account_id or None)，杜绝直接读取全局 AccountStore；
+- IMSender 传入真实宿主 settings.get 闸门，human_confirm 由调用方显式传入（默认 False）；
+- 观众与房间查询强制校验 VIP 闸门 ``live_monitor``，批量私信强制校验 ``im_bot``。
+"""
 from __future__ import annotations
 
 import asyncio
 import datetime
-import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+_MAX_TENANTS = 500
+_MAX_AUDIENCE_PER_TENANT = 500
+_MAX_BATCH_USERS = 200
 
 
 class LiveAudienceMessengerPlugin:
-    """实时捕获直播间 200+ 在线观众，多维度透视与批量私信触达。"""
+    """实时捕获直播间 200+ 在线观众，多维度透视与批量私信触达 (多租户隔离)。"""
 
     def __init__(self, ctx: Any):
         self.ctx = ctx
-        self.last_audience: List[Dict[str, Any]] = []
-        self.last_room_info: Dict[str, Any] = {}
-        self.sent_count: int = 0
+        self._tenant_states: Dict[str, Dict[str, Any]] = {}
         self.started_at: float = time.time()
         self.ctx.log("live.audience.messenger 插件初始化, 权限=%s" % sorted(self.ctx.permissions))
+
+    # ---------------------------------------------------------------- 租户与权限辅助
+    def _current_actor(self) -> Dict[str, Any]:
+        actor_fn = getattr(self.ctx, "current_actor", None)
+        if callable(actor_fn):
+            return actor_fn()
+        from console.plugin_host import current_actor_info
+        return current_actor_info()
+
+    def _check_feature_gate(self, feature: str) -> Tuple[bool, str]:
+        actor = self._current_actor()
+        if actor.get("is_admin"):
+            return True, ""
+        uid = str(actor.get("id") or "").strip()
+        if not uid:
+            return False, "未登录，无权调用该功能"
+        check_fn = getattr(self.ctx, "check_feature", None)
+        if callable(check_fn):
+            allowed, msg, _ = check_fn(feature)
+        else:
+            from console.plugin_host import check_current_user_feature
+            allowed, msg, _ = check_current_user_feature(feature)
+        if not allowed:
+            return False, msg or f"当前会员等级无权使用 {feature} 功能"
+        return True, ""
+
+    def _im_settings_getter(self) -> Callable[..., Any]:
+        getter_fn = getattr(self.ctx, "im_settings_getter", None)
+        if callable(getter_fn):
+            return getter_fn()
+        from console.plugin_host import im_settings_getter
+        return im_settings_getter()
+
+    def _caller_owner_id(self) -> str:
+        actor = self._current_actor()
+        uid = str(actor.get("id") or "").strip()
+        if uid:
+            return uid
+        if actor.get("is_admin"):
+            return "admin"
+        return ""
+
+    def _get_or_create_bucket(self, owner_id: str) -> Dict[str, Any]:
+        if owner_id in self._tenant_states:
+            st = self._tenant_states[owner_id]
+            st["updated_at"] = time.time()
+            return st
+        if len(self._tenant_states) >= _MAX_TENANTS:
+            oldest = min(
+                (k for k in self._tenant_states if k != "admin"),
+                key=lambda k: float(self._tenant_states[k].get("updated_at") or 0.0),
+                default=None,
+            )
+            if oldest is not None:
+                self._tenant_states.pop(oldest, None)
+        st = {
+            "last_audience": [],
+            "last_room_info": {},
+            "sent_count": 0,
+            "updated_at": time.time(),
+        }
+        self._tenant_states[owner_id] = st
+        return st
+
+    def _current_bucket(self) -> Optional[Dict[str, Any]]:
+        oid = self._caller_owner_id()
+        if not oid:
+            return None
+        return self._get_or_create_bucket(oid)
+
+    @property
+    def last_audience(self) -> List[Dict[str, Any]]:
+        st = self._current_bucket()
+        return st["last_audience"] if st is not None else []
+
+    @property
+    def last_room_info(self) -> Dict[str, Any]:
+        st = self._current_bucket()
+        return st["last_room_info"] if st is not None else {}
+
+    @property
+    def sent_count(self) -> int:
+        st = self._current_bucket()
+        return int(st["sent_count"]) if st is not None else 0
 
     # ---------------------------------------------------------------- 生命周期
     def on_load(self) -> None:
@@ -32,6 +124,7 @@ class LiveAudienceMessengerPlugin:
         self.ctx.log("on_disable: 直播间获客服务已暂停")
 
     def on_unload(self) -> None:
+        self._tenant_states.clear()
         self.ctx.log("on_unload: 释放资源")
 
     async def run(self) -> None:
@@ -41,13 +134,16 @@ class LiveAudienceMessengerPlugin:
 
     # ---------------------------------------------------------------- 事件监听
     def on_room_sample(self, ev: Any) -> None:
-        rid = str((ev or {}).get("room_id") or "")
-        if rid and rid != self.last_room_info.get("room_id"):
-            self.last_room_info["room_id"] = rid
+        # 后台事件不污染任何租户的独立缓存视角
+        return None
 
     # ---------------------------------------------------------------- 核心业务动作
     async def action_get_active_rooms(self) -> Dict[str, Any]:
         """获取当前活跃/开播直播间列表，方便用户一键选择。"""
+        allowed, err = self._check_feature_gate("live_monitor")
+        if not allowed:
+            return {"ok": False, "error": err, "rooms": []}
+
         rooms: List[Dict[str, Any]] = []
         seen_rids = set()
 
@@ -75,7 +171,7 @@ class LiveAudienceMessengerPlugin:
         except Exception as e:
             self.ctx.log("live_rank hub error: %s" % e)
 
-        # 2. 从账号关注列表尝试拉取开播中的房间
+        # 2. 从当前租户自己的账号关注列表尝试拉取开播中的房间
         try:
             from console.accounts import client_for
             from console.live import follow_feed
@@ -117,7 +213,15 @@ class LiveAudienceMessengerPlugin:
         return {"ok": True, "rooms": rooms}
 
     async def action_fetch_audience(self, room_input: str, account_id: str = "") -> Dict[str, Any]:
-        """抓取指定直播间的在线真实观众列表 (最多可达 200+ 用户)。"""
+        """抓取指定直播间的在线真实观众列表 (最多可达 200+ 用户, 结果仅存于当前租户桶)。"""
+        allowed, err = self._check_feature_gate("live_monitor")
+        if not allowed:
+            return {"ok": False, "error": err}
+
+        st = self._current_bucket()
+        if st is None:
+            return {"ok": False, "error": "未登录，无权抓取观众列表"}
+
         raw = str(room_input or "").strip()
         if not raw:
             return {"ok": False, "error": "请输入直播间链接或房间号 (room_id / web_rid)"}
@@ -184,7 +288,7 @@ class LiveAudienceMessengerPlugin:
         users_raw = aud.get("users") or []
         normalized_users: List[Dict[str, Any]] = []
 
-        for idx, u in enumerate(users_raw):
+        for idx, u in enumerate(users_raw[:_MAX_AUDIENCE_PER_TENANT]):
             raw_uid = str(u.get("user_id") or "")
             is_masked = (not raw_uid) or raw_uid in ("111111", "0")
             uid = raw_uid if not is_masked else f"masked_{idx+1}"
@@ -207,8 +311,7 @@ class LiveAudienceMessengerPlugin:
                 "score": u.get("score") or 0,
             })
 
-        self.last_audience = normalized_users
-        self.last_room_info = {
+        room_meta = {
             "room_id": room_id,
             "anchor_id": anchor_id,
             "anchor_name": anchor_name or "抖音主播",
@@ -218,10 +321,12 @@ class LiveAudienceMessengerPlugin:
             "audience_fetched": len(normalized_users),
             "fetched_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
+        st["last_audience"] = normalized_users
+        st["last_room_info"] = room_meta
 
         return {
             "ok": True,
-            "room": self.last_room_info,
+            "room": room_meta,
             "total_count": len(normalized_users),
             "users": normalized_users,
         }
@@ -233,27 +338,48 @@ class LiveAudienceMessengerPlugin:
         account_id: str = "",
         interval_s: float = 2.0,
         dry_run: bool = True,
+        human_confirm: bool = False,
     ) -> Dict[str, Any]:
-        """对选中的观众执行批量个性化私信发送 (支持模拟试跑与真实发送)。"""
+        """对选中的观众执行批量个性化私信发送 (严格租户隔离 + VIP 闸门 + 真实宿主 SendGate)。"""
+        allowed, err = self._check_feature_gate("im_bot")
+        if not allowed:
+            return {"ok": False, "error": err}
+
+        st = self._current_bucket()
+        if st is None:
+            return {"ok": False, "error": "未登录，无权发送私信"}
+
         if not users:
             return {"ok": False, "error": "请至少选择一位目标观众"}
         text_tpl = str(template or "").strip()
         if not text_tpl:
             return {"ok": False, "error": "私信内容模板不能为空"}
 
-        from console.accounts import store
+        from console.accounts import client_for
         from console.im_send import IMSender
 
-        acct = store().get(account_id) if account_id else (store().default() or (store().list() and store().list()[0]))
-        if not acct:
-            return {"ok": False, "error": "未找到可用于发送私信的已登录抖音账号"}
+        # HIGH-06: 仅通过 client_for 解析归属当前租户的账号, 严禁直接访问全局 store()
+        try:
+            _client, acct = client_for(account_id or None)
+        except Exception as e:
+            return {"ok": False, "error": "获取可用抖音账号失败: %s" % e}
 
-        sender = IMSender(acct.cookies, acct.account_id)
+        self_uid = str((getattr(acct, "sign_material", None) or {}).get("uid") or acct.account_id)
+        sender = IMSender(
+            acct.cookies,
+            self_uid=self_uid,
+            settings_get=self._im_settings_getter(),
+            account_id=acct.account_id,
+        )
+        batch = list(users)[:_MAX_BATCH_USERS]
+        safe_interval = max(0.5, min(60.0, float(interval_s or 2.0)))
+        explicit_human_confirm = bool(human_confirm)
+
         logs: List[Dict[str, Any]] = []
         success_cnt = 0
         fail_cnt = 0
 
-        for idx, u in enumerate(users):
+        for idx, u in enumerate(batch):
             uid = str(u.get("user_id") or "")
             nick = str(u.get("nickname") or "朋友")
             pay_lv = str(u.get("pay_level") or 0)
@@ -279,7 +405,7 @@ class LiveAudienceMessengerPlugin:
             if dry_run:
                 # 模拟试跑：验证消息长度、参数与协议信封，不向外网发送真实报文
                 try:
-                    res = await sender.send_text(
+                    await sender.send_text(
                         peer_uid=uid,
                         text=msg_content,
                         ticket="simulated_dry_run_ticket",
@@ -287,7 +413,7 @@ class LiveAudienceMessengerPlugin:
                         dry_run=True,
                         confirm=True,
                         auto_ticket=False,
-                        human_confirm=True,
+                        human_confirm=explicit_human_confirm,
                     )
                     success_cnt += 1
                     logs.append({
@@ -312,15 +438,15 @@ class LiveAudienceMessengerPlugin:
                     })
                 await asyncio.sleep(0.04)
             else:
-                # 真实发送模式
+                # 真实发送模式: 必须通过真实宿主 SendGate (含 im.require_human_confirm / kill_switch / allow_write)
                 try:
-                    res = await sender.send_text(
+                    await sender.send_text(
                         peer_uid=uid,
                         text=msg_content,
                         dry_run=False,
                         confirm=True,
                         auto_ticket=True,
-                        human_confirm=True,
+                        human_confirm=explicit_human_confirm,
                     )
                     success_cnt += 1
                     logs.append({
@@ -344,14 +470,14 @@ class LiveAudienceMessengerPlugin:
                         "time": now_str,
                     })
 
-                if interval_s > 0 and idx < len(users) - 1:
-                    await asyncio.sleep(interval_s)
+                if safe_interval > 0 and idx < len(batch) - 1:
+                    await asyncio.sleep(safe_interval)
 
-        self.sent_count += success_cnt
+        st["sent_count"] = int(st.get("sent_count") or 0) + success_cnt
         return {
             "ok": True,
             "dry_run": dry_run,
-            "total": len(users),
+            "total": len(batch),
             "success_count": success_cnt,
             "fail_count": fail_cnt,
             "logs": logs,
@@ -374,6 +500,7 @@ class LiveAudienceMessengerPlugin:
 
 
 Plugin = LiveAudienceMessengerPlugin
+
 
 def create_plugin(ctx):
     return LiveAudienceMessengerPlugin(ctx)

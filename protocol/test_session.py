@@ -55,8 +55,8 @@ SESSION = {
     "__security_server_data_status": pick("__security_server_data_status"),
     "fpk1":       pick("fpk1"),
     "fpk2":       pick("fpk2"),
-    "sec_uid": "MS4wLjABAAAAGuWZCPfCWiYLUsCYB5o4rpYeYXr4XaxgcrRn71oPq_A",
-    "iid": "MS4wLjABAAAANwkJuWIRFOzg5uCpDRpMj4OX-QryoDgn-yYlXQnRwQQ",
+    "sec_uid": "MS4wLjABAAAA_REDACTED_SEC_UID",
+    "iid": "MS4wLjABAAAA_REDACTED_IID",
 }
 
 SESSION = {k: v for k, v in SESSION.items() if v}

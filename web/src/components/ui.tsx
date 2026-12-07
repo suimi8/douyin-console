@@ -126,42 +126,55 @@ export function ErrorBox(props: { error: unknown; onRetry?: () => void; onClose?
   const err = props.error
   if (!err || closed) return null
   const api = err instanceof ApiError ? err : null
-  const list = api?.errors?.length ? api.errors : [(err as Error)?.message ?? String(err)]
-  // HTTP 0 = 压根没拿到响应 (连不上 / 超时)。这时候「重试」几乎必然再失败,
-  // 标题要直说, 别让用户以为是自己操作错了。
-  const offline = api?.status === 0
+  const rawList = api?.errors?.length ? api.errors : [(err as Error)?.message ?? String(err)]
+  // 只有显式标记 kind === 'network' 才是真连不上后端/超时，避免前端校验或本地异常误报「后端不可达」。
+  const offline = api?.kind === 'network'
+  const isLocalClientError = Boolean(api && api.status === 0 && !offline)
+  const heading = offline
+    ? `后端不可达 —— ${api?.message ?? ''}`
+    : isLocalClientError
+      ? (api?.message ? `操作提示 · ${api.message}` : t('common.error'))
+      : api
+        ? `请求失败 (HTTP ${api.status})`
+        : t('common.error')
+  // 避免 <strong> 与 <li> 重复展示同一句提示文案
+  const list = rawList.filter((item) => {
+    const s = String(item ?? '').trim()
+    if (!s) return false
+    if (isLocalClientError && api?.message && s === api.message.trim()) return false
+    if (s === heading.trim()) return false
+    return true
+  })
   return (
     <div className="errbox" role="alert">
       <div className="errbox-hd">
-        <strong>
-          {offline
-            ? `后端不可达 —— ${api?.message ?? ''}`
-            : api
-              ? `请求失败 (HTTP ${api.status})`
-              : t('common.error')}
-        </strong>
-        {props.onRetry && (
-          <button className="btn btn-ghost btn-sm" onClick={props.onRetry}>
-            {t('common.retry')}
+        <strong>{heading}</strong>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+          {props.onRetry && (
+            <button className="btn btn-ghost btn-sm" onClick={props.onRetry}>
+              {t('common.retry')}
+            </button>
+          )}
+          <button
+            className="btn btn-ghost btn-sm"
+            title={t('common.close')}
+            aria-label={t('common.close')}
+            onClick={() => {
+              setClosed(true)
+              props.onClose?.()
+            }}
+          >
+            ×
           </button>
-        )}
-        <button
-          className="btn btn-ghost btn-sm"
-          title={t('common.close')}
-          aria-label={t('common.close')}
-          onClick={() => {
-            setClosed(true)
-            props.onClose?.()
-          }}
-        >
-          ×
-        </button>
+        </div>
       </div>
-      <ul>
-        {list.map((e, i) => (
-          <li key={i}>{e}</li>
-        ))}
-      </ul>
+      {list.length > 0 && (
+        <ul>
+          {list.map((e, i) => (
+            <li key={i}>{e}</li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }

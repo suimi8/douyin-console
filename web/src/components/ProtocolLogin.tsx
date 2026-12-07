@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { t } from '../i18n'
+import { safeExternalUrl } from '../lib/safeUrl'
 import { Badge, Button, Card, ErrorBox, Input, Mono, Stack } from './ui'
 
 interface Snap {
@@ -151,7 +152,7 @@ export function ProtocolSmsLogin(props: { onImported?: () => void }) {
     try {
       const r = await api.post<{ url?: string }>(
         '/api/auth/protocol/sms/mfa/official/start', { key }, undefined, 120000)
-      const url = String(r.url || '')
+      const url = safeExternalUrl(r.url) || ''
       setOfficialUrl(url); setOfficialStatus('pending')
       setOfficialMsg(t('proto.official_ready'))
       if (url) window.open(url, '_blank', 'noopener,noreferrer')
@@ -234,9 +235,12 @@ export function ProtocolSmsLogin(props: { onImported?: () => void }) {
                 </Badge>
                 <span className="muted hint">{officialMsg}</span>
                 <Button kind="ghost" size="sm" busy={busy} onClick={officialPoll}>{t('proto.official_poll')}</Button>
-                {officialUrl ? (
+                {safeExternalUrl(officialUrl) ? (
                   <Button kind="ghost" size="sm"
-                          onClick={() => window.open(officialUrl, '_blank', 'noopener,noreferrer')}>
+                          onClick={() => {
+                            const safe = safeExternalUrl(officialUrl)
+                            if (safe) window.open(safe, '_blank', 'noopener,noreferrer')
+                          }}>
                     {t('proto.official_reopen')}
                   </Button>
                 ) : null}

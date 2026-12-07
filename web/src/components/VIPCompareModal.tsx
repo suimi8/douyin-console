@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api } from '../api'
+import { useAuth } from '../AuthContext'
 import type { UserVIPProfile, VIPTierConfig } from '../types'
+import { toast } from './Toast'
 
 interface VIPCompareModalProps {
   isOpen: boolean
@@ -10,6 +12,7 @@ interface VIPCompareModalProps {
 }
 
 export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VIPCompareModalProps) {
+  const { user } = useAuth()
   const [profile, setProfile] = useState<UserVIPProfile | null>(null)
 
   useEffect(() => {
@@ -24,6 +27,10 @@ export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VI
   }, [isOpen])
 
   if (!isOpen) return null
+
+  const resolvedLevel = profile?.vip_level ?? user?.vip_level ?? currentTier
+  const isAdmin = user?.role === 'admin' || profile?.role === 'admin' || resolvedLevel >= 99
+  const effectiveTier = isAdmin ? 99 : resolvedLevel
 
   const tiers: VIPTierConfig[] = profile?.all_tiers
     ? [profile.all_tiers[0], profile.all_tiers[1], profile.all_tiers[2], profile.all_tiers[3]].filter(Boolean)
@@ -149,9 +156,9 @@ export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VI
           }}
         >
           {tiers.map((t) => {
-            const isCurrent = (profile?.vip_level ?? currentTier) === t.tier
+            const isCurrent = !isAdmin && t.tier === effectiveTier
+            const isLower = !isAdmin && t.tier < effectiveTier
             const isVip3 = t.tier === 3
-            const isVip2 = t.tier === 2
 
             return (
               <div
@@ -274,32 +281,82 @@ export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VI
                 </ul>
 
                 <div style={{ marginTop: 20 }}>
-                  {isCurrent ? (
-                    <div
-                      style={{
-                        textAlign: 'center',
-                        fontSize: 12,
-                        color: '#3b82f6',
-                        fontWeight: 700,
-                        padding: '6px 0',
-                      }}
-                    >
-                      ✓ 正在生效中
-                    </div>
-                  ) : (
+                  {isAdmin ? (
                     <button
-                      onClick={() => alert(`如需升级到 ${t.name}，请联系系统管理员或运营主管开通。`)}
-                      className={isVip3 ? 'btn btn-primary' : isVip2 ? 'btn btn-secondary' : 'btn btn-secondary'}
+                      type="button"
+                      disabled
+                      className="btn btn-ghost"
                       style={{
                         width: '100%',
                         fontSize: 12,
-                        padding: '6px 0',
+                        padding: '7px 0',
+                        fontWeight: 700,
+                        color: '#8b5cf6',
+                        background: 'rgba(139, 92, 246, 0.1)',
+                        border: '1px solid rgba(139, 92, 246, 0.25)',
+                        cursor: 'default',
+                        opacity: 1,
+                      }}
+                    >
+                      👑 管理员已含全部特权
+                    </button>
+                  ) : isCurrent ? (
+                    <button
+                      type="button"
+                      disabled
+                      className="btn btn-ghost"
+                      style={{
+                        width: '100%',
+                        fontSize: 12,
+                        padding: '7px 0',
+                        fontWeight: 700,
+                        color: '#3b82f6',
+                        background: 'rgba(59, 130, 246, 0.12)',
+                        border: '1px solid rgba(59, 130, 246, 0.3)',
+                        cursor: 'default',
+                        opacity: 1,
+                      }}
+                    >
+                      ✓ 当前生效等级
+                    </button>
+                  ) : isLower ? (
+                    <button
+                      type="button"
+                      disabled
+                      className="btn btn-ghost"
+                      style={{
+                        width: '100%',
+                        fontSize: 12,
+                        padding: '7px 0',
+                        fontWeight: 600,
+                        color: 'var(--fg3)',
+                        background: 'var(--bg3)',
+                        border: '1px solid var(--line)',
+                        cursor: 'not-allowed',
+                        opacity: 0.78,
+                      }}
+                    >
+                      ✓ 已拥有更高等级（无需降级）
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        toast.info(`如需升级至 ${t.name}，请联系系统管理员或运营主管开通。`, {
+                          title: '会员升级申请',
+                        })
+                      }
+                      className="btn btn-primary"
+                      style={{
+                        width: '100%',
+                        fontSize: 12,
+                        padding: '7px 0',
                         fontWeight: 600,
                         background: isVip3 ? '#f59e0b' : undefined,
                         borderColor: isVip3 ? '#d97706' : undefined,
                       }}
                     >
-                      升级至此版本
+                      申请升级至此等级
                     </button>
                   )}
                 </div>

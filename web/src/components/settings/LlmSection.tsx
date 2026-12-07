@@ -5,7 +5,7 @@
 
 import { useEffect, useState } from 'react'
 import { ApiError, api, useQuery } from '../../api'
-import { t } from '../../i18n'
+import { t, useLang } from '../../i18n'
 import {
   Async,
   Badge,
@@ -164,6 +164,7 @@ function num(v: unknown): number {
 }
 
 export function LlmSection() {
+  useLang()
   const providersQ = useQuery<LlmProvidersResp>(
     () => api.get<LlmProvidersResp>('/api/llm/providers'),
     [],
@@ -414,7 +415,7 @@ export function LlmSection() {
                           })
                         }
                       >
-                        label={t('llm.probe')}
+                        {t('llm.probe')}
                       </Button>
                       <Button size="sm" kind="ghost" onClick={() => setAddModelFor(r)}>
                         {t('llm.addModel')}

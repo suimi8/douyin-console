@@ -32,6 +32,7 @@ F3 决策矩阵（陌生人首信处理核心）：
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 import json
@@ -139,6 +140,8 @@ class AutoReplier:
                     return value
             return g("im.%s" % field, default)
 
+        dry_raw = _get("auto_reply_dry_run", True)
+        dry_run = True if dry_raw is None else bool(dry_raw)
         return {
             "enabled": bool(_get("auto_reply_enabled", False)),
             "kill_switch": bool(g("im.kill_switch", True)),
@@ -154,13 +157,48 @@ class AutoReplier:
             # F3: 范围由 im.mode 控制 (draft / auto_whitelist / auto_full)
             "mode": str(g("im.mode", "draft") or "draft"),
             "allow_write": bool(g("security.allow_write", False)),
-            # 缺键按旧语义（真发）；真实 Settings 默认 True，即只出草稿。
-            "dry_run": bool(g("im.auto_reply_dry_run", None)),
+            # 优先读账号级 auto_reply_dry_run，回退全局 im.auto_reply_dry_run；缺键/None 一律 fail-safe=True。
+            "dry_run": dry_run,
         }
 
     def self_uid(self, account_id: str) -> str:
         acct = account_store().get(account_id)
-        return str(((acct.sign_material if acct else {}) or {}).get("uid") or "")
+        uid = str(((acct.sign_material if acct else {}) or {}).get("uid") or "").strip()
+        if uid:
+            return uid
+        # Cookie 导入账号若未写入 uid，从 Cookie 或已同步会话反推并回填
+        if acct is not None:
+            try:
+                from .pc_session import uid_from_cookies
+                uid = str(uid_from_cookies(getattr(acct, "cookies", {}) or {}) or "").strip()
+            except Exception:
+                uid = ""
+        if not uid and account_id:
+            try:
+                rows = self.store.query(
+                    "SELECT conversation_id, peer_uid FROM im_conversations "
+                    "WHERE account_id=? AND conversation_id LIKE '0:1:%' LIMIT 20",
+                    (account_id,),
+                )
+                counts: Dict[str, int] = {}
+                for r in rows or []:
+                    parts = str(r.get("conversation_id") or "").split(":")
+                    if len(parts) != 4:
+                        continue
+                    peer_u = str(r.get("peer_uid") or "").strip()
+                    for cand in (parts[2], parts[3]):
+                        if cand.isdigit() and cand != peer_u:
+                            counts[cand] = counts.get(cand, 0) + 1
+                if counts:
+                    uid = max(counts.items(), key=lambda kv: kv[1])[0]
+            except Exception:
+                uid = ""
+        if uid and acct is not None:
+            try:
+                account_store().update(account_id, uid=uid)
+            except Exception:
+                pass
+        return uid
 
     def _peer_nickname(self, account_id: str, cid: str, peer: str) -> str:
         """im_conversations 里已回填的对方昵称 (resolve_peers 产物)。
@@ -215,6 +253,17 @@ class AutoReplier:
             return False, "self_message", "自己发的消息"
         if not c["enabled"]:
             return False, "auto_reply_disabled", "自动回复未启用"
+        try:
+            from .session_guard import get_session_health, is_session_tripped
+            if is_session_tripped(account_id):
+                sh = get_session_health(account_id)
+                return (
+                    False,
+                    "session_expired_paused",
+                    sh.get("reason") or "账号登录态已失效，已自动熔断暂停私信自动回复",
+                )
+        except Exception:
+            pass
         if c["kill_switch"]:
             return False, "kill_switch_on", "im.kill_switch 已开启"
         mode = str(c.get("mode") or "draft")
@@ -341,7 +390,8 @@ class AutoReplier:
         self._inflight[key] = now0
         return True
 
-    async def handle(self, account_id: str, msg: Dict[str, Any]) -> Dict[str, Any]:
+    async def handle(self, account_id: str, msg: Dict[str, Any], *,
+                     llm_timeout_s: float = 20.0) -> Dict[str, Any]:
         cfg = self.cfg(account_id)
         text = str(msg.get("content") or msg.get("content_text") or "").strip()
         peer = str(msg.get("sender_uid") or "")
@@ -389,7 +439,8 @@ class AutoReplier:
                     "reason_code": "in_flight"}
         try:
             return await self._handle_checked(
-                account_id, msg, cfg, rec, text, peer, cid, mid, ctv, me)
+                account_id, msg, cfg, rec, text, peer, cid, mid, ctv, me,
+                llm_timeout_s=llm_timeout_s)
         finally:
             try:
                 if hasattr(self.store, "flush"):
@@ -400,7 +451,8 @@ class AutoReplier:
     async def _handle_checked(self, account_id: str, msg: Dict[str, Any],
                               cfg: Dict[str, Any], rec: Dict[str, Any],
                               text: str, peer: str, cid: str, mid: str,
-                              ctv: float, me: str) -> Dict[str, Any]:
+                              ctv: float, me: str, *,
+                              llm_timeout_s: float = 20.0) -> Dict[str, Any]:
         """通过防重/占位后的完整决策-发送流程 (不写库不发送的部分同 handle)。"""
         # ---- F3 决策矩阵 + 限速 ----
         can, code, reason = self.should_reply(account_id, msg, cfg, me=me)
@@ -471,20 +523,47 @@ class AutoReplier:
                     history=history, extra=dm_extra,
                     # 收集侧已按 context_turns 精确取数, 不再二次截断
                     max_history_msgs=None)
+                eff_timeout = max(1.0, float(llm_timeout_s or 20.0))
+                chat_kw: Dict[str, Any] = {
+                    "max_tokens": max(96, cfg["max_chars"] * 2),
+                    "temperature": 0.7,
+                    "user_key": "dm:%s:%s" % (account_id, peer),
+                    "options": {"thinking": False, "search": False},
+                }
                 try:
-                    r = await rt.chat(
-                        msgs, max_tokens=max(96, cfg["max_chars"] * 2),
-                        temperature=0.7,
-                        user_key="dm:%s:%s" % (account_id, peer),
-                        options={"thinking": False, "search": False})
+                    sig = inspect.signature(rt.chat)
+                    if "total_timeout_s" in sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig.parameters.values()
+                    ):
+                        chat_kw["total_timeout_s"] = eff_timeout
+                except (TypeError, ValueError):
+                    pass
+                try:
+                    r = await asyncio.wait_for(
+                        rt.chat(msgs, **chat_kw),
+                        timeout=eff_timeout,
+                    )
                     out = str((r or {}).get("content") or "").strip()
                     model = str((r or {}).get("model_name") or "")
-                except Exception as e:                          # noqa: BLE001
+                except asyncio.TimeoutError:
                     await self._finalize(
                         account_id, rec, msg, status="pending", model="",
-                        engine=engine, reason="LLM 调用失败",
+                        engine=engine, reason="LLM 调用超时",
+                        error="TimeoutError: exceeded %.1fs" % eff_timeout)
+                    return {"ok": False, "pending": "LLM 调用超时",
+                            "reason_code": "llm_timeout", "llm_timeout": True}
+                except Exception as e:                          # noqa: BLE001
+                    is_to = getattr(e, "kind", None) == "timeout" or isinstance(e, TimeoutError)
+                    await self._finalize(
+                        account_id, rec, msg, status="pending", model="",
+                        engine=engine,
+                        reason="LLM 调用超时" if is_to else "LLM 调用失败",
                         error="%s: %s" % (type(e).__name__, e))
-                    return {"ok": False, "pending": "LLM 调用失败"}
+                    return {"ok": False,
+                            "pending": "LLM 调用超时" if is_to else "LLM 调用失败",
+                            "reason_code": "llm_timeout" if is_to else "llm_error",
+                            "llm_timeout": is_to}
 
         limit = max(cfg["max_chars"], 240) if str(model).startswith("safety:") \
             else cfg["max_chars"]
@@ -513,8 +592,11 @@ class AutoReplier:
                        else getattr(acct, "cookies", {})) if acct else {}
             im_ck = dict(cookies) if isinstance(cookies, dict) else {}
             dry = bool(cfg.get("dry_run"))
-            # SEC-28: 检查人工确认开关，若开启则禁止自动传入 confirm=True
-            require_confirm = bool(self.settings.get("im.require_human_confirm", False) or cfg.get("require_approval", False))
+            # SEC-28: 检查人工确认开关，缺键/None 时 fail-safe=True，开启时禁止自动传入 confirm=True
+            req_raw = self.settings.get("im.require_human_confirm", True)
+            require_confirm = bool(
+                (True if req_raw is None else req_raw) or cfg.get("require_approval", False)
+            )
             confirm_val = (not dry) and (not require_confirm)
             res = await reply_in_conversation(
                 im_ck, cid, out,
@@ -618,7 +700,8 @@ class AutoReplier:
         return extra
 
     async def handle_rows(self, account_id: str,
-                          rows: List[Dict[str, Any]], limit: int = 3) -> List[Dict[str, Any]]:
+                          rows: List[Dict[str, Any]], limit: int = 3,
+                          time_budget_s: Optional[float] = 15.0) -> List[Dict[str, Any]]:
         """只处理最近 limit 条入站文本，避免一次同步回复一大片历史消息。"""
         cfg = self.cfg(account_id)
         if not cfg["enabled"]:
@@ -634,11 +717,38 @@ class AutoReplier:
                 ts = 0.0
             return (ts, str(m.get("server_message_id") or ""))
 
+        t0 = time.monotonic()
+        budget = (
+            float(time_budget_s)
+            if (time_budget_s is not None and float(time_budget_s) > 0)
+            else None
+        )
+        consec_timeouts = 0
         out = []
         for m in sorted(rows, key=_key)[-max(1, int(limit)):]:
             if str(m.get("sender_uid") or "") == me:
                 continue
-            out.append(await self.handle(account_id, m))
+            rem_timeout = 20.0
+            if budget is not None:
+                rem = budget - (time.monotonic() - t0)
+                if rem <= 0.5:
+                    out.append({"ok": False, "skipped": "批量自动回复已达时长预算",
+                                "reason_code": "time_budget_exceeded"})
+                    break
+                rem_timeout = min(20.0, rem)
+            if consec_timeouts >= 2 and cfg["engine"] != "template":
+                out.append({"ok": False, "skipped": "LLM 连续超时，已跳过剩余消息的 AI 调用",
+                            "reason_code": "llm_timeout_circuit_open"})
+                continue
+            res = await self.handle(account_id, m, llm_timeout_s=rem_timeout)
+            out.append(res)
+            if res.get("llm_timeout"):
+                consec_timeouts += 1
+            elif res.get("ok") or (
+                res.get("reason_code") not in ("llm_timeout", "llm_error")
+                and not res.get("pending")
+            ):
+                consec_timeouts = 0
         return out
 
     # ------------------------------------------------------------ F3 运行入口

@@ -135,7 +135,7 @@ node magpie-plugin/tools/import-accounts.mjs ./accounts.json --dry-run
 # 6. 启动独立 Stdio 本地文件系统 MCP（可选 --root 限制访问根目录，默认允许完整本机路径）
 node magpie-plugin/src/local-fs-mcp.mjs
 # 或限制仅访问指定目录：
-node magpie-plugin/src/local-fs-mcp.mjs --root D:\Downloads\Dia
+node magpie-plugin/src/local-fs-mcp.mjs --root /path/to/workspace
 ```
 
 ---

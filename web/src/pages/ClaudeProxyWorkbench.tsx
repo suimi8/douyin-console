@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, getConsoleToken } from '../api'
 import { getDeviceFingerprint } from '../lib/fingerprint'
 import { usePermissions } from '../hooks/usePermissions'
+import { useViewMode, SimpleGuideBox } from '../hooks/useViewMode'
+import { StepWizardBar, type WizardStepDef } from '../components/StepWizard'
 import {
   Badge,
   Button,
@@ -26,6 +28,8 @@ import {
 import '../styles/ai-proxy.css'
 
 type ClaudeTab = 'chat' | 'accounts' | 'keys' | 'usage' | 'admin_ops'
+type ClaudeGuideStep = 'service' | 'accounts' | 'keys' | 'chat'
+type ClaudeSimpleStep = 'ready' | 'chat' | 'connect'
 type ProtocolMode = 'chat' | 'responses' | 'messages'
 
 interface ClaudeStatus {
@@ -70,6 +74,8 @@ interface AccountRow {
   ok?: number
   fail?: number
   last_error?: string
+  last_error_summary?: string
+  last_error_raw?: string
   requests_total?: number
   tokens_total?: number
   quota_5h?: { utilization?: number; resets_at?: number; status?: string }
@@ -111,6 +117,58 @@ interface KeyRow {
   lastUsedAt?: number | null
 }
 
+function summarizeProxyError(raw?: string): string {
+  const text = (raw || '').trim()
+  if (!text) return ''
+  const lower = text.toLowerCase()
+  const rm = text.match(/resets_?[Aa]t\\?"?\s*:\s*(\d{10,13})/)
+  let resetSuffix = ''
+  if (rm) {
+    const ms = Number(rm[1]) > 1e12 ? Number(rm[1]) : Number(rm[1]) * 1000
+    const d = new Date(ms)
+    if (!Number.isNaN(d.getTime())) {
+      const hh = String(d.getHours()).padStart(2, '0')
+      const mm = String(d.getMinutes()).padStart(2, '0')
+      resetSuffix = `（预计 ${hh}:${mm} 恢复）`
+    }
+  }
+  if (/\b429\b/.test(text) || lower.includes('rate_limit') || lower.includes('exceeded_limit')) {
+    return `账号额度触发限流${resetSuffix || '（正在冷却恢复中）'}`
+  }
+  if (lower.includes('cloudflare') || lower.includes('cf_clearance') || lower.includes('just a moment')) {
+    return '触发 Cloudflare 安全验证，需管理员过 CF 验证'
+  }
+  if (/\b401\b/.test(text) || lower.includes('invalid_session') || lower.includes('unauthorized') || lower.includes('authentication_error')) {
+    return '账号登录凭证已失效，需重新登录或更换账号'
+  }
+  if (/\b402\b/.test(text) || lower.includes('exhausted') || lower.includes('quota') || lower.includes('insufficient')) {
+    return `账号配额已耗尽${resetSuffix}`
+  }
+  if (/\b403\b/.test(text) || lower.includes('forbidden') || lower.includes('disabled')) {
+    return '账号权限受限或组织不可用'
+  }
+  if (/\b(408|502|503|504)\b/.test(text) || lower.includes('timeout') || lower.includes('fetch failed') || lower.includes('overloaded')) {
+    return '上游服务连接超时或暂时繁忙，请稍后重试'
+  }
+  if (text.includes('{') || text.includes('}')) {
+    return '账号请求异常，请联系管理员排查'
+  }
+  return text.length > 96 ? `${text.slice(0, 96)}…` : text
+}
+
+function prettyProxyErrorJson(raw: string): string {
+  const idx = raw.indexOf('{')
+  if (idx < 0) return raw
+  try {
+    const prefix = raw.slice(0, idx).trim()
+    const parsed = JSON.parse(raw.slice(idx))
+    const formatted = JSON.stringify(parsed, null, 2)
+    return prefix ? `${prefix}\n${formatted}` : formatted
+  } catch {
+    return raw
+  }
+}
+
 function authStreamHeaders(): Record<string, string> {
   const h: Record<string, string> = { 'Content-Type': 'application/json' }
   const tok = getConsoleToken()
@@ -127,7 +185,14 @@ function errMsg(e: unknown): string {
 
 export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
   const { isAdmin } = usePermissions()
+  const { showDetails } = useViewMode()
   const [tab, setTab] = useState<ClaudeTab>('chat')
+  const [guideStep, setGuideStep] = useState<ClaudeGuideStep>('service')
+  const [simpleStep, setSimpleStep] = useState<ClaudeSimpleStep>('ready')
+  const initialGuidedRef = useRef(false)
+  const simpleInitRef = useRef(false)
+  const userPickedTabRef = useRef(false)
+  const heroRef = useRef<HTMLDivElement | null>(null)
   const [status, setStatus] = useState<ClaudeStatus | null>(null)
   const [portInput, setPortInput] = useState('8787')
   const [busySvc, setBusySvc] = useState(false)
@@ -200,6 +265,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
 
   // Keys
   const [keysList, setKeysList] = useState<KeyRow[]>([])
+  const [keysLoaded, setKeysLoaded] = useState(false)
   const [loadingKeys, setLoadingKeys] = useState(false)
   const [newKeyName, setNewKeyName] = useState('')
   const [newKeyRole, setNewKeyRole] = useState<'inference' | 'admin'>('inference')
@@ -226,7 +292,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
   const [versionInfo, setVersionInfo] = useState<Record<string, unknown> | null>(null)
   const [busyUpdate, setBusyUpdate] = useState(false)
   const [showImportModal, setShowImportModal] = useState(false)
-  const [importDir, setImportDir] = useState('D:\\Downloads\\claude-free-proxy-main')
+  const [importDir, setImportDir] = useState('')
   const [busyImport, setBusyImport] = useState(false)
 
   const notify = useCallback((msg: string) => {
@@ -282,19 +348,20 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         setPBlacklist((p.domain_blacklist as string[]).join('\n'))
       }
       const batch = a.cf_batch as { flowId?: string } | null | undefined
-      if (batch?.flowId && !activeFlowId) setActiveFlowId(batch.flowId)
+      if (isAdmin && batch?.flowId && !activeFlowId) setActiveFlowId(batch.flowId)
     } catch (e) {
       setErr(e)
     } finally {
       setLoadingAccts(false)
     }
-  }, [activeFlowId])
+  }, [isAdmin, activeFlowId])
 
   const loadKeys = useCallback(async () => {
     setLoadingKeys(true)
     try {
       const res = await api.get<{ keys?: KeyRow[] }>('/api/ai_proxies/claude/v1/keys')
       setKeysList(res.keys || [])
+      setKeysLoaded(true)
     } catch (e) {
       setErr(e)
     } finally {
@@ -341,7 +408,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
   }, [loadStatus])
 
   useEffect(() => {
-    if (!status?.running) return
+    if (!showDetails || !status?.running) return
     if (tab === 'chat') void loadModels()
     if (tab === 'accounts') void loadAccountsAndPool()
     if (tab === 'keys') void loadKeys()
@@ -350,7 +417,14 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
       void loadAccountsAndPool()
       void loadVersion()
     }
-  }, [tab, status?.running, isAdmin, loadModels, loadAccountsAndPool, loadKeys, loadUsage, loadVersion])
+  }, [showDetails, tab, status?.running, isAdmin, loadModels, loadAccountsAndPool, loadKeys, loadUsage, loadVersion])
+
+  useEffect(() => {
+    if (showDetails || !status?.running) return
+    if (simpleStep === 'ready') void loadAccountsAndPool()
+    if (simpleStep === 'chat') void loadModels()
+    if (simpleStep === 'connect') void loadKeys()
+  }, [showDetails, simpleStep, status?.running, loadAccountsAndPool, loadModels, loadKeys])
 
   // Poll CF verify flow when active (admin only)
   useEffect(() => {
@@ -386,14 +460,46 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
     if (!isAdmin && tab === 'admin_ops') setTab('chat')
   }, [isAdmin, tab])
 
+  // 首次状态回填后执行一次性引导高亮：直观标出下一个待完成环节，不劫持用户后续手动切换
+  useEffect(() => {
+    if (!status || initialGuidedRef.current || userPickedTabRef.current) return
+    initialGuidedRef.current = true
+    if (!status.running) {
+      setGuideStep('service')
+    } else if ((status.accounts_count ?? 0) === 0) {
+      setGuideStep('accounts')
+    } else if ((status.keys_count ?? 0) === 0) {
+      setGuideStep('keys')
+    } else {
+      setGuideStep('chat')
+    }
+  }, [status])
+
+  useEffect(() => {
+    if (!status || simpleInitRef.current) return
+    simpleInitRef.current = true
+    if (!status.running || (status.accounts_count ?? 0) === 0) {
+      setSimpleStep('ready')
+    } else {
+      setSimpleStep('chat')
+    }
+  }, [status])
+
   const controlService = async (act: 'start' | 'stop' | 'restart') => {
+    if ((act === 'stop' || act === 'restart') && !isAdmin) return
     setBusySvc(true)
     setErr(null)
     try {
-      const payload = act === 'stop' ? {} : { port: Number(portInput) || 8787 }
+      const payload = act === 'stop' ? {} : isAdmin ? { port: Number(portInput) || 8787 } : {}
       const res = await api.post<ClaudeStatus>(`/api/ai_proxies/claude/${act}`, payload, undefined, 30000)
       setStatus(res)
-      notify(act === 'stop' ? 'Claude 反代服务已停止' : `Claude 反代服务已就绪 (127.0.0.1:${res.port})`)
+      notify(
+        act === 'stop'
+          ? 'Claude 反代服务已停止'
+          : showDetails
+            ? `Claude 反代服务已就绪 (127.0.0.1:${res.port})`
+            : 'Claude 服务已就绪，可以开始对话了',
+      )
       if (act !== 'stop') void loadModels()
     } catch (e) {
       setErr(e)
@@ -403,6 +509,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
   }
 
   const handleSyncLlm = async () => {
+    if (!isAdmin) return
     setErr(null)
     try {
       const res = await api.post<{ provider_id: string; added_models?: string[] }>(
@@ -416,6 +523,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
   }
 
   const handleImportLocal = async () => {
+    if (!isAdmin) return
     setBusyImport(true)
     setErr(null)
     try {
@@ -444,17 +552,19 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
     setPromptInput('')
     setSending(true)
 
-    const temp = Number(temperature) || 0.6
-    const maxTok = Number(maxTokens) || 2048
+    const effectiveProtocol: ProtocolMode = showDetails ? protocol : 'chat'
+    const effectiveStream = showDetails ? streamOn : true
+    const temp = showDetails ? (Number(temperature) || 0.6) : 0.6
+    const maxTok = showDetails ? (Number(maxTokens) || 2048) : 2048
 
-    let effectiveSystem = systemPrompt.trim()
+    let effectiveSystem = showDetails ? systemPrompt.trim() : ''
     if (webSearchOn) {
       try {
         const sr = await api.post<{ results?: { title?: string; url?: string; snippet?: string; source?: string }[] }>(
           '/api/ai_proxies/claude/v1/tools/search',
           { query: text, count: 5 },
           undefined,
-          20000,
+          45000,
         )
         const hits = sr.results || []
         if (hits.length) {
@@ -476,13 +586,13 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
 
     let endpoint = '/api/ai_proxies/claude/v1/chat/completions'
     let payload: Record<string, unknown>
-    if (protocol === 'chat') {
+    if (effectiveProtocol === 'chat') {
       const msgs = [
         ...(effectiveSystem ? [{ role: 'system', content: effectiveSystem }] : []),
         ...nextHistory.map((m) => ({ role: m.role, content: m.content })),
       ]
-      payload = { model: selectedModel, messages: msgs, temperature: temp, max_tokens: maxTok, stream: streamOn }
-    } else if (protocol === 'responses') {
+      payload = { model: selectedModel, messages: msgs, temperature: temp, max_tokens: maxTok, stream: effectiveStream }
+    } else if (effectiveProtocol === 'responses') {
       endpoint = '/api/ai_proxies/claude/v1/responses'
       payload = {
         model: selectedModel,
@@ -490,7 +600,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         input: nextHistory.map((m) => ({ role: m.role, content: m.content })),
         temperature: temp,
         max_output_tokens: maxTok,
-        stream: streamOn,
+        stream: effectiveStream,
       }
     } else {
       endpoint = '/api/ai_proxies/claude/v1/messages'
@@ -500,21 +610,21 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
         temperature: temp,
         max_tokens: maxTok,
-        stream: streamOn,
+        stream: effectiveStream,
       }
     }
 
     try {
-      if (!streamOn) {
+      if (!effectiveStream) {
         const res = await api.post<Record<string, unknown>>(endpoint, payload, undefined, 240000)
         let reply = ''
         let reasoning = ''
-        if (protocol === 'chat') {
+        if (effectiveProtocol === 'chat') {
           const ch = ((res.choices as Record<string, unknown>[]) || [])[0]
           const msg = (ch?.message as Record<string, unknown>) || {}
           reply = String(msg.content || '')
           reasoning = String(msg.reasoning_content || '')
-        } else if (protocol === 'responses') {
+        } else if (effectiveProtocol === 'responses') {
           reply = String(res.output_text || '')
           if (!reply && Array.isArray(res.output)) {
             reply = (res.output as Record<string, unknown>[])
@@ -570,7 +680,8 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
             try {
               const ev = JSON.parse(raw) as Record<string, unknown>
               if (ev.error) {
-                const em = (ev.error as Record<string, unknown>).message || JSON.stringify(ev.error)
+                const rawEm = String((ev.error as Record<string, unknown>).message || JSON.stringify(ev.error))
+                const em = showDetails ? rawEm : (summarizeProxyError(rawEm) || '请求失败，请稍后重试')
                 accText += `\n[错误] ${em}`
               }
               // OpenAI chat delta
@@ -603,7 +714,8 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         setErr(e)
         setMessages((prev) => {
           const copy = [...prev]
-          copy[copy.length - 1] = { role: 'assistant', content: `[请求失败] ${errMsg(e)}` }
+          const friendly = showDetails ? errMsg(e) : (summarizeProxyError(errMsg(e)) || '服务暂时不可用，请稍后重试')
+          copy[copy.length - 1] = { role: 'assistant', content: `[请求失败] ${friendly}` }
           return copy
         })
       }
@@ -670,7 +782,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
   }, [acctData])
 
   const handleAddAccount = async () => {
-    if (!newAcctSk.trim()) return
+    if (!isAdmin || !newAcctSk.trim()) return
     setErr(null)
     try {
       await api.post('/api/ai_proxies/claude/v1/accounts', {
@@ -685,6 +797,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
       setNewAcctOrg('')
       setNewAcctCookie('')
       notify('已成功添加 Claude 账号')
+      void loadStatus()
       void loadAccountsAndPool()
     } catch (e) {
       setErr(e)
@@ -692,7 +805,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
   }
 
   const handleBatchImport = async () => {
-    if (!batchText.trim()) return
+    if (!isAdmin || !batchText.trim()) return
     setErr(null)
     try {
       const res = await api.post<{ imported?: number; updated?: number; skipped?: number; failed?: number }>(
@@ -711,7 +824,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
   }
 
   const handleLookup = async () => {
-    if (!lookupSk.trim()) return
+    if (!isAdmin || !lookupSk.trim()) return
     setErr(null)
     try {
       const res = await api.post<unknown>('/api/ai_proxies/claude/v1/accounts/lookup', { sessionKey: lookupSk.trim() })
@@ -739,6 +852,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
   }
 
   const handleClearCooldowns = async (force: boolean) => {
+    if (!isAdmin) return
     setErr(null)
     try {
       const res = await api.post<{ cleared?: number }>(
@@ -753,6 +867,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
   }
 
   const handlePatchAccount = async (id: string, patch: Record<string, unknown>, msg: string) => {
+    if (!isAdmin) return
     setErr(null)
     try {
       await api.patch(`/api/ai_proxies/claude/v1/accounts/${encodeURIComponent(id)}`, patch)
@@ -802,6 +917,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
   }
 
   const handleDeleteAccount = async (id: string) => {
+    if (!isAdmin) return
     setErr(null)
     try {
       await api.del(`/api/ai_proxies/claude/v1/accounts/${encodeURIComponent(id)}`)
@@ -813,6 +929,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
   }
 
   const handleSavePool = async () => {
+    if (!isAdmin) return
     setErr(null)
     try {
       const bl = pBlacklist
@@ -844,6 +961,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
 
   // -------------------- Keys Actions --------------------
   const handleCreateKey = async () => {
+    if (!isAdmin) return
     setErr(null)
     try {
       const payload: Record<string, unknown> = {
@@ -873,6 +991,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
   }
 
   const handlePatchKey = async (id: string, patch: Record<string, unknown>) => {
+    if (!isAdmin) return
     setErr(null)
     try {
       await api.patch(`/api/ai_proxies/claude/v1/keys/${encodeURIComponent(id)}`, patch)
@@ -883,6 +1002,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
   }
 
   const handleResetKey = async (id: string) => {
+    if (!isAdmin) return
     setErr(null)
     try {
       await api.post(`/api/ai_proxies/claude/v1/keys/${encodeURIComponent(id)}/reset`, {})
@@ -894,6 +1014,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
   }
 
   const handleDeleteKey = async (id: string) => {
+    if (!isAdmin) return
     setErr(null)
     try {
       await api.del(`/api/ai_proxies/claude/v1/keys/${encodeURIComponent(id)}`)
@@ -994,26 +1115,525 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
     }
   }
 
+  const accountsCount = acctData ? accountsList.length : (status?.accounts_count ?? 0)
+  const keysCount = keysLoaded ? keysList.length : (status?.keys_count ?? 0)
+
+  const handleTabChange = useCallback((nextTab: ClaudeTab) => {
+    userPickedTabRef.current = true
+    setTab(nextTab)
+    if (nextTab === 'accounts') setGuideStep('accounts')
+    else if (nextTab === 'keys') setGuideStep('keys')
+    else if (nextTab === 'admin_ops') setGuideStep('service')
+    else setGuideStep(status?.running ? 'chat' : 'service')
+  }, [status?.running])
+
+  const handleGuideStepChange = useCallback((step: ClaudeGuideStep) => {
+    userPickedTabRef.current = true
+    if (step === 'service') {
+      setGuideStep('service')
+      if (!status?.running) {
+        heroRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+        notify('请点击上方「▶ 启动服务」拉起 Claude 反代网关')
+      } else if (accountsCount === 0) {
+        setTab('accounts')
+        setGuideStep('accounts')
+      } else if (isAdmin) {
+        setTab('admin_ops')
+      } else {
+        setTab('accounts')
+        setGuideStep('accounts')
+      }
+      return
+    }
+    setGuideStep(step)
+    setTab(step)
+  }, [status?.running, accountsCount, isAdmin, notify])
+
+  const guideSteps = useMemo<WizardStepDef<ClaudeGuideStep>[]>(() => [
+    {
+      id: 'service',
+      title: '启动反代服务',
+      desc: status?.running ? `已运行于 127.0.0.1:${status.port}` : '拉起受管 Claude 反代 Sidecar 服务',
+      done: Boolean(status?.running),
+      badge: status?.running ? '运行中' : '未启动',
+    },
+    {
+      id: 'accounts',
+      title: '接入账号池',
+      desc: '录入 sessionKey / Cookie 并探测可用额度',
+      done: accountsCount > 0,
+      lockReason: '请先启动 Claude 反代服务后再配置账号池',
+      badge: accountsCount > 0 ? `${accountsCount} 个` : '待接入',
+    },
+    {
+      id: 'keys',
+      title: '创建 API Key',
+      desc: '分配客户端调用密钥与限流配额',
+      done: keysCount > 0,
+      lockReason: '请先接入至少 1 个 Claude 账号后再创建 API Key',
+      badge: keysCount > 0 ? `${keysCount} 个` : '待创建',
+    },
+    {
+      id: 'chat',
+      title: '对话测试与接入底座',
+      desc: '在线测试三协议流式输出并同步控制台大模型底座',
+      done: messages.length > 0,
+      lockReason: '请先完成前序账号与 Key 准备后再进行对话测试',
+      badge: messages.length > 0 ? `${messages.length} 条对话` : '待测试',
+    },
+  ], [status?.running, status?.port, accountsCount, keysCount, messages.length])
+
+  const simpleGuideSteps = useMemo<WizardStepDef<ClaudeSimpleStep>[]>(() => [
+    {
+      id: 'ready',
+      title: '准备服务',
+      desc: status?.running
+        ? accountsCount > 0
+          ? '服务已就绪，可直接开始对话'
+          : '服务已运行，等待可用账号'
+        : '点击一键启动 Claude 服务',
+      done: Boolean(status?.running),
+      badge: status?.running ? '已就绪' : '待启动',
+    },
+    {
+      id: 'chat',
+      title: '在线对话体验',
+      desc: '选择模型并直接输入问题即可体验对话',
+      done: messages.length > 0,
+      unlocked: Boolean(status?.running),
+      lockReason: '请先在第 1 步点击「▶ 启动服务」后再开始对话',
+      badge: messages.length > 0 ? `${messages.length} 条消息` : '去对话',
+    },
+    {
+      id: 'connect',
+      title: '获取接入密钥',
+      desc: '复制接口地址和密钥，接入其他 AI 工具或本平台助手',
+      done: keysCount > 0,
+      unlocked: Boolean(status?.running),
+      lockReason: '请先在第 1 步启动服务后再查看接入密钥',
+      badge: keysCount > 0 ? `${keysCount} 个密钥` : '接入使用',
+    },
+  ], [status?.running, accountsCount, messages.length, keysCount])
+
+  const displayErr = useMemo(
+    () => (!showDetails && err ? new Error(summarizeProxyError(errMsg(err)) || '操作未成功，请稍后重试') : err),
+    [showDetails, err],
+  )
+
+  const simpleAcctIssues = useMemo(() => {
+    return accountsList
+      .map((a) => {
+        const rawErr = a.last_error_raw || a.last_error || a.stats?.lastError || ''
+        const summary = a.last_error_summary || summarizeProxyError(rawErr)
+        return summary ? { id: a.id, label: a.label || '账号', summary } : null
+      })
+      .filter((x): x is { id: string; label: string; summary: string } => Boolean(x))
+  }, [accountsList])
+
   const tabsList = useMemo(() => {
     const base: { key: ClaudeTab; label: string; count?: number }[] = [
       { key: 'chat', label: '💬 模型与对话测试' },
-      { key: 'accounts', label: '👥 账号池与调度', count: accountsList.length || status?.accounts_count || 0 },
-      { key: 'keys', label: '🔑 API Keys 与接入', count: keysList.length || status?.keys_count || 0 },
+      { key: 'accounts', label: '👥 账号池与调度', count: accountsCount },
+      { key: 'keys', label: '🔑 API Keys 与接入', count: keysCount },
       { key: 'usage', label: '📊 用量与审计日志' },
     ]
     if (isAdmin) {
       base.push({ key: 'admin_ops', label: '🛠️ 管理员运维 (CF验证与热更新)' })
     }
     return base
-  }, [isAdmin, accountsList.length, keysList.length, status?.accounts_count, status?.keys_count])
+  }, [isAdmin, accountsCount, keysCount])
 
-  const body = (
+  const simpleBody = (
+    <Stack gap={14}>
+      {displayErr ? <ErrorBox error={displayErr} onClose={() => setErr(null)} /> : null}
+      {toast ? <div className="aip-toast">✅ {toast}</div> : null}
+
+      {/* 极简顶部状态卡 */}
+      <div className="aip-hero" ref={heroRef}>
+        <div className="aip-hero-top">
+          <div className="aip-hero-title">
+            <span style={{ fontSize: 22 }}>🧠</span>
+            <h2>Claude AI 助手</h2>
+            <Badge tone={status?.running ? 'ok' : 'neutral'}>
+              {status?.running ? '🟢 服务已就绪' : '⚪ 服务未启动'}
+            </Badge>
+          </div>
+          <div className="aip-hero-actions">
+            {!status?.running ? (
+              <Button kind="primary" size="sm" busy={busySvc} onClick={() => void controlService('start')}>
+                ▶ 启动服务
+              </Button>
+            ) : isAdmin ? (
+              <Button size="sm" kind="primary" onClick={() => void handleSyncLlm()}>
+                🔗 一键接入我的 AI 助手
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                kind="primary"
+                onClick={() => setSimpleStep(simpleStep === 'chat' ? 'connect' : 'chat')}
+              >
+                {simpleStep === 'chat' ? '🔑 获取接入密钥' : '💬 立即开始对话'}
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 单一清晰的分步导航（无重复标签栏） */}
+      <StepWizardBar
+        compact
+        title="Claude 使用步骤"
+        steps={simpleGuideSteps}
+        activeId={simpleStep}
+        onChange={setSimpleStep}
+      />
+
+      {/* 第 1 步：准备服务 */}
+      {simpleStep === 'ready' && (
+        <Stack gap={14}>
+          <SimpleGuideBox
+            title="第 1 步：准备服务"
+            tip={
+              !status?.running
+                ? '点击右侧「▶ 启动服务」，等待几秒即可免费体验 Claude 对话，无需任何复杂配置。'
+                : accountsCount > 0
+                  ? 'Claude 服务已经准备就绪，点击右侧按钮立即进入在线对话。'
+                  : '服务已经启动，但当前还没有可用账号；请先补充账号或联系管理员处理后再对话。'
+            }
+            action={
+              !status?.running ? (
+                <Button kind="primary" size="sm" busy={busySvc} onClick={() => void controlService('start')}>
+                  ▶ 启动服务
+                </Button>
+              ) : (
+                <Button kind="primary" size="sm" onClick={() => setSimpleStep('chat')}>
+                  💬 进入在线对话 →
+                </Button>
+              )
+            }
+          />
+
+          {!status?.running ? (
+            <Card title="服务准备中">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+                <span className="muted">
+                  点击「▶ 启动服务」即可开始使用 Claude AI 对话与密钥接入；如无法启动，请联系管理员协助检查。
+                </span>
+                <Button kind="primary" busy={busySvc} onClick={() => void controlService('start')}>
+                  ▶ 启动服务
+                </Button>
+              </div>
+            </Card>
+          ) : (
+            <>
+              <Card
+                title="🟢 服务已就绪"
+                actions={
+                  <Button
+                    size="sm"
+                    kind="ghost"
+                    busy={loadingAccts}
+                    onClick={() => {
+                      void loadStatus()
+                      void loadAccountsAndPool()
+                    }}
+                  >
+                    刷新检查
+                  </Button>
+                }
+              >
+                <Stack gap={12}>
+                  <div className="simple-kpi-strip">
+                    <div className="simple-kpi-items">
+                      <span className="simple-kpi-item">
+                        服务状态<strong>🟢 正常运行</strong>
+                      </span>
+                      <span className="simple-kpi-item">
+                        可用账号<strong>{accountsCount} 个</strong>
+                      </span>
+                      <span className="simple-kpi-item">
+                        可用密钥<strong>{keysCount} 个</strong>
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <Button size="sm" kind="primary" onClick={() => setSimpleStep('chat')}>
+                        💬 开始在线对话
+                      </Button>
+                      <Button size="sm" kind="ghost" onClick={() => setSimpleStep('connect')}>
+                        🔑 获取接入密钥
+                      </Button>
+                    </div>
+                  </div>
+                  {simpleAcctIssues.length > 0 && (
+                    <Stack gap={6}>
+                      <div className="muted" style={{ fontSize: 12 }}>部分账号当前提示：</div>
+                      {simpleAcctIssues.slice(0, 3).map((item) => (
+                        <div key={item.id} style={{ fontSize: 12.5, color: '#ef4444' }}>
+                          ⚠️ {item.label}：{item.summary}
+                        </div>
+                      ))}
+                    </Stack>
+                  )}
+                </Stack>
+              </Card>
+
+              {accountsCount === 0 && (
+                <Card
+                  title="绑定我的 Claude 账号"
+                  subtitle={
+                    isAdmin
+                      ? '粘贴你的 Claude sessionKey 即可快速添加到服务中'
+                      : '当前暂无可用账号，请联系管理员在后台补充 Claude 账号后刷新页面'
+                  }
+                >
+                  {isAdmin ? (
+                    <Stack gap={10}>
+                      <div className="aip-grid-2">
+                        <Field label="账号备注名（可选）">
+                          <Input value={newAcctLabel} onChange={setNewAcctLabel} placeholder="如：我的 Claude 账号" />
+                        </Field>
+                        <Field label="sessionKey（必填）">
+                          <Input value={newAcctSk} onChange={setNewAcctSk} placeholder="sk-ant-sid01-..." />
+                        </Field>
+                      </div>
+                      <div>
+                        <Button
+                          kind="primary"
+                          size="sm"
+                          disabled={!newAcctSk.trim()}
+                          onClick={() => void handleAddAccount()}
+                        >
+                          确认绑定账号
+                        </Button>
+                      </div>
+                    </Stack>
+                  ) : (
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                      <span className="muted">管理员完成账号配置后，您无需任何额外设置即可直接对话。</span>
+                      <Button
+                        size="sm"
+                        kind="ghost"
+                        onClick={() => {
+                          void loadStatus()
+                          void loadAccountsAndPool()
+                        }}
+                      >
+                        重新检查
+                      </Button>
+                    </div>
+                  )}
+                </Card>
+              )}
+            </>
+          )}
+        </Stack>
+      )}
+
+      {/* 第 2 步：在线对话体验 */}
+      {simpleStep === 'chat' && (
+        <Stack gap={14}>
+          <SimpleGuideBox
+            title="第 2 步：在线对话体验"
+            tip="选择你想使用的 Claude 模型，在下方输入框提问即可；需要实时资料时可以打开「联网搜索」。"
+            action={
+              <Button size="sm" kind="ghost" onClick={() => setSimpleStep('connect')}>
+                下一步：获取接入密钥 →
+              </Button>
+            }
+          />
+
+          <Card title="💬 与 Claude 对话">
+            <Stack gap={12}>
+              <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+                <div style={{ minWidth: 220, flex: '0 1 280px' }}>
+                  <Field label="选择模型">
+                    <Select
+                      value={selectedModel}
+                      onChange={setSelectedModel}
+                      options={models.map((m) => ({ value: m, label: m }))}
+                    />
+                  </Field>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+                  <Toggle checked={webSearchOn} onChange={setWebSearchOn} label="🌐 联网搜索" />
+                  {messages.length > 0 && (
+                    <Button size="sm" kind="ghost" onClick={() => setMessages([])}>
+                      清空对话
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              <div className="aip-chat-box">
+                {!messages.length ? (
+                  <Empty label="开始你的第一次对话" hint="在下方输入任何问题，点击「发送」即可与 Claude 交流" />
+                ) : (
+                  messages.map((m, i) => (
+                    <div key={i} className={`aip-msg ${m.role === 'user' ? 'aip-msg-user' : 'aip-msg-assistant'}`}>
+                      <div style={{ fontSize: 11, color: 'var(--fg2)', marginBottom: 4 }}>
+                        {m.role === 'user' ? '🧑 你' : `🧠 ${selectedModel}`}
+                      </div>
+                      {m.reasoning ? (
+                        <div className="aip-msg-reasoning">
+                          <strong>思考过程：</strong>
+                          {m.reasoning}
+                        </div>
+                      ) : null}
+                      <div>{m.content || (sending && i === messages.length - 1 ? '思考中...' : '')}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Textarea
+                  value={promptInput}
+                  onChange={setPromptInput}
+                  rows={3}
+                  placeholder="输入你想问 Claude 的问题..."
+                  style={{ flex: 1 }}
+                />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <Button kind="primary" busy={sending} onClick={() => void sendChat()}>
+                    发送
+                  </Button>
+                  {sending && (
+                    <Button kind="danger" size="sm" onClick={() => abortRef.current?.abort()}>
+                      中止
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </Stack>
+          </Card>
+        </Stack>
+      )}
+
+      {/* 第 3 步：获取接入密钥 */}
+      {simpleStep === 'connect' && (
+        <Stack gap={14}>
+          <SimpleGuideBox
+            title="第 3 步：获取接入密钥"
+            tip="复制下方的接口地址与密钥，粘贴到 Cherry Studio、ChatBox、Cursor 等常用 AI 工具即可随时使用。"
+            action={
+              isAdmin ? (
+                <Button size="sm" kind="primary" onClick={() => void handleSyncLlm()}>
+                  🔗 接入本平台 AI 助手
+                </Button>
+              ) : (
+                <Button size="sm" kind="ghost" onClick={() => setSimpleStep('chat')}>
+                  ← 返回在线对话
+                </Button>
+              )
+            }
+          />
+
+          <Card title="🔗 接口地址">
+            <Stack gap={10}>
+              <div className="aip-endpoints">
+                <span className="aip-endpoint-chip">
+                  通用接口地址 (OpenAI)：{status?.openai_base_url || `http://127.0.0.1:${portInput}/v1`}
+                  <CopyButton text={status?.openai_base_url || `http://127.0.0.1:${portInput}/v1`} label="复制地址" />
+                </span>
+                <span className="aip-endpoint-chip">
+                  Claude 原生地址：{status?.anthropic_base_url || `http://127.0.0.1:${portInput}`}
+                  <CopyButton text={status?.anthropic_base_url || `http://127.0.0.1:${portInput}`} label="复制地址" />
+                </span>
+              </div>
+              {isAdmin && (
+                <div>
+                  <Button size="sm" kind="primary" onClick={() => void handleSyncLlm()}>
+                    🔗 一键接入本平台 AI 助手
+                  </Button>
+                </div>
+              )}
+            </Stack>
+          </Card>
+
+          {isAdmin && createdSecret && (
+            <div className="aip-admin-banner">
+              <div>
+                <strong>🔑 新生成的密钥（请立即复制保存）：</strong>
+                <code style={{ marginLeft: 8 }}>{createdSecret}</code>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <CopyButton text={createdSecret} label="复制密钥" />
+                <Button size="sm" kind="ghost" onClick={() => setCreatedSecret('')}>关闭</Button>
+              </div>
+            </div>
+          )}
+
+          <Card
+            title="🔑 可用 API 密钥"
+            actions={
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                {isAdmin && (
+                  <Button size="sm" kind="primary" onClick={() => void handleCreateKey()}>
+                    + 一键生成密钥
+                  </Button>
+                )}
+                <Button size="sm" kind="ghost" busy={loadingKeys} onClick={() => void loadKeys()}>
+                  刷新
+                </Button>
+              </div>
+            }
+          >
+            {!keysList.length ? (
+              <Empty
+                label="暂无可用密钥"
+                hint={isAdmin ? '点击右上角「+ 一键生成密钥」即可快速创建' : '请联系管理员为您分配一个调用密钥'}
+              />
+            ) : (
+              <div className="aip-table-wrap">
+                <table className="aip-table">
+                  <thead>
+                    <tr>
+                      <th>名称</th>
+                      <th>密钥</th>
+                      <th>状态</th>
+                      <th>复制</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {keysList.map((k) => {
+                      const copyVal = k.key || ''
+                      return (
+                        <tr key={k.id}>
+                          <td style={{ fontWeight: 600 }}>{k.name || '默认密钥'}</td>
+                          <td><code>{k.key_masked || k.masked || k.key || k.id}</code></td>
+                          <td>
+                            <Badge tone={k.enabled === false ? 'neutral' : 'ok'}>
+                              {k.enabled === false ? '已停用' : '可用'}
+                            </Badge>
+                          </td>
+                          <td>
+                            {copyVal ? (
+                              <CopyButton text={copyVal} label="复制密钥" />
+                            ) : (
+                              <span className="muted" style={{ fontSize: 12 }}>仅创建时可复制明文</span>
+                            )}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </Stack>
+      )}
+    </Stack>
+  )
+
+  const body = !showDetails ? simpleBody : (
     <Stack gap={14}>
       {err ? <ErrorBox error={err} onClose={() => setErr(null)} /> : null}
       {toast ? <div className="aip-toast">✅ {toast}</div> : null}
 
       {/* 服务控制与端点总览 */}
-      <div className="aip-hero">
+      <div className="aip-hero" ref={heroRef}>
         <div className="aip-hero-top">
           <div className="aip-hero-title">
             <span style={{ fontSize: 22 }}>🧠</span>
@@ -1024,17 +1644,19 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
             {isAdmin ? <Badge tone="info">管理员全权视图</Badge> : <Badge tone="neutral">反代用户视图</Badge>}
           </div>
           <div className="aip-hero-actions">
-            <Input
-              value={portInput}
-              onChange={setPortInput}
-              placeholder="端口 8787"
-              style={{ width: 92 }}
-            />
+            {isAdmin && (
+              <Input
+                value={portInput}
+                onChange={setPortInput}
+                placeholder="端口 8787"
+                style={{ width: 92 }}
+              />
+            )}
             {!status?.running ? (
               <Button kind="primary" size="sm" busy={busySvc} onClick={() => void controlService('start')}>
                 ▶ 启动服务
               </Button>
-            ) : (
+            ) : isAdmin ? (
               <>
                 <Button size="sm" busy={busySvc} onClick={() => void controlService('restart')}>
                   🔄 重启
@@ -1043,7 +1665,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                   ⏹ 停止
                 </Button>
               </>
-            )}
+            ) : null}
             <Button size="sm" kind="ghost" onClick={() => void loadStatus()}>
               刷新状态
             </Button>
@@ -1082,8 +1704,17 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         )}
       </div>
 
+      {/* 紧凑型上手引导向导条（直接映射到下方真实工作台标签页） */}
+      <StepWizardBar
+        compact
+        title="Claude 反代上手向导"
+        steps={guideSteps}
+        activeId={guideStep}
+        onChange={handleGuideStepChange}
+      />
+
       {/* 独立多标签页 */}
-      <Tabs tabs={tabsList} active={tab} onChange={(k) => setTab(k as ClaudeTab)} />
+      <Tabs tabs={tabsList} active={tab} onChange={(k) => handleTabChange(k as ClaudeTab)} />
 
       {!status?.running && (
         <Card title="服务尚未启动">
@@ -1238,19 +1869,30 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
             title="Claude 账号池管理"
             actions={
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                <Button size="sm" kind="primary" onClick={() => setShowAddAcct(true)}>+ 添加账号</Button>
-                <Button size="sm" onClick={() => setShowBatchImport(true)}>📥 批量导入</Button>
-                <Button size="sm" onClick={() => setShowLookup(true)}>🔍 凭据反查</Button>
+                {isAdmin && (
+                  <>
+                    <Button size="sm" kind="primary" onClick={() => setShowAddAcct(true)}>+ 添加账号</Button>
+                    <Button size="sm" onClick={() => setShowBatchImport(true)}>📥 批量导入</Button>
+                    <Button size="sm" onClick={() => setShowLookup(true)}>🔍 凭据反查</Button>
+                  </>
+                )}
                 <Button size="sm" onClick={() => void handleCheckKyc(true)}>🛡️ 刷新 KYC</Button>
-                <Button size="sm" onClick={() => void handleClearCooldowns(false)}>♻️ 清冷却</Button>
-                <Button size="sm" kind="danger" onClick={() => void handleClearCooldowns(true)}>强清受限/耗尽</Button>
+                {isAdmin && (
+                  <>
+                    <Button size="sm" onClick={() => void handleClearCooldowns(false)}>♻️ 清冷却</Button>
+                    <Button size="sm" kind="danger" onClick={() => void handleClearCooldowns(true)}>强清受限/耗尽</Button>
+                  </>
+                )}
                 <Button size="sm" kind="ghost" busy={loadingAccts} onClick={() => void loadAccountsAndPool()}>刷新</Button>
               </div>
             }
           >
             {acctActionMsg && <div className="aip-toast" style={{ marginBottom: 10 }}>{acctActionMsg}</div>}
             {!accountsList.length ? (
-              <Empty label="账号池为空" hint="点击「+ 添加账号」或「📥 批量导入」录入 sessionKey / cookie" />
+              <Empty
+                label="账号池为空"
+                hint={isAdmin ? '点击「+ 添加账号」或「📥 批量导入」录入 sessionKey / cookie' : '请联系管理员在后台添加 Claude 反代账号'}
+              />
             ) : (
               <div className="aip-table-wrap">
                 <table className="aip-table">
@@ -1273,7 +1915,9 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                         (a.cooldown_remaining_s && a.cooldown_remaining_s > 0) ||
                         (a.cooldownUntil && a.cooldownUntil > Date.now()),
                       )
-                      const lastErr = a.last_error || a.stats?.lastError || ''
+                      const rawErr = a.last_error_raw || a.last_error || a.stats?.lastError || ''
+                      const errSummary = a.last_error_summary || summarizeProxyError(rawErr)
+                      const hasRawJson = Boolean(isAdmin && rawErr && (rawErr !== errSummary || rawErr.includes('{')))
                       return (
                         <tr key={a.id}>
                           <td>
@@ -1282,9 +1926,36 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                               {a.id} {a.org ? `· org:${a.org.slice(0, 8)}...` : ''}
                               {a.has_cf_clearance ? ' · CF✓' : ''}
                             </div>
-                            {lastErr && (
-                              <div style={{ fontSize: 11, color: '#ef4444', maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                {lastErr}
+                            {errSummary && (
+                              <div style={{ marginTop: 4, maxWidth: 320 }}>
+                                <div style={{ fontSize: 11, color: '#ef4444', lineHeight: 1.45 }}>
+                                  ⚠️ {errSummary}
+                                </div>
+                                {hasRawJson && (
+                                  <details style={{ marginTop: 2 }}>
+                                    <summary style={{ fontSize: 11, color: 'var(--fg3)', cursor: 'pointer', userSelect: 'none' }}>
+                                      查看原始 JSON（仅管理员）
+                                    </summary>
+                                    <pre
+                                      style={{
+                                        margin: '4px 0 0',
+                                        padding: '6px 8px',
+                                        fontSize: 10.5,
+                                        lineHeight: 1.4,
+                                        maxHeight: 160,
+                                        overflow: 'auto',
+                                        whiteSpace: 'pre-wrap',
+                                        wordBreak: 'break-all',
+                                        background: 'var(--bg2)',
+                                        border: '1px solid var(--line)',
+                                        borderRadius: 6,
+                                        color: 'var(--fg2)',
+                                      }}
+                                    >
+                                      {prettyProxyErrorJson(rawErr)}
+                                    </pre>
+                                  </details>
+                                )}
                               </div>
                             )}
                           </td>
@@ -1315,39 +1986,41 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                           </td>
                           <td>
                             <div className="aip-row-actions">
-                              <Button
-                                size="sm"
-                                kind="ghost"
-                                onClick={() => void handlePatchAccount(a.id, { enabled: a.enabled === false }, a.enabled === false ? '已启用账号' : '已禁用账号')}
-                              >
-                                {a.enabled === false ? '启用' : '禁用'}
-                              </Button>
+                              {isAdmin && (
+                                <Button
+                                  size="sm"
+                                  kind="ghost"
+                                  onClick={() => void handlePatchAccount(a.id, { enabled: a.enabled === false }, a.enabled === false ? '已启用账号' : '已禁用账号')}
+                                >
+                                  {a.enabled === false ? '启用' : '禁用'}
+                                </Button>
+                              )}
                               <Button size="sm" kind="ghost" onClick={() => void handleTestAccount(a.id, 'model')}>测活</Button>
                               <Button size="sm" kind="ghost" onClick={() => void handleTestAccount(a.id, 'org')}>探测Org</Button>
                               <Button size="sm" kind="ghost" onClick={() => void handleProbeQuota(a.id)}>查额度</Button>
-                              {inCooldown && (
-                                <Button size="sm" kind="ghost" onClick={() => void handlePatchAccount(a.id, { cooldownUntil: 0 }, '已清冷却')}>清冷却</Button>
-                              )}
-                              <Button
-                                size="sm"
-                                kind="ghost"
-                                onClick={() => {
-                                  setEditAcct(a)
-                                  setEditLabel(a.label || '')
-                                  setEditOrg(a.org || '')
-                                  setEditCookie('')
-                                  setEditUa('')
-                                }}
-                              >
-                                编辑
-                              </Button>
                               {isAdmin && (
                                 <>
+                                  {inCooldown && (
+                                    <Button size="sm" kind="ghost" onClick={() => void handlePatchAccount(a.id, { cooldownUntil: 0 }, '已清冷却')}>清冷却</Button>
+                                  )}
+                                  <Button
+                                    size="sm"
+                                    kind="ghost"
+                                    onClick={() => {
+                                      setEditAcct(a)
+                                      setEditLabel(a.label || '')
+                                      setEditOrg(a.org || '')
+                                      setEditCookie('')
+                                      setEditUa('')
+                                    }}
+                                  >
+                                    编辑
+                                  </Button>
                                   <Button size="sm" onClick={() => void handleSingleCfVerify(a.id)}>🛡️ 过CF</Button>
                                   <Button size="sm" onClick={() => void handleOpenWeb(a.id)}>🌐 网页端</Button>
+                                  <Button size="sm" kind="danger" onClick={() => void handleDeleteAccount(a.id)}>删除</Button>
                                 </>
                               )}
-                              <Button size="sm" kind="danger" onClick={() => void handleDeleteAccount(a.id)}>删除</Button>
                             </div>
                           </td>
                         </tr>
@@ -1361,7 +2034,13 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
 
           <Card
             title="账号池调度、上下文裁剪与出站代理配置"
-            actions={<Button size="sm" kind="primary" onClick={() => void handleSavePool()}>保存配置</Button>}
+            actions={
+              isAdmin ? (
+                <Button size="sm" kind="primary" onClick={() => void handleSavePool()}>保存配置</Button>
+              ) : (
+                <Badge tone="neutral">只读视图（仅管理员可修改）</Badge>
+              )
+            }
           >
             <Stack gap={12}>
               <div className="aip-grid-3">
@@ -1369,6 +2048,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                   <Select
                     value={pStrategy}
                     onChange={setPStrategy}
+                    disabled={!isAdmin}
                     options={[
                       { value: 'round-robin', label: 'round-robin (轮询)' },
                       { value: 'least-used', label: 'least-used (最少使用)' },
@@ -1378,24 +2058,25 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                   />
                 </Field>
                 <Field label="单账号并发上限">
-                  <Input value={pConcurrency} onChange={setPConcurrency} />
+                  <Input value={pConcurrency} onChange={setPConcurrency} disabled={!isAdmin} />
                 </Field>
                 <Field label="最低剩余额度阈值 (0~1)">
-                  <Input value={pMinQuota} onChange={setPMinQuota} />
+                  <Input value={pMinQuota} onChange={setPMinQuota} disabled={!isAdmin} />
                 </Field>
                 <Field label="最大故障切换次数 (maxFailover)">
-                  <Input value={pMaxFailover} onChange={setPMaxFailover} />
+                  <Input value={pMaxFailover} onChange={setPMaxFailover} disabled={!isAdmin} />
                 </Field>
                 <Field label="排队等待超时 (ms)">
-                  <Input value={pWaitMs} onChange={setPWaitMs} />
+                  <Input value={pWaitMs} onChange={setPWaitMs} disabled={!isAdmin} />
                 </Field>
                 <Field label="默认推理强度 (defaultEffort)">
-                  <Input value={pEffort} onChange={setPEffort} placeholder="留空 / low / medium / high" />
+                  <Input value={pEffort} onChange={setPEffort} disabled={!isAdmin} placeholder="留空 / low / medium / high" />
                 </Field>
                 <Field label="出站代理模式">
                   <Select
                     value={pProxyMode}
                     onChange={setPProxyMode}
+                    disabled={!isAdmin}
                     options={[
                       { value: 'auto', label: 'auto (跟随系统/环境)' },
                       { value: 'direct', label: 'direct (直连)' },
@@ -1404,18 +2085,18 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                   />
                 </Field>
                 <Field label="自定义出站代理 URL">
-                  <Input value={pProxyUrl} onChange={setPProxyUrl} placeholder="http://127.0.0.1:7890" />
+                  <Input value={pProxyUrl} onChange={setPProxyUrl} disabled={!isAdmin} placeholder="http://127.0.0.1:7890" />
                 </Field>
                 <Field label="每百万 Token 参考单价 (¥)">
-                  <Input value={pPrice} onChange={setPPrice} />
+                  <Input value={pPrice} onChange={setPPrice} disabled={!isAdmin} />
                 </Field>
               </div>
               <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap' }}>
-                <Toggle checked={pAffinity} onChange={setPAffinity} label="启用会话亲和性 (sessionAffinity)" />
-                <Toggle checked={pPruneCtx} onChange={setPPruneCtx} label="启用工具结果上下文裁剪 (pruneContext)" />
+                <Toggle checked={pAffinity} onChange={setPAffinity} disabled={!isAdmin} label="启用会话亲和性 (sessionAffinity)" />
+                <Toggle checked={pPruneCtx} onChange={setPPruneCtx} disabled={!isAdmin} label="启用工具结果上下文裁剪 (pruneContext)" />
               </div>
               <Field label="邮箱域名黑名单（每行一个域名）">
-                <Textarea value={pBlacklist} onChange={setPBlacklist} rows={2} placeholder="example.com" />
+                <Textarea value={pBlacklist} onChange={setPBlacklist} disabled={!isAdmin} rows={2} placeholder="example.com" />
               </Field>
               {Boolean(poolCfg.upstream_proxy_effective) && (
                 <div className="muted" style={{ fontSize: 12 }}>
@@ -1430,7 +2111,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
       {/* ==================== TAB 3: API Keys 与客户端接入 ==================== */}
       {tab === 'keys' && (
         <Stack gap={14}>
-          {createdSecret && (
+          {isAdmin && createdSecret && (
             <div className="aip-admin-banner">
               <div>
                 <strong>🔑 新创建的 API Key 明文（仅此一次展示，请妥善保存）：</strong>
@@ -1443,13 +2124,13 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
             </div>
           )}
 
-          <Card title="新建 API Key">
-            <Stack gap={10}>
-              <div className="aip-grid-3">
-                <Field label="名称">
-                  <Input value={newKeyName} onChange={setNewKeyName} placeholder="如：客户端调用 Key" />
-                </Field>
-                {isAdmin && (
+          {isAdmin && (
+            <Card title="新建 API Key">
+              <Stack gap={10}>
+                <div className="aip-grid-3">
+                  <Field label="名称">
+                    <Input value={newKeyName} onChange={setNewKeyName} placeholder="如：客户端调用 Key" />
+                  </Field>
                   <Field label="Key 角色">
                     <Select<'inference' | 'admin'>
                       value={newKeyRole}
@@ -1460,39 +2141,42 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                       ]}
                     />
                   </Field>
-                )}
-                <Field label="允许模型（逗号分隔，空=全部）">
-                  <Input value={newKeyModels} onChange={setNewKeyModels} placeholder="claude-sonnet-4-5,claude-opus-4-5" />
-                </Field>
-                <Field label="RPM 限流 (0=不限)">
-                  <Input value={newKeyRpm} onChange={setNewKeyRpm} />
-                </Field>
-                <Field label="TPM 限流 (0=不限)">
-                  <Input value={newKeyTpm} onChange={setNewKeyTpm} />
-                </Field>
-                <Field label="总 Token 配额 / 请求配额 (0=不限)">
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <Input value={newKeyLimitTok} onChange={setNewKeyLimitTok} placeholder="Tokens" />
-                    <Input value={newKeyLimitReq} onChange={setNewKeyLimitReq} placeholder="Requests" />
-                  </div>
-                </Field>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
-                <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap' }}>
-                  <Toggle checked={newKeyHosted} onChange={setNewKeyHosted} label="允许托管工具 (hostedTools)" />
-                  <Toggle checked={newKeyWebFetch} onChange={setNewKeyWebFetch} label="允许联网抓取 (webFetch)" />
+                  <Field label="允许模型（逗号分隔，空=全部）">
+                    <Input value={newKeyModels} onChange={setNewKeyModels} placeholder="claude-sonnet-4-5,claude-opus-4-5" />
+                  </Field>
+                  <Field label="RPM 限流 (0=不限)">
+                    <Input value={newKeyRpm} onChange={setNewKeyRpm} />
+                  </Field>
+                  <Field label="TPM 限流 (0=不限)">
+                    <Input value={newKeyTpm} onChange={setNewKeyTpm} />
+                  </Field>
+                  <Field label="总 Token 配额 / 请求配额 (0=不限)">
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <Input value={newKeyLimitTok} onChange={setNewKeyLimitTok} placeholder="Tokens" />
+                      <Input value={newKeyLimitReq} onChange={setNewKeyLimitReq} placeholder="Requests" />
+                    </div>
+                  </Field>
                 </div>
-                <Button kind="primary" size="sm" onClick={() => void handleCreateKey()}>+ 创建 Key</Button>
-              </div>
-            </Stack>
-          </Card>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+                  <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap' }}>
+                    <Toggle checked={newKeyHosted} onChange={setNewKeyHosted} label="允许托管工具 (hostedTools)" />
+                    <Toggle checked={newKeyWebFetch} onChange={setNewKeyWebFetch} label="允许联网抓取 (webFetch)" />
+                  </div>
+                  <Button kind="primary" size="sm" onClick={() => void handleCreateKey()}>+ 创建 Key</Button>
+                </div>
+              </Stack>
+            </Card>
+          )}
 
           <Card
             title="现有 API Key 列表"
             actions={<Button size="sm" kind="ghost" busy={loadingKeys} onClick={() => void loadKeys()}>刷新</Button>}
           >
             {!keysList.length ? (
-              <Empty label="暂无可见 API Key" hint="上方表单创建一个调用 Key 后即可接入任意 OpenAI / Anthropic 客户端" />
+              <Empty
+                label="暂无可见 API Key"
+                hint={isAdmin ? '上方表单创建一个调用 Key 后即可接入任意 OpenAI / Anthropic 客户端' : '请联系管理员分配可用的调用 API Key'}
+              />
             ) : (
               <div className="aip-table-wrap">
                 <table className="aip-table">
@@ -1503,7 +2187,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                       <th>状态</th>
                       <th>工具权限</th>
                       <th>限流 / 已用量</th>
-                      <th>操作</th>
+                      {isAdmin && <th>操作</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -1520,18 +2204,29 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                           </Badge>
                         </td>
                         <td>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                            <Toggle
-                              checked={Boolean(k.hostedTools)}
-                              onChange={(v) => void handlePatchKey(k.id, { hostedTools: v })}
-                              label="hostedTools"
-                            />
-                            <Toggle
-                              checked={Boolean(k.webFetch)}
-                              onChange={(v) => void handlePatchKey(k.id, { webFetch: v })}
-                              label="webFetch"
-                            />
-                          </div>
+                          {isAdmin ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                              <Toggle
+                                checked={Boolean(k.hostedTools)}
+                                onChange={(v) => void handlePatchKey(k.id, { hostedTools: v })}
+                                label="hostedTools"
+                              />
+                              <Toggle
+                                checked={Boolean(k.webFetch)}
+                                onChange={(v) => void handlePatchKey(k.id, { webFetch: v })}
+                                label="webFetch"
+                              />
+                            </div>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                              <Badge tone={k.hostedTools ? 'ok' : 'neutral'}>
+                                hostedTools: {k.hostedTools ? '开' : '关'}
+                              </Badge>
+                              <Badge tone={k.webFetch ? 'ok' : 'neutral'}>
+                                webFetch: {k.webFetch ? '开' : '关'}
+                              </Badge>
+                            </div>
+                          )}
                         </td>
                         <td>
                           <div>RPM:{k.rpm || '∞'} / TPM:{k.tpm || '∞'}</div>
@@ -1539,19 +2234,21 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                             已用 {fmtNum(k.quota?.usedRequests ?? 0)} 次 · {fmtNum(k.quota?.usedTokens ?? 0)} tok
                           </div>
                         </td>
-                        <td>
-                          <div className="aip-row-actions">
-                            <Button
-                              size="sm"
-                              kind="ghost"
-                              onClick={() => void handlePatchKey(k.id, { enabled: k.enabled === false })}
-                            >
-                              {k.enabled === false ? '启用' : '停用'}
-                            </Button>
-                            <Button size="sm" kind="ghost" onClick={() => void handleResetKey(k.id)}>清零用量</Button>
-                            <Button size="sm" kind="danger" onClick={() => void handleDeleteKey(k.id)}>删除</Button>
-                          </div>
-                        </td>
+                        {isAdmin && (
+                          <td>
+                            <div className="aip-row-actions">
+                              <Button
+                                size="sm"
+                                kind="ghost"
+                                onClick={() => void handlePatchKey(k.id, { enabled: k.enabled === false })}
+                              >
+                                {k.enabled === false ? '启用' : '停用'}
+                              </Button>
+                              <Button size="sm" kind="ghost" onClick={() => void handleResetKey(k.id)}>清零用量</Button>
+                              <Button size="sm" kind="danger" onClick={() => void handleDeleteKey(k.id)}>删除</Button>
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -1585,21 +2282,24 @@ export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
               <Button size="sm" busy={loadingUsage} onClick={() => void loadUsage()}>刷新数据</Button>
-              <Button
-                size="sm"
-                kind="danger"
-                onClick={async () => {
-                  try {
-                    await api.post('/api/ai_proxies/claude/v1/operations/clear', {})
-                    notify('已清空操作审计日志')
-                    void loadUsage()
-                  } catch (e) {
-                    setErr(e)
-                  }
-                }}
-              >
-                清空操作日志
-              </Button>
+              {isAdmin && (
+                <Button
+                  size="sm"
+                  kind="danger"
+                  onClick={async () => {
+                    if (!isAdmin) return
+                    try {
+                      await api.post('/api/ai_proxies/claude/v1/operations/clear', {})
+                      notify('已清空操作审计日志')
+                      void loadUsage()
+                    } catch (e) {
+                      setErr(e)
+                    }
+                  }}
+                >
+                  清空操作日志
+                </Button>
+              )}
             </div>
           </div>
 
@@ -1810,91 +2510,95 @@ export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
       )}
 
       {/* ==================== 弹窗 ==================== */}
-      <Modal open={showAddAcct} title="添加单个 Claude 账号" onClose={() => setShowAddAcct(false)}>
-        <Stack gap={10}>
-          <Field label="备注名（可选）">
-            <Input value={newAcctLabel} onChange={setNewAcctLabel} placeholder="如：主力 Pro 号" />
-          </Field>
-          <Field label="sessionKey（必填，sk-ant-sid01-...）">
-            <Input value={newAcctSk} onChange={setNewAcctSk} placeholder="sk-ant-sid01-..." />
-          </Field>
-          <Field label="组织 Org UUID（可选，留空自动发现）">
-            <Input value={newAcctOrg} onChange={setNewAcctOrg} placeholder="xxxxxxxx-xxxx-..." />
-          </Field>
-          <Field label="完整 Cookie（可选，含 cf_clearance）">
-            <Textarea value={newAcctCookie} onChange={setNewAcctCookie} rows={3} placeholder="sessionKey=...; cf_clearance=..." />
-          </Field>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <Button onClick={() => setShowAddAcct(false)}>取消</Button>
-            <Button kind="primary" onClick={() => void handleAddAccount()}>确认添加</Button>
-          </div>
-        </Stack>
-      </Modal>
+      {isAdmin && (
+        <>
+          <Modal open={showAddAcct} title="添加单个 Claude 账号" onClose={() => setShowAddAcct(false)}>
+            <Stack gap={10}>
+              <Field label="备注名（可选）">
+                <Input value={newAcctLabel} onChange={setNewAcctLabel} placeholder="如：主力 Pro 号" />
+              </Field>
+              <Field label="sessionKey（必填，sk-ant-sid01-...）">
+                <Input value={newAcctSk} onChange={setNewAcctSk} placeholder="sk-ant-sid01-..." />
+              </Field>
+              <Field label="组织 Org UUID（可选，留空自动发现）">
+                <Input value={newAcctOrg} onChange={setNewAcctOrg} placeholder="xxxxxxxx-xxxx-..." />
+              </Field>
+              <Field label="完整 Cookie（可选，含 cf_clearance）">
+                <Textarea value={newAcctCookie} onChange={setNewAcctCookie} rows={3} placeholder="sessionKey=...; cf_clearance=..." />
+              </Field>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <Button onClick={() => setShowAddAcct(false)}>取消</Button>
+                <Button kind="primary" onClick={() => void handleAddAccount()}>确认添加</Button>
+              </div>
+            </Stack>
+          </Modal>
 
-      <Modal open={showBatchImport} title="批量导入 Claude 凭据" onClose={() => setShowBatchImport(false)}>
-        <Stack gap={10}>
-          <Field label="凭据文本（每行一个 sessionKey，支持 label|sessionKey 或完整 Cookie）">
-            <Textarea value={batchText} onChange={setBatchText} rows={7} placeholder="sk-ant-sid01-...\n账号2|sk-ant-sid01-..." />
-          </Field>
-          <Field label="重复账号冲突策略">
-            <Select<'update' | 'skip'>
-              value={batchConflict}
-              onChange={setBatchConflict}
-              options={[
-                { value: 'update', label: '覆盖更新 (update)' },
-                { value: 'skip', label: '跳过已有 (skip)' },
-              ]}
-            />
-          </Field>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <Button onClick={() => setShowBatchImport(false)}>取消</Button>
-            <Button kind="primary" onClick={() => void handleBatchImport()}>开始批量导入</Button>
-          </div>
-        </Stack>
-      </Modal>
+          <Modal open={showBatchImport} title="批量导入 Claude 凭据" onClose={() => setShowBatchImport(false)}>
+            <Stack gap={10}>
+              <Field label="凭据文本（每行一个 sessionKey，支持 label|sessionKey 或完整 Cookie）">
+                <Textarea value={batchText} onChange={setBatchText} rows={7} placeholder="sk-ant-sid01-...\n账号2|sk-ant-sid01-..." />
+              </Field>
+              <Field label="重复账号冲突策略">
+                <Select<'update' | 'skip'>
+                  value={batchConflict}
+                  onChange={setBatchConflict}
+                  options={[
+                    { value: 'update', label: '覆盖更新 (update)' },
+                    { value: 'skip', label: '跳过已有 (skip)' },
+                  ]}
+                />
+              </Field>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <Button onClick={() => setShowBatchImport(false)}>取消</Button>
+                <Button kind="primary" onClick={() => void handleBatchImport()}>开始批量导入</Button>
+              </div>
+            </Stack>
+          </Modal>
 
-      <Modal open={showLookup} title="sessionKey 凭据反查" onClose={() => setShowLookup(false)}>
-        <Stack gap={10}>
-          <Field label="sessionKey">
-            <Input value={lookupSk} onChange={setLookupSk} placeholder="sk-ant-sid01-..." />
-          </Field>
-          <Button kind="primary" size="sm" onClick={() => void handleLookup()}>立即反查</Button>
-          {lookupOut && <div className="aip-terminal">{lookupOut}</div>}
-        </Stack>
-      </Modal>
+          <Modal open={showLookup} title="sessionKey 凭据反查" onClose={() => setShowLookup(false)}>
+            <Stack gap={10}>
+              <Field label="sessionKey">
+                <Input value={lookupSk} onChange={setLookupSk} placeholder="sk-ant-sid01-..." />
+              </Field>
+              <Button kind="primary" size="sm" onClick={() => void handleLookup()}>立即反查</Button>
+              {lookupOut && <div className="aip-terminal">{lookupOut}</div>}
+            </Stack>
+          </Modal>
 
-      <Modal open={Boolean(editAcct)} title={`编辑账号：${editAcct?.label || editAcct?.id || ''}`} onClose={() => setEditAcct(null)}>
-        <Stack gap={10}>
-          <Field label="备注名">
-            <Input value={editLabel} onChange={setEditLabel} />
-          </Field>
-          <Field label="Org UUID">
-            <Input value={editOrg} onChange={setEditOrg} />
-          </Field>
-          <Field label="更新 Cookie（留空不变）">
-            <Textarea value={editCookie} onChange={setEditCookie} rows={3} />
-          </Field>
-          <Field label="更新 User-Agent（留空不变）">
-            <Input value={editUa} onChange={setEditUa} />
-          </Field>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <Button onClick={() => setEditAcct(null)}>取消</Button>
-            <Button
-              kind="primary"
-              onClick={async () => {
-                if (!editAcct) return
-                const patch: Record<string, unknown> = { label: editLabel, org: editOrg }
-                if (editCookie.trim()) patch.cookie = editCookie.trim()
-                if (editUa.trim()) patch.ua = editUa.trim()
-                await handlePatchAccount(editAcct.id, patch, '账号信息已更新')
-                setEditAcct(null)
-              }}
-            >
-              保存
-            </Button>
-          </div>
-        </Stack>
-      </Modal>
+          <Modal open={Boolean(editAcct)} title={`编辑账号：${editAcct?.label || editAcct?.id || ''}`} onClose={() => setEditAcct(null)}>
+            <Stack gap={10}>
+              <Field label="备注名">
+                <Input value={editLabel} onChange={setEditLabel} />
+              </Field>
+              <Field label="Org UUID">
+                <Input value={editOrg} onChange={setEditOrg} />
+              </Field>
+              <Field label="更新 Cookie（留空不变）">
+                <Textarea value={editCookie} onChange={setEditCookie} rows={3} />
+              </Field>
+              <Field label="更新 User-Agent（留空不变）">
+                <Input value={editUa} onChange={setEditUa} />
+              </Field>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <Button onClick={() => setEditAcct(null)}>取消</Button>
+                <Button
+                  kind="primary"
+                  onClick={async () => {
+                    if (!isAdmin || !editAcct) return
+                    const patch: Record<string, unknown> = { label: editLabel, org: editOrg }
+                    if (editCookie.trim()) patch.cookie = editCookie.trim()
+                    if (editUa.trim()) patch.ua = editUa.trim()
+                    await handlePatchAccount(editAcct.id, patch, '账号信息已更新')
+                    setEditAcct(null)
+                  }}
+                >
+                  保存
+                </Button>
+              </div>
+            </Stack>
+          </Modal>
+        </>
+      )}
 
       {isAdmin && (
         <Modal open={showImportModal} title="从宿主机目录迁移 Claude 反代数据" onClose={() => setShowImportModal(false)}>
@@ -1903,11 +2607,11 @@ export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
               将把源目录中的 <code>accounts.json</code> 与 <code>config.json</code> 复制到本插件隔离数据目录（自动备份旧文件并确保存在管理 Key），不会改动源目录文件。
             </div>
             <Field label="源目录路径">
-              <Input value={importDir} onChange={setImportDir} placeholder="D:\Downloads\claude-free-proxy-main" />
+              <Input value={importDir} onChange={setImportDir} placeholder="/path/to/claude-free-proxy" />
             </Field>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <Button onClick={() => setShowImportModal(false)}>取消</Button>
-              <Button kind="primary" busy={busyImport} onClick={() => void handleImportLocal()}>开始迁移</Button>
+              <Button kind="primary" busy={busyImport} disabled={!importDir.trim()} onClick={() => void handleImportLocal()}>开始迁移</Button>
             </div>
           </Stack>
         </Modal>
@@ -1917,7 +2621,15 @@ export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
 
   if (props.embedded) return body
   return (
-    <Page fullWidth title="🧠 Claude 反代网关" desc="多账号池调度、三协议 OpenAI/Responses/Anthropic 反代、API Key 与用量看板">
+    <Page
+      fullWidth
+      title={showDetails ? '🧠 Claude 反代网关' : '🧠 Claude AI 助手'}
+      desc={
+        showDetails
+          ? '多账号池调度、三协议 OpenAI/Responses/Anthropic 反代、API Key 与用量看板'
+          : '启动服务即可免费体验 Claude 对话，或复制密钥接入常用 AI 客户端'
+      }
+    >
       {body}
     </Page>
   )

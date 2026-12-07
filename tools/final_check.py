@@ -1,7 +1,7 @@
 import os, re, sys
 sys.stdout.reconfigure(encoding='utf-8')
 
-TARGET = r"C:\Users\suimi\AppData\Roaming\douyin\Code Cache\js\04c462308a23c506_0"
+TARGET = os.path.expanduser(r"~\AppData\Roaming\douyin\Code Cache\js\04c462308a23c506_0")
 print("=== user-referenced file ===")
 print("exists:", os.path.exists(TARGET))
 if os.path.exists(TARGET):
@@ -14,8 +14,8 @@ if os.path.exists(TARGET):
 print()
 print("=== /aweme/v1/play context ===")
 import glob
-ROOTS = [r"C:\Users\suimi\AppData\Roaming\douyin\Cache\Cache_Data",
-         r"C:\Users\suimi\AppData\Roaming\douyin\Code Cache\js"]
+ROOTS = [os.path.expanduser(r"~\AppData\Roaming\douyin\Cache\Cache_Data"),
+         os.path.expanduser(r"~\AppData\Roaming\douyin\Code Cache\js")]
 n = 0
 for root in ROOTS:
     for dp, _, fns in os.walk(root):

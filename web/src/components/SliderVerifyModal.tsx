@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
+import { safeExternalUrl } from '../lib/safeUrl'
 import { Button, Row } from './ui'
 
 export interface SliderVerifyModalProps {
@@ -294,11 +295,12 @@ export default function SliderVerifyModal({
           >
             <span>提示：拖动滑块对准缺口松开即可完成校验</span>
             <Row gap={8}>
-              {url && !verified && (
+              {safeExternalUrl(url) && !verified && (
                 <button
                   className="btn btn-ghost btn-xs"
                   onClick={() => {
-                    window.open(url, '_blank', 'width=460,height=540')
+                    const safe = safeExternalUrl(url)
+                    if (safe) window.open(safe, '_blank', 'width=460,height=540,noopener,noreferrer')
                   }}
                   title="在独立弹出窗口中打开验证页"
                 >

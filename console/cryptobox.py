@@ -143,7 +143,8 @@ class SecretBox:
             raise SecretBoxError("密钥文件损坏或格式不支持: %s" % self.key_path)
         key = base64.urlsafe_b64encode(secrets.token_bytes(_KEY_LEN))
         tmp = self.key_path + ".tmp"
-        with open(tmp, "wb") as f:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
             f.write(("%s:%s" % (self._alg, key.decode("ascii"))).encode("ascii"))
         try:
             os.chmod(tmp, 0o600)
@@ -152,6 +153,16 @@ class SecretBox:
         os.replace(tmp, self.key_path)
         secure_file_permissions(self.key_path)
         return key
+
+    def _raw_key_32(self) -> bytes:
+        """返回 32 字节原始密钥 (供 ChaCha20Poly1305 等要求 32B 原始密钥的算法使用)。"""
+        try:
+            raw = base64.urlsafe_b64decode(self._key)
+            if len(raw) == _KEY_LEN:
+                return raw
+        except Exception:
+            pass
+        return hashlib.sha256(self._key).digest()
 
     # -------------------------------------------------------------- AAD
     def _aad(self, cid: str) -> bytes:
@@ -180,7 +191,7 @@ class SecretBox:
         if self._alg == "chacha20poly1305":
             from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
             nonce = secrets.token_bytes(12)
-            ct = ChaCha20Poly1305(self._key).encrypt(nonce, pt, self._aad(cid))
+            ct = ChaCha20Poly1305(self._raw_key_32()).encrypt(nonce, pt, self._aad(cid))
             return "c1." + base64.urlsafe_b64encode(nonce + ct).decode("ascii")
         return "h1." + self._seal_stdlib(pt, cid)
 
@@ -194,7 +205,7 @@ class SecretBox:
             if head == "c1":
                 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
                 blob = base64.urlsafe_b64decode(body.encode("ascii"))
-                pt = ChaCha20Poly1305(self._key).decrypt(
+                pt = ChaCha20Poly1305(self._raw_key_32()).decrypt(
                     blob[:12], blob[12:], self._aad(cid))
                 return pt.decode("utf-8")
             if head == "h1":
@@ -249,7 +260,8 @@ class SecretBox:
         with self._lock:
             key = base64.urlsafe_b64encode(secrets.token_bytes(_KEY_LEN))
             tmp = self.key_path + ".tmp"
-            with open(tmp, "wb") as f:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as f:
                 f.write(("%s:%s" % (self._alg, key.decode("ascii"))).encode("ascii"))
             try:
                 os.chmod(tmp, 0o600)

@@ -4,15 +4,25 @@ import { HashRouter } from 'react-router-dom'
 import App from './App'
 import { AccountProvider } from './AccountContext'
 import { AuthProvider } from './AuthContext'
+import { ViewModeProvider } from './hooks/useViewMode'
 import WhaleCast from './pages/WhaleCast'
 import ErrorBoundary from './components/ErrorBoundary'
+import { ToastViewport } from './components/Toast'
 import { isCastEntry } from './lib/castMode'
 import { bootstrapTokenFromUrl } from './api'
 import { initTheme } from './theme'
 import { initLang } from './i18n'
 import { initAntiDebug } from './lib/antiDebug'
 import { initDeviceFingerprint } from './lib/fingerprint'
+import { triggerChunkReloadOnce } from './lib/lazyRetry'
 import './styles.css'
+
+// Vite 动态模块预加载失败拦截（通常发生在重新构建后旧标签页请求了已更新的哈希 chunk）：
+// 阻止未捕获异常并执行带防死循环节流的整页重载，拉取最新 index.html。
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault()
+  triggerChunkReloadOnce()
+})
 
 // 主题要在首帧前应用，避免闪一下错误配色。
 initTheme()
@@ -49,6 +59,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
       <ErrorBoundary title="推流页面出现异常">
         <WhaleCast />
+        <ToastViewport />
       </ErrorBoundary>
     </React.StrictMode>
   ) : (
@@ -56,11 +67,14 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
       <ErrorBoundary>
         <HashRouter>
           <AuthProvider>
-            <AccountProvider>
-              <App />
-            </AccountProvider>
+            <ViewModeProvider>
+              <AccountProvider>
+                <App />
+              </AccountProvider>
+            </ViewModeProvider>
           </AuthProvider>
         </HashRouter>
+        <ToastViewport />
       </ErrorBoundary>
     </React.StrictMode>
   ),

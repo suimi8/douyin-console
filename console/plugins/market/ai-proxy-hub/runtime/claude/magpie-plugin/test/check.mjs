@@ -282,8 +282,8 @@ function scriptCompletion(scenario, count, body) {
   }
   if (scenario === 'JSON_PSEUDO_TOOLS' && count === 1) {
     const payload = JSON.stringify([
-      { name: 'multi_agent_v1__spawn_agent', arguments: { message: '分析项目 D:\\Desktop\\SDL_Game 架构' } },
-      { name: 'multi_agent_v1__spawn_agent', arguments: { message: '分析项目 D:\\Desktop\\SDL_Game 代码质量' } },
+      { name: 'multi_agent_v1__spawn_agent', arguments: { message: '分析项目 C:\\workspace\\demo_game 架构' } },
+      { name: 'multi_agent_v1__spawn_agent', arguments: { message: '分析项目 C:\\workspace\\demo_game 代码质量' } },
     ]);
     events.push(messageStart());
     events.push(...textBlock(`我现在并行派出 2 个子代理。\n\n${payload}`));
@@ -2820,8 +2820,8 @@ async function main() {
         .filter((e) => e.type === 'content_block_delta' && e.delta?.type === 'input_json_delta')
         .map((e) => JSON.parse(e.delta.partial_json));
       assert.deepEqual(argPayloads, [
-        { message: '分析项目 D:\\Desktop\\SDL_Game 架构' },
-        { message: '分析项目 D:\\Desktop\\SDL_Game 代码质量' },
+        { message: '分析项目 C:\\workspace\\demo_game 架构' },
+        { message: '分析项目 C:\\workspace\\demo_game 代码质量' },
       ]);
       const texts = events
         .filter((e) => e.type === 'content_block_delta' && e.delta?.type === 'text_delta')

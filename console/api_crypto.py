@@ -128,12 +128,18 @@ class ApiCryptoManager:
             ),
         )
 
-    def decrypt_payload(self, aes_key: bytes, iv_b64: str, ciphertext_b64: str) -> bytes:
-        """使用 AES-256-GCM 解密请求负载明文。"""
+    def decrypt_payload(
+        self,
+        aes_key: bytes,
+        iv_b64: str,
+        ciphertext_b64: str,
+        aad: Optional[bytes] = None,
+    ) -> bytes:
+        """使用 AES-256-GCM 解密请求负载明文（支持可选 AAD 绑定）。"""
         iv = base64.b64decode(iv_b64)
         ciphertext = base64.b64decode(ciphertext_b64)
         aesgcm = AESGCM(aes_key)
-        return aesgcm.decrypt(iv, ciphertext, None)
+        return aesgcm.decrypt(iv, ciphertext, aad)
 
     def encrypt_payload(self, aes_key: bytes, plaintext: bytes) -> Tuple[str, str]:
         """使用 AES-256-GCM 加密返回响应负载，返回 (base64_iv, base64_ciphertext)。"""
@@ -169,6 +175,56 @@ _REPLAY_LOCK = threading.Lock()
 _REPLAY_MAX = 10000
 _REPLAY_TTL = 120.0
 
+# MED-04: 认证前 RSA/AES 握手失败每 IP 限速器 (>30次/分钟 -> 429)，防 CPU DoS
+_CRYPTO_FAIL_LOCK = threading.Lock()
+_CRYPTO_FAIL_STORE: "OrderedDict[str, list[float]]" = OrderedDict()
+_CRYPTO_FAIL_LIMIT = 30
+_CRYPTO_FAIL_WINDOW = 60.0
+_CRYPTO_FAIL_MAX_IPS = 10000
+
+
+def _crypto_client_ip(request: Request) -> str:
+    client = getattr(request, "client", None)
+    host = getattr(client, "host", None) if client else None
+    return str(host or "unknown").strip()
+
+
+def _is_crypto_rate_limited(ip: str, now: Optional[float] = None) -> bool:
+    ts = time.time() if now is None else now
+    cutoff = ts - _CRYPTO_FAIL_WINDOW
+    with _CRYPTO_FAIL_LOCK:
+        stamps = _CRYPTO_FAIL_STORE.get(ip)
+        if not stamps:
+            return False
+        stamps = [t for t in stamps if t > cutoff]
+        if not stamps:
+            _CRYPTO_FAIL_STORE.pop(ip, None)
+            return False
+        _CRYPTO_FAIL_STORE[ip] = stamps
+        _CRYPTO_FAIL_STORE.move_to_end(ip)
+        return len(stamps) >= _CRYPTO_FAIL_LIMIT
+
+
+def _record_crypto_failure(ip: str, now: Optional[float] = None) -> None:
+    ts = time.time() if now is None else now
+    cutoff = ts - _CRYPTO_FAIL_WINDOW
+    with _CRYPTO_FAIL_LOCK:
+        stamps = [t for t in (_CRYPTO_FAIL_STORE.get(ip) or []) if t > cutoff]
+        stamps.append(ts)
+        _CRYPTO_FAIL_STORE[ip] = stamps
+        _CRYPTO_FAIL_STORE.move_to_end(ip)
+        while len(_CRYPTO_FAIL_STORE) > _CRYPTO_FAIL_MAX_IPS:
+            _CRYPTO_FAIL_STORE.popitem(last=False)
+
+
+def _prune_replay_locked(now: float) -> None:
+    while _REPLAY_CACHE:
+        _, oldest_ts = next(iter(_REPLAY_CACHE.items()))
+        if now - oldest_ts > _REPLAY_TTL:
+            _REPLAY_CACHE.popitem(last=False)
+        else:
+            break
+
 
 class ApiCryptoMiddleware(BaseHTTPMiddleware):
     """FastAPI 传输层全量加解密中间件。"""
@@ -185,16 +241,21 @@ class ApiCryptoMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         client_aes_key: Optional[bytes] = None
+        client_ip = _crypto_client_ip(request)
 
         # 1. 检查请求头中的 GET 加密密钥协商 (X-Enc-Key / X-Enc-Iv)
         hdr_enc_key = request.headers.get("x-enc-key")
         if hdr_enc_key:
+            if _is_crypto_rate_limited(client_ip):
+                return JSONResponse(status_code=429, content={"detail": "加密握手失败次数过多，请稍后重试"})
             try:
                 client_aes_key = self.manager.decrypt_aes_key(hdr_enc_key)
                 if len(client_aes_key) not in (16, 24, 32):
+                    _record_crypto_failure(client_ip)
                     return JSONResponse(status_code=400, content={"detail": "AES密钥长度无效，解密失败"})
                 request.state.client_aes_key = client_aes_key
             except Exception as e:
+                _record_crypto_failure(client_ip)
                 logger.warning("[api_crypto] 解密请求头 AES 密钥失败: %s", e)
                 return JSONResponse(status_code=400, content={"detail": "非对称加密握手失败"})
 
@@ -227,15 +288,37 @@ class ApiCryptoMiddleware(BaseHTTPMiddleware):
                     if not k_b64 or not iv_b64 or not d_b64:
                         return JSONResponse(status_code=400, content={"detail": "加密信封字段缺失"})
 
-                    # 防重放缓存：拦截 120 秒内重复出现的密文信封
+                    if _is_crypto_rate_limited(client_ip, now):
+                        return JSONResponse(status_code=429, content={"detail": "加密握手失败次数过多，请稍后重试"})
+
+                    # 预检重放缓存（只读查询，绝不在此写入，防止伪造包污染/驱逐合法缓存）
                     replay_key = hashlib.sha256(f"{k_b64}:{iv_b64}".encode("utf-8")).hexdigest()
                     with _REPLAY_LOCK:
-                        while _REPLAY_CACHE:
-                            _, oldest_ts = next(iter(_REPLAY_CACHE.items()))
-                            if now - oldest_ts > _REPLAY_TTL:
-                                _REPLAY_CACHE.popitem(last=False)
-                            else:
-                                break
+                        _prune_replay_locked(now)
+                        prev_ts = _REPLAY_CACHE.get(replay_key)
+                        if prev_ts is not None and (now - prev_ts) <= _REPLAY_TTL:
+                            return JSONResponse(status_code=400, content={"detail": "重复请求，防重放拦截"})
+
+                    # MED-04: v=2 信封启用 AAD 绑定 method:path:ts，防跨路由/篡改重放；未提供 v 保持兼容
+                    aad: Optional[bytes] = None
+                    if payload.get("v") == 2:
+                        aad = f"{request.method.upper()}:{path}:{int(ts)}".encode("utf-8")
+
+                    try:
+                        client_aes_key = self.manager.decrypt_aes_key(k_b64)
+                        if len(client_aes_key) not in (16, 24, 32):
+                            raise ValueError("AES密钥长度无效")
+                        decrypted_bytes = self.manager.decrypt_payload(
+                            client_aes_key, iv_b64, d_b64, aad=aad
+                        )
+                    except Exception as exc:
+                        _record_crypto_failure(client_ip, now)
+                        logger.warning("[api_crypto] 请求解密失败: %s", exc)
+                        return JSONResponse(status_code=400, content={"detail": "密文数据解密失败或被篡改"})
+
+                    # 仅在 RSA+AES 解密验签全部通过后才登记防重放缓存（并复检并发重放）
+                    with _REPLAY_LOCK:
+                        _prune_replay_locked(now)
                         prev_ts = _REPLAY_CACHE.get(replay_key)
                         if prev_ts is not None and (now - prev_ts) <= _REPLAY_TTL:
                             return JSONResponse(status_code=400, content={"detail": "重复请求，防重放拦截"})
@@ -244,17 +327,9 @@ class ApiCryptoMiddleware(BaseHTTPMiddleware):
                         while len(_REPLAY_CACHE) > _REPLAY_MAX:
                             _REPLAY_CACHE.popitem(last=False)
 
-                    try:
-                        client_aes_key = self.manager.decrypt_aes_key(k_b64)
-                        decrypted_bytes = self.manager.decrypt_payload(client_aes_key, iv_b64, d_b64)
-                        request.state.client_aes_key = client_aes_key
-
-                        # 将解密后的明文 JSON 注入请求体，使后续业务路由完全透明感知
-                        request._body = decrypted_bytes
-
-                    except Exception as exc:
-                        logger.warning("[api_crypto] 请求解密失败: %s", exc)
-                        return JSONResponse(status_code=400, content={"detail": "密文数据解密失败或被篡改"})
+                    request.state.client_aes_key = client_aes_key
+                    # 将解密后的明文 JSON 注入请求体，使后续业务路由完全透明感知
+                    request._body = decrypted_bytes
 
         # 3. 执行后续路由和业务逻辑
         response = await call_next(request)

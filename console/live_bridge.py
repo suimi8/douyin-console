@@ -79,7 +79,7 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 STATE_PATH = DATA_DIR / "live_bridge.json"
 LOG_PATH = DATA_DIR / "live_bridge.log"
 
-DEFAULT_WHALE_ROOT = Path("D:/Desktop/大肥鱼")
+DEFAULT_WHALE_ROOT = Path.home() / "Desktop" / "大肥鱼"
 
 # 凭据脱敏: ``token=xxx`` / ``"stream_key": "xxx"`` / ``Cookie: xxx`` / ``Bearer xxx``
 #   另含直播侧的签名参数 (``sign`` / ``t_id`` / ``sessionid``) —— 大肥鱼
@@ -147,7 +147,7 @@ def _creationflags() -> int:
 
 
 def _whale_root() -> Path:
-    """大肥鱼根目录: ``WHALE_ROOT`` 环境变量 > 默认 ``D:/Desktop/大肥鱼``。"""
+    """大肥鱼根目录: ``WHALE_ROOT`` 环境变量 > 默认 ``~/Desktop/大肥鱼``。"""
     raw = os.environ.get("WHALE_ROOT", "").strip()
     return Path(raw) if raw else DEFAULT_WHALE_ROOT
 

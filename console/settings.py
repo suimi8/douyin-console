@@ -755,38 +755,39 @@ class Settings:
 
     # ---------------------------------------------------------------- 写
     async def set(self, path: str, value: Any, by: str = "api") -> Dict[str, Any]:
-        """热更新单个设置。返回 {"ok", "path", "old", "new"} 或 {"ok":False,...}。"""
+        """热更新单个设置。返回 {"ok", "path", "old", "new"} 或 {"ok":False,"path":...}。"""
         if "." not in path:
-            return {"ok": False, "error": "path 必须形如 category.key"}
+            return {"ok": False, "path": path, "error": "path 必须形如 category.key"}
         b = BOUNDS.get(path)
         if b is not None:
             try:
                 num = float(value)
             except Exception:
-                return {"ok": False, "error": "%s 需要数值" % path}
+                return {"ok": False, "path": path, "error": "%s 需要数值" % path}
             lo, hi = b
             if not (lo <= num <= hi):
-                return {"ok": False, "error": "%s 超出范围 [%s, %s]" % (path, lo, hi)}
+                return {"ok": False, "path": path,
+                        "error": "%s 超出范围 [%s, %s]" % (path, lo, hi)}
             value = int(num) if isinstance(b[0], int) and isinstance(b[1], int) else num
         else:
             en = ENUMS.get(path)
             if en is not None and value not in en:
-                return {"ok": False,
+                return {"ok": False, "path": path,
                         "error": "%s 取值非法, 允许: %s" % (path, list(en))}
             else:
                 # 按默认值类型做基本校验, 防止类型错配 (如把 dict 塞进数值位)
                 cur = _get_path(self._cache, path, None)
                 if cur is not None:
                     if isinstance(cur, bool) and not isinstance(value, bool):
-                        return {"ok": False,
+                        return {"ok": False, "path": path,
                                 "error": "%s 需要布尔值" % path}
                     if isinstance(cur, (int, float)) and \
                             not isinstance(cur, bool) and \
                             not isinstance(value, (int, float)):
-                        return {"ok": False,
+                        return {"ok": False, "path": path,
                                 "error": "%s 需要数值" % path}
                     if isinstance(cur, str) and not isinstance(value, str):
-                        return {"ok": False,
+                        return {"ok": False, "path": path,
                                 "error": "%s 需要字符串" % path}
 
         old = _get_path(self._cache, path)
@@ -803,11 +804,20 @@ class Settings:
                         "在设置面板修改)" % path)
         elif (value in DANGEROUS_TARGETS.get(path, ()) and old != value
                 and by != "confirmed" and by not in _INTERNAL_BY):
-            return {"ok": False,
+            return {"ok": False, "path": path,
                     "error": "%s 的新值属于危险方向, 需显式确认" % path,
                     "hint": "确认后重试并附带 confirm=true"}
         _set_path(self._cache, path, value)
         await self.store.set_setting("cfg." + path, value, by=by)
+        # 保持规范键 comment_ai.dry_run 与历史别名 comment_ai.auto_send 同步，
+        # 仅当库/缓存中已存在 auto_send 时才镜像更新，避免在全新库污染面板字段数。
+        if path == "comment_ai.dry_run":
+            cai_bucket = self._cache.get("comment_ai")
+            if isinstance(cai_bucket, dict) and "auto_send" in cai_bucket:
+                mirror_val = not bool(value)
+                cai_bucket["auto_send"] = mirror_val
+                await self.store.set_setting("cfg.comment_ai.auto_send",
+                                             mirror_val, by=by)
         await self.store.log_event("settings.changed",
                                    {"path": path, "old": old, "new": value}, source="settings")
         self.revision += 1

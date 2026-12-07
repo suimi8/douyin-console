@@ -5,30 +5,38 @@ import { useAuth } from '../AuthContext'
 import { api, ApiError } from '../api'
 import { exportAuditCsv } from '../utils/download'
 import type { UserVIPProfile, AuditLogItem } from '../types'
+import { toast } from '../components/Toast'
 import Accounts from './Accounts'
 
 interface PersonalCenterProps {
   defaultTab?: 'profile' | 'vip' | 'accounts' | 'audit' | 'security'
 }
 
-export default function PersonalCenter({ defaultTab = 'profile' }: PersonalCenterProps) {
+export default function PersonalCenter({ defaultTab }: PersonalCenterProps) {
   const { user, refreshUser, changePassword } = useAuth()
   const navigate = useNavigate()
   const loc = useLocation()
 
-  // 始终严格根据当前路由或传入的 defaultTab 动态计算当前 Tab，杜绝多实例或内部状态滞后导致的点击无反应与反向点击
+  // 当通过 KeepAlive 路由传入 defaultTab 时，始终锚定在该槽位自己的 tab，
+  // 杜绝 /user/profile 与 /user/accounts 切换时隐藏实例也挂载重复的 <Accounts /> 或重复请求。
   const tab = useMemo(() => {
+    if (defaultTab) return defaultTab
     const p = loc.pathname
     if (p === '/user/vip') return 'vip'
     if (p === '/user/accounts') return 'accounts'
     if (p === '/user/audit') return 'audit'
     if (p === '/user/security') return 'security'
-    return defaultTab || 'profile'
+    return 'profile'
   }, [loc.pathname, defaultTab])
+
+  const isSlotActive = useMemo(() => {
+    const p = loc.pathname
+    if (tab === 'profile') return p === '/user/profile' || p === '/user/center'
+    return p === `/user/${tab}`
+  }, [loc.pathname, tab])
 
   // VIP profile
   const [vipProfile, setVipProfile] = useState<UserVIPProfile | null>(null)
-  void vipProfile
 
   // Audit logs
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([])
@@ -81,18 +89,22 @@ export default function PersonalCenter({ defaultTab = 'profile' }: PersonalCente
   }, [auditPage, auditGroup, auditStatus])
 
   useEffect(() => {
-    fetchVip()
-  }, [fetchVip])
+    if (isSlotActive) {
+      void fetchVip()
+    }
+  }, [isSlotActive, fetchVip])
 
   useEffect(() => {
-    if (tab === 'audit') {
-      fetchAuditLogs()
+    if (tab === 'audit' && isSlotActive) {
+      void fetchAuditLogs()
     }
-  }, [tab, fetchAuditLogs])
+  }, [tab, isSlotActive, fetchAuditLogs])
 
   if (!user) return null
 
-  const isAdmin = user.role === 'admin'
+  const effectiveVipLevel = vipProfile?.vip_level ?? user.vip_level ?? 0
+  const isAdmin = user.role === 'admin' || effectiveVipLevel >= 99
+  const currentTier = isAdmin ? 99 : effectiveVipLevel
   const isUnlimited = user.quota_daily_limit === -1 || isAdmin
   const limit = user.quota_daily_limit ?? 20
   const used = user.quota_daily_used ?? 0
@@ -354,7 +366,6 @@ export default function PersonalCenter({ defaultTab = 'profile' }: PersonalCente
                   accounts: '1 个',
                   threads: '1 线程',
                   features: ['基础视频/图文去水印解析', '不可批量采集', '不可导出 CSV', '无直播监控与录像'],
-                  isCurrent: (user.vip_level ?? 0) === 0 && !isAdmin,
                 },
                 {
                   tier: 1,
@@ -364,7 +375,6 @@ export default function PersonalCenter({ defaultTab = 'profile' }: PersonalCente
                   accounts: '5 个',
                   threads: '3 线程',
                   features: ['基础视频/图文去水印解析', '主页作品批量采集 (50条/次)', '支持数据导出 CSV/Excel', '直播间实时弹幕抓取'],
-                  isCurrent: (user.vip_level ?? 0) === 1,
                 },
                 {
                   tier: 2,
@@ -374,7 +384,6 @@ export default function PersonalCenter({ defaultTab = 'profile' }: PersonalCente
                   accounts: '20 个',
                   threads: '8 线程',
                   features: ['无限历史解析', '主页作品大批量采集', '直播流长时间录像 (120分钟)', '智能私信机器人与自动互动', 'AI 爆款文案生成'],
-                  isCurrent: (user.vip_level ?? 0) === 2,
                 },
                 {
                   tier: 3,
@@ -384,91 +393,149 @@ export default function PersonalCenter({ defaultTab = 'profile' }: PersonalCente
                   accounts: '100 个',
                   threads: '20 线程',
                   features: ['企业级全特权解锁', '百号矩阵同时托管', '独享超高并发优先队列', '专属客服与接口定制'],
-                  isCurrent: (user.vip_level ?? 0) === 3,
                 },
-              ].map((t) => (
-                <div
-                  key={t.tier}
-                  style={{
-                    borderRadius: 8,
-                    border: t.isCurrent ? '2px solid #3b82f6' : '1px solid var(--line)',
-                    background: t.isCurrent ? 'var(--bg3)' : 'var(--bg2)',
-                    padding: 20,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    position: 'relative',
-                  }}
-                >
-                  {t.isCurrent && (
-                    <div style={{
-                      position: 'absolute',
-                      top: -10,
-                      right: 12,
-                      background: '#3b82f6',
-                      color: '#fff',
-                      fontSize: 10,
-                      fontWeight: 700,
-                      padding: '2px 8px',
-                      borderRadius: 10,
-                    }}>
-                      当前正在使用
-                    </div>
-                  )}
+              ].map((t) => {
+                const isCurrent = !isAdmin && t.tier === currentTier
+                const isLower = !isAdmin && t.tier < currentTier
 
-                  <div style={{ fontSize: 16, fontWeight: 800, marginBottom: 8 }}>{t.name}</div>
-                  <div style={{ fontSize: 13, marginBottom: 12, color: 'var(--fg2)' }}>
-                    每日解析: <strong style={{ color: '#3b82f6' }}>{t.daily}</strong>
-                  </div>
-
-                  <div style={{
-                    padding: '10px 12px',
-                    background: 'var(--bg3)',
-                    borderRadius: 6,
-                    fontSize: 12,
-                    marginBottom: 16,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 4,
-                  }}>
-                    <div>托管上限: <strong>{t.accounts}</strong></div>
-                    <div>并发线程: <strong>{t.threads}</strong></div>
-                  </div>
-
-                  <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8 }}>功能清单:</div>
-                  <ul style={{ margin: 0, paddingLeft: 16, fontSize: 12, color: 'var(--fg2)', display: 'flex', flexDirection: 'column', gap: 6, flex: 1 }}>
-                    {t.features.map((f, i) => (
-                      <li key={i}>{f}</li>
-                    ))}
-                  </ul>
-
-                  <div style={{ marginTop: 20 }}>
-                    {t.isCurrent ? (
-                      <div style={{ textAlign: 'center', fontSize: 12, color: '#3b82f6', fontWeight: 700 }}>
-                        ✓ 正在生效中
+                return (
+                  <div
+                    key={t.tier}
+                    style={{
+                      borderRadius: 8,
+                      border: isCurrent ? '2px solid #3b82f6' : '1px solid var(--line)',
+                      background: isCurrent ? 'var(--bg3)' : 'var(--bg2)',
+                      padding: 20,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      position: 'relative',
+                    }}
+                  >
+                    {isCurrent && (
+                      <div style={{
+                        position: 'absolute',
+                        top: -10,
+                        right: 12,
+                        background: '#3b82f6',
+                        color: '#fff',
+                        fontSize: 10,
+                        fontWeight: 700,
+                        padding: '2px 8px',
+                        borderRadius: 10,
+                      }}>
+                        当前正在使用
                       </div>
-                    ) : (
-                      <button
-                        onClick={() => alert(`如需开通或升级至 ${t.name}，请联系系统管理员或运营主管。`)}
-                        className="btn btn-secondary"
-                        style={{ width: '100%', fontSize: 12, padding: '6px 0' }}
-                      >
-                        申请升级此等级
-                      </button>
                     )}
+
+                    <div style={{ fontSize: 16, fontWeight: 800, marginBottom: 8 }}>{t.name}</div>
+                    <div style={{ fontSize: 13, marginBottom: 12, color: 'var(--fg2)' }}>
+                      每日解析: <strong style={{ color: '#3b82f6' }}>{t.daily}</strong>
+                    </div>
+
+                    <div style={{
+                      padding: '10px 12px',
+                      background: 'var(--bg3)',
+                      borderRadius: 6,
+                      fontSize: 12,
+                      marginBottom: 16,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                    }}>
+                      <div>托管上限: <strong>{t.accounts}</strong></div>
+                      <div>并发线程: <strong>{t.threads}</strong></div>
+                    </div>
+
+                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8 }}>功能清单:</div>
+                    <ul style={{ margin: 0, paddingLeft: 16, fontSize: 12, color: 'var(--fg2)', display: 'flex', flexDirection: 'column', gap: 6, flex: 1 }}>
+                      {t.features.map((f, i) => (
+                        <li key={i}>{f}</li>
+                      ))}
+                    </ul>
+
+                    <div style={{ marginTop: 20 }}>
+                      {isAdmin ? (
+                        <button
+                          type="button"
+                          disabled
+                          className="btn btn-ghost"
+                          style={{
+                            width: '100%',
+                            fontSize: 12,
+                            padding: '7px 0',
+                            fontWeight: 700,
+                            color: '#8b5cf6',
+                            background: 'rgba(139, 92, 246, 0.1)',
+                            border: '1px solid rgba(139, 92, 246, 0.25)',
+                            cursor: 'default',
+                            opacity: 1,
+                          }}
+                        >
+                          👑 管理员已含全部特权
+                        </button>
+                      ) : isCurrent ? (
+                        <button
+                          type="button"
+                          disabled
+                          className="btn btn-ghost"
+                          style={{
+                            width: '100%',
+                            fontSize: 12,
+                            padding: '7px 0',
+                            fontWeight: 700,
+                            color: '#3b82f6',
+                            background: 'rgba(59, 130, 246, 0.12)',
+                            border: '1px solid rgba(59, 130, 246, 0.3)',
+                            cursor: 'default',
+                            opacity: 1,
+                          }}
+                        >
+                          ✓ 当前生效等级
+                        </button>
+                      ) : isLower ? (
+                        <button
+                          type="button"
+                          disabled
+                          className="btn btn-ghost"
+                          style={{
+                            width: '100%',
+                            fontSize: 12,
+                            padding: '7px 0',
+                            fontWeight: 600,
+                            color: 'var(--fg3)',
+                            background: 'var(--bg3)',
+                            border: '1px solid var(--line)',
+                            cursor: 'not-allowed',
+                            opacity: 0.78,
+                          }}
+                        >
+                          ✓ 已拥有更高等级（无需降级）
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            toast.info(`如需升级至 ${t.name}，请联系系统管理员或运营主管开通。`, {
+                              title: '会员升级申请',
+                            })
+                          }
+                          className="btn btn-primary"
+                          style={{ width: '100%', fontSize: 12, padding: '7px 0', fontWeight: 600 }}
+                        >
+                          申请升级至此等级
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
           </div>
         </div>
       )}
 
       {/* Tab 3: Douyin Accounts */}
-      {tab === 'accounts' && (
-        <div>
-          <Accounts />
-        </div>
-      )}
+      {tab === 'accounts' && <Accounts embedded />}
 
       {/* Tab 4: Audit Logs */}
       {tab === 'audit' && (

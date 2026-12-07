@@ -1,6 +1,6 @@
 import re, os, sys
 
-DLL = r"D:\Downloads\抖音逆向\main_8.7.0.dll"
+DLL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"main_8.7.0.dll")
 if not os.path.exists(DLL):
     DLL = r"E:\douyin\8.7.0\main.dll"
 
@@ -31,5 +31,5 @@ for m in sec.finditer(data):
         if found > 60:
             break
 
-open(r"D:\Downloads\抖音逆向\out\oscrypt_scan.txt", "w", encoding="utf-8").write("\n".join(out))
+open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\oscrypt_scan.txt"), "w", encoding="utf-8").write("\n".join(out))
 print("wrote out/oscrypt_scan.txt (%d lines)" % len(out))

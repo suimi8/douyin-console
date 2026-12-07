@@ -21,38 +21,59 @@ export default function ContentStudio(props: { defaultTab?: TabKey }) {
   const { isAuthenticated } = useAuth()
   const navigate = useNavigate()
   const { can } = usePermissions()
-  const canBatch = can('batch_scrape')
+  const canBatch = isAuthenticated && can('batch_scrape')
 
   const [params, setParams] = useSearchParams()
   const qTab = params.get('tab') as TabKey | null
-  const [activeTab, setActiveTab] = useState<TabKey>(() => {
-    const initial = props.defaultTab || qTab || 'parse'
-    return (!canBatch && initial === 'user') ? 'parse' : initial
+
+  const resolveAllowedTab = (cand: TabKey | null | undefined): TabKey => {
+    const raw: TabKey = cand && ['parse', 'user', 'library', 'me'].includes(cand) ? cand : 'parse'
+    if (!isAuthenticated) return 'parse'
+    if (raw === 'user' && !canBatch) return 'parse'
+    return raw
+  }
+
+  const [activeTab, setActiveTab] = useState<TabKey>(() =>
+    resolveAllowedTab(props.defaultTab || qTab),
+  )
+  const [visited, setVisited] = useState<Record<TabKey, boolean>>(() => {
+    const first = resolveAllowedTab(props.defaultTab || qTab)
+    return {
+      parse: first === 'parse',
+      user: first === 'user',
+      library: first === 'library',
+      me: first === 'me',
+    }
   })
 
   useEffect(() => {
-    if (qTab && ['parse', 'user', 'library', 'me'].includes(qTab)) {
-      if (!canBatch && qTab === 'user') {
-        switchTab('parse')
-      } else {
-        setActiveTab(qTab)
-      }
+    if (!isAuthenticated) {
+      setActiveTab('parse')
+      setVisited({ parse: true, user: false, library: false, me: false })
+      return
     }
-  }, [qTab, canBatch])
+    if (qTab && ['parse', 'user', 'library', 'me'].includes(qTab)) {
+      const next = resolveAllowedTab(qTab)
+      setActiveTab(next)
+      setVisited((prev) => (prev[next] ? prev : { ...prev, [next]: true }))
+    }
+  }, [qTab, canBatch, isAuthenticated])
 
   useEffect(() => {
     if (activeTab === 'user' && !canBatch) {
-      switchTab('parse')
+      setActiveTab('parse')
+      setVisited((prev) => (prev.parse ? prev : { ...prev, parse: true }))
     }
   }, [activeTab, canBatch])
 
   const switchTab = (k: TabKey) => {
-    if (k === 'user' && !canBatch) return
-    if (!isAuthenticated && (k === 'library' || k === 'me' || k === 'user')) {
+    if (!isAuthenticated && k !== 'parse') {
       navigate('/login?redirect=/content?tab=' + k)
       return
     }
+    if (k === 'user' && !canBatch) return
     setActiveTab(k)
+    setVisited((prev) => (prev[k] ? prev : { ...prev, [k]: true }))
     setParams((prev) => {
       const next = new URLSearchParams(prev)
       next.set('tab', k)
@@ -72,7 +93,7 @@ export default function ContentStudio(props: { defaultTab?: TabKey }) {
           <span>{t('nav.parse')}</span>
         </button>
 
-        {/* 仅在拥有 batch_scrape 权限 (VIP1+) 时才渲染批量采集 Tab，无权用户彻底不渲染 */}
+        {/* 未登录时不展示需要账号/租户隔离的 Tab（批量采集、资料库、我的内容） */}
         {canBatch && (
           <button
             type="button"
@@ -84,39 +105,47 @@ export default function ContentStudio(props: { defaultTab?: TabKey }) {
           </button>
         )}
 
-        <button
-          type="button"
-          className={'studio-tab' + (activeTab === 'library' ? ' on' : '')}
-          onClick={() => switchTab('library')}
-        >
-          <LibraryIcon size={16} />
-          <span>{t('nav.library')}</span>
-        </button>
-        <button
-          type="button"
-          className={'studio-tab' + (activeTab === 'me' ? ' on' : '')}
-          onClick={() => switchTab('me')}
-        >
-          <MyContentIcon size={16} />
-          <span>{t('nav.me')}</span>
-        </button>
+        {isAuthenticated && (
+          <button
+            type="button"
+            className={'studio-tab' + (activeTab === 'library' ? ' on' : '')}
+            onClick={() => switchTab('library')}
+          >
+            <LibraryIcon size={16} />
+            <span>{t('nav.library')}</span>
+          </button>
+        )}
+        {isAuthenticated && (
+          <button
+            type="button"
+            className={'studio-tab' + (activeTab === 'me' ? ' on' : '')}
+            onClick={() => switchTab('me')}
+          >
+            <MyContentIcon size={16} />
+            <span>{t('nav.me')}</span>
+          </button>
+        )}
       </div>
 
       <div className="studio-content">
         <div style={{ display: activeTab === 'parse' ? 'block' : 'none' }}>
           <Parse />
         </div>
-        {canBatch && (
+        {canBatch && (visited.user || activeTab === 'user') && (
           <div style={{ display: activeTab === 'user' ? 'block' : 'none' }}>
             <UserBatch />
           </div>
         )}
-        <div style={{ display: activeTab === 'library' ? 'block' : 'none' }}>
-          <Library />
-        </div>
-        <div style={{ display: activeTab === 'me' ? 'block' : 'none' }}>
-          <MyContent />
-        </div>
+        {isAuthenticated && (visited.library || activeTab === 'library') && (
+          <div style={{ display: activeTab === 'library' ? 'block' : 'none' }}>
+            <Library />
+          </div>
+        )}
+        {isAuthenticated && (visited.me || activeTab === 'me') && (
+          <div style={{ display: activeTab === 'me' ? 'block' : 'none' }}>
+            <MyContent />
+          </div>
+        )}
       </div>
     </div>
   )

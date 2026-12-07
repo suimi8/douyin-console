@@ -1,10 +1,10 @@
 import os
 
 ROOTS = {
-    "code_cache_js": r"C:\Users\suimi\AppData\Roaming\douyin\Code Cache\js",
-    "code_cache_wasm": r"C:\Users\suimi\AppData\Roaming\douyin\Code Cache\wasm",
-    "gpu_cache": r"C:\Users\suimi\AppData\Roaming\douyin\GPUCache",
-    "cache_data": r"C:\Users\suimi\AppData\Roaming\douyin\Cache\Cache_Data",
+    "code_cache_js": os.path.expanduser(r"~\AppData\Roaming\douyin\Code Cache\js"),
+    "code_cache_wasm": os.path.expanduser(r"~\AppData\Roaming\douyin\Code Cache\wasm"),
+    "gpu_cache": os.path.expanduser(r"~\AppData\Roaming\douyin\GPUCache"),
+    "cache_data": os.path.expanduser(r"~\AppData\Roaming\douyin\Cache\Cache_Data"),
 }
 
 summary = []

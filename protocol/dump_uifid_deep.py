@@ -1,7 +1,7 @@
 import os, re, glob
 
-CC = r"C:\Users\suimi\AppData\Roaming\douyin\Code Cache\js\04c462308a23c506_0"
-CACHE = r"C:\Users\suimi\AppData\Roaming\douyin\Cache\Cache_Data"
+CC = os.path.expanduser(r"~\AppData\Roaming\douyin\Code Cache\js\04c462308a23c506_0")
+CACHE = os.path.expanduser(r"~\AppData\Roaming\douyin\Cache\Cache_Data")
 out = []
 def W(s): out.append(str(s))
 
@@ -68,6 +68,6 @@ for u in sorted(urls)[:60]:
     W("  %s" % u)
 W("  total=%d" % len(urls))
 
-dst = r"D:\Downloads\抖音逆向\out\uifid_deep.txt"
+dst = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\uifid_deep.txt")
 open(dst, "w", encoding="utf-8").write("\n".join(out))
 print("wrote %s (%d lines); urls=%d; lit=%d" % (dst, len(out), len(urls), len(cands)))

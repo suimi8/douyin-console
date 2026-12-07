@@ -93,7 +93,8 @@ export default function Dashboard() {
   const scope = accountId ? { account_id: accountId } : undefined
   const nav = useNavigate()
   const { user, refreshUser } = useAuth()
-  const { tier, isAdmin } = usePermissions()
+  const { tier, isAdmin, can } = usePermissions()
+  const isLoggedIn = Boolean(user)
   const isUnlimited = user?.quota_daily_limit === -1 || isAdmin
   const limit = user?.quota_daily_limit ?? 20
   const used = user?.quota_daily_used ?? 0
@@ -107,18 +108,21 @@ export default function Dashboard() {
 
   const status = useQuery(
     () => api.get<CollectorStatusResp>('/api/collector/status', scope),
-    [accountId],
-    { intervalMs: 8000 },
+    [user?.id, accountId],
+    { intervalMs: 8000, enabled: isLoggedIn },
   )
-  const alerts = useQuery(() => api.get<AlerterStatus>('/api/alerts/status', scope), [accountId], {
+  const alerts = useQuery(() => api.get<AlerterStatus>('/api/alerts/status', scope), [user?.id, accountId], {
     intervalMs: 8000,
+    enabled: isLoggedIn,
   })
 
-  const feats = useQuery(() => api.get<FeaturesResp>('/api/features'), [], {
+  const feats = useQuery(() => api.get<FeaturesResp>('/api/features'), [user?.id], {
     intervalMs: 30000,
+    enabled: isLoggedIn,
   })
-  const ai = useQuery(() => api.get<AiStatsResp>('/api/ai/stats', scope), [accountId], {
+  const ai = useQuery(() => api.get<AiStatsResp>('/api/ai/stats', scope), [user?.id, accountId], {
     intervalMs: 15000,
+    enabled: isLoggedIn,
   })
 
 
@@ -145,12 +149,16 @@ export default function Dashboard() {
         title={t('dash.title')}
         desc={t('dash.desc')}
         actions={
-          <div className="hstack">
-            <Button size="sm" onClick={() => nav('/rooms')}>
-              {t('nav.rooms')}
-            </Button>
-            <PageSettings prefixes={['scheduler.', 'retention.']} />
-          </div>
+          isLoggedIn ? (
+            <div className="hstack">
+              {can('live_monitor') && (
+                <Button size="sm" onClick={() => nav('/rooms')}>
+                  {t('nav.rooms')}
+                </Button>
+              )}
+              <PageSettings prefixes={['scheduler.', 'retention.']} />
+            </div>
+          ) : undefined
         }
       >
         <Stack>
@@ -185,7 +193,9 @@ export default function Dashboard() {
           </div>
         )}
 
-        {/* 创作者工作台：当前会员组、配额使用情况与总量动态大屏 */}
+        {/* 创作者工作台：当前会员组、配额使用情况与总量动态大屏（仅登录后展示） */}
+        {isLoggedIn && (
+        <>
         <div
           className="card"
           style={{
@@ -320,11 +330,11 @@ export default function Dashboard() {
             <span className="hint">关键词线索雷达 → 拟人防封互动 → 主页钩子引流私信 → AI 语音外呼</span>
           </div>
           <div className="hstack" style={{ gap: 8 }}>
-            <Button size="sm" kind="primary" onClick={() => nav('/plugins/lead.growth.radar')}>
+            <Button size="sm" kind="primary" onClick={() => nav('/plugins/growth.outbound.suite?tab=radar')}>
               <RadarIcon size={14} />
               <span>线索获客闭环</span>
             </Button>
-            <Button size="sm" onClick={() => nav('/plugins/ai.outbound.bot')}>
+            <Button size="sm" onClick={() => nav('/plugins/growth.outbound.suite?tab=outbound')}>
               <PhoneBotIcon size={14} />
               <span>AI 外呼中心</span>
             </Button>
@@ -467,6 +477,8 @@ export default function Dashboard() {
       )}
 
           <DashboardPlugins />
+        </>
+        )}
         </Stack>
       </Page>
 

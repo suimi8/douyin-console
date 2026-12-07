@@ -1,9 +1,9 @@
 import os, re, collections
 
 ROOTS = [
-    r"C:\Users\suimi\AppData\Roaming\douyin\Cache\Cache_Data",
-    r"C:\Users\suimi\AppData\Roaming\douyin\Code Cache\js",
-    r"C:\Users\suimi\AppData\Roaming\douyin\Service Worker\CacheStorage",
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Cache\Cache_Data"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Code Cache\js"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Service Worker\CacheStorage"),
 ]
 KEYS = [b"mssdk", b"_SdkGlueInit", b"SdkGlue", b"bdms", b"mssdk-boe",
         b"bytedance.net", b"snssdk.com/src/server", b"jsb.snssdk",

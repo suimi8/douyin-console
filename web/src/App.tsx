@@ -1,4 +1,5 @@
-import { useEffect, useState, useMemo, useCallback, lazy, Suspense } from 'react'
+import { Fragment, isValidElement, useEffect, useState, useMemo, useCallback, Suspense } from 'react'
+import { lazyWithRetry } from './lib/lazyRetry'
 import { Link, NavLink, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { TOKEN_CHANGED_EVENT, UNAUTHORIZED_EVENT, api } from './api'
 import { useAccount } from './AccountContext'
@@ -9,6 +10,7 @@ import AccountSwitcher from './components/AccountSwitcher'
 import UserNavPill from './components/UserNavPill'
 import { useAuth } from './AuthContext'
 import { usePermissions } from './hooks/usePermissions'
+import { useViewMode } from './hooks/useViewMode'
 import Login from './pages/Login'
 import {
   DashboardIcon,
@@ -41,24 +43,23 @@ import {
   ShoppingBagIcon,
   type IconProps,
 } from './components/Icons'
-// 路由代码拆分 (Code Splitting / Lazy Loading) 极致压缩首屏体积
-const Dashboard = lazy(() => import('./pages/Dashboard'))
-const Accounts = lazy(() => import('./pages/Accounts'))
-const Settings = lazy(() => import('./pages/Settings'))
-const Plugins = lazy(() => import('./pages/Plugins'))
-const PluginPageView = lazy(() => import('./pages/PluginPageView'))
-const Capability = lazy(() => import('./pages/Capability'))
-const Alerts = lazy(() => import('./pages/Alerts'))
-const ContentStudio = lazy(() => import('./pages/ContentStudio'))
-// const DiscoverHot = lazy(() => import('./pages/DiscoverHot'))
-const LiveCenter = lazy(() => import('./pages/LiveCenter'))
-const InteractionCenter = lazy(() => import('./pages/InteractionCenter'))
-const UserManagement = lazy(() => import('./pages/UserManagement'))
-const AdminAccounts = lazy(() => import('./pages/AdminAccounts'))
-const AdminOverview = lazy(() => import('./pages/AdminOverview'))
-const AdminAuditLogs = lazy(() => import('./pages/AdminAuditLogs'))
-const PersonalCenter = lazy(() => import('./pages/PersonalCenter'))
-const PromoteCenter = lazy(() => import('./pages/PromoteCenter'))
+// 路由代码拆分 (Code Splitting / Lazy Loading) 极致压缩首屏体积；使用 lazyWithRetry 防止发版后旧哈希 chunk 报错
+const Dashboard = lazyWithRetry(() => import('./pages/Dashboard'))
+const Settings = lazyWithRetry(() => import('./pages/Settings'))
+const Plugins = lazyWithRetry(() => import('./pages/Plugins'))
+const PluginPageView = lazyWithRetry(() => import('./pages/PluginPageView'))
+const Capability = lazyWithRetry(() => import('./pages/Capability'))
+const Alerts = lazyWithRetry(() => import('./pages/Alerts'))
+const ContentStudio = lazyWithRetry(() => import('./pages/ContentStudio'))
+// const DiscoverHot = lazyWithRetry(() => import('./pages/DiscoverHot'))
+const LiveCenter = lazyWithRetry(() => import('./pages/LiveCenter'))
+const InteractionCenter = lazyWithRetry(() => import('./pages/InteractionCenter'))
+const UserManagement = lazyWithRetry(() => import('./pages/UserManagement'))
+const AdminAccounts = lazyWithRetry(() => import('./pages/AdminAccounts'))
+const AdminOverview = lazyWithRetry(() => import('./pages/AdminOverview'))
+const AdminAuditLogs = lazyWithRetry(() => import('./pages/AdminAuditLogs'))
+const PersonalCenter = lazyWithRetry(() => import('./pages/PersonalCenter'))
+const PromoteCenter = lazyWithRetry(() => import('./pages/PromoteCenter'))
 
 export interface NavItem {
   to: string
@@ -86,7 +87,6 @@ const USER_NAV: NavGrp[] = [
       { to: '/content', label: '内容创作', i18n: 'nav.content_center', icon: ParseIcon, el: <ContentStudio /> },
       { to: '/live', label: '直播监控', i18n: 'nav.live_center', icon: LiveIcon, el: <LiveCenter /> },
       { to: '/interaction', label: '智能互动', i18n: 'nav.interaction', icon: IMIcon, el: <InteractionCenter /> },
-      { to: '/accounts', label: '账号中心', i18n: 'nav.accounts', icon: AccountsIcon, el: <Accounts /> },
       { to: '/plugins', label: '插件功能', i18n: 'nav.plugins_features', icon: PluginsIcon, el: <Plugins /> },
     ],
   },
@@ -137,26 +137,28 @@ const SYSTEM_NAV: NavGrp[] = [
 // 兼容所有历史旧路由映射，确保零断链
 const LEGACY_ROUTES: NavItem[] = [
   { to: '/login', label: '登录', el: <Login /> },
+  { to: '/accounts', label: '托管抖音账号', i18n: 'nav.accounts', icon: AccountsIcon, el: <Navigate to="/user/accounts" replace /> },
+  { to: '/admin/plugins', label: '插件功能', el: <Navigate to="/plugins" replace /> },
   { to: '/mall', label: '自营优选', icon: ShoppingBagIcon, el: <PromoteCenter /> },
   { to: '/commerce', label: '自营优选', icon: ShoppingBagIcon, el: <PromoteCenter /> },
   { to: '/user/center', label: '个人管理中心', icon: DashboardIcon, el: <PersonalCenter defaultTab="profile" /> },
-  { to: '/user/deepseek', label: 'DeepSeek 反代网关', icon: AIAssistantIcon, el: <PluginPageView pluginId="ai.proxy.hub" initialTab="deepseek" /> },
+  { to: '/user/deepseek', label: 'DeepSeek 反代网关', icon: AIAssistantIcon, el: <Navigate to="/plugins/ai.proxy.hub?tab=deepseek" replace /> },
   { to: '/parse', label: '视频/图文解析', icon: ParseIcon, el: <ContentStudio defaultTab="parse" /> },
   { to: '/user', label: '用户批量采集', icon: UserBatchIcon, el: <ContentStudio defaultTab="user" /> },
   { to: '/library', label: '本地资料库', icon: LibraryIcon, el: <ContentStudio defaultTab="library" /> },
   { to: '/me', label: '我的内容', icon: MyContentIcon, el: <ContentStudio defaultTab="me" /> },
-  { to: '/discover', label: '全网热点创作雷达', icon: DiscoverIcon, el: <PluginPageView pluginId="commerce.insights.suite" initialTab="discover" /> },
+  { to: '/discover', label: '全网热点创作雷达', icon: DiscoverIcon, el: <Navigate to="/plugins/commerce.insights.suite?tab=discover" replace /> },
   { to: '/rooms', label: '采集房间', icon: RoomsIcon, el: <LiveCenter /> },
-  { to: '/recordings', label: '直播自动录制', icon: RecordingsIcon, el: <PluginPageView pluginId="live.ops.suite" initialTab="recorder" /> },
-  { to: '/analytics', label: '小黄车数据分析', icon: AnalyticsIcon, el: <PluginPageView pluginId="commerce.insights.suite" initialTab="analytics" /> },
-  { to: '/live-rank', label: '直播人气榜', icon: LiveRankIcon, el: <PluginPageView pluginId="live.ops.suite" initialTab="rank" /> },
-  { to: '/rank', label: '横向大盘排行', icon: RankIcon, el: <PluginPageView pluginId="live.ops.suite" initialTab="rank" /> },
+  { to: '/recordings', label: '直播自动录制', icon: RecordingsIcon, el: <Navigate to="/plugins/live.ops.suite?tab=recorder" replace /> },
+  { to: '/analytics', label: '小黄车数据分析', icon: AnalyticsIcon, el: <Navigate to="/plugins/commerce.insights.suite?tab=analytics" replace /> },
+  { to: '/live-rank', label: '直播人气榜', icon: LiveRankIcon, el: <Navigate to="/plugins/live.ops.suite?tab=rank" replace /> },
+  { to: '/rank', label: '横向大盘排行', icon: RankIcon, el: <Navigate to="/plugins/live.ops.suite?tab=rank" replace /> },
   { to: '/im', label: '私信', icon: IMIcon, el: <InteractionCenter defaultTab="im" /> },
-  { to: '/comment-ai', label: '评论 AI', icon: CommentAIIcon, el: <PluginPageView pluginId="douyin.engagement.suite" initialTab="comment" /> },
-  { to: '/leads', label: '线索获客', i18n: 'nav.leads', icon: RadarIcon, el: <PluginPageView pluginId="growth.outbound.suite" initialTab="radar" /> },
-  { to: '/outbound', label: 'AI 外呼', i18n: 'nav.outbound', icon: PhoneBotIcon, el: <PluginPageView pluginId="growth.outbound.suite" initialTab="outbound" /> },
+  { to: '/comment-ai', label: '评论 AI', icon: CommentAIIcon, el: <Navigate to="/plugins/douyin.engagement.suite?tab=comment" replace /> },
+  { to: '/leads', label: '线索获客', i18n: 'nav.leads', icon: RadarIcon, el: <Navigate to="/plugins/growth.outbound.suite?tab=radar" replace /> },
+  { to: '/outbound', label: 'AI 外呼', i18n: 'nav.outbound', icon: PhoneBotIcon, el: <Navigate to="/plugins/growth.outbound.suite?tab=outbound" replace /> },
   { to: '/assistant', label: 'AI 助手', icon: AIAssistantIcon, el: <InteractionCenter defaultTab="assistant" /> },
-  { to: '/ai', label: 'AI 带货复盘报告', icon: AIReportsIcon, el: <PluginPageView pluginId="commerce.insights.suite" initialTab="reports" /> },
+  { to: '/ai', label: 'AI 带货复盘报告', icon: AIReportsIcon, el: <Navigate to="/plugins/commerce.insights.suite?tab=reports" replace /> },
   { to: '/settings', label: '设置', icon: SettingsIcon, el: <Settings /> },
   { to: '/capability', label: '能力总览', icon: CapabilityIcon, el: <Capability /> },
   { to: '/alerts', label: '告警', icon: AlertsIcon, el: <Alerts /> },
@@ -218,16 +220,16 @@ function KeepAlivePages(props: { pluginItems?: NavItem[] }) {
   }
 
   const isPluginSub = path.startsWith('/plugins/') && path.length > '/plugins/'.length
-  const valid = (allPages.some((it) => it.to === path) || isPluginSub) && isPermitted(path)
+  const matchedPage = allPages.find((it) => it.to === path)
+  const isRedirectPage = Boolean(matchedPage && isValidElement(matchedPage.el) && matchedPage.el.type === Navigate)
+  const valid = (Boolean(matchedPage) || isPluginSub) && isPermitted(path)
 
   useEffect(() => {
-    if (!valid) return
+    if (!valid || isRedirectPage) return
     setMounted((prev) => (prev.includes(path) ? prev : [...prev, path]))
-  }, [path, valid])
+  }, [path, valid, isRedirectPage])
 
   if (!valid) return <Navigate to="/dashboard" replace />
-
-  const matchedPage = allPages.find((it) => it.to === path)
 
   return (
     <Suspense
@@ -240,6 +242,7 @@ function KeepAlivePages(props: { pluginItems?: NavItem[] }) {
     >
       {allPages.map((it) => {
         if (!isPermitted(it.to)) return null
+        if (isValidElement(it.el) && it.el.type === Navigate) return null
         return (
           <div
             key={it.to}
@@ -249,6 +252,7 @@ function KeepAlivePages(props: { pluginItems?: NavItem[] }) {
           </div>
         )
       })}
+      {isRedirectPage && matchedPage ? <Fragment key={path}>{matchedPage.el}</Fragment> : null}
       {isPluginSub && !matchedPage && (
         <div style={{ display: 'block' }}>
           <PluginPageView pluginId={path.slice('/plugins/'.length)} />
@@ -263,6 +267,7 @@ export default function App() {
   const { isAuthenticated, loading, user } = useAuth()
   const isAdmin = user?.role === 'admin'
   const { can } = usePermissions()
+  const { previewAsUser, togglePreviewAsUser } = useViewMode()
   const { activeAccount } = useAccount()
   const loc = useLocation()
   const navigate = useNavigate()
@@ -280,8 +285,8 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    setInstalledPlugins([])
     if (!isAuthenticated) {
-      setInstalledPlugins([])
       return
     }
     fetchInstalledPlugins()
@@ -367,7 +372,7 @@ export default function App() {
   } | null>(null)
 
   useEffect(() => {
-    if (!activeId) {
+    if (!isAuthenticated || !user?.id || !activeId) {
       setLoginWarn(null)
       return
     }
@@ -388,21 +393,23 @@ export default function App() {
       cancelled = true
       window.clearInterval(iv)
     }
-  }, [activeId])
+  }, [isAuthenticated, user?.id, activeId])
 
-  // 动态零信任导航过滤：无权项彻底不在菜单数组中
+  // 动态零信任导航过滤：未登录与无权项彻底不在菜单数组中
   const filteredUserNav = useMemo(() => {
     const items: NavItem[] = [
       { to: '/dashboard', label: '总览', i18n: 'nav.dashboard', icon: DashboardIcon, el: <Dashboard /> },
       { to: '/content', label: '内容创作', i18n: 'nav.content_center', icon: ParseIcon, el: <ContentStudio /> },
     ]
+    if (!isAuthenticated) {
+      return [{ title: '工作台', i18n: 'nav.user_workbench', items }]
+    }
     if (can('live_monitor')) {
       items.push({ to: '/live', label: '直播监控', i18n: 'nav.live_center', icon: LiveIcon, el: <LiveCenter /> })
     }
     if (can('im_bot') || can('ai_copywriting')) {
       items.push({ to: '/interaction', label: '智能互动', i18n: 'nav.interaction', icon: IMIcon, el: <InteractionCenter /> })
     }
-    items.push({ to: '/accounts', label: '账号中心', i18n: 'nav.accounts', icon: AccountsIcon, el: <Accounts /> })
     const pluginSubItems: NavItem[] = installedPlugins
       .filter((p) => p && p.plugin_id)
       .map((p) => {
@@ -442,7 +449,7 @@ export default function App() {
       subItems: pluginSubItems,
     })
     return [{ title: '工作台', i18n: 'nav.user_workbench', items }]
-  }, [can, installedPlugins])
+  }, [can, installedPlugins, isAuthenticated])
 
   // 仅将已启用的插件路由传入 KeepAlivePages，切换标签页时保持页面实例存活
   const pluginNavItems = useMemo<NavItem[]>(
@@ -554,12 +561,12 @@ export default function App() {
           API 鉴权失败 (401): 登录已失效或无权访问，请重新登录。
         </div>
       )}
-      {loginWarn && (
+      {isAuthenticated && loginWarn && (
         <div role="alert" className="topalert">
           账号网页登录态已失效
           {loginWarn.status_code ? ` (status_code=${loginWarn.status_code})` : ''}
           ：小黄车、关注开播列表、私信、我的内容等依赖登录的能力都会失败。
-          <Link to="/accounts">去「账号」页重新扫码登录</Link>
+          <Link to="/user/accounts">去「托管抖音账号」重新扫码登录</Link>
           {loginWarn.hint ? <span className="muted"> · {loginWarn.hint}</span> : null}
         </div>
       )}
@@ -838,12 +845,28 @@ export default function App() {
 
             {/* 顶栏右侧：功能工具与统一用户中心 (极简清爽，工作台切换收敛于用户中心) */}
             <div className="topbar-right">
-              {portalMode === 'creator' && (
+              {isAdmin && (
+                <button
+                  type="button"
+                  className={`topbar-viewmode-btn ${previewAsUser ? 'is-simple' : 'is-admin'}`}
+                  onClick={togglePreviewAsUser}
+                  title={
+                    previewAsUser
+                      ? '当前正在模拟普通用户的极简界面，点击恢复管理员完整详情视图'
+                      : '当前为管理员完整详情视图，点击可一键切换预览普通用户的极简界面'
+                  }
+                >
+                  <span>{previewAsUser ? '✨ 用户极简视图' : '👑 管理员完整视图'}</span>
+                </button>
+              )}
+              {isAuthenticated && portalMode === 'creator' && (
                 <div className="topbar-account">
                   <AccountSwitcher compact />
                 </div>
               )}
-              <div className="topbar-divider" />
+              {isAuthenticated && (isAdmin || portalMode === 'creator') && (
+                <div className="topbar-divider" />
+              )}
               <button
                 type="button"
                 className="topbar-btn"
@@ -885,8 +908,8 @@ export default function App() {
 
           <main className="main">
             <KeepAlivePages
-              key={activeAccount?.account_id ?? 'no-account'}
-              pluginItems={pluginNavItems}
+              key={`${user?.id || 'guest'}:${activeAccount?.account_id || 'no-account'}`}
+              pluginItems={isAuthenticated ? pluginNavItems : []}
             />
           </main>
         </div>

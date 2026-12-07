@@ -2,7 +2,7 @@
 // 四个端点各自独立, 任何一个挂了都不该让整块变红, 所以错误逐个隔离。
 
 import { ApiError, api, useQuery } from '../../api'
-import { t } from '../../i18n'
+import { t, useLang } from '../../i18n'
 import { Badge, Button, Card, ErrorBox, Mono, Row, StatTile, Table, fmtNum } from '../ui'
 import type { Dict } from './shared'
 
@@ -49,6 +49,7 @@ function num(v: unknown): number {
 }
 
 export function RuntimeSection() {
+  useLang()
   const q = useQuery<{
     status: Probe<RuntimeStatusResp>
     queue: Probe<QueueResp>

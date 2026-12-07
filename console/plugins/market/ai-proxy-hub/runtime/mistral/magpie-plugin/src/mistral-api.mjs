@@ -688,26 +688,167 @@ function clientImageError(msg) {
   return err;
 }
 
-async function resolveImageBytes(spec, signal = null) {
+const SSRF_DENIED = new net.BlockList();
+for (const [ip, bits] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.88.99.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+]) {
+  SSRF_DENIED.addSubnet(ip, bits, 'ipv4');
+}
+const SSRF_GLOBAL_V6 = new net.BlockList();
+SSRF_GLOBAL_V6.addSubnet('2000::', 3, 'ipv6');
+for (const [ip, bits] of [
+  ['2001::', 23],
+  ['2001:db8::', 32],
+  ['2002::', 16],
+  ['3fff::', 20],
+]) {
+  SSRF_DENIED.addSubnet(ip, bits, 'ipv6');
+}
+
+export function isPublicIp(address) {
+  const ip = String(address || '').trim().replace(/^\[|\]$/g, '');
+  const family = net.isIP(ip);
+  if (family === 4) return !SSRF_DENIED.check(ip, 'ipv4');
+  if (family === 6) {
+    return !ip.includes('%') && SSRF_GLOBAL_V6.check(ip, 'ipv6') && !SSRF_DENIED.check(ip, 'ipv6');
+  }
+  return false;
+}
+
+export async function assertPublicImageUrl(rawUrl, base = undefined) {
+  let u;
+  try {
+    u = new URL(rawUrl, base);
+  } catch {
+    throw clientImageError('无效的图片 URL');
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw clientImageError('不支持的图片 URL 协议');
+  }
+  if (u.username || u.password) {
+    throw clientImageError('图片 URL 不允许携带凭据');
+  }
+  const host = u.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  if (!host) throw clientImageError('无效的图片主机名');
+
+  if (net.isIP(host)) {
+    if (!isPublicIp(host)) {
+      throw clientImageError('SSRF 拦截：不允许访问非公网 IP 地址');
+    }
+    return u;
+  }
+  if (!host.includes('.') || /(?:^|\.)(?:localhost|local|internal|home\.arpa)$/.test(host)) {
+    throw clientImageError('SSRF 拦截：不允许访问本地或内网域名');
+  }
+  let rows;
+  try {
+    rows = await dns.promises.lookup(host, { all: true, verbatim: true });
+  } catch {
+    throw clientImageError('SSRF 拦截：图片域名解析失败');
+  }
+  if (!rows || !rows.length || rows.some((r) => !isPublicIp(r.address))) {
+    throw clientImageError('SSRF 拦截：图片域名未解析到安全公网地址');
+  }
+  return u;
+}
+
+const MAX_IMAGE_BASE64_CHARS = Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 64;
+const MAX_IMAGE_REDIRECTS = 3;
+
+export async function resolveImageBytes(spec, signal = null) {
   if (spec.kind === 'base64') {
-    const buf = Buffer.from(spec.data, 'base64');
+    const raw = String(spec.data || '');
+    if (raw.length > MAX_IMAGE_BASE64_CHARS) throw clientImageError('图片超过 20MB 限制');
+    const buf = Buffer.from(raw, 'base64');
     if (buf.length > MAX_IMAGE_BYTES) throw clientImageError('图片超过 20MB 限制');
     return { buf, mimeType: spec.mimeType || 'image/png' };
   }
   const url = spec.url || '';
   const dataM = /^data:([^;,]+);base64,(.+)$/i.exec(url);
   if (dataM) {
+    if (dataM[2].length > MAX_IMAGE_BASE64_CHARS) throw clientImageError('图片超过 20MB 限制');
     const buf = Buffer.from(dataM[2], 'base64');
     if (buf.length > MAX_IMAGE_BYTES) throw clientImageError('图片超过 20MB 限制');
     return { buf, mimeType: dataM[1] || 'image/png' };
   }
   if (!/^https?:\/\//i.test(url)) throw clientImageError('不支持的图片 URL 协议');
-  const res = await fetch(url, { signal: signal || AbortSignal.timeout(15000) });
-  if (!res.ok) throw new Error(`下载图片失败 HTTP ${res.status}`);
-  const arr = await res.arrayBuffer();
-  if (arr.byteLength > MAX_IMAGE_BYTES) throw clientImageError('图片超过 20MB 限制');
-  const ct = (res.headers.get('content-type') || 'image/png').split(';')[0].trim();
-  return { buf: Buffer.from(arr), mimeType: ct.startsWith('image/') ? ct : 'image/png' };
+
+  const timeoutSig = AbortSignal.timeout(15000);
+  const effSignal = signal && typeof AbortSignal.any === 'function'
+    ? AbortSignal.any([signal, timeoutSig])
+    : (signal || timeoutSig);
+
+  let curUrl = url;
+  let prevUrl = undefined;
+  for (let hop = 0; hop <= MAX_IMAGE_REDIRECTS; hop++) {
+    const u = await assertPublicImageUrl(curUrl, prevUrl);
+    const res = await fetch(u.toString(), { redirect: 'manual', signal: effSignal });
+    if ([301, 302, 303, 307, 308].includes(res.status)) {
+      try { await res.body?.cancel(); } catch {}
+      if (hop >= MAX_IMAGE_REDIRECTS) throw clientImageError('图片 URL 重定向次数过多');
+      const loc = res.headers.get('location');
+      if (!loc) throw clientImageError('图片 URL 重定向缺少 Location');
+      const next = await assertPublicImageUrl(loc, u);
+      if (u.protocol === 'https:' && next.protocol !== 'https:') {
+        throw clientImageError('不允许 HTTPS 降级重定向');
+      }
+      curUrl = next.toString();
+      prevUrl = u;
+      continue;
+    }
+    if (!res.ok) {
+      try { await res.body?.cancel(); } catch {}
+      throw new Error(`下载图片失败 HTTP ${res.status}`);
+    }
+    const cl = Number(res.headers.get('content-length') || 0);
+    if (Number.isFinite(cl) && cl > MAX_IMAGE_BYTES) {
+      try { await res.body?.cancel(); } catch {}
+      throw clientImageError('图片超过 20MB 限制');
+    }
+    const chunks = [];
+    let totalBytes = 0;
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            totalBytes += value.byteLength;
+            if (totalBytes > MAX_IMAGE_BYTES) {
+              await reader.cancel().catch(() => {});
+              throw clientImageError('图片超过 20MB 限制');
+            }
+            chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+          }
+        }
+      } finally {
+        try { reader.releaseLock(); } catch {}
+      }
+    } else {
+      const arr = await res.arrayBuffer();
+      totalBytes = arr.byteLength;
+      if (totalBytes > MAX_IMAGE_BYTES) throw clientImageError('图片超过 20MB 限制');
+      chunks.push(Buffer.from(arr));
+    }
+    const ct = (res.headers.get('content-type') || 'image/png').split(';')[0].trim().toLowerCase();
+    return { buf: Buffer.concat(chunks, totalBytes), mimeType: ct.startsWith('image/') ? ct : 'image/png' };
+  }
+  throw clientImageError('图片 URL 重定向次数过多');
 }
 
 /** 上传单张图片到 Mistral 并确认，按账号+内容哈希缓存 45 分钟 */

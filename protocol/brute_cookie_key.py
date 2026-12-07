@@ -2,8 +2,8 @@ import base64, ctypes, hashlib, json, os, shutil, sqlite3, itertools
 from ctypes import wintypes
 from Crypto.Cipher import AES
 
-SRC = r"C:\Users\suimi\AppData\Roaming\douyin"
-WORK = r"C:\Users\suimi\AppData\Local\Temp\opencode\dy_state"
+SRC = os.path.expanduser(r"~\AppData\Roaming\douyin")
+WORK = os.path.expanduser(r"~\AppData\Local\Temp\opencode\dy_state")
 
 class BLOB(ctypes.Structure):
     _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]

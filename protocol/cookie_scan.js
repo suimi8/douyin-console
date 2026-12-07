@@ -4,7 +4,7 @@ const PID = Process.id;
 
 // 已知明文值（来自 douyin_app_config 内嵌 API 响应）
 const ANCHORS = [
-  'uFepjA_Pf0x3U7G1JKSVz3GyrvD0_F',   // ttwid 中段
+  '<REDACTED_TTWID_PART>1JKSVz3GyrvD0_F',   // ttwid 中段
   '7630150606146504226'                 // webid / s_v_web_id
 ];
 

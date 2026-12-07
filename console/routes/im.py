@@ -118,20 +118,19 @@ def im_accounts() -> Dict[str, Any]:
     # 遗留②: 同 _im_clients —— 匿名空 id 不再兜底成 admin, fail-closed 空集。
     user_id = str(u.get("id") or "")
     st = _h()._store()
+    from ..session_guard import get_session_health
     return {"accounts": [
         {"account_id": a.account_id, "label": a.label,
          "uid": str(a.sign_material.get("uid") or ""),
          "enabled": bool(a.enabled),
          "is_default": bool(_h().store().is_default(a.account_id, owner_id=user_id, is_admin=is_admin)),
+         "session_health": get_session_health(a.account_id),
          **st.im_counts(a.account_id)}
         for a in _h().store().list(owner_id=user_id, is_admin=is_admin)]}
 
 
 def _default_im_account() -> str:
-    a = _h().store().default()
-    if a is None:
-        raise HTTPException(status_code=409, detail="没有可用账号")
-    return a.account_id
+    return _h()._account_or_409(None).account_id
 
 
 def _auto_replier():
@@ -150,7 +149,7 @@ def im_conversations(account_id: Optional[str] = None,
                      include_pinned: bool = True) -> Dict[str, Any]:
     """查询会话列表。source=db 读本地库; source=live 走服务端。"""
     st = _h()._store()
-    account_id = account_id or _default_im_account()
+    account_id = _h()._account_or_409(account_id).account_id
     inactive_days = max(0, min(3650, int(inactive_days)))
     if source == "live":
         aid, client = _h()._im_clients(account_id)
@@ -184,7 +183,7 @@ def im_conversations(account_id: Optional[str] = None,
 @router.post("/api/im/conversations/pin")
 def im_conversation_pin(b: IMPinIn) -> Dict[str, Any]:
     """本地置顶/取消置顶（服务端未下发 #51 设置信息时兜底）。"""
-    aid = b.account_id or _default_im_account()
+    aid = _h()._account_or_409(b.account_id).account_id
     ok = asyncio.run(_h()._store().set_im_conv_pinned(
         aid, b.conversation_id, b.pinned))
     if not ok:
@@ -196,7 +195,7 @@ def im_conversation_pin(b: IMPinIn) -> Dict[str, Any]:
 @router.post("/api/im/conversations/delete")
 def im_conversation_delete(b: IMDeleteIn) -> Dict[str, Any]:
     """直接删除会话记录（含置顶行）；默认同时删除该会话消息。"""
-    aid = b.account_id or _default_im_account()
+    aid = _h()._account_or_409(b.account_id).account_id
     res = _h()._store().delete_im_conversations(
         aid, b.conversation_ids,
         with_messages=_h()._as_bool_or_400(b.with_messages, "with_messages", True))
@@ -317,7 +316,7 @@ def im_messages(account_id: Optional[str] = None,
     同毫秒消息按 smi 续翻。``since`` 同为毫秒游标 (传秒会自动 ×1000,
     仅返回 create_time>=since 的行, 增量拉取用)。"""
     st = _h()._store()
-    account_id = account_id or _default_im_account()
+    account_id = _h()._account_or_409(account_id).account_id
     from ..im import parse_message as _im_parse, IMError
     if source == "live":
         aid, client = _h()._im_clients(account_id)
@@ -486,6 +485,93 @@ def _im_cleanup_conversations(st, account_id: str) -> int:
     return n
 
 
+def _infer_uid_from_convs_list(convs: List[Dict[str, Any]]) -> str:
+    """从单聊会话列表 (0:1:<u1>:<u2>) 中反推出本账号自身的 self_uid。"""
+    counts: Dict[str, int] = {}
+    for c in convs or []:
+        cid = str((c or {}).get("conversation_id") or "")
+        parts = cid.split(":")
+        if len(parts) != 4 or parts[0] != "0" or parts[1] != "1":
+            continue
+        peer_u = str((c or {}).get("peer_uid") or "").strip()
+        for cand in (parts[2], parts[3]):
+            if cand.isdigit():
+                if peer_u and cand == peer_u:
+                    continue
+                counts[cand] = counts.get(cand, 0) + 1
+    if not counts:
+        return ""
+    # 至少出现 2 次，或单条会话已排除 peer_uid 后唯一剩余
+    best_uid, best_cnt = max(counts.items(), key=lambda kv: kv[1])
+    if best_cnt >= 2 or len(counts) == 1:
+        return best_uid
+    return ""
+
+
+async def _ensure_account_uid(
+    acct: Any,
+    *,
+    conversation_id: str = "",
+    peer_uid: str = "",
+) -> tuple[Dict[str, str], str]:
+    """解析并自动持久化账号 UID（解决 Cookie 导入后缺 UID 报 409 的问题）。
+
+    解析顺序：
+      1. 账号库 sign_material.uid / _im_account_cookies 返回的 uid
+      2. Cookie 字段反推 (uid_from_cookies)
+      3. 本地已同步的 im_conversations 表反推（或当前 0:1:A:B 减去 peer_uid）
+      4. 实时只读 IMClient.ensure_self_uid() 兜底
+    一旦解析到即回写 accounts.json，后续请求零开销。
+    """
+    cookies, uid_im = _h()._im_account_cookies(acct)
+    uid = str((getattr(acct, "sign_material", {}) or {}).get("uid") or "").strip() or str(uid_im or "").strip()
+    if uid:
+        return cookies, uid
+
+    # 2. 从 Cookie 反推
+    try:
+        from ..pc_session import uid_from_cookies
+        uid = str(uid_from_cookies(getattr(acct, "cookies", {}) or {}) or "").strip()
+    except Exception:                                       # noqa: BLE001
+        uid = ""
+
+    # 3. 从本地 im_conversations 表 / 当前会话 ID 反推（零网络耗时）
+    if not uid:
+        try:
+            st = _h()._store()
+            rows = st.query(
+                "SELECT conversation_id, peer_uid FROM im_conversations "
+                "WHERE account_id=? AND conversation_id LIKE '0:1:%' LIMIT 30",
+                (acct.account_id,),
+            )
+            uid = _infer_uid_from_convs_list(list(rows or []))
+        except Exception:                                   # noqa: BLE001
+            uid = ""
+    if not uid and conversation_id and peer_uid:
+        parts = str(conversation_id).split(":")
+        if len(parts) == 4 and parts[0] == "0" and parts[1] == "1":
+            for cand in (parts[2], parts[3]):
+                if cand.isdigit() and cand != str(peer_uid).strip():
+                    uid = cand
+                    break
+
+    # 4. 实时只读 IMClient.ensure_self_uid() 兜底
+    if not uid and cookies:
+        try:
+            from ..im import IMClient as _IMC
+            async with _IMC(cookies, "") as _ic:
+                uid = str(await _ic.ensure_self_uid() or "").strip()
+        except Exception:                                   # noqa: BLE001
+            uid = ""
+
+    if uid:
+        try:
+            _h().store().update(acct.account_id, uid=uid)
+        except Exception:                                   # noqa: BLE001
+            pass
+    return cookies, uid
+
+
 @router.post("/api/im/sync")
 async def im_sync(b: IMSyncIn) -> Dict[str, Any]:
     """拉取会话 + 消息并落库 (每账号独立)。"""
@@ -525,6 +611,19 @@ async def im_sync(b: IMSyncIn) -> Dict[str, Any]:
             if not s_cursor:
                 break
         all_convs.extend(single_convs)
+        # 同步会话后如解析出 self_uid 且账号物料缺失 uid，立即持久化回账号库，
+        # 避免 Cookie 导入的账号在后续发私信/自动回复时报「账号缺少 UID」。
+        resolved_self_uid = str(getattr(client, "self_uid", "") or "").strip()
+        if not resolved_self_uid:
+            resolved_self_uid = _infer_uid_from_convs_list(all_convs)
+        if resolved_self_uid:
+            try:
+                _acct_cur = _h().store().get(aid)
+                if not str((getattr(_acct_cur, "sign_material", {}) or {}).get("uid") or "").strip():
+                    _h().store().update(aid, uid=resolved_self_uid)
+                    out["uid_backfilled"] = resolved_self_uid
+            except Exception:                               # noqa: BLE001
+                pass
         conv = {"conversations": all_convs, "count": len(all_convs),
                 "has_more": len(all_convs) < want}
         out["conversations"] = conv["count"]
@@ -602,7 +701,8 @@ async def im_sync(b: IMSyncIn) -> Dict[str, Any]:
                 # 清理历史 sync 故障落下的碎片会话行 (形状 {..} 的 conv_id)
                 out["conversations_cleaned"] = _im_cleanup_conversations(st, aid)
                 try:
-                    ar = await _auto_replier().handle_rows(aid, rows, limit=3)
+                    ar = await _auto_replier().handle_rows(
+                        aid, rows, limit=3, time_budget_s=15.0)
                     if ar:
                         out["auto_replies"] = ar
                 except Exception as e:                      # noqa: BLE001
@@ -655,7 +755,7 @@ class AutoReplyIn(BaseModel):
     allow_refusal: Annotated[Optional[bool], BeforeValidator(
         _bool_parser_optional("allow_refusal"))] = None
     whitelist: Optional[str] = None
-    # im.auto_reply_dry_run（全局）: 三态, None = 本次不修改
+    # 账号级干跑开关 (im.accounts.<aid>.auto_reply_dry_run): 三态, None = 本次不修改
     dry_run: Annotated[Optional[bool], BeforeValidator(
         _bool_parser_optional("dry_run"))] = None
 
@@ -676,7 +776,7 @@ class AutoReplyResolveIn(BaseModel):
 
 @router.get("/api/im/auto_reply")
 def im_auto_reply(account_id: Optional[str] = None) -> Dict[str, Any]:
-    aid = account_id or _default_im_account()
+    aid = _h()._account_or_409(account_id).account_id
     return {"account_id": aid, **_auto_replier().status(aid)}
 
 
@@ -717,8 +817,7 @@ def _validate_auto_reply_fields(vals: Dict[str, Any]) -> Optional[str]:
 @router.patch("/api/im/auto_reply")
 async def im_auto_reply_set(b: AutoReplyIn) -> Dict[str, Any]:
     _h()._require_feature("im_bot")
-    aid = b.account_id or _default_im_account()
-    _h()._account_or_409(aid)
+    aid = _h()._account_or_409(b.account_id).account_id
     sg = _h()._settings()
     base = "im.accounts.%s" % aid
     vals: Dict[str, Any] = {
@@ -735,7 +834,7 @@ async def im_auto_reply_set(b: AutoReplyIn) -> Dict[str, Any]:
         "allow_refusal": (b.allow_refusal,
                           base + ".auto_reply_allow_refusal"),
         "whitelist": (b.whitelist, base + ".auto_reply_whitelist"),
-        "dry_run": (b.dry_run, "im.auto_reply_dry_run"),
+        "dry_run": (b.dry_run, base + ".auto_reply_dry_run"),
     }
     # 预检在**任何写入**之前: 校验不过一次报全, 不产生半截写入。
     bad = _validate_auto_reply_fields({k: v[0] for k, v in vals.items()})
@@ -756,7 +855,7 @@ async def im_auto_reply_set(b: AutoReplyIn) -> Dict[str, Any]:
 @router.get("/api/im/auto_reply/pending")
 def im_auto_reply_pending(account_id: Optional[str] = None,
                           limit: int = 100) -> Dict[str, Any]:
-    aid = account_id or _default_im_account()
+    aid = _h()._account_or_409(account_id).account_id
     rows = _h()._store().auto_replies(aid, status="pending", limit=limit)
     return {"account_id": aid, "count": len(rows), "items": rows}
 
@@ -776,8 +875,7 @@ async def im_auto_reply_run(b: AutoReplyRunIn) -> Dict[str, Any]:
     每小时限额 / 同会话防重水位。
     """
     _h()._require_feature("im_bot")
-    aid = b.account_id or _default_im_account()
-    _h()._account_or_409(aid)
+    aid = _h()._account_or_409(b.account_id).account_id
     ar = _auto_replier()
     decisions = await ar.run_recent(aid, limit=max(1, min(int(b.limit or 3), 20)))
     st = _h()._store()
@@ -796,8 +894,7 @@ async def im_auto_reply_dry_run(b: AutoReplyRunIn) -> Dict[str, Any]:
     engine=template 会给出草稿全文; engine=ai 不调用 LLM, 只判可达性。
     """
     _h()._require_feature("im_bot")
-    aid = b.account_id or _default_im_account()
-    _h()._account_or_409(aid)
+    aid = _h()._account_or_409(b.account_id).account_id
     ar = _auto_replier()
     cfg = ar.cfg(aid)
     decisions = await ar.dry_run_recent(
@@ -809,13 +906,11 @@ async def im_auto_reply_dry_run(b: AutoReplyRunIn) -> Dict[str, Any]:
 
 @router.post("/api/im/auto_reply/pending/{rid}/resolve")
 async def im_auto_reply_resolve(rid: int, b: AutoReplyResolveIn) -> Dict[str, Any]:
-    row = _h()._store().query_one("SELECT * FROM im_auto_replies WHERE id=?", (rid,))
+    st = _h()._store()
+    row = st.query_one("SELECT * FROM im_auto_replies WHERE id=?", (rid,))
     if not row:
         raise HTTPException(status_code=404, detail="记录不存在")
-    if b.action != "send":
-        await _h()._store().resolve_auto_reply(rid, "skipped", by="api")
-        return {"ok": True, "id": rid, "status": "skipped"}
-    if not b.dry_run and not b.confirm:
+    if b.action == "send" and not b.dry_run and not b.confirm:
         await _h()._log_im_send_blocked(
             "confirm", str(row.get("account_id") or ""),
             "im.auto_reply.resolve",
@@ -823,35 +918,56 @@ async def im_auto_reply_resolve(rid: int, b: AutoReplyResolveIn) -> Dict[str, An
         raise HTTPException(
             status_code=400,
             detail="真实发送需要 dry_run=false 且 confirm=true；缺省只在本地预览")
+    acct = _h()._account_or_409(row.get("account_id"))
+    if b.action != "send":
+        if str(row.get("status") or "") in ("sent", "sending"):
+            raise HTTPException(status_code=409, detail="该记录已发送或正在发送中，无法忽略")
+        await st.resolve_auto_reply(rid, "skipped", by="api")
+        return {"ok": True, "id": rid, "status": "skipped"}
     text = (b.text or row.get("out_text") or "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="没有可发送的文本")
-    acct = _h().store().get(row["account_id"])
-    if acct is None:
-        raise HTTPException(status_code=409, detail="账号不存在")
     from ..im_send import IMSender
-    uid = str((acct.sign_material or {}).get("uid") or "")
+    cookies, uid = await _ensure_account_uid(acct)
     if not uid:
         raise HTTPException(status_code=409, detail="账号缺少 UID, 无法发送")
-    cookies, uid = _h()._im_account_cookies(acct)
     sender = IMSender(cookies, self_uid=uid,
                       settings_get=_h()._settings().get,
                       account_id=acct.account_id)
+    if b.dry_run:
+        try:
+            res = await sender.send_text(
+                peer_uid=row.get("peer_uid") or "", text=text,
+                conversation_id_=row.get("conversation_id") or None,
+                dry_run=True, confirm=b.confirm)
+        except Exception as e:                                  # noqa: BLE001
+            raise HTTPException(status_code=400, detail="%s: %s" % (type(e).__name__, e))
+        return {"ok": True, "id": rid, "dry_run": True, "sent": False,
+                "status": "pending", "result": res,
+                "next_step": "确认无误后传 dry_run=false 且 confirm=true 才会真正发送"}
+    orig_status = str(row.get("status") or "pending")
+    if hasattr(st, "claim_auto_reply") and not st.claim_auto_reply(rid):
+        raise HTTPException(status_code=409, detail="该记录已处理或正在发送中")
+    sent_done = False
     try:
         res = await sender.send_text(
             peer_uid=row.get("peer_uid") or "", text=text,
             conversation_id_=row.get("conversation_id") or None,
-            dry_run=b.dry_run, confirm=b.confirm)
+            dry_run=False, confirm=b.confirm)
+        ok = bool((res or {}).get("server_message_id"))
+        sent_done = ok
+        await st.resolve_auto_reply(rid, "sent" if ok else "failed", text, by="api")
+        return {"ok": ok, "id": rid, "dry_run": False, "sent": ok, "result": res}
+    except asyncio.CancelledError:
+        if not sent_done:
+            try:
+                await asyncio.shield(st.resolve_auto_reply(rid, orig_status, "", by="api"))
+            except Exception:
+                pass
+        raise
     except Exception as e:                                  # noqa: BLE001
-        await _h()._store().resolve_auto_reply(rid, "failed", text, by="api")
+        await st.resolve_auto_reply(rid, "failed", text, by="api")
         raise HTTPException(status_code=400, detail="%s: %s" % (type(e).__name__, e))
-    if b.dry_run:
-        return {"ok": True, "id": rid, "dry_run": True, "sent": False,
-                "status": "pending", "result": res,
-                "next_step": "确认无误后传 dry_run=false 且 confirm=true 才会真正发送"}
-    ok = bool((res or {}).get("server_message_id"))
-    await _h()._store().resolve_auto_reply(rid, "sent" if ok else "failed", text, by="api")
-    return {"ok": ok, "id": rid, "dry_run": False, "sent": ok, "result": res}
 
 
 @router.post("/api/im/send")
@@ -915,15 +1031,17 @@ async def im_send(body: Dict[str, Any]) -> Dict[str, Any]:
         # 租户隔离: 走 _account_or_409 统一收口, 跨租户账号直接 403。
         acct = _h()._account_or_409(account_id)
         audit_account["id"] = acct.account_id
-        uid = str((acct.sign_material or {}).get("uid") or "")
+        cookies, uid = await _ensure_account_uid(
+            acct, conversation_id=str(body.get("conversation_id") or ""),
+            peer_uid=peer_uid,
+        )
         if not uid:
             raise HTTPException(status_code=409,
-                                detail="账号缺少 UID, 请重新登录/导入账号")
-        cookies, uid = _h()._im_account_cookies(acct)
+                                detail="账号缺少 UID, 请先点击「同步当前账号」或重新导入账号")
         sender = IMSender(cookies, uid,
                           settings_get=_get, audit=_audit,
                           account_id=acct.account_id)
-        return await sender.send_text(
+        res = await sender.send_text(
             peer_uid, text,
             conversation_id_=body.get("conversation_id"),
             ticket=body.get("ticket") or "",
@@ -931,7 +1049,30 @@ async def im_send(body: Dict[str, Any]) -> Dict[str, Any]:
             conversation_type=int(body.get("conversation_type") or 1),
             auto_ticket=_h()._as_bool_or_400(body.get("auto_ticket"),
                                              "auto_ticket", True),
-            dry_run=dry_run, confirm=confirm)
+            dry_run=dry_run, confirm=confirm,
+            human_confirm=bool(confirm),
+            peer_sec_uid=str(body.get("peer_sec_uid") or ""),
+            peer_nickname=str(body.get("peer_nickname") or ""))
+        # 真发成功后立刻写入本地 im_messages，让聊天窗口无需等待下一次全量同步即刻回显
+        if (not dry_run) and res.get("ok") and res.get("server_message_id"):
+            try:
+                now_ms = int(time.time() * 1000)
+                await _h()._store().upsert_im_messages(acct.account_id, [{
+                    "server_message_id": str(res["server_message_id"]),
+                    "conversation_id": str(res.get("conversation_id") or body.get("conversation_id") or ""),
+                    "conversation_short_id": res.get("conversation_short_id") or body.get("conversation_short_id") or 0,
+                    "message_type": 7,
+                    "sender_uid": str(uid),
+                    "sec_sender": str((acct.sign_material or {}).get("sec_uid") or ""),
+                    "content": json.dumps({"aweType": 700, "type": 0, "richTextInfos": [], "text": text}, ensure_ascii=False),
+                    "ext": json.dumps({"transport": res.get("transport") or "unknown"}, ensure_ascii=False),
+                    "create_time": now_ms,
+                    "msg_version": 0,
+                    "status": 0,
+                }])
+            except Exception:                               # noqa: BLE001
+                pass
+        return res
 
     try:
         return await _run()
@@ -1010,9 +1151,7 @@ async def im_resolve_peers(b: ImResolveIn) -> Dict[str, Any]:
     ``user.nickname`` 与头像。只读查询，不发消息。
     """
     from ..im_peers import resolve_peers
-    aid = b.account_id or _default_im_account()
-    if not aid:
-        raise HTTPException(status_code=400, detail="没有可用账号")
+    aid = _h()._account_or_409(b.account_id).account_id
     ac, _c, _a = await _h()._aw(aid)
     out = await resolve_peers(_h()._store(), ac, aid,
                               limit=max(1, min(int(b.limit or 30), 100)),
@@ -1560,24 +1699,93 @@ async def im_send_bulk(b: BulkSendIn) -> Dict[str, Any]:
 
 
 @router.get("/api/im/send/gates")
-def im_send_gates() -> Dict[str, Any]:
-    """查看发送闸门当前状态 (不发送任何东西)。"""
+def im_send_gates(request: Request = None) -> Dict[str, Any]:
+    """查看发送闸门当前状态 (不发送任何东西)，并返回真实发送综合生效状态（含协议发信授权）。"""
     from ..im_send import SendGate
-    g = SendGate(lambda p, d=None: _h()._settings().get(p, d))
+    sg = _h()._settings()
+    g = SendGate(lambda p, d=None: sg.get(p, d))
     st = g.check(dry_run=True, confirm=False)
-    return {"gates": st, "blocked_reasons": _send_blockers(st)}
+    auto_enabled = bool(sg.get("im.auto_reply_enabled", False))
+    auto_dry_run = bool(sg.get("im.auto_reply_dry_run", True))
+    allow_protocol = bool(sg.get("im.allow_protocol_send", False))
+    st["im.auto_reply_enabled"] = auto_enabled
+    st["im.auto_reply_dry_run"] = auto_dry_run
+    st["im.allow_protocol_send"] = allow_protocol
+    blockers = _send_blockers(st)
+    real_dm_enabled = (
+        bool(st.get("security.allow_write"))
+        and not bool(st.get("im.kill_switch"))
+        and str(st.get("im.mode") or "draft") != "draft"
+        and allow_protocol
+        and not bool(st.get("im.require_human_confirm"))
+    )
+    auto_reply_real = bool(real_dm_enabled and auto_enabled and not auto_dry_run)
+    # 探测当前可用真实发信传输通道（不启动浏览器、不发网络请求）
+    browser_st: Dict[str, Any] = {"available": False, "reason": ""}
+    desktop_st: Dict[str, Any] = {"has_state": False, "matched_uid": False}
+    try:
+        from .. import douyin_browser_channel as _dbc
+        browser_st = _dbc.browser_channel_status()
+    except Exception:
+        pass
+    try:
+        from .. import im_desktop as _idd
+        desktop_st = _idd.desktop_im_status()
+    except Exception:
+        pass
+    if browser_st.get("available"):
+        active_transport = "browser_web_ui"
+        active_label = "官方浏览器通道（Chrome/Edge · 防 KICK）"
+    elif desktop_st.get("has_state"):
+        active_transport = "desktop"
+        active_label = "桌面 IM 通道（aid=339757 · 零 KICK）"
+    else:
+        active_transport = "protocol_only"
+        active_label = "仅纯协议兜底（存在 KICK 掉线风险）"
+    from ..session_guard import all_session_health
+    sh = all_session_health()
+    u = _h()._current_user(request) if request is not None else _h().get_current_user()
+    if (u or {}).get("role") != "admin":
+        uid = str((u or {}).get("id") or "").strip()
+        if not uid:
+            sh = {}
+        else:
+            owned_aids = {
+                a.account_id
+                for a in _h().store().list(owner_id=uid, is_admin=False)
+            }
+            sh = {aid: info for aid, info in sh.items() if aid in owned_aids}
+    return {
+        "gates": st,
+        "blocked_reasons": blockers,
+        "real_dm_send_enabled": real_dm_enabled,
+        "auto_reply_enabled": auto_enabled,
+        "auto_reply_dry_run": auto_dry_run,
+        "auto_reply_real_send_enabled": auto_reply_real,
+        "session_health": sh,
+        "transport_status": {
+            "active_transport": active_transport,
+            "active_label": active_label,
+            "browser_channel": browser_st,
+            "desktop_im": desktop_st,
+        },
+    }
 
 
 def _send_blockers(st: Dict[str, Any]) -> List[str]:
     out = []
     if st.get("im.kill_switch"):
-        out.append("im.kill_switch 已开启")
+        out.append("私信急停开关 (im.kill_switch) 已开启")
     if not st.get("security.allow_write"):
-        out.append("security.allow_write 未开启 (写操作总开关)")
+        out.append("写操作总开关 (security.allow_write) 未开启")
     if st.get("im.mode") == "draft":
-        out.append("im.mode=draft, 只允许草稿")
+        out.append("私信模式 (im.mode=draft) 当前仅允许草稿")
+    if not st.get("im.allow_protocol_send"):
+        out.append("纯协议发信授权开关 (im.allow_protocol_send) 未开启")
     if st.get("im.require_human_confirm"):
-        out.append("需要 confirm=true 人工确认")
+        out.append("需人工确认凭证 (im.require_human_confirm=true)")
+    if st.get("im.auto_reply_dry_run"):
+        out.append("私信自动回复处于试跑模式 (im.auto_reply_dry_run=true)")
     return out
 
 
@@ -1611,7 +1819,7 @@ def im_ws_start(b: Optional[ImWsStartIn] = None) -> Dict[str, Any]:
         except ValueError:
             raise HTTPException(status_code=400,
                                 detail="first_frame_hex 不是合法十六进制")
-    aid = b.account_id or _default_im_account()
+    aid = _h()._account_or_409(b.account_id).account_id
     client = _im_ws_client(aid)
     st = client.status()
     if st.get("running"):
@@ -1627,7 +1835,7 @@ def im_ws_start(b: Optional[ImWsStartIn] = None) -> Dict[str, Any]:
 def im_ws_stop(account_id: Optional[str] = None) -> Dict[str, Any]:
     """停止指定账号的后台 IM WS 收信。"""
     from ..im_ws import stop_ws_client
-    aid = account_id or _default_im_account()
+    aid = _h()._account_or_409(account_id).account_id
     return {"ok": True, "account_id": aid,
             "status": stop_ws_client(aid)}
 
@@ -1638,8 +1846,22 @@ def im_ws_status(account_id: Optional[str] = None,
     """收到帧数 / 解析成功数 / 落库数 / 最后错误等运行态。"""
     if all_clients:
         from ..im_ws import all_ws_clients
-        return {"clients": [c.status() for c in all_ws_clients()]}
-    aid = account_id or _default_im_account()
+        owner_id, is_admin = _h()._tenant_scope()
+        clients = all_ws_clients()
+        if not is_admin:
+            allowed_aids = {
+                a.account_id
+                for a in _h().store().list(owner_id=owner_id, is_admin=False)
+            }
+            return {
+                "clients": [
+                    st for c in clients
+                    for st in (c.status(),)
+                    if str(st.get("account_id") or "") in allowed_aids
+                ]
+            }
+        return {"clients": [c.status() for c in clients]}
+    aid = _h()._account_or_409(account_id).account_id
     return _im_ws_client(aid).status()
 
 
@@ -1656,6 +1878,17 @@ class ImSessionImportStrong(BaseModel):
 @router.post("/api/im/session_import")
 async def im_session_import_any(b: ImSessionImportStrong, request: Request) -> Dict[str, Any]:
     u = _h()._current_user(request)
+    uid = str((u or {}).get("id") or "").strip()
+    is_admin = ((u or {}).get("role") == "admin")
+    if not is_admin and not uid:
+        raise HTTPException(status_code=401, detail="需要登录")
+    if b.account_id and b.account_id != "new":
+        try:
+            _h().store().get(b.account_id)
+        except KeyError:
+            pass
+        else:
+            _h()._verify_account_owner(b.account_id, request)
     """粘贴导入 IM 会话 — 支持「导入到现号」与「导入即建号」(账号库为空的
     唯一免扫码兜底入口, W4b)。目标账号按优先级: 显式 account_id →
     IM 探测 self uid 匹配的现号 → create 允许时建新号。"""
@@ -1665,6 +1898,7 @@ async def im_session_import_any(b: ImSessionImportStrong, request: Request) -> D
             create=_h()._as_bool_or_400(b.create, "create", True),
             label=b.label or "",
             dry_run=_h()._as_bool_or_400(b.dry_run, "dry_run", True),
-            owner_id=u["id"])
+            owner_id=(uid or "admin"),
+            is_admin=is_admin)
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e))

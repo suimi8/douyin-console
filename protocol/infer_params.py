@@ -25,7 +25,7 @@ OUT = os.path.abspath(os.path.join(HERE, "..", "out"))
 sys.path.insert(0, HERE)
 from bogus_bridge import BogusSigner
 
-SEC = "MS4wLjABAAAAGuWZCPfCWiYLUsCYB5o4rpYeYXr4XaxgcrRn71oPq_A"
+SEC = "MS4wLjABAAAA_REDACTED_SEC_UID"
 AID = "7466446546190276900"
 
 BASE = "https://www.douyin.com"

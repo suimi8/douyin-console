@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { api, useQuery } from '../api'
+import { ApiError, api, useQuery } from '../api'
+import { useViewMode } from '../hooks/useViewMode'
 import { Async, Badge, Button, Empty } from './ui'
+import { toast } from './Toast'
 import { t } from '../i18n'
 import { Avatar, safeImageUrl } from './ConversationList'
+import { safeExternalUrl } from '../lib/safeUrl'
 
 /** 消息行 = console/store.py 的 im_messages 表原始行 (SELECT *)。 */
 export interface ImMsgRow {
@@ -223,16 +226,18 @@ function InlineEmojiText(props: {
   let pos = 0
   for (const lk of (props.links ?? [])) {
     if (!lk?.url) continue
+    const safeLink = safeExternalUrl(lk.url)
+    if (!safeLink) continue
     const idx = props.text.indexOf(lk.url, pos)
     if (idx < 0) continue
     renderRich(props.text.slice(pos, idx))
     nodes.push(
       <a
         key={`l${k++}`}
-        href={lk.url}
+        href={safeLink}
         target="_blank"
-        rel="noreferrer noopener"
-        style={{ color: '#67c1ff', wordBreak: 'break-all' }}
+        rel="noopener noreferrer"
+        style={{ color: 'var(--accent)', wordBreak: 'break-all' }}
       >
         {lk.url}
       </a>,
@@ -297,11 +302,12 @@ function MediaImg(props: {
     )
   }
   // 全部镜像源都失败: 诚实显示类型 + 直链, 不装不猜。
+  const safeSrc = safeExternalUrl(src)
   return (
     <span style={{ fontSize: 12 }}>
       <span className="muted">{kindLabel(props.kind, props.msgType ?? null)}{t('im.msg.imgFail')}</span>{' '}
-      {/^https?:/i.test(src) && (
-        <a href={src} target="_blank" rel="noreferrer noopener" style={{ fontSize: 12 }}>
+      {safeSrc && (
+        <a href={safeSrc} target="_blank" rel="noopener noreferrer" style={{ fontSize: 12 }}>
           {t('im.msg.openLink')}
         </a>
       )}
@@ -428,13 +434,49 @@ function AudioBody(props: { p: ImMsgParsed }) {
       <div className="muted" style={{ fontSize: 10.5, marginTop: 2 }}>
         {props.p.text ? props.p.text.slice(0, 60) : ''}
       </div>
-      {props.p.audio_url && (
-        <a href={props.p.audio_url} target="_blank" rel="noreferrer noopener" style={{ fontSize: 11 }}>
+      {safeExternalUrl(props.p.audio_url) && (
+        <a href={safeExternalUrl(props.p.audio_url)} target="_blank" rel="noopener noreferrer" style={{ fontSize: 11 }}>
           {t('im.msg.openLink')}
         </a>
       )}
     </div>
   )
+}
+
+/** 从后端 ApiError / 异常对象中提取真实拦截或失败原因。 */
+function extractSendError(e: unknown): string {
+  const clean = (s: string) => s.replace(/^error:\s*/i, '').trim()
+  if (e instanceof ApiError) {
+    const d = e.detail && typeof e.detail === 'object'
+      ? (e.detail as Record<string, unknown>)
+      : null
+    const detailReason = typeof d?.reason === 'string' && d.reason.trim()
+      ? clean(d.reason)
+      : (typeof d?.error === 'string' && d.error.trim() ? clean(d.error) : '')
+    if (detailReason) return detailReason
+    const errs = Array.isArray(e.errors)
+      ? e.errors.map((s) => clean(String(s ?? ''))).filter(Boolean)
+      : []
+    if (errs.length > 0) return errs.join(' · ')
+    if (e.message && e.message.trim()) return clean(e.message)
+  }
+  if (e && typeof e === 'object') {
+    const o = e as { detail?: { reason?: unknown; error?: unknown }; errors?: unknown[]; message?: unknown }
+    if (typeof o.detail?.reason === 'string' && o.detail.reason.trim()) {
+      return clean(o.detail.reason)
+    }
+    if (typeof o.detail?.error === 'string' && o.detail.error.trim()) {
+      return clean(o.detail.error)
+    }
+    if (Array.isArray(o.errors) && o.errors.length > 0) {
+      const joined = o.errors.map((s) => clean(String(s ?? ''))).filter(Boolean).join(' · ')
+      if (joined) return joined
+    }
+    if (typeof o.message === 'string' && o.message.trim()) {
+      return clean(o.message)
+    }
+  }
+  return '发送失败'
 }
 
 export default function MessageThread(props: {
@@ -448,31 +490,62 @@ export default function MessageThread(props: {
   peerSecUid?: string
   /** 同步完成后自增, 触发重新拉取。 */
   refreshTick: number
+  /** 后端 /api/im/send/gates 实时汇总状态：是否已放行真实发送。 */
+  realDmEnabled?: boolean
+  /** 未放行时的具体拦截原因列表（用于悬浮提示）。 */
+  blockedReasons?: string[]
+  /** 当前真实发送所走的传输通道说明（防 KICK 官方浏览器/桌面通道）。 */
+  transportLabel?: string
 }) {
   const navigate = useNavigate()
+  const { showDetails } = useViewMode()
   const [showSys, setShowSys] = useState(false)
   // 更早的历史批次 (按 before 逐窗上翻, 与最新窗合并且去重)。
   const [olderRows, setOlderRows] = useState<ImMsgRow[]>([])
   const [olderLoading, setOlderLoading] = useState(false)
   const [draftText, setDraftText] = useState('')
   const [sending, setSending] = useState(false)
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+
+  const syncComposerHeight = useCallback((el: HTMLTextAreaElement | null) => {
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`
+  }, [])
 
   const handleSend = async () => {
     const text = draftText.trim()
-    if (!text || !props.conversationId) return
+    if (!text || !props.conversationId || sending) return
     setSending(true)
     try {
-      await api.post('/api/im/send', {
+      const resp = await api.post<{ ok?: boolean; error?: string; detail?: string; transport?: string }>('/api/im/send', {
         account_id: props.accountId,
         conversation_id: props.conversationId,
+        peer_sec_uid: props.peerSecUid || undefined,
+        peer_nickname: props.peerName || undefined,
         text,
         dry_run: false,
         confirm: true,
       })
+      if (resp && resp.ok === false) {
+        throw new Error(resp.error || resp.detail || '发送失败')
+      }
       setDraftText('')
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto'
+      }
+      const viaMap: Record<string, string> = {
+        browser_web_ui: '官方浏览器通道',
+        desktop: '桌面 IM 通道',
+        cdp: 'CDP 通道',
+        http: '协议通道',
+      }
+      const via = resp?.transport ? viaMap[resp.transport] || resp.transport : ''
+      toast.success(showDetails && via ? `私信已通过${via}发出` : '私信已发送')
       q.reload()
-    } catch (e: any) {
-      alert(e?.message || '发送失败')
+    } catch (e: unknown) {
+      const fullReason = extractSendError(e)
+      toast.error(fullReason, { title: '私信发送未成功' })
     } finally {
       setSending(false)
     }
@@ -542,9 +615,10 @@ export default function MessageThread(props: {
   )
 
   // 服务端控制/系统信令默认不渲染为气泡 (与官方客户端一致), 可一键展平查看。
+  const effectiveShowSys = showDetails && showSys
   const sysRows = ordered.filter((m) => (m.parsed?.kind ?? 'unknown') === 'system')
-  const ifHide = (m: ImMsgRow) => !showSys && (m.parsed?.kind ?? 'unknown') === 'system'
-  const shown = useMemo(() => ordered.filter((m) => !ifHide(m)), [ordered, showSys])
+  const ifHide = (m: ImMsgRow) => !effectiveShowSys && (m.parsed?.kind ?? 'unknown') === 'system'
+  const shown = useMemo(() => ordered.filter((m) => !ifHide(m)), [ordered, effectiveShowSys])
 
   /** 加载更早一窗: 复合键集锚 (create_time, server_message_id) → 后端
    *  「早于该毫秒, 或同毫秒且 smi 更小」; 同毫秒伴行 (50001 已读突发常见)
@@ -673,59 +747,70 @@ export default function MessageThread(props: {
   const hasMsgs = ordered.length > 0
 
   if (!props.conversationId) {
-    return <Empty label={t('im.thread.emptySelect')} hint={t('im.thread.emptySelectHint')} />
+    return showDetails ? (
+      <Empty label={t('im.thread.emptySelect')} hint={t('im.thread.emptySelectHint')} />
+    ) : (
+      <Empty label="请选择一位联系人" hint="点击左侧联系人列表，即可查看聊天记录并发送私信" />
+    )
   }
 
   return (
-    <>
-      <Async
-        loading={q.loading}
-        error={q.error}
-        data={q.data}
-        onRetry={q.reload}
-        empty={ordered.length === 0}
-        emptyLabel={t('im.thread.empty')}
-      >
+    <Async
+      loading={q.loading}
+      error={q.error}
+      data={q.data}
+      onRetry={q.reload}
+    >
       {() => (
         <>
-          <div className="row" style={{ gap: 8, marginBottom: 8 }}>
-            <Badge tone="neutral">{t('im.thread.page', { n: ordered.length })}</Badge>
-            <Badge tone="neutral">
-              {t('im.thread.total', { n: q.data?.total ?? '—' })}
-            </Badge>
-            {!showSys && sysRows.length > 0 && (
-              <Badge tone="neutral">{t('im.thread.sysHidden', { n: sysRows.length })}</Badge>
-            )}
-            <Button size="sm" onClick={() => setShowSys((v) => !v)}>
-              {showSys ? t('im.sys.hide') : t('im.sys.show')}
-            </Button>
-            {hasMsgs && !noOlder && (
-              <Button size="sm" busy={olderLoading} onClick={loadOlder}>
-                {t('im.thread.loadMore', { n: PAGE })}
+          {showDetails && (
+            <div className="im-thread-toolbar">
+              <Badge tone="neutral">{t('im.thread.page', { n: ordered.length })}</Badge>
+              <Badge tone="neutral">
+                {t('im.thread.total', { n: q.data?.total ?? '—' })}
+              </Badge>
+              {!showSys && sysRows.length > 0 && (
+                <Badge tone="neutral">{t('im.thread.sysHidden', { n: sysRows.length })}</Badge>
+              )}
+              <Button size="sm" onClick={() => setShowSys((v) => !v)}>
+                {showSys ? t('im.sys.hide') : t('im.sys.show')}
               </Button>
-            )}
-            {hasMsgs && noOlder && (
-              <span className="muted hint">{t('im.thread.noOlder')}</span>
-            )}
-            <span style={{ marginLeft: 'auto' }}>
-              <Button size="sm" kind="ghost" onClick={q.reload}>
-                {t('im.btn.refresh')}
-              </Button>
-            </span>
-          </div>
+              {hasMsgs && !noOlder && (
+                <Button size="sm" busy={olderLoading} onClick={loadOlder}>
+                  {t('im.thread.loadMore', { n: PAGE })}
+                </Button>
+              )}
+              {hasMsgs && noOlder && (
+                <span className="muted hint">{t('im.thread.noOlder')}</span>
+              )}
+              <span style={{ marginLeft: 'auto' }}>
+                <Button size="sm" kind="ghost" onClick={q.reload}>
+                  {t('im.btn.refresh')}
+                </Button>
+              </span>
+            </div>
+          )}
 
-          <div style={{ position: 'relative' }}>
+          <div className="im-thread-stage">
             <div
-              className="scroll"
+              className="scroll im-thread-scroll"
               ref={scrollRef}
               onScroll={onThreadScroll}
-              style={{ maxHeight: '58vh', paddingRight: 2 }}
             >
+              {!showDetails && hasMsgs && !noOlder && (
+                <div style={{ textAlign: 'center', marginBottom: 10 }}>
+                  <Button size="sm" kind="ghost" busy={olderLoading} onClick={loadOlder}>
+                    加载更早消息
+                  </Button>
+                </div>
+              )}
               {shown.length === 0 ? (
-                <div className="muted hint" style={{ textAlign: 'center', padding: 18 }}>
-                  {sysRows.length > 0
-                    ? t('im.sys.allHidden', { n: sysRows.length })
-                    : t('im.thread.empty')}
+                <div className="muted hint" style={{ textAlign: 'center', padding: 24 }}>
+                  {showDetails
+                    ? (sysRows.length > 0
+                        ? t('im.sys.allHidden', { n: sysRows.length })
+                        : t('im.thread.empty'))
+                    : '暂无聊天记录，在下方输入消息即可开始对话'}
                 </div>
               ) : null}
               {shown.map((m, i) => {
@@ -820,11 +905,13 @@ export default function MessageThread(props: {
                 } else if (kind === 'audio') {
                   body = <AudioBody p={p ?? {}} />
                 } else if (kind === 'unknown' && !(p?.text ?? '').trim()) {
-                  body = (
+                  body = showDetails ? (
                     <span style={{ fontSize: 12.5 }}>
                       <span className="mono">[message_type {String(m.message_type ?? '?')}]</span>
                       <span className="muted" style={{ fontSize: 11 }}> · {t('im.msg.unknownNote')}</span>
                     </span>
+                  ) : (
+                    <span className="muted" style={{ fontSize: 12.5 }}>[暂不支持展示的消息]</span>
                   )
                 } else {
                   // text (以及任何带 parsed.text 的可读内容): [名] 命中开映射
@@ -849,7 +936,7 @@ export default function MessageThread(props: {
                 return (
                   <div
                     key={m.server_message_id ?? `${i}`}
-                    title={rowTitle(m)}
+                    title={showDetails ? rowTitle(m) : undefined}
                     style={{
                       display: 'flex',
                       gap: 8,
@@ -870,7 +957,7 @@ export default function MessageThread(props: {
                           justifyContent: known && self ? 'flex-end' : 'flex-start',
                         }}
                       >
-                        {!known && <Badge tone="warn">{t('im.thread.dirUnknown')}</Badge>}
+                        {showDetails && !known && <Badge tone="warn">{t('im.thread.dirUnknown')}</Badge>}
                         {!known && dayChanged && ts !== null && (
                           <span className="muted">{stampTime(ts)}</span>
                         )}
@@ -884,7 +971,7 @@ export default function MessageThread(props: {
                             {ts !== null ? stampTime(ts) : '—'}
                           </span>
                         )}
-                        {m.status !== null && m.status !== undefined && m.status !== 0 && (
+                        {showDetails && m.status !== null && m.status !== undefined && m.status !== 0 && (
                           <Badge tone="warn">status {m.status}</Badge>
                         )}
                       </div>
@@ -898,7 +985,7 @@ export default function MessageThread(props: {
                           }}
                         >
                           {systemLabel(p)}
-                          {m.message_type !== null && m.message_type !== undefined && (
+                          {showDetails && m.message_type !== null && m.message_type !== undefined && (
                             <span className="mono"> · #{m.message_type}</span>
                           )}
                         </div>
@@ -919,7 +1006,7 @@ export default function MessageThread(props: {
                           }}
                         >
                           {body}
-                          {kind !== 'unknown' && (
+                          {showDetails && kind !== 'unknown' && (
                             <span
                               className="mono muted"
                               style={{ fontSize: 9.5, opacity: 0.55, marginLeft: 8 }}
@@ -942,71 +1029,84 @@ export default function MessageThread(props: {
             {newBelow && (
               <button
                 type="button"
+                className="im-new-below-btn"
                 onClick={scrollToBottom}
-                style={{
-                  position: 'absolute',
-                  right: 14,
-                  bottom: 12,
-                  zIndex: 5,
-                  cursor: 'pointer',
-                  border: '1px solid var(--line)',
-                  background: 'var(--bg3)',
-                  color: 'var(--fg)',
-                  borderRadius: 999,
-                  padding: '4px 12px',
-                  fontSize: 12,
-                  boxShadow: '0 2px 8px rgba(0,0,0,.18)',
-                }}
               >
                 {t('im.thread.newBelow')}
               </button>
             )}
           </div>
 
-          {/* 底部内嵌发信输入框 (Requirement 1 & 12) */}
-          <div style={{ marginTop: 10, borderTop: '1px solid var(--line)', paddingTop: 10, display: 'flex', gap: 8, alignItems: 'center' }}>
-            <input
-              type="text"
+          {/* 底部常驻多行私信输入框 */}
+          <div className="im-composer">
+            <textarea
+              ref={textareaRef}
+              rows={2}
+              className="im-composer-input"
               value={draftText}
-              onChange={(e) => setDraftText(e.target.value)}
+              onChange={(e) => {
+                setDraftText(e.target.value)
+                syncComposerHeight(e.currentTarget)
+              }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault()
                   void handleSend()
                 }
               }}
-              placeholder="输入私信内容，按回车直接发送..."
+              placeholder="输入私信内容，Enter 发送，Shift+Enter 换行..."
               disabled={sending}
-              style={{
-                flex: 1,
-                background: 'var(--bg2)',
-                border: '1px solid var(--line)',
-                borderRadius: 8,
-                padding: '8px 12px',
-                color: 'var(--fg)',
-                fontSize: 13,
-                outline: 'none',
-              }}
             />
-            <Button
-              kind="primary"
-              busy={sending}
-              disabled={!draftText.trim() || sending}
-              onClick={() => void handleSend()}
-            >
-              发送
-            </Button>
-          </div>
-
-          <div className="muted hint" style={{ marginTop: 6 }}>
-            {t('im.thread.note1')}
+            <div className="im-composer-foot">
+              <div className="im-composer-meta">
+                {props.realDmEnabled !== undefined && (
+                  showDetails ? (
+                    <span
+                      className={`im-composer-gate ${props.realDmEnabled ? 'is-open' : 'is-blocked'}`}
+                      title={
+                        props.realDmEnabled
+                          ? '后端五道闸门已放行，可直接发出私信'
+                          : ((props.blockedReasons ?? []).join('；') || '当前未放行真实发送')
+                      }
+                    >
+                      {props.realDmEnabled
+                        ? `🟢 真发就绪${props.transportLabel ? ` · ${props.transportLabel}` : ''}`
+                        : '🛡️ 已拦截：点击上方开启私信真实发送'}
+                    </span>
+                  ) : (
+                    <span className={`im-composer-gate ${props.realDmEnabled ? 'is-open' : 'is-blocked'}`}>
+                      {props.realDmEnabled ? '🟢 可发送私信 · Enter 发送' : '⏸ 请先在上方开启私信发送'}
+                    </span>
+                  )
+                )}
+                {showDetails ? (
+                  <span
+                    className="im-composer-hint"
+                    title={`${t('im.thread.note1')}\n${t('im.thread.note2')}`}
+                  >
+                    Enter 发送 · Shift+Enter 换行
+                  </span>
+                ) : (
+                  <span className="im-composer-hint">
+                    {props.realDmEnabled === undefined ? 'Enter 发送 · Shift+Enter 换行' : 'Shift+Enter 换行'}
+                  </span>
+                )}
+              </div>
+              <div className="im-composer-actions">
+                <Button
+                  kind="primary"
+                  size="sm"
+                  busy={sending}
+                  disabled={!draftText.trim() || sending}
+                  onClick={() => void handleSend()}
+                >
+                  发送
+                </Button>
+              </div>
+            </div>
           </div>
         </>
       )}
-      </Async>
-      <div className="muted hint" style={{ marginTop: 6 }}>
-        {t('im.thread.note2')}
-      </div>
-    </>
+    </Async>
   )
 }

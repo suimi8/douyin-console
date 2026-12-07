@@ -1,6 +1,6 @@
 import os, re, sys
 
-P = r"C:\Users\suimi\AppData\Roaming\douyin\Cache\Cache_Data\f_00625e"
+P = os.path.expanduser(r"~\AppData\Roaming\douyin\Cache\Cache_Data\f_00625e")
 data = open(P, "rb").read()
 
 # find module 954938 definition: "954938:function("

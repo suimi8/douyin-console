@@ -803,6 +803,9 @@ CREATE TABLE IF NOT EXISTS lead_campaigns (
     profile_hook TEXT NOT NULL DEFAULT '',
     reply_style TEXT NOT NULL DEFAULT 'peer_helper',
     reply_prompt TEXT NOT NULL DEFAULT '',
+    topic TEXT NOT NULL DEFAULT '',
+    reply_mode TEXT NOT NULL DEFAULT 'ai_topic',
+    script_templates_json TEXT NOT NULL DEFAULT '[]',
     city TEXT NOT NULL DEFAULT '',
     max_per_hour INTEGER NOT NULL DEFAULT 8,
     max_per_day INTEGER NOT NULL DEFAULT 30,
@@ -830,6 +833,11 @@ CREATE TABLE IF NOT EXISTS lead_captures (
     aweme_id TEXT NOT NULL DEFAULT '',
     aweme_desc TEXT DEFAULT '',
     aweme_author TEXT NOT NULL DEFAULT '',
+    aweme_author_sec_uid TEXT NOT NULL DEFAULT '',
+    aweme_cover TEXT NOT NULL DEFAULT '',
+    aweme_create_time REAL,
+    aweme_comment_count INTEGER NOT NULL DEFAULT 0,
+    aweme_digg_count INTEGER NOT NULL DEFAULT 0,
     room_id TEXT DEFAULT '',
     cid TEXT NOT NULL DEFAULT '',
     comment_id TEXT NOT NULL DEFAULT '',
@@ -839,10 +847,16 @@ CREATE TABLE IF NOT EXISTS lead_captures (
     peer_sec_uid TEXT DEFAULT '',
     peer_name TEXT DEFAULT '',
     peer_nickname TEXT NOT NULL DEFAULT '',
+    peer_ip_label TEXT NOT NULL DEFAULT '',
     comment_text TEXT NOT NULL DEFAULT '',
+    comment_digg_count INTEGER NOT NULL DEFAULT 0,
+    comment_create_time REAL,
     matched_keywords_json TEXT NOT NULL DEFAULT '[]',
     intent_score INTEGER NOT NULL DEFAULT 0,
     intent_reason TEXT DEFAULT '',
+    intent_tags_json TEXT NOT NULL DEFAULT '[]',
+    recommended_action TEXT NOT NULL DEFAULT 'reply',
+    video_relevance_score INTEGER NOT NULL DEFAULT 0,
     score INTEGER NOT NULL DEFAULT 0,
     score_reason TEXT NOT NULL DEFAULT '',
     reply_draft TEXT DEFAULT '',
@@ -1213,6 +1227,268 @@ def _quote_alias(name: str) -> str:
     return '"%s"' % (name or "").replace('"', '""')
 
 
+_SQL_TRIVIA = ("ws", "line_comment", "block_comment")
+
+
+def _find_table_refs(
+    toks: List[Tuple[str, str, int, int]],
+) -> List[Tuple[int, int, str, str, bool, str, str]]:
+    """找出所有 FROM/JOIN 后的表引用 (支持括号表引用、子查询/TVF 后逗号列表、schema 点空白/注释)。
+
+    返回列表元素: (start_i, end_i, raw, plain, has_alias, schema_prefix, alias_text)。
+    """
+    n = len(toks)
+    refs: List[Tuple[int, int, str, str, bool, str, str]] = []
+    seen_starts: set = set()
+
+    def _skip_trivia(idx: int, limit: int) -> int:
+        while idx < limit and toks[idx][0] in _SQL_TRIVIA:
+            idx += 1
+        return idx
+
+    def _find_matching_paren(open_i: int, limit: int) -> int:
+        depth = 0
+        k = open_i
+        while k < limit:
+            if toks[k][0] == "op":
+                if toks[k][1] == "(":
+                    depth += 1
+                elif toks[k][1] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        return k
+            k += 1
+        return limit
+
+    def _skip_alias(idx: int, limit: int) -> Tuple[int, bool, str]:
+        k = _skip_trivia(idx, limit)
+        if k < limit and toks[k][0] == "ident" and toks[k][1].upper() == "AS":
+            m = _skip_trivia(k + 1, limit)
+            if m < limit and toks[m][0] in ("ident", "qident"):
+                return m + 1, True, toks[m][1]
+        elif (k < limit and toks[k][0] in ("ident", "qident")
+              and toks[k][1].upper() not in _SQL_FROM_STOP_WORDS):
+            return k + 1, True, toks[k][1]
+        return idx, False, ""
+
+    def _skip_indexed_by(idx: int, limit: int) -> int:
+        k = _skip_trivia(idx, limit)
+        if k < limit and toks[k][0] == "ident":
+            kw = toks[k][1].upper()
+            if kw == "INDEXED":
+                m = _skip_trivia(k + 1, limit)
+                if m < limit and toks[m][0] == "ident" and toks[m][1].upper() == "BY":
+                    idx_i = _skip_trivia(m + 1, limit)
+                    if idx_i < limit and toks[idx_i][0] in ("ident", "qident"):
+                        return idx_i + 1
+            elif kw == "NOT":
+                m = _skip_trivia(k + 1, limit)
+                if m < limit and toks[m][0] == "ident" and toks[m][1].upper() == "INDEXED":
+                    return m + 1
+        return idx
+
+    def _try_single_paren_table(
+        open_i: int, close_i: int
+    ) -> Optional[Tuple[str, str, str, bool]]:
+        """若括号内严格只有单个表引用 (可多层嵌套括号及别名), 返回 (raw, schema_prefix, alias, has_alias)。"""
+        inner = _skip_trivia(open_i + 1, close_i)
+        if inner >= close_i:
+            return None
+        if toks[inner][0] == "op" and toks[inner][1] == "(":
+            inner_close = _find_matching_paren(inner, close_i)
+            if inner_close >= close_i:
+                return None
+            sub = _try_single_paren_table(inner, inner_close)
+            if sub is None:
+                return None
+            after_i, has_a, a_txt = _skip_alias(inner_close + 1, close_i)
+            after_i = _skip_indexed_by(after_i, close_i)
+            if _skip_trivia(after_i, close_i) != close_i:
+                return None
+            raw, schema_prefix, inner_alias, inner_has = sub
+            return raw, schema_prefix, a_txt or inner_alias, has_a or inner_has
+        if toks[inner][0] not in ("ident", "qident"):
+            return None
+        if toks[inner][0] == "ident" and toks[inner][1].upper() in (
+            "SELECT", "WITH", "VALUES"
+        ):
+            return None
+        raw = toks[inner][1]
+        schema_prefix = ""
+        cur_end = inner + 1
+        dot_i = _skip_trivia(cur_end, close_i)
+        if dot_i < close_i and toks[dot_i][0] == "op" and toks[dot_i][1] == ".":
+            tbl_i = _skip_trivia(dot_i + 1, close_i)
+            if tbl_i < close_i and toks[tbl_i][0] in ("ident", "qident"):
+                schema_prefix = toks[inner][1] + "."
+                raw = toks[tbl_i][1]
+                cur_end = tbl_i + 1
+            else:
+                return None
+        # 括号内若是表值函数 (如 (json_each('[1]'))) 不是普通表
+        after_name = _skip_trivia(cur_end, close_i)
+        if after_name < close_i and toks[after_name][0] == "op" and toks[after_name][1] == "(":
+            return None
+        after_alias, has_a, a_txt = _skip_alias(cur_end, close_i)
+        after_idx = _skip_indexed_by(after_alias, close_i)
+        if _skip_trivia(after_idx, close_i) != close_i:
+            return None
+        return raw, schema_prefix, a_txt, has_a
+
+    def _scan_table_list(j: int, limit: int) -> None:
+        while j < limit:
+            j = _skip_trivia(j, limit)
+            if j >= limit:
+                break
+            kind, text = toks[j][0], toks[j][1]
+            # 1) 括号项: 子查询 (SELECT ...), 括号包裹单表 (danmaku), 或括号包裹 join/逗号表列表
+            if kind == "op" and text == "(":
+                close_i = _find_matching_paren(j, limit)
+                if close_i >= limit:
+                    break
+                inner = _skip_trivia(j + 1, close_i)
+                is_subquery = (
+                    inner < close_i
+                    and toks[inner][0] == "ident"
+                    and toks[inner][1].upper() in ("SELECT", "WITH", "VALUES")
+                )
+                if is_subquery:
+                    # 派生表内层 SELECT 由外层循环独立扫到; 跳过整个 (...) 及可选别名后继续逗号列表
+                    end_i, _ha, _at = _skip_alias(close_i + 1, limit)
+                else:
+                    single = _try_single_paren_table(j, close_i)
+                    if single is not None:
+                        raw, schema_prefix, inner_alias, inner_has = single
+                        end_i, outer_has, outer_alias = _skip_alias(close_i + 1, limit)
+                        end_i = _skip_indexed_by(end_i, limit)
+                        if j not in seen_starts:
+                            seen_starts.add(j)
+                            refs.append((
+                                j, end_i, raw, _unquote_ident(raw),
+                                outer_has or inner_has, schema_prefix,
+                                outer_alias or inner_alias,
+                            ))
+                    else:
+                        # 括号包裹的复合表列表或 JOIN: 递归扫描内层, 再继续外层逗号列表
+                        _scan_table_list(j + 1, close_i)
+                        end_i, _ha, _at = _skip_alias(close_i + 1, limit)
+                nxt = _skip_trivia(end_i, limit)
+                if nxt < limit and toks[nxt][0] == "op" and toks[nxt][1] == ",":
+                    j = nxt + 1
+                    continue
+                break
+
+            # 2) 普通表名 / schema.表名 / 表值函数 (json_each(...))
+            if kind in ("ident", "qident"):
+                if kind == "ident" and text.upper() in _SQL_FROM_STOP_WORDS:
+                    break
+                start_i = j
+                end_i = j + 1
+                raw = text
+                schema_prefix = ""
+                # schema 限定名 main . tbl (允许点号前后出现空白与注释), start_i 保持在 main 处
+                dot_i = _skip_trivia(end_i, limit)
+                if dot_i < limit and toks[dot_i][0] == "op" and toks[dot_i][1] == ".":
+                    tbl_i = _skip_trivia(dot_i + 1, limit)
+                    if tbl_i < limit and toks[tbl_i][0] in ("ident", "qident"):
+                        schema_prefix = text + "."
+                        raw = toks[tbl_i][1]
+                        end_i = tbl_i + 1
+                # 表值函数 (json_each(...), main.json_each(...)): 跳过平衡括号及别名后继续逗号列表
+                after_name = _skip_trivia(end_i, limit)
+                if after_name < limit and toks[after_name][0] == "op" and toks[after_name][1] == "(":
+                    close_i = _find_matching_paren(after_name, limit)
+                    if close_i >= limit:
+                        break
+                    end_i, _ha, _at = _skip_alias(close_i + 1, limit)
+                else:
+                    end_i, has_alias, alias_text = _skip_alias(end_i, limit)
+                    end_i = _skip_indexed_by(end_i, limit)
+                    if start_i not in seen_starts:
+                        seen_starts.add(start_i)
+                        refs.append((
+                            start_i, end_i, raw, _unquote_ident(raw),
+                            has_alias, schema_prefix, alias_text,
+                        ))
+                nxt = _skip_trivia(end_i, limit)
+                if nxt < limit and toks[nxt][0] == "op" and toks[nxt][1] == ",":
+                    j = nxt + 1
+                    continue
+                break
+
+            break
+
+    i = 0
+    while i < n:
+        kind, text, _s, _e = toks[i]
+        if kind == "ident" and text.upper() in ("FROM", "JOIN"):
+            _scan_table_list(i + 1, n)
+        i += 1
+
+    return refs
+
+
+def _extract_referenced_tables(sql: str) -> Tuple[FrozenSet[str], FrozenSet[str]]:
+    """静态提取 SQL 中 FROM/JOIN 引用的表名与 WITH 定义的 CTE 名 (均小写)。"""
+    toks = _sql_tokens(sql or "")
+    if not toks:
+        return frozenset(), frozenset()
+    refs = _find_table_refs(toks)
+    tables = frozenset(plain.lower() for _s, _e, _r, plain, _ha, _sp, _at in refs if plain)
+
+    # 提取 WITH [RECURSIVE] cte_name [(cols)] AS (...) 中的 CTE 名称
+    ctes: set = set()
+    n = len(toks)
+
+    def _skip(idx: int) -> int:
+        while idx < n and toks[idx][0] in _SQL_TRIVIA:
+            idx += 1
+        return idx
+
+    def _match_p(open_i: int) -> int:
+        depth = 0
+        k = open_i
+        while k < n:
+            if toks[k][0] == "op":
+                if toks[k][1] == "(":
+                    depth += 1
+                elif toks[k][1] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        return k
+            k += 1
+        return n
+
+    i = 0
+    while i < n:
+        if toks[i][0] == "ident" and toks[i][1].upper() == "WITH":
+            j = _skip(i + 1)
+            if j < n and toks[j][0] == "ident" and toks[j][1].upper() == "RECURSIVE":
+                j = _skip(j + 1)
+            while j < n and toks[j][0] in ("ident", "qident"):
+                cname = _unquote_ident(toks[j][1]).lower()
+                k = _skip(j + 1)
+                if k < n and toks[k][0] == "op" and toks[k][1] == "(":
+                    k = _skip(_match_p(k) + 1)
+                if k < n and toks[k][0] == "ident" and toks[k][1].upper() == "AS":
+                    ctes.add(cname)
+                    m = _skip(k + 1)
+                    if m < n and toks[m][0] == "ident" and toks[m][1].upper() in ("NOT", "MATERIALIZED"):
+                        if toks[m][1].upper() == "NOT":
+                            m = _skip(m + 1)
+                        if m < n and toks[m][0] == "ident" and toks[m][1].upper() == "MATERIALIZED":
+                            m = _skip(m + 1)
+                    if m < n and toks[m][0] == "op" and toks[m][1] == "(":
+                        after = _skip(_match_p(m) + 1)
+                        if after < n and toks[after][0] == "op" and toks[after][1] == ",":
+                            j = _skip(after + 1)
+                            continue
+                break
+        i += 1
+
+    return tables, frozenset(ctes)
+
+
 def _rewrite_tenant_sql(sql: str, args: Sequence[Any], scope: TenantScope,
                         cols_of) -> Tuple[str, Tuple[Any, ...]]:
     """把租户过滤下推到 FROM/JOIN 的表上, 返回 (新 SQL, 新参数)。
@@ -1232,8 +1508,7 @@ def _rewrite_tenant_sql(sql: str, args: Sequence[Any], scope: TenantScope,
     if not toks:
         return sql, tuple(args)
 
-    first = next((t for t in toks
-                  if t[0] not in ("ws", "line_comment", "block_comment")), None)
+    first = next((t for t in toks if t[0] not in _SQL_TRIVIA), None)
     if first is None or first[1].upper() not in ("SELECT", "WITH"):
         return sql, tuple(args)
 
@@ -1258,88 +1533,13 @@ def _rewrite_tenant_sql(sql: str, args: Sequence[Any], scope: TenantScope,
         max_idx = max(max_idx, idx)
 
     # --- 2) 找 FROM / JOIN 后的表引用 ---
-    n = len(toks)
-    refs: List[Tuple[int, int, str, str, bool]] = []
-    i = 0
-    while i < n:
-        kind, text, _s, _e = toks[i]
-        if kind == "ident" and text.upper() in ("FROM", "JOIN"):
-            j = i + 1
-            # ⚠ 必须跳过空白与注释 —— "FROM room_samples" 的 FROM 之后
-            # 紧跟的是 ws token, 不跳过就永远匹配不到表名 (过滤静默失效)。
-            while j < n and toks[j][0] in ("ws", "line_comment",
-                                           "block_comment"):
-                j += 1
-            # FROM 后面可能有**逗号分隔**的多个表 ("FROM a, b") ——
-            # 都要过滤, 否则第二个表会泄露。
-            while j < n and toks[j][0] in ("ident", "qident"):
-                name_i = j
-                end_i = j + 1
-                raw = toks[j][1]
-                schema_prefix = ""
-                # schema 限定名 main.tbl —— 改写时必须保留前缀,
-                # 否则会产出 "main.(SELECT ...)" 这种非法 SQL。
-                if (j + 2 < n and toks[j + 1][0] == "op"
-                        and toks[j + 1][1] == "."
-                        and toks[j + 2][0] in ("ident", "qident")):
-                    schema_prefix = toks[j][1] + "."
-                    name_i = j + 2
-                    end_i = j + 3
-                    raw = toks[j + 2][1]
-                # 表值函数 (json_each(...)) 不是表
-                if end_i < n and toks[end_i][1] == "(":
-                    break
-                # 原 SQL 里的别名 (AS x 或裸 x) —— 派生表要沿用它,
-                # 否则 "FROM (SELECT ...) AS tbl x" 会出现重复别名 → 语法错误。
-                alias_text = ""
-                has_alias = False
-                k = end_i
-                # ⚠ 同样要跳过空白与注释 —— 表名后面紧跟的是 ws token,
-                # 不跳过就检测不到别名 (于是原别名 token 留在原地, 变成
-                # "AS tbl s" 这样的重复别名 → 语法错误)。
-                while k < n and toks[k][0] in ("ws", "line_comment",
-                                               "block_comment"):
-                    k += 1
-                if (k < n and toks[k][0] == "ident"
-                        and toks[k][1].upper() == "AS"):
-                    # AS 与别名之间也可能有空白 ("AS x") —— 再跳一次
-                    m = k + 1
-                    while m < n and toks[m][0] in ("ws", "line_comment",
-                                                   "block_comment"):
-                        m += 1
-                    if m < n and toks[m][0] in ("ident", "qident"):
-                        has_alias = True
-                        alias_text = toks[m][1]
-                        # 替换范围要含 "AS x" 两个 token —— 只含 x 会留下
-                        # "AS tbl AS x" 这种双 AS, 也是语法错误。
-                        end_i = m + 1
-                elif (k < n and toks[k][0] in ("ident", "qident")
-                      and toks[k][1].upper() not in _SQL_FROM_STOP_WORDS):
-                    has_alias = True
-                    alias_text = toks[k][1]
-                    end_i = k + 1
-                refs.append((name_i, end_i, raw, _unquote_ident(raw), has_alias,
-                           schema_prefix, alias_text))
-                # 继续看逗号后的下一个表 ("FROM a, b")
-                nxt = end_i
-                while nxt < n and toks[nxt][0] in ("ws", "line_comment",
-                                                    "block_comment"):
-                    nxt += 1
-                if (nxt < n and toks[nxt][0] == "op"
-                        and toks[nxt][1] == ","):
-                    j = nxt + 1
-                    while j < n and toks[j][0] in ("ws", "line_comment",
-                                                   "block_comment"):
-                        j += 1
-                    continue          # 继续 while 循环处理下一个表
-                break               # 没有逗号 → 本 FROM 子句结束
-        i += 1
+    refs = _find_table_refs(toks)
 
     # --- 3) 逐表决定过滤条件 ---
     edits: List[Tuple[int, int, str]] = []
     injected: List[Tuple[int, Any]] = []
     next_idx = max_idx + 1
-    for name_i, end_i, raw, plain, has_alias, schema_prefix, alias_text in refs:
+    for start_i, end_i, raw, plain, has_alias, schema_prefix, alias_text in refs:
         cols = cols_of(plain)
         if not cols:
             continue
@@ -1352,7 +1552,7 @@ def _rewrite_tenant_sql(sql: str, args: Sequence[Any], scope: TenantScope,
             preds.append("owner_id = ?%d" % next_idx)
             injected.append((next_idx, scope.owner_id))
             next_idx += 1
-        if "account_id" in cols and plain not in _TENANT_EXEMPT_TABLES:
+        if "account_id" in cols and plain.lower() not in _TENANT_EXEMPT_TABLES:
             if scope.account_ids:
                 marks = []
                 for aid in scope.account_ids:
@@ -1372,8 +1572,9 @@ def _rewrite_tenant_sql(sql: str, args: Sequence[Any], scope: TenantScope,
         # ⚠ 派生表只能带**一个**别名。原 SQL 的别名 token (end_i 已含它)
         # 会被整个替换掉, 所以这里必须把别名写进派生表 —— 写成
         # "AS tbl s" 是重复别名, SQLite 直接语法错误。
-        derived += " AS %s" % _quote_alias(alias_text or plain)
-        edits.append((toks[name_i][2], toks[end_i - 1][3], derived))
+        effective_alias = _unquote_ident(alias_text) if alias_text else plain
+        derived += " AS %s" % _quote_alias(effective_alias)
+        edits.append((toks[start_i][2], toks[end_i - 1][3], derived))
 
     if not edits:
         return sql, tuple(args)
@@ -1459,6 +1660,9 @@ class Store:
             "ALTER TABLE lead_campaigns ADD COLUMN last_error TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE lead_campaigns ADD COLUMN auto_reply_enabled INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE lead_campaigns ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE lead_campaigns ADD COLUMN topic TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE lead_campaigns ADD COLUMN reply_mode TEXT NOT NULL DEFAULT 'ai_topic'",
+            "ALTER TABLE lead_campaigns ADD COLUMN script_templates_json TEXT NOT NULL DEFAULT '[]'",
             "ALTER TABLE lead_captures ADD COLUMN aweme_author TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE lead_captures ADD COLUMN comment_id TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE lead_captures ADD COLUMN peer_nickname TEXT NOT NULL DEFAULT ''",
@@ -1476,6 +1680,17 @@ class Store:
             "ALTER TABLE lead_captures ADD COLUMN intent_reason TEXT DEFAULT ''",
             "ALTER TABLE lead_captures ADD COLUMN reply_draft TEXT DEFAULT ''",
             "ALTER TABLE lead_captures ADD COLUMN like_status TEXT NOT NULL DEFAULT 'not_supported'",
+            "ALTER TABLE lead_captures ADD COLUMN aweme_author_sec_uid TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE lead_captures ADD COLUMN aweme_cover TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE lead_captures ADD COLUMN aweme_create_time REAL",
+            "ALTER TABLE lead_captures ADD COLUMN aweme_comment_count INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE lead_captures ADD COLUMN aweme_digg_count INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE lead_captures ADD COLUMN peer_ip_label TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE lead_captures ADD COLUMN comment_digg_count INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE lead_captures ADD COLUMN comment_create_time REAL",
+            "ALTER TABLE lead_captures ADD COLUMN intent_tags_json TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE lead_captures ADD COLUMN recommended_action TEXT NOT NULL DEFAULT 'reply'",
+            "ALTER TABLE lead_captures ADD COLUMN video_relevance_score INTEGER NOT NULL DEFAULT 0",
         ):
             try:
                 self._conn.execute(_sql)
@@ -1858,6 +2073,23 @@ class Store:
         with self._lock:
             sql2, args2 = self._apply_tenant(sql, args)
             return [dict(r) for r in self._conn.execute(sql2, tuple(args2)).fetchall()]
+
+    def query_authorized(
+        self,
+        sql: str,
+        args: Sequence[Any] = (),
+        authorizer: Optional[Any] = None,
+    ) -> List[Dict[str, Any]]:
+        """在锁保护下先完成租户改写 (含 PRAGMA table_info 缓存填充), 再安装临时 SQLite authorizer 执行只读查询。"""
+        with self._lock:
+            sql2, args2 = self._apply_tenant(sql, args)
+            if authorizer is None:
+                return [dict(r) for r in self._conn.execute(sql2, tuple(args2)).fetchall()]
+            self._conn.set_authorizer(authorizer)
+            try:
+                return [dict(r) for r in self._conn.execute(sql2, tuple(args2)).fetchall()]
+            finally:
+                self._conn.set_authorizer(None)
 
     def query_one(self, sql: str, args: Sequence[Any] = ()) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -2960,12 +3192,30 @@ class Store:
             out[str(r["status"])] = int(r["n"])
         return out
 
+    def claim_auto_reply(self, rid: int) -> bool:
+        """原子 CAS 认领一条待发送的私信自动回复记录，防止并发双发。"""
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                "UPDATE im_auto_replies SET status='sending' "
+                "WHERE id=? AND status IN ('pending', 'draft', 'failed', 'dry_run')",
+                (int(rid),),
+            )
+            self._conn.commit()
+            affected = cur.rowcount
+            try:
+                cur.close()
+            except Exception:
+                pass
+            return affected > 0
+
     async def resolve_auto_reply(self, rid: int, status: str,
                                  out_text: str = "", by: str = "api") -> bool:
         await self.submit(
             "UPDATE im_auto_replies SET status=?, out_text=COALESCE(NULLIF(?,''),out_text),"
             " resolved_at=?, resolved_by=? WHERE id=?",
             (status, out_text, time.time(), by, int(rid)))
+        await self.flush()
         return True
 
     # ------------------------------------------------ F3: 会话级防重记账
@@ -3429,11 +3679,28 @@ class Store:
                 "db_bytes": os.path.getsize(self.path) if os.path.exists(self.path) else 0}
 
     async def library_delete(self, rid: int) -> bool:
+        scope = self.tenant_scope
+        if scope is not None and not scope.is_admin:
+            oid = (scope.owner_id or "").strip()
+            if not oid:
+                return False
+            # 先确认该行归属当前租户再删，禁止越权删除他人资料库记录
+            row = self.query_one(
+                "SELECT id FROM library_items WHERE id=? AND owner_id=?",
+                (int(rid), oid),
+            )
+            if not row:
+                return False
+            await self.submit(
+                "DELETE FROM library_items WHERE id=? AND owner_id=?",
+                (int(rid), oid),
+            )
+            return True
         await self.submit("DELETE FROM library_items WHERE id=?", (int(rid),))
         return True
 
     async def library_delete_many(self, ids: List[int]) -> int:
-        """批量删除（任务 9：点选删除）。非法 id 静默忽略。"""
+        """批量删除（任务 9：点选删除）。非法 id 静默忽略；非管理员严格限定本租户 owner_id。"""
         good: List[int] = []
         for i in ids:
             try:
@@ -3442,16 +3709,54 @@ class Store:
                 continue
         if not good:
             return 0
+        scope = self.tenant_scope
         n = len(good)
+        ph = ",".join("?" * n)
+        if scope is not None and not scope.is_admin:
+            oid = (scope.owner_id or "").strip()
+            if not oid:
+                return 0
+            own_rows = self.query(
+                "SELECT id FROM library_items WHERE id IN (%s) AND owner_id=?" % ph,
+                tuple(good) + (oid,),
+            )
+            own_ids = [int(r["id"]) for r in own_rows]
+            if not own_ids:
+                return 0
+            ph2 = ",".join("?" * len(own_ids))
+            await self.submit(
+                "DELETE FROM library_items WHERE id IN (%s) AND owner_id=?" % ph2,
+                tuple(own_ids) + (oid,),
+            )
+            await self.log_event("library.delete_many",
+                                 {"ids": len(own_ids), "first": own_ids[:20], "owner_id": oid})
+            return len(own_ids)
         await self.submit(
-            "DELETE FROM library_items WHERE id IN (%s)"
-            % ",".join("?" * n), tuple(good))
+            "DELETE FROM library_items WHERE id IN (%s)" % ph,
+            tuple(good))
         # 审计: 谁在什么时间清掉了哪些记录必须可回溯
         await self.log_event("library.delete_many",
                              {"ids": n, "first": good[:20]})
         return n
 
     async def library_clear(self, kind: Optional[str] = None) -> None:
+        scope = self.tenant_scope
+        if scope is not None and not scope.is_admin:
+            oid = (scope.owner_id or "").strip()
+            if not oid:
+                return
+            if kind:
+                await self.submit(
+                    "DELETE FROM library_items WHERE kind=? AND owner_id=?",
+                    (kind, oid),
+                )
+            else:
+                await self.submit(
+                    "DELETE FROM library_items WHERE owner_id=?",
+                    (oid,),
+                )
+            await self.log_event("library.clear", {"kind": kind or "", "owner_id": oid})
+            return
         if kind:
             await self.submit("DELETE FROM library_items WHERE kind=?", (kind,))
         else:
@@ -4086,7 +4391,8 @@ class Store:
             args.append(psec)
         row = self.query_one(
             "SELECT c.*, g.name AS campaign_name, g.industry AS campaign_industry, "
-            "g.profile_hook AS campaign_profile_hook, g.reply_style AS campaign_reply_style "
+            "g.profile_hook AS campaign_profile_hook, g.reply_style AS campaign_reply_style, "
+            "g.topic AS campaign_topic "
             "FROM lead_captures c "
             "LEFT JOIN lead_campaigns g ON g.id = c.campaign_id "
             "WHERE c.account_id=? AND (" + " OR ".join(conds) + ") "

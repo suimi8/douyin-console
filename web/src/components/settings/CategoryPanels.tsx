@@ -1,7 +1,7 @@
-// 分类面板 + 字段编辑器 + 恢复默认对话框。
+// 分类面板 + 字段编辑器 + 每项设置悬浮 `?` 提示气泡 + 恢复默认对话框。
 // 字段类型判定容错: type 缺失或换名时按 value 的运行时类型兜底。
 
-import type { Dispatch, SetStateAction } from 'react'
+import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import { ApiError } from '../../api'
 import { getLang, t } from '../../i18n'
 import {
@@ -16,13 +16,64 @@ import {
   Select,
   Toggle,
 } from '../ui'
+import { HelpTip, riskOf } from '../SecuritySwitches'
 import type { SettingsPanelCategory, SettingsPanelField } from '../SecuritySwitches'
-import { ENUM_OPTIONS, FIELD_HINTS, FIELD_HINTS_EN, fieldLabel, isStringList, kindOf, toText } from './shared'
+import { ENUM_OPTIONS, fieldLabel, fieldTooltip, isStringList, kindOf, toText } from './shared'
 import type { SettingValue } from './shared'
 
 /** 值特别长的字符串字段跨整行, 避免输入框被压成一两个字宽。 */
-function isWideText(v: unknown): boolean {
+export function isWideText(v: unknown): boolean {
   return typeof v === 'string' && v.length > 24
+}
+
+// ---------------------------------------------------------------- 设置项悬浮 `?` 提示
+
+/**
+ * 挂在每一项设置标签旁的小 `?` 悬浮提示组件。
+ * 同时生效于系统设置页 (Settings.tsx) 与全部工具页的 <PageSettings> 弹窗。
+ */
+export function SettingHelpTip(props: {
+  field: SettingsPanelField
+  hint?: string
+}) {
+  const f = props.field
+  const en = getLang() === 'en'
+  const label = fieldLabel(f.path, f.key)
+  const hint = props.hint || fieldTooltip(f.path) || (en ? 'No description available.' : '暂无说明')
+  const enumVals = ENUM_OPTIONS[f.path]
+  const hasRange = f.min !== null && f.min !== undefined
+
+  const metaParts: string[] = [f.path, `type=${f.type ?? kindOf(f)}`]
+  if (hasRange) {
+    metaParts.push(en ? `range: ${f.min} ~ ${f.max ?? '∞'}` : `范围: ${f.min} ~ ${f.max ?? '不限'}`)
+  }
+  if (enumVals?.length) {
+    metaParts.push(en ? `values: ${enumVals.join(' | ')}` : `可选值: ${enumVals.join(' | ')}`)
+  }
+
+  return (
+    <HelpTip
+      title={label}
+      body={hint}
+      danger={f.danger}
+      dangerNote={
+        f.danger
+          ? en
+            ? 'High-risk protected setting: enabling/relaxing requires confirmation (confirm=true).'
+            : '高危受控项：向高风险方向修改时会触发二次确认 (confirm=true) 并写入审计日志。'
+          : undefined
+      }
+      meta={
+        <div className="setting-tip-meta-list">
+          {metaParts.map((part, i) => (
+            <span key={i} className="setting-tip-meta-chip">
+              {part}
+            </span>
+          ))}
+        </div>
+      }
+    />
+  )
 }
 
 // ---------------------------------------------------------------- 分类 / 字段
@@ -33,6 +84,7 @@ export function CategoryCard(props: {
   setDraft: Dispatch<SetStateAction<Record<string, SettingValue>>>
   onReset: () => void
   resetting: boolean
+  extraActions?: ReactNode
 }) {
   const { cat } = props
   const dirty = (cat.fields ?? []).filter((f) => f.path in props.draft).length
@@ -42,11 +94,13 @@ export function CategoryCard(props: {
   const subtitle = en ? (cat.desc_en ?? cat.desc) : cat.desc
   return (
     <Card
+      className="settings-card"
       title={title}
       subtitle={subtitle}
       actions={
         <>
-          {dirty > 0 && <Badge tone="warn">{dirty} 项待保存</Badge>}
+          {props.extraActions}
+          {dirty > 0 && <Badge tone="warn">{t('set.pending', { n: dirty })}</Badge>}
           <Button size="sm" kind="ghost" busy={props.resetting} onClick={props.onReset}>
             {t('common.reset')}
           </Button>
@@ -72,27 +126,44 @@ export function CategoryCard(props: {
   )
 }
 
-// R2: PageSettings 弹层复用同一字段编辑器, 保持两处渲染/校验一致。
+// R2: PageSettings 弹层复用同一字段编辑器, 保持两处渲染/校验一致, 且每项均自带 `?` 悬浮提示。
 export function FieldEditor(props: {
   field: SettingsPanelField
   value: SettingValue
   onChange: (v: SettingValue) => void
 }) {
   const f = props.field
+  const en = getLang() === 'en'
   const kind = kindOf(f)
-  const hint = getLang() === 'en'
-    ? (FIELD_HINTS_EN[f.path] ?? FIELD_HINTS[f.path])
-    : FIELD_HINTS[f.path]
+  const hint = fieldTooltip(f.path)
   const range =
-    f.min !== null && f.min !== undefined ? `范围 ${f.min} ~ ${f.max ?? '?'}` : undefined
+    f.min !== null && f.min !== undefined
+      ? en
+        ? `Range ${f.min} ~ ${f.max ?? '?'}`
+        : `范围 ${f.min} ~ ${f.max ?? '?'}`
+      : undefined
 
-  const control = f.danger ? (
-    // 高危字段不在这里改: 统一走上方的 SecuritySwitches (带 confirm 流程), 避免两条提交路径。
-    <div className="muted hint">
-      {t('cat.dangerHere')}
-    </div>
+  // 仅底层 4 道核心安全边界 (allow_write / allow_order / full_trust / kill_switch) 锁定到上方 SecuritySwitches;
+  // 其余受控项 (如 im.mode / comment_ai.require_approval) 可直接在此或工具页弹窗编辑，保存时由 Confirm 兜底 confirm=true。
+  const isCoreBoundary = Boolean(riskOf(f.path))
+
+  const control = isCoreBoundary ? (
+    <div className="muted hint">{t('cat.dangerHere')}</div>
   ) : kind === 'bool' ? (
-    <Toggle checked={props.value === true} onChange={props.onChange} label={String(props.value === true)} />
+    <Toggle
+      checked={props.value === true}
+      danger={f.danger}
+      onChange={props.onChange}
+      label={
+        props.value === true
+          ? en
+            ? 'Enabled'
+            : '开启'
+          : en
+            ? 'Disabled'
+            : '关闭'
+      }
+    />
   ) : kind === 'enum' ? (
     <Select
       value={toText(props.value)}
@@ -101,14 +172,14 @@ export function FieldEditor(props: {
     />
   ) : kind === 'int' || kind === 'float' ? (
     // 数值输入定宽: 否则在 form-grid 里会被拉成整列宽, 一行只放得下一个字段。
-    <div style={{ maxWidth: 120 }}>
+    <div style={{ maxWidth: 132 }}>
       <Input
         type="number"
         value={toText(props.value)}
-        onChange={(t) => {
+        onChange={(raw) => {
           // 空串不进草稿: 后端 BOUNDS 校验会把 "" 判为"需要数值"并逐条拒绝, 不如直接忽略。
-          if (t.trim() === '') return
-          const n = Number(t)
+          if (raw.trim() === '') return
+          const n = Number(raw)
           if (!Number.isFinite(n)) return
           props.onChange(kind === 'int' ? Math.round(n) : n)
         }}
@@ -123,18 +194,15 @@ export function FieldEditor(props: {
   return (
     <Field
       label={
-        <span>
-          {fieldLabel(f.path, f.key)}
-          {hint ? <span className="muted"> · {hint}</span> : null}
+        <span className="setting-label-row">
+          <span>{fieldLabel(f.path, f.key)}</span>
+          <SettingHelpTip field={f} hint={hint} />
         </span>
       }
       hint={range}
       danger={f.danger}
     >
       {control}
-      <div className="muted hint" style={{ fontSize: 11.5 }}>
-        <Mono>{f.path}</Mono> · type={f.type ?? '?'}
-      </div>
     </Field>
   )
 }
@@ -152,9 +220,9 @@ function listControl(value: unknown, onChange: (v: unknown) => void) {
   return (
     <Input
       value={value.join(', ')}
-      onChange={(t) =>
+      onChange={(raw) =>
         onChange(
-          t
+          raw
             .split(/[,，]/)
             .map((x) => x.trim())
             .filter(Boolean),
@@ -188,8 +256,7 @@ export function ResetDialog(props: {
             </p>
             <p className="muted hint">
               高危项按当前内置默认复位 (allow_order / full_trust = false;
-              F2 后 allow_write 与 im 真发类默认 true/false, 见设置中心),
-              这一步不需要 confirm。
+              默认写库与真发保护复位为安全值), 这一步不需要 confirm。
             </p>
           </>
         }

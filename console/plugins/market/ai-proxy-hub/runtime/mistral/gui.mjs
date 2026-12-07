@@ -29,7 +29,7 @@
 import { createServer } from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -327,7 +327,7 @@ async function proxyUsageStatus() {
   const list = actionTasks('proxy').map((t) => ({ t, port: taskPort(t) }));
   const proxies = await Promise.all(list.map(async ({ t, port }) => {
     try {
-      const r = await localFetch(`http://127.0.0.1:${port}/admin/usage`);
+      const r = await localFetch(`http://127.0.0.1:${port}/admin/usage`, { headers: proxyAuthHeaders() });
       return { taskId: t.id, port, reachable: true, ...(await r.json()) };
     } catch {
       return { taskId: t.id, port, reachable: false };
@@ -830,12 +830,46 @@ async function localFetch(url, opts = {}, timeoutMs = 2500) {
   finally { clearTimeout(timer); }
 }
 
+function proxyAuthHeaders(extra = {}) {
+  const k = readProxyKey();
+  return k ? { Authorization: `Bearer ${k}`, ...extra } : { ...extra };
+}
+
+function isAllowedHostHeader(rawHost) {
+  const h = String(rawHost || '').trim().toLowerCase();
+  if (!h) return false;
+  if (h.startsWith('[')) return /^\[::1\](?::\d{1,5})?$/.test(h);
+  const m = /^([^:]+)(?::(\d{1,5}))?$/.exec(h);
+  if (!m) return false;
+  return m[1] === '127.0.0.1' || m[1] === 'localhost';
+}
+
+function isAllowedLoopbackOrigin(origin) {
+  return typeof origin === 'string' && /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(origin.trim());
+}
+
+const sha256Buf = (s) => createHash('sha256').update(String(s), 'utf8').digest();
+const safeEqual = (a, b) => {
+  if (!a || !b) return false;
+  return timingSafeEqual(sha256Buf(a), sha256Buf(b));
+};
+
+function guiAuthOk(req) {
+  const expected = readProxyKey();
+  if (!expected) return false;
+  const auth = String(req.headers.authorization || '');
+  const bearer = /^Bearer\s+(.+)$/i.exec(auth)?.[1]?.trim() || '';
+  const xKey = String(req.headers['x-api-key'] || '').trim();
+  const provided = bearer || xKey;
+  return !!provided && safeEqual(provided, expected);
+}
+
 /** 运行中反代的账号池快照（来自 /admin/pool） */
 async function proxyPoolStatus() {
   const list = actionTasks('proxy').map((t) => ({ t, port: taskPort(t) }));
   const proxies = await Promise.all(list.map(async ({ t, port }) => {
     try {
-      const r = await localFetch(`http://127.0.0.1:${port}/admin/pool`);
+      const r = await localFetch(`http://127.0.0.1:${port}/admin/pool`, { headers: proxyAuthHeaders() });
       return { taskId: t.id, port, reachable: true, ...(await r.json()) };
     } catch {
       return { taskId: t.id, port, reachable: false };
@@ -848,7 +882,7 @@ async function proxyPoolStatus() {
 async function reloadProxyPools() {
   const ports = actionTasks('proxy').map((t) => taskPort(t)).filter(Boolean);
   await Promise.allSettled(ports.map((port) =>
-    localFetch(`http://127.0.0.1:${port}/admin/reload`, { method: 'POST' }).catch(() => {})
+    localFetch(`http://127.0.0.1:${port}/admin/reload`, { method: 'POST', headers: proxyAuthHeaders() }).catch(() => {})
   ));
   return ports.length;
 }
@@ -856,10 +890,30 @@ async function reloadProxyPools() {
 /* ============================== HTTP 服务 ============================== */
 const server = createServer(async (req, res) => {
   try {
-    const u = new URL(req.url, `http://${req.headers.host || HOST}`);
+    if (!isAllowedHostHeader(req.headers.host)) {
+      return json(res, 403, { error: 'Forbidden Host header' });
+    }
+    const origin = req.headers.origin;
+    if (origin !== undefined) {
+      if (isAllowedLoopbackOrigin(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin.trim());
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Api-Key');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+      } else {
+        return json(res, 403, { error: 'Forbidden Origin' });
+      }
+    }
+    if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+
+    const u = new URL(req.url, `http://${req.headers.host}`);
     const p = u.pathname;
+    if (req.method === 'GET' && p === '/health') return json(res, 200, { status: 'ok', service: 'mistral-gui' });
     if (req.method === 'GET' && (p === '/' || p === '/index.html')) return serveHtml(res);
     if (req.method === 'GET' && p === '/favicon.ico') { res.writeHead(204); return res.end(); }
+    if (p.startsWith('/api/') && !guiAuthOk(req)) {
+      return json(res, 401, { error: 'Unauthorized: missing or invalid API key' });
+    }
     if (req.method === 'GET' && p === '/api/overview') return json(res, 200, overview());
     if (req.method === 'GET' && p === '/api/accounts') return json(res, 200, { accounts: accountsView() });
     if (req.method === 'POST' && p === '/api/accounts/import') return await handleAccountsImport(req, res);
@@ -938,7 +992,7 @@ function validProxyKey(k) {
 function ensureProxyKey() {
   if (readProxyKey()) return readProxyKey();
   const key = `sk-mistral-${randomUUID().replace(/-/g, '')}`;
-  writeFileSync(PROXY_KEY_FILE, key + '\n', 'utf8');
+  writeFileSync(PROXY_KEY_FILE, key + '\n', { encoding: 'utf8', mode: 0o600 });
   console.log(`[APIkey] 已生成反代访问 key: ${key}（GUI「用量看板」可自定义修改）`);
   return key;
 }
@@ -954,7 +1008,7 @@ async function handleProxyKeySave(req, res) {
   if (body.generate || !raw) {
     // 留空 / 点「随机生成」：生成新 key
     const key = `sk-mistral-${randomUUID().replace(/-/g, '')}`;
-    writeFileSync(PROXY_KEY_FILE, key + '\n', 'utf8');
+    writeFileSync(PROXY_KEY_FILE, key + '\n', { encoding: 'utf8', mode: 0o600 });
     await reloadProxyPools().catch(() => {});   // 立即通知反代重读 key 文件（另有 2.5s 轮询兜底）
     console.log(`[APIkey] 反代 key 已更新（随机生成）`);
     return json(res, 200, { ok: true, key, generated: true });
@@ -962,7 +1016,7 @@ async function handleProxyKeySave(req, res) {
   if (!validProxyKey(raw)) {
     return json(res, 400, { error: 'key 需为 8-64 位，仅限字母、数字和 . _ - 字符' });
   }
-  writeFileSync(PROXY_KEY_FILE, raw + '\n', 'utf8');
+  writeFileSync(PROXY_KEY_FILE, raw + '\n', { encoding: 'utf8', mode: 0o600 });
   await reloadProxyPools().catch(() => {});
   console.log(`[APIkey] 反代 key 已更新（自定义）`);
   json(res, 200, { ok: true, key: raw, generated: false });
@@ -1103,7 +1157,7 @@ server.on('error', async (e) => {
   if (e.code === 'EADDRINUSE') {
     // 端口已被占用：探测是否是本项目的另一个 GUI 实例，是则直接开浏览器复用
     try {
-      const r = await fetch(`http://${HOST}:${PORT}/api/overview`, { signal: AbortSignal.timeout(2500) });
+      const r = await fetch(`http://${HOST}:${PORT}/api/overview`, { headers: proxyAuthHeaders(), signal: AbortSignal.timeout(2500) });
       const j = await r.json();
       if (j && j.env && j.env.node) {
         console.error(`[GUI] 端口 ${PORT} 已被本项目的另一个实例占用（accounts=${j.accounts}），直接打开浏览器复用该实例。`);
@@ -1118,6 +1172,8 @@ server.on('error', async (e) => {
   }
   console.error('[GUI] 服务错误:', e.message);
 });
+
+try { ensureProxyKey(); } catch { /* ignore */ }
 
 server.listen(PORT, HOST, () => {
   const url = `http://${HOST}:${PORT}`;

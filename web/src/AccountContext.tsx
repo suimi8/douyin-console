@@ -1,10 +1,10 @@
-// 全局账号上下文。
+// 全局账号上下文（严格按登录租户 user.id 隔离）。
 //
 // 所有按账号隔离的页面请求都通过 api.ts 自动带 account_id；这里负责：
-//   * 拉 /api/accounts
-//   * 维护当前账号（localStorage: console.activeAccountId）
-//   * 当前账号失效时回退到 is_default，再回退到首个 enabled
-//   * 把当前 id 同步给 api.ts 的模块级变量（供自动注入使用）
+//   * 仅在已登录状态下按当前 user.id 拉取 /api/accounts
+//   * 按租户隔离维护当前账号（localStorage: console.activeAccountId:<userId>）
+//   * 退出登录或切换控制台账号时立即清空内存态与 api.ts 模块级 account_id，杜绝跨租户残留
+//   * 当前账号失效时回退到本租户 is_default，再回退到首个 enabled；无账号时置空
 
 import {
   createContext,
@@ -17,20 +17,47 @@ import {
 } from 'react'
 import type { ReactNode } from 'react'
 import { ApiError, api, setActiveAccountId } from './api'
+import { useAuth } from './AuthContext'
 import type { Account } from './types'
 
-const ACTIVE_KEY = 'console.activeAccountId'
+const LEGACY_ACTIVE_KEY = 'console.activeAccountId'
 
-function readStored(): string {
+function activeKeyFor(userId: string): string {
+  return `${LEGACY_ACTIVE_KEY}:${userId}`
+}
+
+function clearLegacySharedKey(): void {
   try {
-    return localStorage.getItem(ACTIVE_KEY) || ''
+    localStorage.removeItem(LEGACY_ACTIVE_KEY)
+  } catch {
+    /* ignore */
+  }
+}
+
+function readStoredForUser(userId: string): string {
+  if (!userId) return ''
+  try {
+    return localStorage.getItem(activeKeyFor(userId)) || ''
   } catch {
     return ''
   }
 }
 
-// 首屏不再把 localStorage 里的旧 id 直接塞给 api.ts：账号可能已经重新扫码，
-// 旧 id 会让页面在 /api/accounts 返回前发出 404/500 请求。等账号列表校验后再注入。
+function writeStoredForUser(userId: string, accountId: string): void {
+  if (!userId) return
+  try {
+    if (accountId) {
+      localStorage.setItem(activeKeyFor(userId), accountId)
+    } else {
+      localStorage.removeItem(activeKeyFor(userId))
+    }
+  } catch {
+    /* localStorage 不可用不影响本次会话 */
+  }
+}
+
+// 启动时清掉旧版全局共享键，防止上一次 admin 登录遗留的 account_id 串给其他租户。
+clearLegacySharedKey()
 setActiveAccountId('')
 
 interface AccountContextValue {
@@ -56,19 +83,64 @@ function resolveActive(list: Account[], prev: string): string {
 }
 
 export function AccountProvider(props: { children: ReactNode }) {
+  const { isAuthenticated, user, loading: authLoading } = useAuth()
+  const userId = isAuthenticated && user?.id ? String(user.id) : ''
+
   const [accounts, setAccounts] = useState<Account[]>([])
-  // 先留空，等 /api/accounts 校验完旧 id 再启用；避免旧账号 id 抢先发请求。
-  const storedRef = useRef(readStored())
+  const [accountsOwnerId, setAccountsOwnerId] = useState<string>('')
   const [activeId, setActiveId] = useState<string>('')
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState<boolean>(true)
   const [error, setError] = useState<ApiError | null>(null)
   const [tick, setTick] = useState(0)
-  const activeRef = useRef(activeId)
-  activeRef.current = activeId
+  const ownerRef = useRef<string>('')
+
+  // 同步隔离：在 userId 刚变化但 effect 尚未执行的渲染帧内，也绝不透出上一位租户的 accounts/activeId。
+  const scopeMatches = Boolean(isAuthenticated && userId && accountsOwnerId === userId)
+  const scopedAccounts = useMemo(
+    () => (scopeMatches ? accounts : []),
+    [scopeMatches, accounts],
+  )
+  const scopedActiveId = scopeMatches ? activeId : ''
+  const effectiveLoading = authLoading || (Boolean(userId) && (loading || !scopeMatches))
+
+  // 如果渲染时检测到租户切换或退出，立刻同步清掉 api.ts 的全局 currentAccountId，杜绝子组件抢跑发旧 ID。
+  if (ownerRef.current !== userId) {
+    setActiveAccountId('')
+  }
 
   useEffect(() => {
+    clearLegacySharedKey()
+
+    if (authLoading) {
+      setActiveAccountId('')
+      setLoading(true)
+      return
+    }
+
+    if (!isAuthenticated || !userId) {
+      ownerRef.current = ''
+      setActiveAccountId('')
+      setAccounts([])
+      setAccountsOwnerId('')
+      setActiveId('')
+      setError(null)
+      setLoading(false)
+      return
+    }
+
     let cancelled = false
+    const switchingUser = ownerRef.current !== userId
+    ownerRef.current = userId
+    if (switchingUser) {
+      setActiveAccountId('')
+      setAccounts([])
+      setActiveId('')
+      setAccountsOwnerId('')
+      setError(null)
+    }
     setLoading(true)
+
+    const preferredId = readStoredForUser(userId)
     api
       .get<{ accounts?: Account[] }>('/api/accounts')
       .then((r) => {
@@ -76,61 +148,67 @@ export function AccountProvider(props: { children: ReactNode }) {
         const list = (r.accounts ?? []).filter(
           (a): a is Account => !!a && typeof a.account_id === 'string',
         )
-        const next = resolveActive(list, storedRef.current)
+        const next = resolveActive(list, preferredId)
         setActiveAccountId(next)
-        if (next !== activeRef.current) {
-          activeRef.current = next
-          setActiveId(next)
-        }
         setAccounts(list)
+        setAccountsOwnerId(userId)
+        setActiveId(next)
+        writeStoredForUser(userId, next)
         setError(null)
       })
       .catch((e: unknown) => {
-        if (!cancelled) {
-          setError(e instanceof ApiError ? e : new ApiError(0, String(e)))
-        }
+        if (cancelled) return
+        setActiveAccountId('')
+        setAccounts([])
+        setAccountsOwnerId(userId)
+        setActiveId('')
+        setError(e instanceof ApiError ? e : new ApiError(0, String(e)))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
       })
+
     return () => {
       cancelled = true
     }
-  }, [tick])
+  }, [authLoading, isAuthenticated, userId, tick])
 
   useEffect(() => {
-    if (!activeId) return
+    if (!scopeMatches || !userId) return
     setActiveAccountId(activeId)
-    try {
-      localStorage.setItem(ACTIVE_KEY, activeId)
-    } catch {
-      /* localStorage 不可用不影响本次会话 */
-    }
-  }, [activeId])
+    writeStoredForUser(userId, activeId)
+  }, [scopeMatches, userId, activeId])
 
-  const setActive = useCallback((id: string) => {
-    setActiveAccountId(id)
-    setActiveId(id)
-  }, [])
+  const setActive = useCallback(
+    (id: string) => {
+      if (!scopeMatches || !userId) return
+      // 只允许切换到属于当前租户的账号，禁止注入任意未知 account_id
+      if (id && !scopedAccounts.some((a) => a.account_id === id)) return
+      setActiveAccountId(id)
+      setActiveId(id)
+      writeStoredForUser(userId, id)
+    },
+    [scopeMatches, userId, scopedAccounts],
+  )
 
   const reload = useCallback(() => setTick((n) => n + 1), [])
 
   const activeAccount = useMemo(
-    () => accounts.find((a) => a.account_id === activeId) ?? null,
-    [accounts, activeId],
+    () => scopedAccounts.find((a) => a.account_id === scopedActiveId) ?? null,
+    [scopedAccounts, scopedActiveId],
   )
 
   const value = useMemo<AccountContextValue>(
     () => ({
-      accounts,
+      accounts: scopedAccounts,
       activeAccount,
-      activeAccountId: activeId,
-      loading,
-      error,
+      activeAccountId: scopedActiveId,
+      loading: effectiveLoading,
+      error: scopeMatches ? error : null,
       setActive,
       reload,
     }),
-    [accounts, activeAccount, activeId, loading, error, setActive, reload],
+    [scopedAccounts, activeAccount, scopedActiveId, effectiveLoading, scopeMatches, error, setActive, reload],
   )
 
   return <AccountContext.Provider value={value}>{props.children}</AccountContext.Provider>

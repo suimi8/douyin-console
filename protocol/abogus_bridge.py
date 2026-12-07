@@ -103,10 +103,14 @@ class ABogusSigner:
             raise ABogusError("signer exited (code=%s): %s" % (self._proc.returncode, self._tail_stderr()))
         req = {"url": url, "method": method}
         if body is not None:
-            import base64
             if isinstance(body, str):
-                body = body.encode("utf-8")
-            req["body_b64"] = base64.b64encode(body).decode("ascii")
+                # 文本/表单 POST body 直接传 UTF-8 字符串，确保 bdms VM 完整把 body 编入 a_bogus
+                req["body"] = body
+            else:
+                import base64
+                raw_b = bytes(body)
+                req["body_b64"] = base64.b64encode(raw_b).decode("ascii")
+                req["body_type"] = "binary"
 
         with self._lock:
             self._seq += 1

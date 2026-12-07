@@ -3,7 +3,7 @@
  * local-fs-mcp.mjs — 内置零依赖 MCP Server（本地文件系统读写检索）
  *
  * 同时支持三种接入方式:
- *   1. Stdio MCP: `node src/local-fs-mcp.mjs [--root D:\Downloads\Dia]`（兼容换行 JSON-RPC 与 Content-Length 帧）
+ *   1. Stdio MCP: `node src/local-fs-mcp.mjs [--root /path/to/workspace]`（兼容换行 JSON-RPC 与 Content-Length 帧）
  *   2. Streamable HTTP MCP: 由 `src/proxy-server.mjs` 挂载在 `POST /mcp`（如 http://127.0.0.1:8799/mcp）
  *   3. Magpie 插件内置托管工具: `index.mjs` 通过 `createMagpieFsTools()` 直接暴露于 `http://127.0.0.1:3425/mcp/magpie/tools`
  */

@@ -3,7 +3,7 @@
 import json, os, sys, base64, collections
 from urllib.parse import urlparse, parse_qsl
 
-P = r"D:/Downloads/抖音逆向/抖音IM窗口+消息查询和发送.har"
+P = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"抖音IM窗口+消息查询和发送.har")
 
 def iter_entries(path):
     """逐个吐出 log.entries 里的元素（JSON 对象）。容忍尾部截断。"""

@@ -1,7 +1,7 @@
 import os, re, json
 
-CD = r"C:\Users\suimi\AppData\Roaming\douyin\Cache\Cache_Data"
-OUT = r"D:\Downloads\抖音逆向\out"
+CD = os.path.expanduser(r"~\AppData\Roaming\douyin\Cache\Cache_Data")
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out")
 
 # ---------- A. 全缓存扫描 acrawler 定义 ----------
 print("=" * 78)

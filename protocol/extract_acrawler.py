@@ -1,7 +1,7 @@
 import os, re, zlib, gzip, io, brotli  # noqa
 
-CD = r"C:\Users\suimi\AppData\Roaming\douyin\Cache\Cache_Data"
-OUT = r"D:\Downloads\抖音逆向\out\acrawler"
+CD = os.path.expanduser(r"~\AppData\Roaming\douyin\Cache\Cache_Data")
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\acrawler")
 os.makedirs(OUT, exist_ok=True)
 
 def try_decompress(data):

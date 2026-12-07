@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, getConsoleToken } from '../api'
 import { getDeviceFingerprint } from '../lib/fingerprint'
 import { usePermissions } from '../hooks/usePermissions'
+import { useViewMode, SimpleGuideBox } from '../hooks/useViewMode'
+import { StepWizardBar, type WizardStepDef } from '../components/StepWizard'
 import {
   Badge,
   Button,
@@ -25,6 +27,7 @@ import {
 import '../styles/ai-proxy.css'
 
 type DsTab = 'chat' | 'accounts' | 'sessions' | 'admin_ops'
+type DsGuideStep = 'accounts' | 'chat' | 'sessions'
 type DsBackend = 'auto' | 'deepseek_web' | 'deepseek_proxy'
 type LoginMethod = 'token' | 'password' | 'sms'
 
@@ -119,7 +122,11 @@ function errMsg(e: unknown): string {
 
 export default function DeepSeekProxyWorkbench(props: { embedded?: boolean }) {
   const { isAdmin } = usePermissions()
+  const { showDetails } = useViewMode()
   const [tab, setTab] = useState<DsTab>('chat')
+  const [guideStep, setGuideStep] = useState<DsGuideStep>('accounts')
+  const initialGuidedRef = useRef(false)
+  const userPickedTabRef = useRef(false)
   const [status, setStatus] = useState<DsStatusResp | null>(null)
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState<unknown>(null)
@@ -189,8 +196,28 @@ export default function DeepSeekProxyWorkbench(props: { embedded?: boolean }) {
   }, [loadStatus])
 
   useEffect(() => {
-    if (!isAdmin && tab === 'admin_ops') setTab('chat')
-  }, [isAdmin, tab])
+    if ((!isAdmin || !showDetails) && tab === 'admin_ops') setTab('chat')
+  }, [isAdmin, showDetails, tab])
+
+  useEffect(() => {
+    if (!showDetails && guideStep === 'accounts' && tab === 'chat' && !userPickedTabRef.current) {
+      setTab('accounts')
+    }
+  }, [showDetails, guideStep, tab])
+
+  // 首次状态加载后一次性高亮下一步待完成环节，不劫持用户后续手动切换
+  useEffect(() => {
+    if (!status || initialGuidedRef.current || userPickedTabRef.current) return
+    initialGuidedRef.current = true
+    const hasChannel = (status.credentials?.length ?? 0) > 0 || Boolean(status.proxy_cluster?.reachable)
+    if (!hasChannel) {
+      setGuideStep('accounts')
+      if (!showDetails) setTab('accounts')
+    } else {
+      setGuideStep('chat')
+      setTab('chat')
+    }
+  }, [status, showDetails])
 
   // -------------------- Chat Playground --------------------
   const sendChat = async () => {
@@ -209,7 +236,7 @@ export default function DeepSeekProxyWorkbench(props: { embedded?: boolean }) {
           '/api/ai_proxies/deepseek/v1/tools/search',
           { query: text, count: 5 },
           undefined,
-          20000,
+          45000,
         )
         const hits = sr.results || []
         if (hits.length) {
@@ -515,6 +542,81 @@ export default function DeepSeekProxyWorkbench(props: { embedded?: boolean }) {
   const models = status?.models || []
   const sessionRows = status?.session_rows || []
   const proxyCluster = status?.proxy_cluster
+  const credsCount = creds.length
+  const sessionCount = Number(status?.sessions?.sessions ?? sessionRows.length ?? 0)
+
+  const handleTabChange = useCallback((nextTab: DsTab) => {
+    userPickedTabRef.current = true
+    setTab(nextTab)
+    if (nextTab === 'accounts' || nextTab === 'admin_ops') setGuideStep('accounts')
+    else if (nextTab === 'sessions') setGuideStep('sessions')
+    else setGuideStep('chat')
+  }, [])
+
+  const handleGuideStepChange = useCallback((step: DsGuideStep) => {
+    userPickedTabRef.current = true
+    setGuideStep(step)
+    setTab(step)
+  }, [])
+
+  const guideSteps = useMemo<WizardStepDef<DsGuideStep>[]>(() => {
+    if (!showDetails) {
+      return [
+        {
+          id: 'accounts',
+          title: '绑定账号',
+          desc: '手机登录或粘贴 Token 绑定你的 DeepSeek 账号',
+          done: credsCount > 0 || Boolean(proxyCluster?.reachable),
+          badge: credsCount > 0 ? `已绑 ${credsCount} 个` : proxyCluster?.reachable ? '已就绪' : '待绑定',
+        },
+        {
+          id: 'chat',
+          title: '在线对话',
+          desc: '支持深度思考 (R1) 与联网搜索问答',
+          done: messages.length > 0,
+          lockReason: '请先在第 1 步绑定你的 DeepSeek 账号',
+          badge: messages.length > 0 ? `${messages.length} 条对话` : '去对话',
+        },
+        {
+          id: 'sessions',
+          title: '历史会话',
+          desc: '查看或清理你近期保存的对话记录',
+          done: sessionCount > 0,
+          lockReason: '请先完成对话后再管理历史会话',
+          badge: sessionCount > 0 ? `${sessionCount} 条` : '暂无',
+        },
+      ]
+    }
+    return [
+      {
+        id: 'accounts',
+        title: '绑定凭据 / 检测集群',
+        desc: '导入个人 userToken / 手机登录，或确认本地 8761 集群在线',
+        done: credsCount > 0 || Boolean(proxyCluster?.reachable),
+        badge: credsCount > 0
+          ? `${credsCount} 个凭据`
+          : proxyCluster?.reachable
+            ? '集群在线'
+            : '待绑定',
+      },
+      {
+        id: 'chat',
+        title: '对话验证与接入底座',
+        desc: '测试深度思考 R1 / 联网检索流式对话并同步大模型底座',
+        done: messages.length > 0,
+        lockReason: '请先在第 1 步绑定 DeepSeek 凭据或确保本地反代集群在线',
+        badge: messages.length > 0 ? `${messages.length} 条对话` : '待验证',
+      },
+      {
+        id: 'sessions',
+        title: '会话树管理',
+        desc: '查看模型调用统计与多租户隔离的上游对话会话树',
+        done: sessionCount > 0,
+        lockReason: '请先完成对话验证或产生上游会话后再管理会话树',
+        badge: sessionCount > 0 ? `${sessionCount} 条会话` : '暂无会话',
+      },
+    ]
+  }, [showDetails, credsCount, proxyCluster?.reachable, messages.length, sessionCount])
 
   const tabsList = useMemo(() => {
     const base: { key: DsTab; label: string; count?: number }[] = [
@@ -534,100 +636,163 @@ export default function DeepSeekProxyWorkbench(props: { embedded?: boolean }) {
       {toast ? <div className="aip-toast">✅ {toast}</div> : null}
 
       {/* Hero 总览 */}
-      <div className="aip-hero">
-        <div className="aip-hero-top">
-          <div className="aip-hero-title">
-            <span style={{ fontSize: 22 }}>🐳</span>
-            <h2>DeepSeek 反代网关工作台</h2>
-            <Badge tone={status?.adapter_ready ? 'ok' : 'warn'}>
-              网页端 PoW 适配器 {status?.adapter_ready ? '已就绪' : '未就绪'}
-            </Badge>
-            <Badge tone={proxyCluster?.reachable ? 'ok' : 'neutral'}>
-              本地集群 {proxyCluster?.reachable ? `在线 (${proxyCluster.latency_ms ?? 0}ms)` : '未连接'}
-            </Badge>
-            {isAdmin ? <Badge tone="info">管理员全权视图</Badge> : <Badge tone="neutral">多租户隔离视图</Badge>}
-          </div>
-          <div className="aip-hero-actions">
-            <Button size="sm" kind="ghost" busy={loading} onClick={() => void loadStatus()}>
-              刷新状态
-            </Button>
-            {isAdmin && (
-              <Button size="sm" kind="primary" busy={busyAdmin} onClick={() => void handleSyncLlm()}>
-                🔗 同步大模型底座
+      {showDetails ? (
+        <div className="aip-hero">
+          <div className="aip-hero-top">
+            <div className="aip-hero-title">
+              <span style={{ fontSize: 22 }}>🐳</span>
+              <h2>DeepSeek 反代网关工作台</h2>
+              <Badge tone={status?.adapter_ready ? 'ok' : 'warn'}>
+                网页端 PoW 适配器 {status?.adapter_ready ? '已就绪' : '未就绪'}
+              </Badge>
+              <Badge tone={proxyCluster?.reachable ? 'ok' : 'neutral'}>
+                本地集群 {proxyCluster?.reachable ? `在线 (${proxyCluster.latency_ms ?? 0}ms)` : '未连接'}
+              </Badge>
+              {isAdmin ? <Badge tone="info">管理员全权视图</Badge> : <Badge tone="neutral">多租户隔离视图</Badge>}
+            </div>
+            <div className="aip-hero-actions">
+              <Button size="sm" kind="ghost" busy={loading} onClick={() => void loadStatus()}>
+                刷新状态
               </Button>
-            )}
+              {isAdmin && (
+                <Button size="sm" kind="primary" busy={busyAdmin} onClick={() => void handleSyncLlm()}>
+                  🔗 同步大模型底座
+                </Button>
+              )}
+            </div>
+          </div>
+          <div className="aip-endpoints">
+            <span className="aip-endpoint-chip">
+              插件兼容接口: /api/ai_proxies/deepseek/v1/chat/completions
+              <CopyButton text="/api/ai_proxies/deepseek/v1/chat/completions" label="复制" />
+            </span>
+            <span className="aip-endpoint-chip">
+              本地集群: {proxyCluster?.base_url || 'http://127.0.0.1:8761/v1'}
+              <CopyButton text={proxyCluster?.base_url || 'http://127.0.0.1:8761/v1'} label="复制" />
+            </span>
+            <span className="muted">
+              已绑账号：{creds.length} 个 · 活跃会话：{sessionRows.length} 条
+            </span>
           </div>
         </div>
-        <div className="aip-endpoints">
-          <span className="aip-endpoint-chip">
-            插件兼容接口: /api/ai_proxies/deepseek/v1/chat/completions
-            <CopyButton text="/api/ai_proxies/deepseek/v1/chat/completions" label="复制" />
-          </span>
-          <span className="aip-endpoint-chip">
-            本地集群: {proxyCluster?.base_url || 'http://127.0.0.1:8761/v1'}
-            <CopyButton text={proxyCluster?.base_url || 'http://127.0.0.1:8761/v1'} label="复制" />
-          </span>
-          <span className="muted">
-            已绑账号：{creds.length} 个 · 活跃会话：{sessionRows.length} 条
-          </span>
+      ) : (
+        <div className="simple-kpi-strip">
+          <div className="simple-kpi-item">
+            <span>🐳 DeepSeek AI 助手</span>
+            <strong>
+              {creds.length > 0 || proxyCluster?.reachable ? '🟢 已就绪' : '⚪ 待绑定账号'}
+            </strong>
+          </div>
+          <div className="simple-kpi-item">
+            <span>已绑账号</span>
+            <strong>{creds.length} 个</strong>
+          </div>
+          <div className="simple-kpi-item">
+            <span>历史会话</span>
+            <strong>{sessionRows.length} 条</strong>
+          </div>
+          <div style={{ marginLeft: 'auto' }}>
+            <Button size="sm" kind="ghost" busy={loading} onClick={() => void loadStatus()}>
+              🔄 刷新状态
+            </Button>
+          </div>
         </div>
-      </div>
+      )}
 
-      <Tabs tabs={tabsList} active={tab} onChange={(k) => setTab(k as DsTab)} />
+      {/* 紧凑型上手引导向导条（极简视图下隐藏重复 Tab 栏） */}
+      <StepWizardBar
+        compact
+        title={showDetails ? 'DeepSeek 反代上手向导' : '使用步骤'}
+        steps={guideSteps}
+        activeId={guideStep}
+        onChange={handleGuideStepChange}
+      />
+
+      {showDetails && (
+        <Tabs tabs={tabsList} active={tab} onChange={(k) => handleTabChange(k as DsTab)} />
+      )}
 
       {/* ==================== TAB 1: 模型与对话测试 ==================== */}
       {tab === 'chat' && (
         <Stack gap={14}>
+          <SimpleGuideBox
+            step={2}
+            title="直接和 DeepSeek 对话"
+            summary="选好模式（可开启深度思考或联网搜索），输入问题点「发送」即可体验回答。"
+          />
           <Card
-            title="DeepSeek 在线对话与思考测试台"
-            subtitle="自动路由优先走你绑定的 DeepSeek 网页端 PoW 通道，无个人账号时回退至本地反代集群 (:8761)"
+            title={showDetails ? 'DeepSeek 在线对话与思考测试台' : 'DeepSeek 在线对话'}
+            subtitle={showDetails ? '自动路由优先走你绑定的 DeepSeek 网页端 PoW 通道，无个人账号时回退至本地反代集群 (:8761)' : undefined}
           >
             <Stack gap={12}>
-              <div className="aip-grid-3">
-                <Field label="路由通道">
-                  <Select<DsBackend>
-                    value={backend}
-                    onChange={setBackend}
-                    options={[
-                      { value: 'auto', label: '自动优选（有绑号走网页端，否则走本地集群）' },
-                      { value: 'deepseek_web', label: '强制走 DeepSeek 网页端 (PoW WASM)' },
-                      { value: 'deepseek_proxy', label: '强制走本地反代集群 (:8761)' },
-                    ]}
-                  />
-                </Field>
-                <Field label="目标模型">
-                  <Select
-                    value={selectedModel}
-                    onChange={setSelectedModel}
-                    options={[
-                      { value: 'default', label: 'default — DeepSeek 快速（支持思考/联网）' },
-                      { value: 'expert', label: 'expert — DeepSeek 专家（R1 深度思考）' },
-                      { value: 'vision', label: 'vision — DeepSeek 识图' },
-                      { value: 'deepseek-chat', label: 'deepseek-chat — 本地反代主模型' },
-                      { value: 'deepseek-reasoner', label: 'deepseek-reasoner — 深度思考映射' },
-                    ]}
-                  />
-                </Field>
-                <Field label="温度 / 最大 Token">
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <Input value={temperature} onChange={setTemperature} placeholder="0.6" />
-                    <Input value={maxTokens} onChange={setMaxTokens} placeholder="2048" />
+              {showDetails ? (
+                <>
+                  <div className="aip-grid-3">
+                    <Field label="路由通道">
+                      <Select<DsBackend>
+                        value={backend}
+                        onChange={setBackend}
+                        options={[
+                          { value: 'auto', label: '自动优选（有绑号走网页端，否则走本地集群）' },
+                          { value: 'deepseek_web', label: '强制走 DeepSeek 网页端 (PoW WASM)' },
+                          { value: 'deepseek_proxy', label: '强制走本地反代集群 (:8761)' },
+                        ]}
+                      />
+                    </Field>
+                    <Field label="目标模型">
+                      <Select
+                        value={selectedModel}
+                        onChange={setSelectedModel}
+                        options={[
+                          { value: 'default', label: 'default — DeepSeek 快速（支持思考/联网）' },
+                          { value: 'expert', label: 'expert — DeepSeek 专家（R1 深度思考）' },
+                          { value: 'vision', label: 'vision — DeepSeek 识图' },
+                          { value: 'deepseek-chat', label: 'deepseek-chat — 本地反代主模型' },
+                          { value: 'deepseek-reasoner', label: 'deepseek-reasoner — 深度思考映射' },
+                        ]}
+                      />
+                    </Field>
+                    <Field label="温度 / 最大 Token">
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <Input value={temperature} onChange={setTemperature} placeholder="0.6" />
+                        <Input value={maxTokens} onChange={setMaxTokens} placeholder="2048" />
+                      </div>
+                    </Field>
                   </div>
-                </Field>
-              </div>
-              <Field label="System Prompt（可选）">
-                <Input value={systemPrompt} onChange={setSystemPrompt} placeholder="设定角色或回答风格..." />
-              </Field>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-                <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'center' }}>
-                  <Toggle checked={streamOn} onChange={setStreamOn} label="SSE 流式" />
-                  <Toggle checked={thinkingOn} onChange={setThinkingOn} label="深度思考 (R1)" />
-                  <Toggle checked={officialSearchOn} onChange={setOfficialSearchOn} label="DeepSeek 官方联网" />
-                  <Toggle checked={ddgSearchOn} onChange={setDdgSearchOn} label="🦆 DuckDuckGo 联网增强" />
-                  <Toggle checked={persistSession} onChange={setPersistSession} label="复用上游会话树" />
+                  <Field label="System Prompt（可选）">
+                    <Input value={systemPrompt} onChange={setSystemPrompt} placeholder="设定角色或回答风格..." />
+                  </Field>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                    <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'center' }}>
+                      <Toggle checked={streamOn} onChange={setStreamOn} label="SSE 流式" />
+                      <Toggle checked={thinkingOn} onChange={setThinkingOn} label="深度思考 (R1)" />
+                      <Toggle checked={officialSearchOn} onChange={setOfficialSearchOn} label="DeepSeek 官方联网" />
+                      <Toggle checked={ddgSearchOn} onChange={setDdgSearchOn} label="🦆 DuckDuckGo 联网增强" />
+                      <Toggle checked={persistSession} onChange={setPersistSession} label="复用上游会话树" />
+                    </div>
+                    <Button size="sm" kind="ghost" onClick={() => setMessages([])}>清空对话</Button>
+                  </div>
+                </>
+              ) : (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                    <div style={{ minWidth: 210 }}>
+                      <Select
+                        value={selectedModel}
+                        onChange={setSelectedModel}
+                        options={[
+                          { value: 'default', label: 'DeepSeek 快速回答' },
+                          { value: 'expert', label: 'DeepSeek 深度思考 (R1)' },
+                          { value: 'vision', label: 'DeepSeek 识图理解' },
+                        ]}
+                      />
+                    </div>
+                    <Toggle checked={thinkingOn} onChange={setThinkingOn} label="深度思考 (R1)" />
+                    <Toggle checked={ddgSearchOn} onChange={setDdgSearchOn} label="🌐 联网搜索" />
+                  </div>
+                  <Button size="sm" kind="ghost" onClick={() => setMessages([])}>清空对话</Button>
                 </div>
-                <Button size="sm" kind="ghost" onClick={() => setMessages([])}>清空对话</Button>
-              </div>
+              )}
 
               <div className="aip-chat-box">
                 {!messages.length ? (
@@ -635,8 +800,8 @@ export default function DeepSeekProxyWorkbench(props: { embedded?: boolean }) {
                     label="暂无对话记录"
                     hint={
                       creds.length === 0 && !proxyCluster?.reachable
-                        ? '请先前往「🔑 账号接入与凭据」导入你的 DeepSeek userToken 或手机号登录，或配置本地 8761 反代集群'
-                        : '在下方输入问题，立即测试 DeepSeek 反代推理与思考过程'
+                        ? '请先在第 1 步绑定你的 DeepSeek 账号'
+                        : '在下方输入问题，立即开始对话体验'
                     }
                   />
                 ) : (
@@ -658,7 +823,7 @@ export default function DeepSeekProxyWorkbench(props: { embedded?: boolean }) {
               </div>
 
               <div style={{ display: 'flex', gap: 8 }}>
-                <Textarea value={promptInput} onChange={setPromptInput} rows={3} placeholder="输入测试消息..." style={{ flex: 1 }} />
+                <Textarea value={promptInput} onChange={setPromptInput} rows={3} placeholder="输入你想问的内容..." style={{ flex: 1 }} />
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <Button kind="primary" busy={sending} onClick={() => void sendChat()}>发送</Button>
                   {sending && (
@@ -669,46 +834,53 @@ export default function DeepSeekProxyWorkbench(props: { embedded?: boolean }) {
             </Stack>
           </Card>
 
-          <Card title="🦆 DuckDuckGo 联网搜索测试" subtitle="优先 DuckDuckGo 三端点并行竞速，自动降级公网搜索">
-            <Stack gap={8}>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <Input value={searchQuery} onChange={setSearchQuery} placeholder="输入搜索关键词..." />
-                <Button
-                  size="sm"
-                  kind="primary"
-                  busy={busySearch}
-                  onClick={async () => {
-                    if (!searchQuery.trim()) return
-                    setBusySearch(true)
-                    setErr(null)
-                    try {
-                      const res = await api.post<unknown>('/api/ai_proxies/deepseek/v1/tools/search', {
-                        query: searchQuery.trim(),
-                        count: 6,
-                      }, undefined, 60000)
-                      setSearchOut(JSON.stringify(res, null, 2))
-                    } catch (e) {
-                      setErr(e)
-                    } finally {
-                      setBusySearch(false)
-                    }
-                  }}
-                >
-                  搜索
-                </Button>
-              </div>
-              {searchOut && <div className="aip-terminal">{searchOut}</div>}
-            </Stack>
-          </Card>
+          {showDetails && (
+            <Card title="🦆 DuckDuckGo 联网搜索测试" subtitle="优先 DuckDuckGo 三端点并行竞速，自动降级公网搜索">
+              <Stack gap={8}>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <Input value={searchQuery} onChange={setSearchQuery} placeholder="输入搜索关键词..." />
+                  <Button
+                    size="sm"
+                    kind="primary"
+                    busy={busySearch}
+                    onClick={async () => {
+                      if (!searchQuery.trim()) return
+                      setBusySearch(true)
+                      setErr(null)
+                      try {
+                        const res = await api.post<unknown>('/api/ai_proxies/deepseek/v1/tools/search', {
+                          query: searchQuery.trim(),
+                          count: 6,
+                        }, undefined, 60000)
+                        setSearchOut(JSON.stringify(res, null, 2))
+                      } catch (e) {
+                        setErr(e)
+                      } finally {
+                        setBusySearch(false)
+                      }
+                    }}
+                  >
+                    搜索
+                  </Button>
+                </div>
+                {searchOut && <div className="aip-terminal">{searchOut}</div>}
+              </Stack>
+            </Card>
+          )}
         </Stack>
       )}
 
       {/* ==================== TAB 2: 账号接入与凭据 ==================== */}
       {tab === 'accounts' && (
         <Stack gap={14}>
+          <SimpleGuideBox
+            step={1}
+            title="绑定你的 DeepSeek 账号"
+            summary="选择用手机登录或粘贴 Token 绑定账号，绑定成功后即可进入第 2 步开始对话。"
+          />
           <Card
-            title="绑定 DeepSeek 网页端账号（多租户加密隔离）"
-            subtitle="支持 3 种方式：浏览器 DevTools 导入 userToken、手机号+密码登录、手机号+短信验证码登录；凭据仅加密保存在本机后端"
+            title={showDetails ? '绑定 DeepSeek 网页端账号（多租户加密隔离）' : '绑定我的 DeepSeek 账号'}
+            subtitle={showDetails ? '支持 3 种方式：浏览器 DevTools 导入 userToken、手机号+密码登录、手机号+短信验证码登录；凭据仅加密保存在本机后端' : '支持粘贴登录凭证或使用手机号直接登录，仅限你本人使用'}
           >
             <Stack gap={12}>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -839,46 +1011,55 @@ export default function DeepSeekProxyWorkbench(props: { embedded?: boolean }) {
       {/* ==================== TAB 3: 会话树与模型监控 ==================== */}
       {tab === 'sessions' && (
         <Stack gap={14}>
-          <StatRow>
-            <StatTile label="活跃上游会话" value={fmtNum(status?.sessions?.sessions ?? sessionRows.length)} />
-            <StatTile label="累计调用次数" value={fmtNum(status?.sessions?.calls ?? 0)} hint={`成功 ${fmtNum(status?.sessions?.ok ?? 0)}`} />
-            <StatTile label="累计轮次" value={fmtNum(status?.sessions?.turns ?? 0)} />
-            <StatTile label="累计估算 Tokens" value={fmtNum(status?.sessions?.tokens ?? 0)} />
-          </StatRow>
+          <SimpleGuideBox
+            step={3}
+            title="管理历史对话记录"
+            summary="查看或清理你近期保存的 DeepSeek 会话记录。"
+          />
+          {showDetails && (
+            <>
+              <StatRow>
+                <StatTile label="活跃上游会话" value={fmtNum(status?.sessions?.sessions ?? sessionRows.length)} />
+                <StatTile label="累计调用次数" value={fmtNum(status?.sessions?.calls ?? 0)} hint={`成功 ${fmtNum(status?.sessions?.ok ?? 0)}`} />
+                <StatTile label="累计轮次" value={fmtNum(status?.sessions?.turns ?? 0)} />
+                <StatTile label="累计估算 Tokens" value={fmtNum(status?.sessions?.tokens ?? 0)} />
+              </StatRow>
 
-          <Card title="DeepSeek 模型统计">
-            {!models.length ? (
-              <Empty label="暂无模型记录" hint="绑定账号或管理员同步大模型底座后将自动登记 default / expert / vision 模型" />
-            ) : (
-              <div className="aip-table-wrap">
-                <table className="aip-table">
-                  <thead>
-                    <tr>
-                      <th>模型名</th>
-                      <th>展示名称</th>
-                      <th>状态</th>
-                      <th>调用 / 成功 / 失败</th>
-                      <th>Tokens</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {models.map((m) => (
-                      <tr key={m.id || m.model_name}>
-                        <td><code>{m.model_name}</code></td>
-                        <td>{m.display_name || '-'}</td>
-                        <td><Badge tone={m.enabled === false ? 'neutral' : 'ok'}>{m.state || (m.enabled === false ? '停用' : '启用')}</Badge></td>
-                        <td>{fmtNum(m.calls ?? 0)} / {fmtNum(m.ok ?? 0)} / {fmtNum(m.failed ?? 0)}</td>
-                        <td>{fmtNum(m.tokens ?? 0)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
+              <Card title="DeepSeek 模型统计">
+                {!models.length ? (
+                  <Empty label="暂无模型记录" hint="绑定账号或管理员同步大模型底座后将自动登记 default / expert / vision 模型" />
+                ) : (
+                  <div className="aip-table-wrap">
+                    <table className="aip-table">
+                      <thead>
+                        <tr>
+                          <th>模型名</th>
+                          <th>展示名称</th>
+                          <th>状态</th>
+                          <th>调用 / 成功 / 失败</th>
+                          <th>Tokens</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {models.map((m) => (
+                          <tr key={m.id || m.model_name}>
+                            <td><code>{m.model_name}</code></td>
+                            <td>{m.display_name || '-'}</td>
+                            <td><Badge tone={m.enabled === false ? 'neutral' : 'ok'}>{m.state || (m.enabled === false ? '停用' : '启用')}</Badge></td>
+                            <td>{fmtNum(m.calls ?? 0)} / {fmtNum(m.ok ?? 0)} / {fmtNum(m.failed ?? 0)}</td>
+                            <td>{fmtNum(m.tokens ?? 0)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Card>
+            </>
+          )}
 
           <Card
-            title="上游 DeepSeek 对话会话树（多租户隔离）"
+            title={showDetails ? '上游 DeepSeek 对话会话树（多租户隔离）' : '我的对话历史记录'}
             actions={
               <div style={{ display: 'flex', gap: 8 }}>
                 <Button size="sm" kind="ghost" onClick={() => void loadStatus()}>刷新</Button>
@@ -889,14 +1070,14 @@ export default function DeepSeekProxyWorkbench(props: { embedded?: boolean }) {
             }
           >
             {!sessionRows.length ? (
-              <Empty label="当前没有活跃的上游 DeepSeek 会话" />
+              <Empty label="暂无保存的历史会话" />
             ) : (
               <div className="aip-table-wrap">
                 <table className="aip-table">
                   <thead>
                     <tr>
                       <th>标题</th>
-                      <th>租户会话 Key</th>
+                      {showDetails && <th>租户会话 Key</th>}
                       <th>模型</th>
                       <th>已发轮次</th>
                       <th>最近更新</th>
@@ -907,7 +1088,7 @@ export default function DeepSeekProxyWorkbench(props: { embedded?: boolean }) {
                     {sessionRows.map((s) => (
                       <tr key={s.user_key}>
                         <td>{s.title || '—'}</td>
-                        <td><code>{s.client_key || s.user_key}</code></td>
+                        {showDetails && <td><code>{s.client_key || s.user_key}</code></td>}
                         <td><Badge tone="info">{s.model || 'default'}</Badge></td>
                         <td>{fmtNum(s.sent_user_count ?? 0)}</td>
                         <td className="muted" style={{ fontSize: 12 }}>{s.updated_at ? ago(s.updated_at) : '-'}</td>

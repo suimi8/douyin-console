@@ -51,6 +51,7 @@ OFFSETS: Tuple[int, ...] = (0, 6, 12, 18, 24, 30)
 PARTITIONS: Tuple[int, ...] = tuple(range(0, 41))
 FEED_VARIANTS: Tuple[int, ...] = (0, 1, 2)
 PAGES_PER_TICK = 2
+INITIAL_BURST_PAGES = 6
 
 # 样本元组：(采样时间, 当前在线人数, 累计赞 or None, 累计新增粉 or None)。
 # None 表示该次采样没有可信的累计值（例如预览卡片 / room_info 没有累计赞）。
@@ -437,6 +438,8 @@ class LiveRankHub:
         self._last_ok: Optional[float] = None
         self._last_error: Optional[str] = None
         self._next_poll_at = 0.0
+        self._fetching = False
+        self._first_cycle_done: Optional[asyncio.Event] = None
         self._task: Optional[asyncio.Task[None]] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._lock = asyncio.Lock()
@@ -455,8 +458,24 @@ class LiveRankHub:
         if self._task is not None and not self._task.done() and self._loop is loop:
             return
         self._loop = loop
+        self._first_cycle_done = asyncio.Event()
+        if self._cycles > 0 or self._rooms:
+            self._first_cycle_done.set()
         self._next_poll_at = time.time()
         self._task = asyncio.create_task(self._poll_loop(), name="live-rank-hub")
+
+    async def wait_initial(self, timeout: float = 3.5) -> bool:
+        """冷启动首轮并发拉取的有界等待，避免首次打开看到空白骨架屏，也绝不卡死请求。"""
+        if self._cycles > 0 or self._rooms:
+            return True
+        ev = self._first_cycle_done
+        if ev is None:
+            return False
+        try:
+            await asyncio.wait_for(ev.wait(), timeout=max(0.2, float(timeout)))
+            return True
+        except asyncio.TimeoutError:
+            return False
 
     async def stop(self) -> None:
         """停止轮询并把峰值状态落盘（供进程退出/测试显式调用）。"""
@@ -482,7 +501,10 @@ class LiveRankHub:
                 return
             ok = False
             try:
-                ok = await self.refresh()
+                is_cold = self._cycles == 0 and len(self._rooms) == 0
+                ok = await self.refresh(
+                    pages=INITIAL_BURST_PAGES if is_cold else PAGES_PER_TICK
+                )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # 兜底：刷新函数本身也不应让任务退出
@@ -497,71 +519,81 @@ class LiveRankHub:
             self._next_poll_at = time.time() + delay
             await asyncio.sleep(delay)
 
-    async def refresh(self) -> bool:
-        """立即并发轮询两页；用锁序列化手动刷新与自动轮询。"""
+    async def refresh(self, *, pages: Optional[int] = None) -> bool:
+        """立即并发轮询；默认两页（冷启动首轮由 _poll_loop 传入 INITIAL_BURST_PAGES 以大幅提速）。"""
         async with self._lock:
-            self._cycles += 1
-            specs: List[Tuple[int, int, int]] = []
-            for _ in range(PAGES_PER_TICK):
-                specs.append(self._poll_specs[self._poll_index])
-                self._poll_index = (self._poll_index + 1) % len(self._poll_specs)
-            self._requests += len(specs)
-
-            results = await asyncio.gather(
-                *(
-                    asyncio.to_thread(self._fetch_page, variant, offset, partition)
-                    for variant, offset, partition in specs
-                ),
-                return_exceptions=True,
-            )
-
-            now = time.time()
-            ok_pages = 0
-            errors: List[str] = []
-            for (variant, offset, partition), resp in zip(specs, results):
-                label = "variant=%s, offset=%s, partition=%s" % (
-                    variant,
-                    offset,
-                    partition,
-                )
-                if isinstance(resp, BaseException):
-                    if isinstance(resp, asyncio.CancelledError):
-                        raise resp
-                    errors.append("%s: %s" % (label, self._short_error(resp)))
-                    continue
-                if not isinstance(resp, dict) or resp.get("status_code") != 0:
-                    errors.append("%s: %s" % (label, self._response_error(resp)))
-                    continue
-                data = resp.get("data")
-                if not isinstance(data, list) or not data:
-                    errors.append("%s: 热门直播流返回空数据" % label)
-                    continue
-                try:
-                    self._ingest_items(data, now=now)
-                    ok_pages += 1
-                except Exception as exc:  # 单页解析失败不影响另一页
-                    errors.append("%s: %s" % (label, self._short_error(exc)))
-
-            if ok_pages <= 0:
-                self._last_error = self._short_error(
-                    "两页均刷新失败: " + ("; ".join(errors) or "无有效响应")
-                )
-                return False
-
-            self._prune(now)
-            self._last_ok = now
-            self._last_error = None
+            self._fetching = True
             try:
-                await self._refresh_top_rooms(now)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                # top 房间补采样失败不影响 feed 主流程，也不要每 tick 重试打爆。
-                self._last_top_refresh = time.time()
+                is_cold = self._cycles == 0 and len(self._rooms) == 0
+                page_count = max(1, int(pages if pages is not None else PAGES_PER_TICK))
+                self._cycles += 1
+                specs: List[Tuple[int, int, int]] = []
+                for _ in range(page_count):
+                    specs.append(self._poll_specs[self._poll_index])
+                    self._poll_index = (self._poll_index + 1) % len(self._poll_specs)
+                self._requests += len(specs)
+
+                results = await asyncio.gather(
+                    *(
+                        asyncio.to_thread(self._fetch_page, variant, offset, partition)
+                        for variant, offset, partition in specs
+                    ),
+                    return_exceptions=True,
+                )
+
+                now = time.time()
+                ok_pages = 0
+                errors: List[str] = []
+                for (variant, offset, partition), resp in zip(specs, results):
+                    label = "variant=%s, offset=%s, partition=%s" % (
+                        variant,
+                        offset,
+                        partition,
+                    )
+                    if isinstance(resp, BaseException):
+                        if isinstance(resp, asyncio.CancelledError):
+                            raise resp
+                        errors.append("%s: %s" % (label, self._short_error(resp)))
+                        continue
+                    if not isinstance(resp, dict) or resp.get("status_code") != 0:
+                        errors.append("%s: %s" % (label, self._response_error(resp)))
+                        continue
+                    data = resp.get("data")
+                    if not isinstance(data, list) or not data:
+                        errors.append("%s: 热门直播流返回空数据" % label)
+                        continue
+                    try:
+                        self._ingest_items(data, now=now)
+                        ok_pages += 1
+                    except Exception as exc:  # 单页解析失败不影响另一页
+                        errors.append("%s: %s" % (label, self._short_error(exc)))
+
+                if ok_pages <= 0:
+                    self._last_error = self._short_error(
+                        "本轮 %d 页均刷新失败: " % len(specs) + ("; ".join(errors[:2]) or "无有效响应")
+                    )
+                    return False
+
+                self._prune(now)
+                self._last_ok = now
                 self._last_error = None
-            if time.time() - self._last_state_save >= self.SAVE_EVERY_S:
-                self._save_state()
-            return True
+                try:
+                    # 冷启动首轮优先把热门流数据立刻呈现给用户，跳过串行 6 次 room_info 补采样阻塞
+                    if not is_cold:
+                        await self._refresh_top_rooms(now)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    # top 房间补采样失败不影响 feed 主流程，也不要每 tick 重试打爆。
+                    self._last_top_refresh = time.time()
+                    self._last_error = None
+                if time.time() - self._last_state_save >= self.SAVE_EVERY_S:
+                    self._save_state()
+                return True
+            finally:
+                self._fetching = False
+                if self._first_cycle_done is not None:
+                    self._first_cycle_done.set()
 
     # ------------------------------------------------------------------ 网络
     def _fetch_page(self, variant: int, offset: int, partition: int) -> Dict[str, Any]:
@@ -994,6 +1026,10 @@ class LiveRankHub:
             next_in = round(max(0.0, self._next_poll_at - time.time()), 1)
         return {
             "running": running,
+            "fetching": self._fetching,
+            "warming_up": bool(self._cycles == 0 and len(self._rooms) == 0),
+            "initial_ready": bool(self._cycles > 0 or len(self._rooms) > 0),
+            "account_missing": bool(self._last_error and "没有可用账号" in self._last_error),
             "interval_s": self.interval_s,
             "last_ok": self._last_ok,
             "last_error": self._last_error,
@@ -1203,8 +1239,11 @@ class LiveRankHubs:
     async def ensure_started(self) -> None:
         await self._current().ensure_started()
 
-    async def refresh(self) -> bool:
-        return await self._current().refresh()
+    async def wait_initial(self, timeout: float = 3.5) -> bool:
+        return await self._current().wait_initial(timeout=timeout)
+
+    async def refresh(self, *, pages: Optional[int] = None) -> bool:
+        return await self._current().refresh(pages=pages)
 
     def top(self, threshold: int, limit: int = 20) -> Dict[str, Any]:
         return self._current().top(threshold, limit)

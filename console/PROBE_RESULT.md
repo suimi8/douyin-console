@@ -432,7 +432,7 @@ python -m console.pb_probe --live 7697272934636800804 3
 
 ```powershell
 python _work\snap.py
-robocopy "C:\Users\suimi\AppData\Roaming\douyin\TTNetCache\disk_cache" _work\snap2\TTNet /E /R:0 /W:0
-robocopy "C:\Users\suimi\AppData\Roaming\douyin\Cache\Cache_Data"      _work\snap2\Cache /E /R:0 /W:0
+robocopy "%APPDATA%\douyin\TTNetCache\disk_cache" _work\snap2\TTNet /E /R:0 /W:0
+robocopy "%APPDATA%\douyin\Cache\Cache_Data"      _work\snap2\Cache /E /R:0 /W:0
 ```
 

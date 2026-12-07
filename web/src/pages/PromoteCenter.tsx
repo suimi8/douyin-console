@@ -9,6 +9,7 @@ import AdProductManageModal, {
   type MallConfig,
 } from '../components/AdProductManageModal'
 import TgContactModal from '../components/TgContactModal'
+import { safeExternalUrl } from '../lib/safeUrl'
 
 const CATEGORIES = ['全部', '👑 站长自营', '数码配件', '直播设备', '知识实物', '达人选品']
 
@@ -808,7 +809,12 @@ export default function PromoteCenter() {
                   <div style={{ display: 'flex', gap: 6, marginTop: 14 }}>
                     {/* 电脑直达购买或对接平台 */}
                     <a
-                      href={prod.detail_url || `https://t.me/${(prod.contact_tg || mallConfig.contact_tg).replace(/^@/, '')}`}
+                      href={
+                        safeExternalUrl(prod.detail_url) ||
+                        safeExternalUrl(
+                          `https://t.me/${encodeURIComponent((prod.contact_tg || mallConfig.contact_tg).replace(/^@/, ''))}`,
+                        )
+                      }
                       target="_blank"
                       rel="noopener noreferrer"
                       className="btn btn-sm btn-primary"
@@ -1220,7 +1226,12 @@ export default function PromoteCenter() {
                 📱 手机扫码购买
               </button>
               <a
-                href={detailItem.detail_url || `https://t.me/${(detailItem.contact_tg || mallConfig.contact_tg).replace(/^@/, '')}`}
+                href={
+                  safeExternalUrl(detailItem.detail_url) ||
+                  safeExternalUrl(
+                    `https://t.me/${encodeURIComponent((detailItem.contact_tg || mallConfig.contact_tg).replace(/^@/, ''))}`,
+                  )
+                }
                 target="_blank"
                 rel="noopener noreferrer"
                 className="btn btn-primary"

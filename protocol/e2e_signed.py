@@ -99,7 +99,7 @@ time.sleep(0.5)
 call("/aweme/v1/web/hot/search/list/", {"detail_list": "1"}, sign=True, label="hot search(签名)")
 time.sleep(0.5)
 call("/aweme/v1/web/user/profile/other/",
-     {"sec_user_id": "MS4wLjABAAAAGuWZCPfCWiYLUsCYB5o4rpYeYXr4XaxgcrRn71oPq_A"},
+     {"sec_user_id": "MS4wLjABAAAA_REDACTED_SEC_UID"},
      sign=True, label="profile(签名)")
 
 print("\n[4] 签名性能")

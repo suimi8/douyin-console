@@ -131,6 +131,7 @@ class RoomAnalytics:
                bucket_s: int = 60,
                account_id: Optional[str] = None) -> Dict[str, Any]:
         """在线人数 / 弹幕速率 / 礼物消耗的时间序列。"""
+        bucket_s = max(1, int(bucket_s or 60))
         since = time.time() - minutes * 60
         where = "room_id=? AND ts>=?"
         args: List[Any] = [str(room_id), since]

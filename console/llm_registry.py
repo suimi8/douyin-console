@@ -27,6 +27,7 @@ PROVIDER_KINDS = {
     "anthropic": "Anthropic Messages API",
     "ollama": "Ollama 本地",
     "deepseek_web": "DeepSeek 网页端 (账号 token / PoW / 免费额度)",
+    "ai_proxy_hub": "AI 反代统一聚合出口 (免 Key / 免 Base URL)",
 }
 
 _PROV_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_.\-]{0,63}$")
@@ -56,6 +57,11 @@ def validate_base_url(url: str, allow_private: bool = False,
     本机/VPN 的 fake-ip（如 198.18.0.18）会被 ``ipaddress`` 判为私有地址，
     导致官方域名被误杀。只放行**精确白名单**，不接受用户自定义主机。
     """
+    if kind == "ai_proxy_hub":
+        u_raw = (url or "").strip() or "internal://ai_proxy_hub"
+        if u_raw == "internal://ai_proxy_hub":
+            return u_raw
+        raise LLMError("ai_proxy_hub 仅允许内置地址 internal://ai_proxy_hub")
     if not url or not isinstance(url, str):
         raise LLMError("base_url 不能为空")
     u = url.strip().rstrip("/")
@@ -145,6 +151,8 @@ class LLMRegistry:
             raise LLMError("provider 已存在: %s" % pid)
         if kind == "deepseek_web" and not (base_url or "").strip():
             base_url = "https://chat.deepseek.com"
+        elif kind == "ai_proxy_hub" and not (base_url or "").strip():
+            base_url = "internal://ai_proxy_hub"
         url = validate_base_url(base_url, self.allow_private_base_url, kind)
         t = _now()
         await self._w(

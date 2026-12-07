@@ -4,6 +4,7 @@
  *
  * 被根目录 reverse_proxy.mjs 与插件自带独立自启模式共同复用。
  */
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createServer } from 'node:http';
@@ -67,15 +68,34 @@ export function startProxyServer(argv = process.argv.slice(2), opts = {}) {
   engine.startBackgroundLoops();
   const handleMcpHttp = createMcpHttpHandler({ roots: opts.fsRoots });
 
+  const sha256Buf = (s) => createHash('sha256').update(String(s), 'utf8').digest();
+  const safeEqual = (a, b) => {
+    if (!a || !b) return false;
+    return timingSafeEqual(sha256Buf(a), sha256Buf(b));
+  };
+  const isAllowedHostHeader = (rawHost) => {
+    const h = String(rawHost || '').trim().toLowerCase();
+    if (!h) return false;
+    if (h.startsWith('[')) return /^\[::1\](?::\d{1,5})?$/.test(h);
+    const m = /^([^:]+)(?::(\d{1,5}))?$/.exec(h);
+    if (!m) return false;
+    return m[1] === '127.0.0.1' || m[1] === 'localhost';
+  };
+  const isAllowedLoopbackOrigin = (origin) => (
+    typeof origin === 'string' && /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(origin.trim())
+  );
   const authOk = (req, url) => {
-    const k = engine.getApiKey();
-    if (!k) return true;
+    let k = engine.getApiKey();
+    if (!k) k = engine.refreshKey();
+    if (!k) return false;
     const auth = req.headers.authorization || '';
     const bearer = /^Bearer\s+(.+)$/i.exec(auth)?.[1]?.trim();
     const provided = bearer || String(req.headers['x-api-key'] || '').trim() || url.searchParams.get('key') || '';
-    return !!provided && provided === k;
+    if (!provided) return false;
+    if (safeEqual(provided, k)) return true;
+    const latest = engine.refreshKey();
+    return !!latest && latest !== k && safeEqual(provided, latest);
   };
-  const isLoopback = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket?.remoteAddress);
   const authFail = (res) => {
     res.writeHead(401, { 'content-type': 'application/json' });
     res.end(JSON.stringify({
@@ -90,27 +110,42 @@ export function startProxyServer(argv = process.argv.slice(2), opts = {}) {
     req.on('error', () => {});
     res.on('error', () => {});
     try {
-      const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-    const p = url.pathname.replace(/\/+$/, '') || '/';
+      if (!isAllowedHostHeader(req.headers.host)) {
+        res.writeHead(403, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Forbidden Host header', type: 'forbidden_host' } }));
+        return;
+      }
 
-    res.setHeader('access-control-allow-origin', '*');
-    res.setHeader('access-control-allow-headers', '*');
-    res.setHeader('access-control-allow-methods', 'GET,POST,DELETE,OPTIONS');
-    if (req.method === 'OPTIONS') { res.writeHead(204).end(); return; }
+      const origin = req.headers.origin;
+      if (origin !== undefined) {
+        if (isAllowedLoopbackOrigin(origin)) {
+          res.setHeader('access-control-allow-origin', origin.trim());
+          res.setHeader('vary', 'Origin');
+          res.setHeader('access-control-allow-headers', 'Authorization, Content-Type, X-Api-Key, Mcp-Session-Id');
+          res.setHeader('access-control-allow-methods', 'GET,POST,DELETE,OPTIONS');
+        } else if (req.method === 'OPTIONS') {
+          res.writeHead(403, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'Forbidden Origin', type: 'forbidden_origin' } }));
+          return;
+        }
+      }
+      if (req.method === 'OPTIONS') { res.writeHead(204).end(); return; }
 
-    if (p.startsWith('/v1/') && !authOk(req, url)) return authFail(res);
-    if ((p.startsWith('/admin/') || p === '/panel' || p === '/mcp') && !isLoopback(req) && !authOk(req, url)) return authFail(res);
+      const url = new URL(req.url, `http://${req.headers.host}`);
+      const p = url.pathname.replace(/\/+$/, '') || '/';
 
-    if (p === '/mcp') {
-      await handleMcpHttp(req, res);
-      return;
-    }
+      if (req.method === 'GET' && (p === '/' || p === '/health')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ status: 'ok', service: 'mistral-reverse-proxy' }));
+        return;
+      }
 
-    if (req.method === 'GET' && (p === '/' || p === '/health')) {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ status: 'ok', service: 'mistral-reverse-proxy', conversations: engine.conversations.size, config: CONFIG }));
-      return;
-    }
+      if (!authOk(req, url)) return authFail(res);
+
+      if (p === '/mcp') {
+        await handleMcpHttp(req, res);
+        return;
+      }
     const readJson = async (limitBytes = 512 * 1024) => {
       const dec = new StringDecoder('utf8');
       let s = '';
@@ -225,7 +260,7 @@ export function startProxyServer(argv = process.argv.slice(2), opts = {}) {
     console.log(`  端点:    POST /v1/chat/completions   GET /v1/models`);
     console.log('  账号池:  accounts.json 变更自动热更新（约 2.5s 轮询；GUI 注册完成后自动入池）');
     console.log(`  配置:    ${CONFIG}`);
-    console.log(`  API key: ${API_KEY_ARG ? '已设置（--api-key 参数）' : apiKey ? '已设置（proxy_key.txt，可在 GUI「用量看板」修改，热更新）' : '未设置（/v1/* 不校验；GUI 首次启动会自动生成）'}`);
+    console.log(`  API key: ${API_KEY_ARG ? '已设置（--api-key 参数）' : apiKey ? '已设置（proxy_key.txt，可在 GUI「用量看板」修改，热更新）' : '未设置（已默认拒绝访问，请配置 proxy_key.txt 或 --api-key）'}`);
     const bannerPro = engine.pool.filter((a) => a.pro === true).length;
     const stratLabel = engine.getStrategy() === 'round-robin' ? 'Pro + Free 混合轮询' : 'Pro 优先轮换，Free 兜底';
     console.log(`  账号池:  ${engine.pool.length} 个（Pro ${bannerPro} / Free ${engine.pool.length - bannerPro}；调度: ${stratLabel}，429 自动切换）`);

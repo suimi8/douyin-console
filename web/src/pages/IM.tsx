@@ -1,24 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, useAction, useQuery } from '../api'
 import { useAccount } from '../AccountContext'
+import { useViewMode } from '../hooks/useViewMode'
 import { t , useLang } from '../i18n'
-import ConversationList, { convTitle, parseConvId } from '../components/ConversationList'
+import PageSettings from '../components/settings/PageSettings'
+import ConversationList, { Avatar, convTitle, parseConvId, safeImageUrl } from '../components/ConversationList'
 import type { ImConvRow, ImMsgSummary } from '../components/ConversationList'
 import MessageThread from '../components/MessageThread'
 import type { ImMsgRow } from '../components/MessageThread'
 import SendGatePanel from '../components/SendGatePanel'
 import AutoReplyPanel from '../components/AutoReplyPanel'
+import { toast } from '../components/Toast'
 import {
+  Async,
   Badge,
   Button,
   Card,
   Confirm,
+  Empty,
   ErrorBox,
+  Input,
   Page,
   Select,
-  Stack,
-  StatRow,
-  StatTile,
+  Toggle,
   ago,
   fmtNum,
 } from '../components/ui'
@@ -31,6 +35,12 @@ interface ImAccountRow {
   uid?: string
   conversations?: number
   messages?: number
+  session_health?: {
+    tripped?: boolean
+    code?: string
+    reason?: string
+    tripped_at?: number
+  }
 }
 interface ImAccountsResp {
   accounts?: ImAccountRow[]
@@ -149,22 +159,93 @@ function previewText(m: ImMsgRow): string {
     : t('im.msg.empty')
 }
 
-export default function IM() {
+const SIMPLE_AVATAR_KEYS = ['avatar', 'avatar_url', 'avatar_thumb', 'avatar_lq'] as const
+
+function simpleAvatarUrl(c: ImConvRow): string {
+  const bag = c as Record<string, unknown>
+  for (const k of SIMPLE_AVATAR_KEYS) {
+    const hit = safeImageUrl(bag[k])
+    if (hit) return hit
+  }
+  return ''
+}
+
+function simpleLastActive(c: ImConvRow): number {
+  const v = c.last_active_at ?? c.update_time ?? c.create_time ?? c.synced_at
+  const n = typeof v === 'number' ? v : Number(v ?? 0)
+  return Number.isFinite(n) ? n : 0
+}
+
+function cleanSimplePreview(text: string | undefined): string {
+  if (!text) return '暂无消息'
+  if (/^\[message_type\s+\d+\]$/i.test(text.trim())) return '[消息]'
+  return text
+}
+
+export default function IM(props?: { embedded?: boolean }) {
+  const embedded = !!props?.embedded
   // 订阅语言切换：让 t() 的文案随中/EN 切换重渲染
   useLang()
+  const { isAdmin, showDetails } = useViewMode()
   const { activeAccountId: globalAccountId, setActive } = useAccount()
   const [accountId, setAccountId] = useState(globalAccountId)
   // 页面内子分类导航（纯布局分区，不影响任何请求逻辑）。
   const [sec, setSec] = useState<'conv' | 'send' | 'auto'>('conv')
+  const activeSec: 'conv' | 'send' | 'auto' = !showDetails && sec === 'send' ? 'conv' : sec
+  useEffect(() => {
+    if (!showDetails && sec === 'send') {
+      setSec('conv')
+    }
+  }, [showDetails, sec])
   const [convId, setConvId] = useState('')
   const [search, setSearch] = useState('')
+  const [confirmRealDm, setConfirmRealDm] = useState(false)
+  const [confirmAutoReply, setConfirmAutoReply] = useState(false)
+
+  interface ImSendGatesResp {
+    gates?: Record<string, unknown>
+    blocked_reasons?: string[]
+    real_dm_send_enabled?: boolean
+    auto_reply_enabled?: boolean
+    auto_reply_dry_run?: boolean
+    auto_reply_real_send_enabled?: boolean
+    transport_status?: {
+      active_transport?: string
+      active_label?: string
+      browser_channel?: { available?: boolean; executable_path?: string; reason?: string }
+      desktop_im?: { has_state?: boolean; matched_uid?: boolean }
+    }
+  }
+  const gatesQ = useQuery<ImSendGatesResp>(() => api.get<ImSendGatesResp>('/api/im/send/gates'), [])
+  const toggleDmGate = useAction(async (patch: Record<string, unknown>, confirm: boolean, msg: string) => {
+    try {
+      const r = await api.patch<{
+        ok?: boolean
+        results?: { path?: string; key?: string; ok?: boolean; error?: string }[]
+      }>('/api/settings', { patch, confirm })
+      const bad = (r.results ?? []).filter((it) => it.ok === false)
+      if (bad.length > 0) {
+        const detail = bad
+          .map((b) => [b.path || b.key, b.error || '更新失败'].filter(Boolean).join(': '))
+          .join('；')
+        throw new Error(detail || '私信设置更新失败')
+      }
+      toast.success(msg, { title: '私信设置已更新' })
+      gatesQ.reload()
+      return r
+    } catch (e: unknown) {
+      const errMsg = e instanceof Error ? e.message : String(e || '私信设置更新失败')
+      toast.error(errMsg, { title: '私信设置更新失败' })
+      throw e
+    }
+  })
   const [inactiveDays, setInactiveDays] = useState(readInactiveDays)
   const [hideInvalid, setHideInvalid] = useState(true)
   const [hidePinnedOld, setHidePinnedOld] = useState(false)
   const [delConv, setDelConv] = useState<ImConvRow | null>(null)
   const [cleanOpen, setCleanOpen] = useState(false)
   const [historyProgress, setHistoryProgress] = useState<{ done: number; total: number } | null>(null)
-  const wsAutoTried = useRef('')
+  const sessionWarnedRef = useRef('')
   const historyTried = useRef('')
   const historyRunning = useRef(false)
   const [syncTick, setSyncTick] = useState(0)
@@ -258,14 +339,20 @@ export default function IM() {
     return r
   })
 
-  // 私信页默认开启实时收信：每个账号每次页面会话只自动启动一次，
-  // 用户手动停止后不会被立刻拉起（刷新页面才会重新启用）。
+  // 默认不自动拉起 frontier-im WS（避免与浏览器/抖音客户端/官方浏览器通道互踢掉线），
+  // 改为由用户按需点击「开启实时收信」手动启用。
+  const currentAcct = accounts.find((a) => a.account_id === effAccount)
+  const sessionHealth = currentAcct?.session_health
   useEffect(() => {
-    if (!effAccount || wsQ.data == null || wsQ.data.running) return
-    if (wsAutoTried.current === effAccount) return
-    wsAutoTried.current = effAccount
-    void wsToggle.run()
-  }, [effAccount, wsQ.data?.running])
+    if (!effAccount || !sessionHealth?.tripped) return
+    const key = `${effAccount}:${sessionHealth.tripped_at ?? 0}`
+    if (sessionWarnedRef.current === key) return
+    sessionWarnedRef.current = key
+    toast.warn(
+      sessionHealth.reason || '当前抖音账号登录态已失效，已自动暂停后台轮询，请前往「个人中心 → 托管抖音号」重新扫码。',
+      { title: '账号会话已熔断保护' },
+    )
+  }, [effAccount, sessionHealth?.tripped, sessionHealth?.tripped_at, sessionHealth?.reason])
 
   const sync = useAction(() =>
     api.post<ImSyncResp>('/api/im/sync', {
@@ -454,6 +541,21 @@ export default function IM() {
     || accounts.find((x) => x.account_id === effAccount)?.uid
     || ''
 
+  const simpleConversations = useMemo(() => {
+    const sorted = visibleConversations
+      .map((c, index) => ({
+        c,
+        index,
+        pinned: c.pinned ? 1 : 0,
+        active: simpleLastActive(c),
+      }))
+      .sort((a, b) => b.pinned - a.pinned || b.active - a.active || a.index - b.index)
+      .map((x) => x.c)
+    const q = search.trim().toLowerCase()
+    if (!q) return sorted
+    return sorted.filter((c) => convTitle(c, selfUid).toLowerCase().includes(q))
+  }, [visibleConversations, search, selfUid])
+
   const doDeleteConv = () => {
     const c = delConv
     if (!c) return
@@ -568,344 +670,559 @@ export default function IM() {
   // 把输入框嵌进翻译句子的 {n} 位置，中英文都不用拆成硬编码片段。
   const inactiveParts = t('im.conv.inactiveDays', { n: '\u0000' }).split('\u0000')
 
-  return (
-    <>
-    <Page
-      title={t('im.title')}
-      desc={t('im.desc')}
-      actions={
-        <div className="hstack">
-          <Button kind="primary" busy={sync.busy} disabled={!effAccount} onClick={onSync}>
-            {t('im.btn.sync')}
-          </Button>
-          <Button
-            kind="ghost"
-            onClick={() => {
-              convQ.reload()
-              sumQ.reload()
-              setSyncTick((n) => n + 1)
-            }}
-          >
-            {t('im.btn.refresh')}
-          </Button>
+  const gateTitleDetail = gatesQ.data
+    ? gatesQ.data.real_dm_send_enabled
+      ? `模式: ${String(gatesQ.data.gates?.['im.mode'] ?? '—')} · 协议外发: ${String(gatesQ.data.gates?.['im.allow_protocol_send'] ?? false)} · 自动回复: ${gatesQ.data.auto_reply_enabled ? (gatesQ.data.auto_reply_real_send_enabled ? '已开且真发' : '已开但仅草稿') : '关闭'}`
+      : `拦截原因：${(gatesQ.data.blocked_reasons ?? []).join('；') || '未放行'}`
+    : ''
+
+  const workspace = (
+    <div className="im-workspace">
+      {/* 统一单行顶控栏：左侧子分区 + 紧凑实时指标；右侧闸门胶囊 + 双开关 + 参数 + 同步 */}
+      <div className="im-control-bar">
+        <div className="im-control-left">
+          <div className="im-subtabs" role="tablist" aria-label="私信功能分区">
+            {(showDetails
+              ? ([
+                  ['conv', '💬 会话与消息'],
+                  ['send', '🛡️ 发送与闸门'],
+                  ['auto', '🤖 自动回复'],
+                ] as const)
+              : ([
+                  ['conv', '💬 私信对话'],
+                  ['auto', '🤖 AI 自动回复'],
+                ] as const)
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                role="tab"
+                aria-selected={activeSec === k}
+                className={`im-subtab${activeSec === k ? ' on' : ''}`}
+                onClick={() => setSec(k)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {showDetails && (
+            <div className="im-inline-stats">
+              <span>
+                账号 <strong>{accounts.length}</strong>
+              </span>
+              <span className="im-stat-sep">·</span>
+              <span>
+                会话 <strong>{fmtNum(convTotal)}</strong>
+              </span>
+              <span className="im-stat-sep">·</span>
+              <span>
+                消息 <strong>{fmtNum(msgTotal)}</strong>
+              </span>
+              <span className="im-stat-sep">·</span>
+              <span>
+                同步于 <strong>{conversations.length ? ago(conversations[0]?.synced_at ?? null) : '—'}</strong>
+              </span>
+            </div>
+          )}
         </div>
-      }
-    >
-      <Stack>
-        <div className="subnav" role="tablist">
-          {(
-            [
-              ['conv', t('im.tab.conv')],
-              ['send', t('im.tab.send')],
-              ['auto', t('im.tab.auto')],
-            ] as const
-          ).map(([k, label]) => (
-            <button
-              key={k}
-              role="tab"
-              aria-selected={sec === k}
-              className={sec === k ? 'on' : ''}
-              onClick={() => setSec(k)}
+
+        <div className="im-control-right">
+          {gatesQ.data && (
+            <span
+              className={`im-gate-pill ${gatesQ.data.real_dm_send_enabled ? 'is-open' : 'is-blocked'}`}
+              title={showDetails ? gateTitleDetail : undefined}
             >
-              {label}
-            </button>
-          ))}
+              {showDetails
+                ? (gatesQ.data.real_dm_send_enabled ? '🟢 私信真发已放行' : '🛡️ 已拦截')
+                : (gatesQ.data.real_dm_send_enabled ? '🟢 私信发送已开启' : '⏸ 私信发送已暂停')}
+            </span>
+          )}
+
+          {gatesQ.data && (isAdmin ? (
+            <div className="im-toggles">
+              <Toggle
+                checked={!!gatesQ.data.real_dm_send_enabled}
+                disabled={toggleDmGate.busy}
+                label={showDetails ? '私信真实发送' : '私信发送'}
+                onChange={(next) => {
+                  if (next) {
+                    setConfirmRealDm(true)
+                  } else {
+                    void toggleDmGate.run(
+                      {
+                        'im.allow_protocol_send': false,
+                        'im.kill_switch': true,
+                        'im.auto_reply_dry_run': true,
+                      },
+                      false,
+                      showDetails
+                        ? '已立即关闭私信真实发送（已关闭协议外发授权并开启急停与演练保护）'
+                        : '已暂停私信发送',
+                    )
+                  }
+                }}
+              />
+              <Toggle
+                checked={!!gatesQ.data.auto_reply_enabled}
+                disabled={toggleDmGate.busy}
+                label="AI 自动回复"
+                onChange={(next) => {
+                  if (next) {
+                    setConfirmAutoReply(true)
+                  } else {
+                    void toggleDmGate.run(
+                      { 'im.auto_reply_enabled': false },
+                      false,
+                      showDetails ? '已关闭私信 AI 自动回复' : '已关闭 AI 自动回复',
+                    )
+                  }
+                }}
+              />
+            </div>
+          ) : showDetails ? (
+            <Badge tone={gatesQ.data.real_dm_send_enabled ? 'ok' : 'warn'}>
+              {gatesQ.data.real_dm_send_enabled ? '真发已开启' : '真发已锁定'}
+            </Badge>
+          ) : null)}
+
+          {showDetails && (
+            <PageSettings prefixes={['im.']} buttonLabel="⚙️ 私信参数" title="私信与自动回复参数设置" />
+          )}
+
+          <Button size="sm" kind="primary" busy={sync.busy} disabled={!effAccount} onClick={onSync}>
+            🔄 {showDetails ? t('im.btn.sync') : '刷新消息'}
+          </Button>
         </div>
+      </div>
 
-        <StatRow>
-          <StatTile
-            label={t('im.stat.account')}
-            value={accounts.length}
-            hint={effAccount ? t('im.stat.current', { id: effAccount }) : t('im.stat.noAccount')}
-          />
-          <StatTile
-            label={t('im.stat.convTotal')}
-            value={fmtNum(convTotal)}
-            hint={t('im.stat.convTotalHint')}
-          />
-          <StatTile
-            label={t('im.stat.msgTotal')}
-            value={fmtNum(msgTotal)}
-            hint={t('im.stat.msgTotalHint')}
-          />
-          <StatTile
-            label={t('im.stat.lastSync')}
-            value={conversations.length ? ago(conversations[0]?.synced_at ?? null) : '—'}
-            hint={t('im.stat.lastSyncHint')}
-          />
-        </StatRow>
-
-        {sec === 'conv' && (
-        // 左窄右宽：左边账号 + 会话列表，右边消息 + 发送，消息区不再被挤成 340px
+      {activeSec === 'conv' && (
         <div className="im-layout">
           <div className="im-left">
             <Card
-              title={t('im.card.account')}
-              subtitle={t('im.card.accountSrc')}
+              className="im-panel-card"
+              bodyClass="im-conv-body"
+              title={showDetails ? t('im.card.conv') : '联系人'}
+              subtitle={
+                showDetails
+                  ? (usingCache ? t('im.conv.cached') : t('im.card.convSub', { n: visibleConversations.length }))
+                  : undefined
+              }
               actions={
-                <Button size="sm" onClick={accountsQ.reload} busy={accountsQ.loading}>
+                <Button
+                  size="sm"
+                  kind="ghost"
+                  busy={convQ.loading}
+                  onClick={() => {
+                    accountsQ.reload()
+                    convQ.reload()
+                    sumQ.reload()
+                    gatesQ.reload()
+                  }}
+                >
                   {t('im.btn.refresh')}
                 </Button>
               }
             >
-              {accountsQ.error && (
-                <ErrorBox error={accountsQ.error} onRetry={accountsQ.reload} />
-              )}
-              <Select
-                value={accountId}
-                onChange={pickAccount}
-                options={[
-                  { value: '', label: t('im.acct.auto') },
-                  ...accounts.map((a) => ({
-                    value: a.account_id,
-                    label: t('im.acct.option', {
-                      name: a.label || a.account_id,
-                      conv: a.conversations ?? 0,
-                      msg: a.messages ?? 0,
-                    }),
-                  })),
-                ]}
-              />
-              <div className="hstack">
-                <Badge tone="neutral">{t('im.badge.conv', { n: cur?.conversations ?? '—' })}</Badge>
-                <Badge tone="neutral">{t('im.badge.msg', { n: cur?.messages ?? '—' })}</Badge>
-                {missingNick > 0 && (
-                  <Badge tone="warn">{t('im.badge.missingNick', { n: missingNick })}</Badge>
-                )}
-                {missingNick > 0 && (
-                  <Button size="sm" kind="ghost" busy={resolvePeers.busy} onClick={onResolvePeers}>
-                    {t('im.btn.resolvePeers')}
-                  </Button>
-                )}
-              </div>
-              {resolvePeers.error && (
-                <ErrorBox error={resolvePeers.error} onRetry={resolvePeers.clear} />
-              )}
-              {sync.error && <ErrorBox error={sync.error} onRetry={sync.clear} />}
-              {sync.result && (sync.result.ok === false ? (
-                <div className="muted hint" style={{ marginBottom: 8 }}>
-                  {sync.result.hint || sync.result.error || t('im.sync.sessionInvalid')}
-                  <Button
-                    size="sm"
-                    kind="ghost"
-                    onClick={() => { window.location.hash = '#/accounts' }}
-                  >
-                    {t('im.btn.goLogin')}
-                  </Button>
-                </div>
-              ) : (
-                <div className="muted hint">
-                  {t('im.sync.result', {
-                    conv: sync.result.conversations ?? 0,
-                    convp: sync.result.conversations_persisted ?? 0,
-                    msg: sync.result.messages ?? 0,
-                    msgp: sync.result.messages_persisted ?? 0,
-                  })}
-                  {typeof sync.result.nicknames_resolved === 'number' &&
-                  sync.result.nicknames_resolved > 0
-                    ? t('im.sync.nickAdd', { n: sync.result.nicknames_resolved })
-                    : ''}
-                  {typeof sync.result.nicknames_remaining === 'number' &&
-                  sync.result.nicknames_remaining > 0
-                    ? t('im.sync.nickLeft', { n: sync.result.nicknames_remaining })
-                    : ''}
-                </div>
-              ))}
-            </Card>
+              {showDetails ? (
+                <>
+                  {/* 顶部紧凑账号切换器 + 补全昵称（合并原冗余账号卡片） */}
+                  <div className="im-sidebar-acct">
+                    {accountsQ.error && (
+                      <ErrorBox error={accountsQ.error} onRetry={accountsQ.reload} />
+                    )}
+                    <div className="im-sidebar-acct-row">
+                      <Select
+                        value={accountId}
+                        onChange={pickAccount}
+                        options={[
+                          { value: '', label: t('im.acct.auto') },
+                          ...accounts.map((a) => ({
+                            value: a.account_id,
+                            label: t('im.acct.option', {
+                              name: a.label || a.account_id,
+                              conv: a.conversations ?? 0,
+                              msg: a.messages ?? 0,
+                            }),
+                          })),
+                        ]}
+                      />
+                      {missingNick > 0 && (
+                        <Button
+                          size="sm"
+                          kind="ghost"
+                          busy={resolvePeers.busy}
+                          title={t('im.badge.missingNick', { n: missingNick })}
+                          onClick={onResolvePeers}
+                        >
+                          补全昵称 ({missingNick})
+                        </Button>
+                      )}
+                    </div>
 
-            <Card
-              title={t('im.card.conv')}
-              subtitle={
-                usingCache ? t('im.conv.cached') : t('im.card.convSub', { n: visibleConversations.length })
-              }
-              bodyClass="flat"
-            >
-              <div className="conv-filter">
-                <label
-                  className="conv-filter-label"
-                  aria-label={t('im.conv.inactiveDays', { n: inactiveDays })}
-                >
-                  {inactiveParts[0]}
-                  <input
-                    type="number"
-                    min={0}
-                    max={3650}
-                    step={1}
-                    inputMode="numeric"
-                    value={inactiveDays}
-                    onChange={(event) => {
-                      const raw = event.target.value
-                      if (raw === '') {
-                        setInactiveDays(0)
-                        return
-                      }
-                      const n = Number(raw)
-                      if (Number.isFinite(n)) setInactiveDays(clampInactiveDays(n))
-                    }}
-                  />
-                  {inactiveParts[1] ?? ''}
-                </label>
-                <span className="conv-filter-hint">{t('im.conv.inactiveHint')}</span>
-                <span className="muted conv-hidden-count">
-                  {t('im.conv.hiddenCount', { n: convQ.data?.hidden_count ?? 0 })}
-                </span>
-                <Button
-                  size="sm"
-                  kind="ghost"
-                  onClick={() => setInactiveDays(0)}
-                >
-                  {t('im.btn.showAll')}
-                </Button>
-              </div>
-              <div className="conv-filter" style={{ marginTop: 4 }}>
-                <label className="conv-filter-label">
-                  <input
-                    type="checkbox"
-                    checked={hideInvalid}
-                    onChange={(e) => setHideInvalid(e.target.checked)}
-                  />
-                  {t('im.conv.hideInvalid', { n: invalidConversations.length })}
-                </label>
-                <label className="conv-filter-label">
-                  <input
-                    type="checkbox"
-                    checked={hidePinnedOld}
-                    onChange={(e) => setHidePinnedOld(e.target.checked)}
-                  />
-                  {t('im.conv.hidePinnedOld')}
-                </label>
-                {invalidConversations.length > 0 && (
-                  <Button
-                    size="sm"
-                    kind="ghost"
-                    onClick={() => setCleanOpen(true)}
-                  >
-                    {t('im.btn.cleanInvalid')}
-                  </Button>
-                )}
-              </div>
-              {pin.error && (
-                <div className="conv-pin-err" role="alert">
-                  {t('im.conv.pinFail')} · {pin.error.message}
-                </div>
+                    {resolvePeers.error && (
+                      <ErrorBox error={resolvePeers.error} onRetry={resolvePeers.clear} />
+                    )}
+                    {sync.error && <ErrorBox error={sync.error} onRetry={sync.clear} />}
+                    {sync.result && (sync.result.ok === false ? (
+                      <div className="im-sync-note is-warn">
+                        <span>{sync.result.hint || sync.result.error || t('im.sync.sessionInvalid')}</span>
+                        <Button
+                          size="sm"
+                          kind="ghost"
+                          onClick={() => { window.location.hash = '#/user/accounts' }}
+                        >
+                          {t('im.btn.goLogin')}
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="im-sync-note">
+                        <span>
+                          {t('im.sync.result', {
+                            conv: sync.result.conversations ?? 0,
+                            convp: sync.result.conversations_persisted ?? 0,
+                            msg: sync.result.messages ?? 0,
+                            msgp: sync.result.messages_persisted ?? 0,
+                          })}
+                          {typeof sync.result.nicknames_resolved === 'number' &&
+                          sync.result.nicknames_resolved > 0
+                            ? t('im.sync.nickAdd', { n: sync.result.nicknames_resolved })
+                            : ''}
+                          {typeof sync.result.nicknames_remaining === 'number' &&
+                          sync.result.nicknames_remaining > 0
+                            ? t('im.sync.nickLeft', { n: sync.result.nicknames_remaining })
+                            : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="conv-filters">
+                    <div className="conv-filter">
+                      <label
+                        className="conv-filter-label"
+                        aria-label={t('im.conv.inactiveDays', { n: inactiveDays })}
+                      >
+                        {inactiveParts[0]}
+                        <input
+                          type="number"
+                          min={0}
+                          max={3650}
+                          step={1}
+                          inputMode="numeric"
+                          value={inactiveDays}
+                          onChange={(event) => {
+                            const raw = event.target.value
+                            if (raw === '') {
+                              setInactiveDays(0)
+                              return
+                            }
+                            const n = Number(raw)
+                            if (Number.isFinite(n)) setInactiveDays(clampInactiveDays(n))
+                          }}
+                        />
+                        {inactiveParts[1] ?? ''}
+                      </label>
+                      <span className="muted conv-hidden-count">
+                        {t('im.conv.hiddenCount', { n: convQ.data?.hidden_count ?? 0 })}
+                      </span>
+                      <Button
+                        size="sm"
+                        kind="ghost"
+                        onClick={() => setInactiveDays(0)}
+                      >
+                        {t('im.btn.showAll')}
+                      </Button>
+                    </div>
+                    <div className="conv-filter">
+                      <label className="conv-filter-label">
+                        <input
+                          type="checkbox"
+                          checked={hideInvalid}
+                          onChange={(e) => setHideInvalid(e.target.checked)}
+                        />
+                        {t('im.conv.hideInvalid', { n: invalidConversations.length })}
+                      </label>
+                      <label className="conv-filter-label">
+                        <input
+                          type="checkbox"
+                          checked={hidePinnedOld}
+                          onChange={(e) => setHidePinnedOld(e.target.checked)}
+                        />
+                        {t('im.conv.hidePinnedOld')}
+                      </label>
+                      {invalidConversations.length > 0 && (
+                        <Button
+                          size="sm"
+                          kind="ghost"
+                          onClick={() => setCleanOpen(true)}
+                        >
+                          {t('im.btn.cleanInvalid')}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  {pin.error && (
+                    <div className="conv-pin-err" role="alert">
+                      {t('im.conv.pinFail')} · {pin.error.message}
+                    </div>
+                  )}
+
+                  <div className="im-conv-list-wrap">
+                    <ConversationList
+                      conversations={visibleConversations}
+                      selectedId={selectedId}
+                      onSelect={(c) => setConvId(c.conversation_id ?? '')}
+                      summaries={summaries}
+                      search={search}
+                      onSearch={setSearch}
+                      loading={convQ.loading}
+                      error={convQ.error}
+                      onRetry={convQ.reload}
+                      onTogglePin={onTogglePin}
+                      onDelete={(c) => setDelConv(c)}
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  {accounts.length > 1 && (
+                    <div className="im-sidebar-acct-row" style={{ marginBottom: 2 }}>
+                      <Select
+                        value={accountId}
+                        onChange={pickAccount}
+                        options={accounts.map((a) => ({
+                          value: a.account_id,
+                          label: a.label || a.account_id,
+                        }))}
+                      />
+                    </div>
+                  )}
+                  {sync.result?.ok === false && (
+                    <div className="im-sync-note is-warn">
+                      <span>当前抖音登录已失效，请重新扫码绑定</span>
+                      <Button
+                        size="sm"
+                        kind="ghost"
+                        onClick={() => { window.location.hash = '#/user/accounts' }}
+                      >
+                        去登录
+                      </Button>
+                    </div>
+                  )}
+                  <div style={{ padding: '0 0 6px' }}>
+                    <Input
+                      value={search}
+                      onChange={setSearch}
+                      placeholder="搜索联系人昵称..."
+                    />
+                  </div>
+                  <div className="im-conv-list-wrap">
+                    <Async
+                      loading={convQ.loading && visibleConversations.length === 0}
+                      error={visibleConversations.length > 0 ? null : convQ.error}
+                      data={visibleConversations}
+                      onRetry={convQ.reload}
+                      empty={visibleConversations.length === 0}
+                      emptyLabel="暂无联系人消息"
+                    >
+                      {() => (
+                        <div className="scroll">
+                          {simpleConversations.length === 0 ? (
+                            <Empty label="没有找到匹配的联系人" hint="试试换个昵称关键词" />
+                          ) : (
+                            simpleConversations.map((c) => {
+                              const cid = c.conversation_id ?? ''
+                              const sel = !!cid && cid === selectedId
+                              const sum = summaries[cid]
+                              const unreadNum = Number(c.unread_count ?? 0)
+                              const hasUnread = Number.isFinite(unreadNum) && unreadNum > 0
+                              const name = convTitle(c, selfUid)
+                              return (
+                                <div
+                                  key={cid || `${c.peer_uid ?? ''}-${c.synced_at ?? 0}`}
+                                  onClick={() => setConvId(cid)}
+                                  className={`conv-row${c.pinned ? ' pinned' : ''}${sel ? ' selected' : ''}`}
+                                >
+                                  <Avatar url={simpleAvatarUrl(c)} name={name} size={36} />
+                                  <div style={{ minWidth: 0, flex: 1 }}>
+                                    <div className="conv-topline">
+                                      <div className="conv-name">
+                                        <span className="clamp-1 conv-title">{name}</span>
+                                      </div>
+                                      <span className="muted conv-time">
+                                        {ago(c.last_active_at ?? c.update_time ?? c.create_time ?? c.synced_at ?? null)}
+                                      </span>
+                                    </div>
+                                    <div className="muted clamp-1 conv-summary">
+                                      {cleanSimplePreview(sum?.text)}
+                                    </div>
+                                  </div>
+                                  {hasUnread && (
+                                    <span
+                                      aria-label={`${unreadNum} 条未读`}
+                                      style={{
+                                        minWidth: 18,
+                                        height: 18,
+                                        padding: '0 5px',
+                                        borderRadius: 999,
+                                        background: '#ef4444',
+                                        color: '#fff',
+                                        fontSize: 11,
+                                        fontWeight: 700,
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        flexShrink: 0,
+                                      }}
+                                    >
+                                      {unreadNum > 99 ? '99+' : unreadNum}
+                                    </span>
+                                  )}
+                                </div>
+                              )
+                            })
+                          )}
+                        </div>
+                      )}
+                    </Async>
+                  </div>
+                </>
               )}
-              <ConversationList
-                conversations={visibleConversations}
-                selectedId={selectedId}
-                onSelect={(c) => setConvId(c.conversation_id ?? '')}
-                summaries={summaries}
-                search={search}
-                onSearch={setSearch}
-                loading={convQ.loading}
-                error={convQ.error}
-                onRetry={convQ.reload}
-                onTogglePin={onTogglePin}
-                onDelete={(c) => setDelConv(c)}
-              />
             </Card>
           </div>
 
           <div className="im-right">
-            {sec === 'conv' && (
             <Card
+              className="im-panel-card"
+              bodyClass="im-msg-body"
               title={
-                current
-                  ? t('im.card.msgTitled', { title: convTitle(current) })
-                  : t('im.card.msg')
+                showDetails
+                  ? (current ? t('im.card.msgTitled', { title: convTitle(current) }) : t('im.card.msg'))
+                  : (current ? convTitle(current, selfUid) : '私信对话')
               }
               subtitle={
-                selectedId ? (
-                  <>
-                    <span className="mono">{selectedId}</span>
-                    {selfUid ? ` · self_uid ${selfUid}` : ''}
-                  </>
-                ) : (
-                  t('im.hint.selectConv')
-                )
+                showDetails
+                  ? (selectedId ? (
+                      <>
+                        <span className="mono">{selectedId}</span>
+                        {selfUid ? ` · self_uid ${selfUid}` : ''}
+                      </>
+                    ) : (
+                      t('im.hint.selectConv')
+                    ))
+                  : undefined
               }
               actions={
-                <>
-                  <Button
-                    size="sm"
-                    kind={wsQ.data?.running ? 'ghost' : 'primary'}
-                    busy={wsToggle.busy}
-                    disabled={!effAccount}
-                    onClick={() => void wsToggle.run()}
-                  >
-                    {wsQ.data?.running
-                      ? t('im.btn.wsStop')
-                      : t('im.btn.wsStart')}
-                  </Button>
-                  {wsQ.data?.running ? (
-                    <Badge tone={wsQ.data.connected ? 'ok' : 'warn'}>
-                      {t('im.ws.status', {
-                        frames: wsQ.data.frames ?? 0,
-                        stored: wsQ.data.stored ?? 0,
-                      })}
-                    </Badge>
-                  ) : null}
-                  <Button
-                    size="sm"
-                    kind="ghost"
-                    busy={syncConv.busy}
-                    disabled={!selectedId}
-                    onClick={() => void syncConv.run()}
-                  >
-                    {t('im.btn.syncConv')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    kind="ghost"
-                    busy={!!historyProgress}
-                    onClick={() => {
-                      try {
-                        localStorage.setItem(
-                          `im.fullHistory.${effAccount}`, String(Date.now()))
-                      } catch {
-                        // ignore
-                      }
-                      historyTried.current = effAccount
-                      void runFullHistory()
-                    }}
-                  >
-                    {t('im.btn.fullHistory')}
-                  </Button>
-                  {historyProgress && (
-                    <Badge tone="info">
-                      {t('im.history.progress', {
-                        done: historyProgress.done,
-                        total: historyProgress.total,
-                      })}
-                    </Badge>
-                  )}
+                showDetails ? (
+                  <>
+                    <Button
+                      size="sm"
+                      kind={wsQ.data?.running ? 'ghost' : 'primary'}
+                      busy={wsToggle.busy}
+                      disabled={!effAccount}
+                      title="默认按需手动开启，避免与本机 Chrome/抖音客户端互踢掉线；使用官方浏览器发信前会自动避让"
+                      onClick={() => void wsToggle.run()}
+                    >
+                      {wsQ.data?.running
+                        ? t('im.btn.wsStop')
+                        : t('im.btn.wsStart')}
+                    </Button>
+                    {wsQ.data?.running ? (
+                      <Badge tone={wsQ.data.connected ? 'ok' : 'warn'}>
+                        {t('im.ws.status', {
+                          frames: wsQ.data.frames ?? 0,
+                          stored: wsQ.data.stored ?? 0,
+                        })}
+                      </Badge>
+                    ) : null}
+                    <Button
+                      size="sm"
+                      kind="ghost"
+                      busy={syncConv.busy}
+                      disabled={!selectedId}
+                      onClick={() => void syncConv.run()}
+                    >
+                      {t('im.btn.syncConv')}
+                    </Button>
+                    <Button
+                      size="sm"
+                      kind="ghost"
+                      busy={!!historyProgress}
+                      onClick={() => {
+                        try {
+                          localStorage.setItem(
+                            `im.fullHistory.${effAccount}`, String(Date.now()))
+                        } catch {
+                          // ignore
+                        }
+                        historyTried.current = effAccount
+                        void runFullHistory()
+                      }}
+                    >
+                      {t('im.btn.fullHistory')}
+                    </Button>
+                    {historyProgress && (
+                      <Badge tone="info">
+                        {t('im.history.progress', {
+                          done: historyProgress.done,
+                          total: historyProgress.total,
+                        })}
+                      </Badge>
+                    )}
+                    <Button size="sm" kind="ghost" onClick={() => setSyncTick((n) => n + 1)}>
+                      {t('im.btn.refreshMsg')}
+                    </Button>
+                  </>
+                ) : selectedId ? (
                   <Button size="sm" kind="ghost" onClick={() => setSyncTick((n) => n + 1)}>
-                    {t('im.btn.refreshMsg')}
+                    🔄 刷新
                   </Button>
-                </>
+                ) : undefined
               }
             >
-              {syncConv.error && (
-                <ErrorBox error={syncConv.error} onRetry={syncConv.clear} />
-              )}
-              {syncConv.result && (syncConv.result.ok === false ? (
-                <div className="muted hint" style={{ marginBottom: 8 }}>
-                  {syncConv.result.hint || syncConv.result.error
-                    || t('im.sync.sessionInvalid')}
+              {sessionHealth?.tripped && (
+                <div className="im-sync-note is-warn">
+                  <span>
+                    {showDetails
+                      ? `⚠ ${sessionHealth.reason || '当前抖音账号登录态已失效，已自动熔断暂停后台轮询，请重新扫码绑定'}`
+                      : '⚠ 当前抖音登录已失效，请重新扫码绑定'}
+                  </span>
                   <Button
                     size="sm"
                     kind="ghost"
-                    onClick={() => { window.location.hash = '#/accounts' }}
+                    onClick={() => { window.location.hash = '#/user/accounts' }}
+                  >
+                    前往重新绑定
+                  </Button>
+                </div>
+              )}
+              {showDetails && syncConv.error && (
+                <ErrorBox error={syncConv.error} onRetry={syncConv.clear} />
+              )}
+              {showDetails && syncConv.result && (syncConv.result.ok === false ? (
+                <div className="im-sync-note is-warn">
+                  <span>
+                    {syncConv.result.hint || syncConv.result.error || t('im.sync.sessionInvalid')}
+                  </span>
+                  <Button
+                    size="sm"
+                    kind="ghost"
+                    onClick={() => { window.location.hash = '#/user/accounts' }}
                   >
                     {t('im.btn.goLogin')}
                   </Button>
                 </div>
               ) : (
-                <div className="muted hint" style={{ marginBottom: 8 }}>
-                  {t('im.syncConv.result', {
-                    n: syncConv.result.fetched ?? 0,
-                    p: syncConv.result.persisted ?? 0,
-                    src: syncConv.result.source ?? 'conversation',
-                  })}
+                <div className="im-sync-note">
+                  <span>
+                    {t('im.syncConv.result', {
+                      n: syncConv.result.fetched ?? 0,
+                      p: syncConv.result.persisted ?? 0,
+                      src: syncConv.result.source ?? 'conversation',
+                    })}
+                  </span>
                 </div>
               ))}
               <div className="im-thread">
@@ -913,45 +1230,151 @@ export default function IM() {
                   accountId={effAccount}
                   conversationId={selectedId}
                   selfUid={selfUid}
-                  peerName={current ? convTitle(current) : ''}
+                  peerName={current ? convTitle(current, selfUid) : ''}
                   peerAvatar={current?.avatar ?? ''}
+                  peerSecUid={current?.peer_sec_uid ?? ''}
                   refreshTick={syncTick}
+                  realDmEnabled={gatesQ.data?.real_dm_send_enabled}
+                  blockedReasons={gatesQ.data?.blocked_reasons}
+                  transportLabel={gatesQ.data?.transport_status?.active_label}
                 />
               </div>
             </Card>
-            )}
           </div>
         </div>
-        )}
+      )}
 
-        {sec === 'send' && <SendGatePanel accountId={effAccount} conversation={current} />}
+      {showDetails && activeSec === 'send' && (
+        <SendGatePanel
+          accountId={effAccount}
+          conversation={current}
+          onGatesChanged={gatesQ.reload}
+        />
+      )}
 
-        {sec === 'auto' && <AutoReplyPanel accountId={effAccount} />}
-      </Stack>
-    </Page>
+      {activeSec === 'auto' && <AutoReplyPanel accountId={effAccount} />}
+    </div>
+  )
 
-    <Confirm
-      open={!!delConv}
-      title={t('im.conv.deleteTitle')}
-      danger
-      busy={removeConvs.busy}
-      confirmLabel={t('im.btn.delete')}
-      onCancel={() => setDelConv(null)}
-      onConfirm={doDeleteConv}
-      body={t('im.conv.deleteBody', {
-        name: delConv ? convTitle(delConv) : '',
-      })}
-    />
-    <Confirm
-      open={cleanOpen}
-      title={t('im.conv.cleanTitle')}
-      danger
-      busy={removeConvs.busy}
-      confirmLabel={t('im.btn.clean')}
-      onCancel={() => setCleanOpen(false)}
-      onConfirm={doCleanInvalid}
-      body={t('im.conv.cleanBody', { n: invalidConversations.length })}
-    />
+  return (
+    <>
+      {embedded ? (
+        workspace
+      ) : (
+        <Page
+          title={t('im.title')}
+          desc={showDetails ? t('im.desc') : '查看并回复抖音私信，支持开启 AI 自动回复'}
+          fullWidth
+        >
+          {workspace}
+        </Page>
+      )}
+
+      <Confirm
+        open={confirmRealDm}
+        danger
+        title={showDetails ? '确认开启「私信真实发送」？' : '确认开启私信发送？'}
+        confirmLabel={showDetails ? '确认开启真实发私信' : '确认开启'}
+        busy={toggleDmGate.busy}
+        onCancel={() => setConfirmRealDm(false)}
+        onConfirm={() => {
+          setConfirmRealDm(false)
+          void toggleDmGate.run(
+            {
+              'security.allow_write': true,
+              'im.kill_switch': false,
+              'im.auto_reply_dry_run': false,
+              'im.require_human_confirm': false,
+              'im.allow_protocol_send': true,
+              ...(gatesQ.data?.gates?.['im.mode'] === 'draft' ? { 'im.mode': 'auto_full' } : {}),
+            },
+            true,
+            showDetails
+              ? '已开启私信真实发送（已同步放行全部五道闸门并授权协议外发）'
+              : '已开启私信发送',
+          )
+        }}
+        body={
+          showDetails ? (
+            <div>
+              <p style={{ margin: '0 0 8px' }}>
+                开启后将原子更新以下五道后端发送闸门并切出草稿模式：
+              </p>
+              <ul style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
+                <li><code>security.allow_write=true</code>（打开写操作总闸）</li>
+                <li><code>im.kill_switch=false</code>（解除私信急停）</li>
+                <li><code>im.auto_reply_dry_run=false</code>（关闭自动回复演练保护）</li>
+                <li><code>im.require_human_confirm=false</code>（允许会话内直接发送）</li>
+                <li><code>im.allow_protocol_send=true</code>（显式授权纯协议发信）</li>
+                <li><code>im.mode='auto_full'</code>（若当前为 <code>draft</code> 模式则自动切出）</li>
+              </ul>
+              <div className="im-confirm-risk">
+                ⚠️ 风险提示：抖音 Web 纯协议发信在部分账号或会话上可能触发风控 KICK 掉线，建议先小量测试。随时关闭此开关即可立即恢复后端硬拦截。
+              </div>
+            </div>
+          ) : (
+            <p style={{ margin: 0 }}>
+              开启后，您可以在私信窗口中直接向联系人发送消息，随时可在顶部开关关闭。
+            </p>
+          )
+        }
+      />
+
+      <Confirm
+        open={confirmAutoReply}
+        danger
+        title={showDetails ? '确认开启「私信 AI 自动回复」？' : '确认开启 AI 自动回复？'}
+        confirmLabel="确认开启自动回复"
+        busy={toggleDmGate.busy}
+        onCancel={() => setConfirmAutoReply(false)}
+        onConfirm={() => {
+          setConfirmAutoReply(false)
+          void toggleDmGate.run(
+            { 'im.auto_reply_enabled': true },
+            true,
+            showDetails ? '已开启私信 AI 自动回复' : '已开启 AI 自动回复',
+          )
+        }}
+        body={
+          showDetails ? (
+            <div>
+              <p style={{ margin: '0 0 8px' }}>
+                开启 <code>im.auto_reply_enabled=true</code> 属于受保护设置，需要显式二次确认。
+              </p>
+              <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
+                开启后系统将对新收到的私信自动生成 AI 回复；实际是否真实发出仍受「私信真实发送」五道闸门与 <code>im.auto_reply_dry_run</code> 共同约束。
+              </p>
+            </div>
+          ) : (
+            <p style={{ margin: 0 }}>
+              开启后，系统将在收到新私信时自动生成智能回复，您可以随时在此关闭。
+            </p>
+          )
+        }
+      />
+
+      <Confirm
+        open={!!delConv}
+        title={t('im.conv.deleteTitle')}
+        danger
+        busy={removeConvs.busy}
+        confirmLabel={t('im.btn.delete')}
+        onCancel={() => setDelConv(null)}
+        onConfirm={doDeleteConv}
+        body={t('im.conv.deleteBody', {
+          name: delConv ? convTitle(delConv) : '',
+        })}
+      />
+      <Confirm
+        open={cleanOpen}
+        title={t('im.conv.cleanTitle')}
+        danger
+        busy={removeConvs.busy}
+        confirmLabel={t('im.btn.clean')}
+        onCancel={() => setCleanOpen(false)}
+        onConfirm={doCleanInvalid}
+        body={t('im.conv.cleanBody', { n: invalidConversations.length })}
+      />
     </>
   )
 }

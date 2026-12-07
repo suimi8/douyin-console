@@ -106,17 +106,17 @@ class TicketGuard:
         der = self.key.sign(message, ec.ECDSA(hashes.SHA256()))
         return _b64e(der)
 
-    def derive_hmac_key(self, server_cert_pem: str = "") -> bytes:
+    def derive_hmac_key(self, server_cert_pem: str = "",
+                        allow_live_page: bool = False) -> bytes:
         """HMAC 分支的 key = HKDF-SHA256(salt=32*0x00, ikm=ECDH_X, info="", L=32)。
 
-        ⚠ 证书必须与当前会话的 ree-key 配套：服务端证书会轮换（P0-7），
-        硬编码 SERVER_PUB_RAW 已与 10-22 抓包值不符。优先级：
-          1) 调用方显式传入的 PEM
-          2) 页面 localStorage 的 server_cert（随会话下发，最新）
-          3) 硬编码兜底（旧证书，仅保底）
+        优先级：
+          1) 调用方显式传入的 PEM（如账号 sign_material.tg_server_cert）
+          2) 显式允许 allow_live_page=True 时读取页面 localStorage 的 server_cert
+          3) 内置 CN=ecies-server 公钥（SERVER_PUB_RAW，有效期至 2069-12-31，与现网一致）
         """
         pem = server_cert_pem
-        if not pem:
+        if not pem and allow_live_page:
             try:
                 from . import tg_live
                 pem = tg_live.server_cert_pem() or ""
@@ -147,9 +147,13 @@ class TicketGuard:
     def build_client_data(self, ticket: str, path: str, ts_sign: str,
                           timestamp: Optional[int] = None,
                           hmac_key: Optional[bytes] = None,
-                          host: str = "web") -> Tuple[str, Dict[str, str]]:
+                          host: str = "web",
+                          aes_sign_safari: str = "",
+                          t_trust: Optional[bool] = None) -> Tuple[str, Dict[str, str]]:
         """组装 bd-ticket-guard-client-data 及配套头。
 
+        :param host: ``"web"``（www.douyin.com 网页端，含 ``t_trust:1`` 与可选
+            ``aes_sign_safari``）或 ``"pc"``（桌面客户端，含 ``from_pc:1``）。
         :returns: (client_data_b64, headers)
         """
         ts = int(timestamp if timestamp is not None else time.time())
@@ -160,16 +164,19 @@ class TicketGuard:
         else:
             req_sign = self.sign_ecdsa(msg)
             sign_type = "0"
-        # 抓包成功样本（22:38:21）的键集合与顺序：
-        #   {ts_sign, req_content, req_sign, timestamp, from_pc}
-        # 没有 t_trust（它只在可信时间源时出现，我们不是）；from_pc 是 PC 端标识。
-        payload = {
+        payload: Dict[str, object] = {
             "ts_sign": ts_sign,
             "req_content": REQ_CONTENT,
             "req_sign": req_sign,
-            "timestamp": ts,
-            "from_pc": 1,
         }
+        if aes_sign_safari:
+            payload["aes_sign_safari"] = str(aes_sign_safari)
+        payload["timestamp"] = ts
+        if str(host or "web").lower() == "pc":
+            payload["from_pc"] = 1
+        else:
+            if t_trust is None or bool(t_trust):
+                payload["t_trust"] = 1
         client_data = _b64e(json.dumps(payload, separators=(",", ":")).encode())
         headers = {
             "bd-ticket-guard-ree-public-key": self.public_key_b64(),
@@ -197,3 +204,206 @@ class TicketGuard:
                 return json.loads(base64.b64decode(txt).decode("utf-8"))
             except Exception:
                 return {}
+
+
+# ============================================================ 离线密钥核验与防踢线评估
+def unwrap_ticket_cookie(raw: str) -> str:
+    """解码 bd_ticket_guard_* Cookie（自动处理多层 URL 编码与 {"value":...} 包装）。"""
+    from urllib.parse import unquote
+    txt = str(raw or "").strip()
+    if not txt:
+        return ""
+    for _ in range(3):
+        if "%" not in txt:
+            break
+        nxt = unquote(txt)
+        if nxt == txt:
+            break
+        txt = nxt
+    if txt.startswith("{"):
+        try:
+            obj = json.loads(txt)
+            if isinstance(obj, dict) and obj.get("value"):
+                return str(obj["value"]).strip()
+        except Exception:
+            pass
+    return txt
+
+
+def parse_page_guard_cookie(cookies: Dict[str, str]) -> Dict[str, str]:
+    """解析 bd-web-sign-page-guard Cookie（若存在，可提取 aes_sign_safari / ts_sign / ree_public_key）。"""
+    raw = unwrap_ticket_cookie((cookies or {}).get("bd-web-sign-page-guard", ""))
+    if not raw:
+        return {}
+    try:
+        pad = (-len(raw)) % 4
+        if pad < 3:
+            decoded = base64.b64decode(raw + "=" * pad).decode("utf-8", "ignore")
+            obj = json.loads(decoded)
+            if isinstance(obj, dict):
+                return {str(k): str(v) for k, v in obj.items() if v is not None}
+    except Exception:
+        pass
+    return {}
+
+
+def public_key_b64_from_priv_pem(priv_pem: str) -> str:
+    """从 EC P-256 PEM 私钥派生 base64(65B 未压缩公钥点)，失败返回空串。"""
+    txt = str(priv_pem or "").strip()
+    if not txt or "PRIVATE KEY" not in txt:
+        return ""
+    try:
+        key = serialization.load_pem_private_key(txt.encode("utf-8"), password=None)
+        if not isinstance(key, ec.EllipticCurvePrivateKey):
+            return ""
+        raw = key.public_key().public_bytes(
+            serialization.Encoding.X962,
+            serialization.PublicFormat.UncompressedPoint,
+        )
+        return _b64e(raw)
+    except Exception:
+        return ""
+
+
+def is_ticket_guard_bound_session(cookies: Dict[str, str]) -> bool:
+    """判断该账号 Cookie 是否已启用抖音 TicketGuard / DBSC 令牌绑定。"""
+    cks = cookies or {}
+    if str(cks.get("is_dbsc") or "").strip().lower() == "true":
+        return True
+    if str(cks.get("__security_server_data_status") or "").strip() == "1":
+        return True
+    for k in ("bd_ticket_guard_ticket", "bd_ticket_guard_pubKey",
+              "_bd_ticket_crypt_cookie", "bd-web-sign-page-guard"):
+        if str(cks.get(k) or "").strip():
+            return True
+    return False
+
+
+def assess_account_ticket_guard(
+    cookies: Optional[Dict[str, str]],
+    sign_material: Optional[Dict[str, str]],
+) -> Dict[str, object]:
+    """离线评估账号是否满足纯协议评论写入（/aweme/v1/web/comment/publish）的 TicketGuard 签名要求。
+
+    严禁在 TicketGuard/DBSC 绑定会话缺少匹配 EC 私钥时发出无签名的写请求——
+    抖音服务端会将缺 ``bd-ticket-guard-client-data`` 的受保护写请求判为窃取 Cookie 并直接踢线（sc=8）。
+    """
+    cks = dict(cookies or {})
+    sm = dict(sign_material or {})
+    bound = is_ticket_guard_bound_session(cks)
+
+    priv_pem = str(sm.get("tg_priv_key") or "").strip()
+    derived_pub = public_key_b64_from_priv_pem(priv_pem)
+    has_priv = bool(derived_pub)
+
+    pg = parse_page_guard_cookie(cks)
+    cookie_pub = (
+        unwrap_ticket_cookie(cks.get("bd_ticket_guard_pubKey", ""))
+        or str(pg.get("ree_public_key") or "").strip()
+    )
+    ticket = (
+        str(sm.get("tg_ticket") or "").strip()
+        or unwrap_ticket_cookie(cks.get("bd_ticket_guard_ticket", ""))
+        or unwrap_ticket_cookie(cks.get("_bd_ticket_crypt_cookie", ""))
+    )
+    ts_sign = (
+        str(sm.get("tg_ts_sign") or "").strip()
+        or unwrap_ticket_cookie(cks.get("bd_ticket_guard_tssign", ""))
+        or str(pg.get("ts_sign") or "").strip()
+    )
+    aes_sign_safari = (
+        str(sm.get("tg_aes_sign_safari") or "").strip()
+        or str(pg.get("aes_sign_safari") or "").strip()
+    )
+    has_dtrait = bool(str(sm.get("dtrait") or "").strip())
+
+    # 仅在 Cookie 声明了绑定公钥时校验公私钥严格一致
+    key_matched = bool(has_priv and (not cookie_pub or derived_pub == cookie_pub))
+
+    if bound:
+        if not has_priv:
+            return {
+                "ready": False,
+                "bound_session": True,
+                "has_priv_key": False,
+                "key_matched": False,
+                "has_ticket": bool(ticket),
+                "has_ts_sign": bool(ts_sign),
+                "has_aes_sign_safari": bool(aes_sign_safari),
+                "has_dtrait": has_dtrait,
+                "reason_code": "missing_ticket_guard_key",
+                "message": (
+                    "【防掉线保护已拦截】当前账号缺少本地 TicketGuard EC 私钥（常见于「Cookie 导入」，"
+                    "Cookie 字符串不含浏览器本地私钥）。若强行用纯协议发评，抖音服务端会立刻踢线导致账号秒掉线（status_code=8）。"
+                    "本次已主动拦截以保护账号在线！请前往「个人中心 → 托管抖音号」使用「扫码登录」重新登录，系统将自动提取完整协议签名密钥。"
+                ),
+            }
+        if not key_matched:
+            return {
+                "ready": False,
+                "bound_session": True,
+                "has_priv_key": True,
+                "key_matched": False,
+                "has_ticket": bool(ticket),
+                "has_ts_sign": bool(ts_sign),
+                "has_aes_sign_safari": bool(aes_sign_safari),
+                "has_dtrait": has_dtrait,
+                "reason_code": "ticket_guard_key_mismatch",
+                "message": (
+                    "【防掉线保护已拦截】本地保存的 TicketGuard EC 私钥与当前 Cookie 中的绑定公钥不一致"
+                    "（可能因覆盖导入了外部 Cookie）。若强行用纯协议发评会触发抖音风控踢线（status_code=8）。"
+                    "请前往「个人中心 → 托管抖音号」使用「扫码登录」刷新配套签名密钥。"
+                ),
+            }
+        if not (ticket and ts_sign):
+            return {
+                "ready": False,
+                "bound_session": True,
+                "has_priv_key": True,
+                "key_matched": True,
+                "has_ticket": bool(ticket),
+                "has_ts_sign": bool(ts_sign),
+                "has_aes_sign_safari": bool(aes_sign_safari),
+                "has_dtrait": has_dtrait,
+                "reason_code": "missing_ticket_guard_ticket",
+                "message": (
+                    "【防掉线保护已拦截】当前账号缺少 TicketGuard 票据（ticket / ts_sign），无法生成合法签名。"
+                    "请前往「个人中心 → 托管抖音号」重新「扫码登录」获取完整协议签名物料。"
+                ),
+            }
+
+    # 【盲区修复 2026-12-07】bound=False 不等于服务端未启用 DBSC：
+    # 典型事故——外部 Cookie 导入/物料过期后 Cookie 缺绑定声明字段，
+    # 此前这里无条件放行 → 纯协议写请求裸签 → 服务端判 Cookie 盗用 → 403 + 踢线(sc=8)。
+    # 保守策略：无绑定声明且无本地 EC 私钥 → 一次也不许裸签写请求。
+    if not bound and not has_priv:
+        return {
+            "ready": False,
+            "bound_session": False,
+            "has_priv_key": False,
+            "key_matched": False,
+            "has_ticket": bool(ticket),
+            "has_ts_sign": bool(ts_sign),
+            "has_aes_sign_safari": bool(aes_sign_safari),
+            "has_dtrait": has_dtrait,
+            "reason_code": "unbound_no_priv_key",
+            "message": (
+                "【防掉线保护已拦截】该账号 Cookie 未声明 TicketGuard 绑定，且本地没有 EC 私钥"
+                "（常见于 Cookie 导入或登录物料过期）。服务端可能已实际启用 DBSC，"
+                "裸签发评会被判定为 Cookie 盗用并直接踢线（status_code=8）。"
+                "请前往「个人中心 → 托管抖音号」使用「扫码登录」刷新完整签名密钥后再试。"
+            ),
+        }
+
+    return {
+        "ready": True,
+        "bound_session": bound,
+        "has_priv_key": has_priv,
+        "key_matched": key_matched,
+        "has_ticket": bool(ticket),
+        "has_ts_sign": bool(ts_sign),
+        "has_aes_sign_safari": bool(aes_sign_safari),
+        "has_dtrait": has_dtrait,
+        "reason_code": "ok",
+        "message": "",
+    }

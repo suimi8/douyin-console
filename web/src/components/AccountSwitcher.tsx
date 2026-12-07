@@ -3,6 +3,7 @@
 
 import { Link } from 'react-router-dom'
 import { useAccount } from '../AccountContext'
+import { useAuth } from '../AuthContext'
 import { t, useLang } from '../i18n'
 import { Select } from './ui'
 import type { Account } from '../types'
@@ -14,14 +15,18 @@ function accountName(a: Account): string {
 
 export default function AccountSwitcher(props: { compact?: boolean }) {
   useLang()
+  const { isAuthenticated } = useAuth()
   const { accounts, activeAccountId, loading, setActive } = useAccount()
+
+  // 未登录时不显示托管账号切换器
+  if (!isAuthenticated) return null
 
   if (!accounts.length) {
     if (loading) {
       return <div className="muted hint account-switch-hint">{t('acct.switch.loading')}</div>
     }
     return (
-      <Link to="/accounts" className="account-switch-empty" title={t('acct.switch.none')}>
+      <Link to="/user/accounts" className="account-switch-empty" title={t('acct.switch.none')}>
         {t('acct.switch.none')}
       </Link>
     )

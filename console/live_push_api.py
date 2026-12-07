@@ -8,12 +8,28 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from . import live_push
 
-router = APIRouter(prefix="/api/live_push", tags=["live_push"])
+
+def _require_admin(request: Request) -> Dict[str, Any]:
+    """HIGH-03: 宿主机直播直推控制仅对系统管理员开放。"""
+    u = getattr(getattr(request, "state", None), "user", None)
+    if not (u and isinstance(u, dict)):
+        from .auth import get_current_user
+        u = get_current_user()
+    if (u or {}).get("role") != "admin":
+        raise HTTPException(status_code=403, detail="宿主机直播直推仅限系统管理员操作")
+    return u
+
+
+router = APIRouter(
+    prefix="/api/live_push",
+    tags=["live_push"],
+    dependencies=[Depends(_require_admin)],
+)
 
 
 class PushStartIn(BaseModel):

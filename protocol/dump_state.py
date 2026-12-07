@@ -1,7 +1,7 @@
 import sqlite3, shutil, os, json, re, sys
 
-SRC = r"C:\Users\suimi\AppData\Roaming\douyin"
-WORK = r"C:\Users\suimi\AppData\Local\Temp\opencode\dy_state"
+SRC = os.path.expanduser(r"~\AppData\Roaming\douyin")
+WORK = os.path.expanduser(r"~\AppData\Local\Temp\opencode\dy_state")
 os.makedirs(WORK, exist_ok=True)
 out = []
 

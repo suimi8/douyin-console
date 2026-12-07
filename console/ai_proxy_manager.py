@@ -22,15 +22,17 @@ import logging
 import os
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, AsyncIterator, Deque, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Deque, Dict, List, Optional, Set, Tuple
 
 import httpx
+
+from .cryptobox import secure_file_permissions
 
 _log = logging.getLogger("console.ai_proxy_manager")
 
@@ -90,9 +92,41 @@ def _resolve_runtime_dir(slug: str) -> Path:
     raise FileNotFoundError(f"找不到插件 {slug} 的 runtime 目录")
 
 
+_SAFE_SIDECAR_ENV_KEYS = (
+    "PATH",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "PATHEXT",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+    "NODE_ENV",
+    "NODE_OPTIONS",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+)
+
+
 def _build_node_env(runtime_dir: Path, extra: Dict[str, str]) -> Dict[str, str]:
     _ensure_installed_node_modules()
-    env = dict(os.environ)
+    env: Dict[str, str] = {}
+    for key in _SAFE_SIDECAR_ENV_KEYS:
+        val = os.environ.get(key)
+        if val is not None:
+            env[key] = val
     node_paths: List[str] = []
     for cand in (
         runtime_dir / "node_modules",
@@ -104,7 +138,7 @@ def _build_node_env(runtime_dir: Path, extra: Dict[str, str]) -> Dict[str, str]:
             s = str(cand.resolve())
             if s not in node_paths:
                 node_paths.append(s)
-    existing_np = env.get("NODE_PATH", "")
+    existing_np = os.environ.get("NODE_PATH", "")
     if existing_np:
         node_paths.append(existing_np)
     if node_paths:
@@ -114,17 +148,58 @@ def _build_node_env(runtime_dir: Path, extra: Dict[str, str]) -> Dict[str, str]:
 
 
 def _is_port_free(host: str, port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(0.3)
-        return s.connect_ex((host, port)) != 0
+    """检查回环端口是否真正空闲：先探测监听，再执行独占 bind 校验（规避 Windows 保留端口段/复用）。"""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.3)
+            if probe.connect_ex((host, port)) == 0:
+                return False
+    except OSError:
+        return False
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            s.bind((host, port))
+            return True
+    except OSError:
+        return False
 
 
-def _choose_free_port(host: str, preferred: int, step: int = 1, max_tries: int = 15) -> int:
+def _choose_free_port(
+    host: str,
+    preferred: int,
+    step: int = 1,
+    max_tries: int = 15,
+    *,
+    exclude: Optional[Set[int]] = None,
+    min_port: int = 1024,
+    max_port: int = 65535,
+) -> int:
+    blocked: Set[int] = set(exclude) if exclude else set()
+    lo = max(1024, int(min_port))
+    hi = min(65535, int(max_port))
+    seen: Set[int] = set()
+    candidates: List[int] = []
     for i in range(max_tries):
         cand = preferred + i * step
-        if 1024 <= cand <= 65535 and _is_port_free(host, cand):
+        if lo <= cand <= hi and cand not in seen:
+            seen.add(cand)
+            candidates.append(cand)
+    if lo <= preferred <= hi and step != 0:
+        for i in range(1, max_tries):
+            cand = preferred - i * step
+            if lo <= cand <= hi and cand not in seen:
+                seen.add(cand)
+                candidates.append(cand)
+    for cand in candidates:
+        if cand in blocked:
+            continue
+        if _is_port_free(host, cand):
             return cand
-    return preferred
+    raise RuntimeError(
+        f"端口 {preferred} 及邻近区间 [{lo}..{hi}] 无可用空闲端口（排除: {sorted(blocked)}）"
+    )
 
 
 def _kill_process_tree(proc: Optional[subprocess.Popen]) -> None:
@@ -144,11 +219,18 @@ def _kill_process_tree(proc: Optional[subprocess.Popen]) -> None:
                 check=False,
             )
         else:
-            proc.terminate()
+            pgid = os.getpgid(pid)
+            try:
+                os.killpg(pgid, signal.SIGTERM)
+            except ProcessLookupError:
+                return
             try:
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                try:
+                    os.killpg(pgid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
     except Exception:
         try:
             proc.kill()
@@ -211,6 +293,8 @@ class _ManagedProc:
         }
         if os.name == "nt":
             kwargs["creationflags"] = _CREATE_NO_WINDOW
+        else:
+            kwargs["start_new_session"] = True
         proc = subprocess.Popen(cmd, **kwargs)
         self.proc = proc
         self.started_at = time.time()
@@ -226,6 +310,10 @@ class _ManagedProc:
                 pass
             finally:
                 try:
+                    stream.close()
+                except Exception:
+                    pass
+                try:
                     rc = proc.wait(timeout=1)
                     self.last_exit_code = rc
                 except Exception:
@@ -236,13 +324,31 @@ class _ManagedProc:
         self._reader_thread = t
 
     def stop(self) -> None:
-        if self.proc is not None:
-            _kill_process_tree(self.proc)
-            self.last_exit_code = self.proc.poll()
+        proc = self.proc
+        if proc is not None:
+            _kill_process_tree(proc)
+            self.last_exit_code = proc.poll()
             self.proc = None
+        reader = self._reader_thread
+        if reader is not None and reader.is_alive() and reader is not threading.current_thread():
+            try:
+                reader.join(timeout=1.5)
+            except Exception:
+                pass
+        self._reader_thread = None
+        if proc is not None and proc.stdout is not None and not getattr(proc.stdout, "closed", False):
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
 
 
-async def _wait_http_ready(url: str, timeout_s: float = 12.0, proc: Optional[_ManagedProc] = None) -> Tuple[bool, str]:
+async def _wait_http_ready(
+    url: str,
+    timeout_s: float = 12.0,
+    proc: Optional[_ManagedProc] = None,
+    headers: Optional[Dict[str, str]] = None,
+) -> Tuple[bool, str]:
     deadline = time.monotonic() + timeout_s
     last_err = ""
     async with httpx.AsyncClient(trust_env=False, timeout=2.0) as client:
@@ -251,7 +357,7 @@ async def _wait_http_ready(url: str, timeout_s: float = 12.0, proc: Optional[_Ma
                 tail = " | ".join(proc.recent_logs(6))
                 return False, f"子进程提前退出 (code={proc.last_exit_code}): {tail}"
             try:
-                r = await client.get(url)
+                r = await client.get(url, headers=headers)
                 if r.status_code < 500:
                     return True, ""
                 last_err = f"HTTP {r.status_code}"
@@ -336,6 +442,7 @@ class ClaudeSidecar:
         tmp = cfg_file.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         tmp.replace(cfg_file)
+        secure_file_permissions(cfg_file)
         return new_key
 
     def get_admin_key(self) -> str:
@@ -409,13 +516,13 @@ class ClaudeSidecar:
             if port is not None and int(port) > 0:
                 new_port = int(port)
                 if new_port != self.port and self._proc.is_running():
-                    self._proc.stop()
+                    await asyncio.to_thread(self._proc.stop)
                 self.port = new_port
             if self._proc.is_running():
                 return self.status()
 
             if not _is_port_free(self.host, self.port):
-                alt = _choose_free_port(self.host, self.port, step=1)
+                alt = _choose_free_port(self.host, self.port, step=1, exclude={8790, 8799})
                 _log.warning("[claude-sidecar] 端口 %d 已被本机其他进程占用，自动顺延至 %d", self.port, alt)
                 self.port = alt
 
@@ -431,11 +538,11 @@ class ClaudeSidecar:
                 "DATA_DIR": str(self.data_dir),
                 "GATEWAY_UPDATE_CHECK": "0",
             })
-            self._proc.spawn([node_bin, str(entry)], cwd=rt, env=env)
+            await asyncio.to_thread(self._proc.spawn, [node_bin, str(entry)], rt, env)
             ok, err = await _wait_http_ready(f"{self.base_url}/readyz", timeout_s=14.0, proc=self._proc)
             if not ok:
                 self._proc.last_error = err
-                self._proc.stop()
+                await asyncio.to_thread(self._proc.stop)
                 raise RuntimeError(f"Claude 反代启动失败: {err}")
             self._ensure_admin_key_in_config()
             _log.info("[claude-sidecar] started on %s (pid=%s)", self.base_url, self._proc.pid)
@@ -443,7 +550,7 @@ class ClaudeSidecar:
 
     async def stop(self) -> Dict[str, Any]:
         async with self._lock:
-            self._proc.stop()
+            await asyncio.to_thread(self._proc.stop)
             _log.info("[claude-sidecar] stopped")
             return self.status()
 
@@ -514,26 +621,33 @@ class ClaudeSidecar:
         use_admin: bool = False,
         timeout: float = 300.0,
     ) -> AsyncIterator[bytes]:
-        await self.ensure_running()
-        url = f"{self.base_url}{path}"
-        headers = self._auth_headers(use_admin=use_admin)
-        async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
-            async with client.stream(
-                method.upper(),
-                url,
-                params=params,
-                json=json_body,
-                headers=headers,
-            ) as resp:
-                if resp.status_code >= 400:
-                    body = await resp.aread()
-                    err_text = body.decode("utf-8", errors="replace")
-                    yield f"data: {json.dumps({'error': {'status': resp.status_code, 'message': err_text}}, ensure_ascii=False)}\n\n".encode("utf-8")
-                    yield b"data: [DONE]\n\n"
-                    return
-                async for chunk in resp.aiter_bytes():
-                    if chunk:
-                        yield chunk
+        try:
+            await self.ensure_running()
+            url = f"{self.base_url}{path}"
+            headers = self._auth_headers(use_admin=use_admin)
+            async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
+                async with client.stream(
+                    method.upper(),
+                    url,
+                    params=params,
+                    json=json_body,
+                    headers=headers,
+                ) as resp:
+                    if resp.status_code >= 400:
+                        body = await resp.aread()
+                        err_text = body.decode("utf-8", errors="replace")
+                        yield f"data: {json.dumps({'error': {'status': resp.status_code, 'message': err_text}}, ensure_ascii=False)}\n\n".encode("utf-8")
+                        yield b"data: [DONE]\n\n"
+                        return
+                    async for chunk in resp.aiter_bytes():
+                        if chunk:
+                            yield chunk
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _log.warning("[claude-sidecar] stream_request error (%s %s): %s", method, path, exc)
+            yield f"data: {json.dumps({'error': {'message': f'Claude 反代流式通信中断: {exc}'}}, ensure_ascii=False)}\n\n".encode("utf-8")
+            yield b"data: [DONE]\n\n"
 
     async def sync_to_llm_registry(self, reg: Any) -> Dict[str, Any]:
         if reg is None:
@@ -633,6 +747,7 @@ class ClaudeSidecar:
                 backup_dir.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(d_file, backup_dir / fname)
             shutil.copy2(s_file, d_file)
+            secure_file_permissions(d_file)
             copied.append(fname)
 
         for dname in ("usage", "logs"):
@@ -702,6 +817,7 @@ class MistralSidecar:
                 return val
         key = "sk-mistral-" + secrets.token_hex(16)
         kf.write_text(key + "\n", encoding="utf-8")
+        secure_file_permissions(kf)
         return key
 
     def get_proxy_key(self) -> str:
@@ -711,6 +827,13 @@ class MistralSidecar:
             if val:
                 return val
         return self.ensure_proxy_key()
+
+    def _auth_headers(self, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        headers: Dict[str, str] = {}
+        if extra:
+            headers.update(extra)
+        headers["Authorization"] = f"Bearer {self.get_proxy_key()}"
+        return headers
 
     def status(self) -> Dict[str, Any]:
         rt_ok = False
@@ -769,12 +892,12 @@ class MistralSidecar:
             if proxy_port is not None and int(proxy_port) > 0:
                 np = int(proxy_port)
                 if np != self.proxy_port and self._proxy_proc.is_running():
-                    self._proxy_proc.stop()
+                    await asyncio.to_thread(self._proxy_proc.stop)
                 self.proxy_port = np
             if gui_port is not None and int(gui_port) > 0:
                 ng = int(gui_port)
                 if ng != self.gui_port and self._gui_proc.is_running():
-                    self._gui_proc.stop()
+                    await asyncio.to_thread(self._gui_proc.stop)
                 self.gui_port = ng
 
             self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -788,15 +911,25 @@ class MistralSidecar:
             })
 
             if start_proxy and not self._proxy_proc.is_running():
-                if not _is_port_free(self.host, self.proxy_port):
-                    alt = _choose_free_port(self.host, self.proxy_port, step=-1)
-                    _log.warning("[mistral-sidecar] 反代端口 %d 已被本机其他进程占用，自动顺延至 %d", self.proxy_port, alt)
+                if self.proxy_port == self.gui_port or not _is_port_free(self.host, self.proxy_port):
+                    in_default_band = 8790 <= self.proxy_port <= 8809
+                    alt = _choose_free_port(
+                        self.host,
+                        max(8791, self.proxy_port) if in_default_band else self.proxy_port,
+                        step=-1,
+                        max_tries=20,
+                        exclude={self.gui_port, 8790},
+                        min_port=8791 if in_default_band else 1024,
+                        max_port=8809 if in_default_band else 65535,
+                    )
+                    _log.warning("[mistral-sidecar] 反代端口 %d 已被本机其他进程占用或冲突，自动顺延至 %d", self.proxy_port, alt)
                     self.proxy_port = alt
                     common_env["MISTRAL_PROXY_PORT"] = str(self.proxy_port)
                 proxy_entry = rt / "reverse_proxy.mjs"
                 if not proxy_entry.is_file():
                     raise RuntimeError(f"Mistral 反代入口不存在: {proxy_entry}")
-                self._proxy_proc.spawn(
+                await asyncio.to_thread(
+                    self._proxy_proc.spawn,
                     [
                         node_bin,
                         str(proxy_entry),
@@ -805,26 +938,33 @@ class MistralSidecar:
                         "--host", self.host,
                         "--allow-empty-pool",
                     ],
-                    cwd=self.data_dir,
-                    env=common_env,
+                    self.data_dir,
+                    common_env,
                 )
                 ok, err = await _wait_http_ready(
                     f"{self.proxy_base_url}/health", timeout_s=12.0, proc=self._proxy_proc
                 )
                 if not ok:
                     self._proxy_proc.last_error = err
-                    self._proxy_proc.stop()
+                    await asyncio.to_thread(self._proxy_proc.stop)
                     raise RuntimeError(f"Mistral 反代服务启动失败: {err}")
 
             if start_gui and not self._gui_proc.is_running():
-                if not _is_port_free(self.host, self.gui_port):
-                    alt = _choose_free_port(self.host, self.gui_port, step=1)
-                    _log.warning("[mistral-sidecar] 任务引擎端口 %d 已被本机其他进程占用，自动顺延至 %d", self.gui_port, alt)
+                if self.gui_port == self.proxy_port or not _is_port_free(self.host, self.gui_port):
+                    alt = _choose_free_port(
+                        self.host,
+                        self.gui_port,
+                        step=1,
+                        max_tries=20,
+                        exclude={self.proxy_port, 8787},
+                    )
+                    _log.warning("[mistral-sidecar] 任务引擎端口 %d 已被本机其他进程占用或冲突，自动顺延至 %d", self.gui_port, alt)
                     self.gui_port = alt
                 gui_entry = rt / "gui.mjs"
                 if not gui_entry.is_file():
                     raise RuntimeError(f"Mistral 任务引擎入口不存在: {gui_entry}")
-                self._gui_proc.spawn(
+                await asyncio.to_thread(
+                    self._gui_proc.spawn,
                     [
                         node_bin,
                         str(gui_entry),
@@ -832,15 +972,18 @@ class MistralSidecar:
                         "--no-open",
                         "--no-autostart",
                     ],
-                    cwd=self.data_dir,
-                    env=common_env,
+                    self.data_dir,
+                    common_env,
                 )
                 ok, err = await _wait_http_ready(
-                    f"{self.gui_base_url}/api/overview", timeout_s=12.0, proc=self._gui_proc
+                    f"{self.gui_base_url}/api/overview",
+                    timeout_s=12.0,
+                    proc=self._gui_proc,
+                    headers=self._auth_headers(),
                 )
                 if not ok:
                     self._gui_proc.last_error = err
-                    self._gui_proc.stop()
+                    await asyncio.to_thread(self._gui_proc.stop)
                     raise RuntimeError(f"Mistral 任务引擎启动失败: {err}")
 
             _log.info(
@@ -851,8 +994,10 @@ class MistralSidecar:
 
     async def stop(self) -> Dict[str, Any]:
         async with self._lock:
-            self._proxy_proc.stop()
-            self._gui_proc.stop()
+            await asyncio.gather(
+                asyncio.to_thread(self._proxy_proc.stop),
+                asyncio.to_thread(self._gui_proc.stop),
+            )
             _log.info("[mistral-sidecar] stopped")
             return self.status()
 
@@ -892,9 +1037,7 @@ class MistralSidecar:
             ).encode("utf-8")
 
         url = f"{self.proxy_base_url}{path}"
-        headers: Dict[str, str] = {"Authorization": f"Bearer {self.get_proxy_key()}"}
-        if extra_headers:
-            headers.update(extra_headers)
+        headers = self._auth_headers(extra_headers)
         async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
             resp = await client.request(
                 method.upper(),
@@ -919,20 +1062,27 @@ class MistralSidecar:
         json_body: Any = None,
         timeout: float = 300.0,
     ) -> AsyncIterator[bytes]:
-        await self.ensure_proxy_running()
-        url = f"{self.proxy_base_url}{path}"
-        headers = {"Authorization": f"Bearer {self.get_proxy_key()}"}
-        async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
-            async with client.stream(method.upper(), url, json=json_body, headers=headers) as resp:
-                if resp.status_code >= 400:
-                    body = await resp.aread()
-                    err_text = body.decode("utf-8", errors="replace")
-                    yield f"data: {json.dumps({'error': {'status': resp.status_code, 'message': err_text}}, ensure_ascii=False)}\n\n".encode("utf-8")
-                    yield b"data: [DONE]\n\n"
-                    return
-                async for chunk in resp.aiter_bytes():
-                    if chunk:
-                        yield chunk
+        try:
+            await self.ensure_proxy_running()
+            url = f"{self.proxy_base_url}{path}"
+            headers = self._auth_headers()
+            async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
+                async with client.stream(method.upper(), url, json=json_body, headers=headers) as resp:
+                    if resp.status_code >= 400:
+                        body = await resp.aread()
+                        err_text = body.decode("utf-8", errors="replace")
+                        yield f"data: {json.dumps({'error': {'status': resp.status_code, 'message': err_text}}, ensure_ascii=False)}\n\n".encode("utf-8")
+                        yield b"data: [DONE]\n\n"
+                        return
+                    async for chunk in resp.aiter_bytes():
+                        if chunk:
+                            yield chunk
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _log.warning("[mistral-sidecar] proxy_stream error (%s %s): %s", method, path, exc)
+            yield f"data: {json.dumps({'error': {'message': f'Mistral 反代流式通信中断: {exc}'}}, ensure_ascii=False)}\n\n".encode("utf-8")
+            yield b"data: [DONE]\n\n"
 
     async def gui_request(
         self,
@@ -952,12 +1102,14 @@ class MistralSidecar:
             ).encode("utf-8")
 
         url = f"{self.gui_base_url}{path}"
+        headers = self._auth_headers()
         async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
             resp = await client.request(
                 method.upper(),
                 url,
                 params=params,
                 json=json_body,
+                headers=headers,
             )
             out_headers = {
                 k.lower(): v
@@ -967,13 +1119,27 @@ class MistralSidecar:
             return resp.status_code, out_headers, resp.content
 
     async def gui_sse_stream(self, path: str, timeout: float = 3600.0) -> AsyncIterator[bytes]:
-        await self.ensure_gui_running()
-        url = f"{self.gui_base_url}{path}"
-        async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
-            async with client.stream("GET", url) as resp:
-                async for chunk in resp.aiter_bytes():
-                    if chunk:
-                        yield chunk
+        try:
+            await self.ensure_gui_running()
+            url = f"{self.gui_base_url}{path}"
+            headers = self._auth_headers()
+            async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
+                async with client.stream("GET", url, headers=headers) as resp:
+                    if resp.status_code >= 400:
+                        body = await resp.aread()
+                        err_text = body.decode("utf-8", errors="replace")
+                        yield f"data: {json.dumps({'error': {'status': resp.status_code, 'message': err_text}}, ensure_ascii=False)}\n\n".encode("utf-8")
+                        yield b"data: [DONE]\n\n"
+                        return
+                    async for chunk in resp.aiter_bytes():
+                        if chunk:
+                            yield chunk
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _log.warning("[mistral-sidecar] gui_sse_stream error (%s): %s", path, exc)
+            yield f"data: {json.dumps({'error': {'message': f'Mistral 任务流中断: {exc}'}}, ensure_ascii=False)}\n\n".encode("utf-8")
+            yield b"data: [DONE]\n\n"
 
     async def trigger_proxy_reload(self) -> None:
         if self._proxy_proc.is_running():
@@ -1092,6 +1258,8 @@ class MistralSidecar:
                     backup_dir.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(dst, backup_dir / name)
                 shutil.copy2(item, dst)
+                if name in ("accounts.json", "cards.txt", "feimao_tokens.txt", "proxy_key.txt", "mistral_config.json", "test_pipe_config.json") or name.endswith("_config.json"):
+                    secure_file_permissions(dst)
                 copied.append(name)
             elif item.is_dir() and name in ("cookies", "batch_logs", "batch_configs"):
                 dst_dir = self.data_dir / name

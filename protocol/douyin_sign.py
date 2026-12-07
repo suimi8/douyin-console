@@ -22,6 +22,7 @@ uifid 解析优先级 (VM 00084..00171):
     cookie.uifid | UIFID | UIFID_TEMP | UIFIDTEMP
     -> 仍为空则整个签名跳过 (原样返回 URL)
 """
+import os
 import hashlib
 import time
 from urllib.parse import urlsplit
@@ -140,7 +141,7 @@ def web_sign(url, cookie_str="", now=None, uifid=None):
 if __name__ == "__main__":
     import re, sys
 
-    DATA2 = r"C:\Users\suimi\AppData\Roaming\douyin\TTNetCache\disk_cache\data_2"
+    DATA2 = os.path.expanduser(r"~\AppData\Roaming\douyin\TTNetCache\disk_cache\data_2")
     txt = open(DATA2, "rb").read().decode("latin-1")
     seen = {}
     for m in re.finditer(r"https://[^\s\"\x00]{20,2000}?" + re.escape(SIGN_KEY) + r"=([0-9a-f]{32})", txt):

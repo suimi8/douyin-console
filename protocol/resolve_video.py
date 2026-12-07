@@ -26,7 +26,7 @@ BASE = "https://www.douyin.com"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/136.0.7103.59 Safari/537.36")
 CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
-SEC_FALLBACK = "MS4wLjABAAAAGuWZCPfCWiYLUsCYB5o4rpYeYXr4XaxgcrRn71oPq_A"
+SEC_FALLBACK = "MS4wLjABAAAA_REDACTED_SEC_UID"
 
 COMMON = {"aid": "6383", "channel": "channel_pc_web", "pc_client_type": "2",
           "pc_libra_divert": "Windows", "version_code": "170400", "version_name": "17.4.0",

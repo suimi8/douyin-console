@@ -1533,7 +1533,7 @@ export default function AdProductManageModal({
                   <a
                     href="https://www.16688.com.cn/api/purchase/docs/"
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="btn btn-sm"
                     style={{
                       background: 'rgba(52, 109, 219, 0.15)',

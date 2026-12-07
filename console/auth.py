@@ -42,6 +42,8 @@ logger = logging.getLogger("console.auth")
 
 # 当前请求绑定的租户用户上下文
 current_user_var: ContextVar[Optional[Dict[str, Any]]] = ContextVar("current_user_var", default=None)
+# 标记当前协程是否处于 HTTP 请求链中，用于严格区分「未登录匿名 HTTP」与「后台守护进程」
+in_http_request_var: ContextVar[bool] = ContextVar("in_http_request_var", default=False)
 
 # 匿名身份 (2026-11-06 审计 P1-2): 无请求上下文时的 fail-closed 兜底。
 # 为什么 id 是空串而不是 "anonymous": live_rank.py / live_recorder.py 的
@@ -87,7 +89,6 @@ _PUBLIC_API_PATHS = (
     "/api/auth/register",
     "/api/auth/status",
     "/verify-official",
-    "/api/verify/slider",
     "/api/security/public_key",
     "/api/guest/status",
     "/api/video/detail",
@@ -98,7 +99,6 @@ _PUBLIC_API_PATHS = (
     "/api/collector/status",
     "/api/alerts/status",
     "/api/ai/stats",
-    "/api/plugins",
 )
 
 # API 结构泄露面: 虽不带 /api 前缀, 但暴露全部端点定义, 必须鉴权
@@ -344,27 +344,47 @@ def _verify_zero_trust_access(user_info: dict, method: str, path: str) -> tuple[
         "/api/alerts",
         "/api/capability",
         "/api/merchant/",
+        "/api/auth/pc/",
+        "/api/runtime/",
+        "/api/live_push/",
+        "/api/live_cast/",
+        "/api/ai/schedule",
+        "/api/mstoken/refresh",
     )
     if any(path.startswith(p) for p in admin_paths):
         return False, "无权访问系统管理与运营面板，该模块仅对系统管理员开放", "ADMIN_REQUIRED"
 
+    # CRIT-04: 从服务端本地文件导入账号 Cookie 仅限系统管理员
+    if path == "/api/accounts/import" or path.startswith("/api/accounts/import/"):
+        return False, "从服务端文件导入账号仅对系统管理员开放", "ADMIN_REQUIRED"
+
     # 插件市场与生态：普通用户可自由浏览市场、安装/停用/删除/重装自己工作区内的插件；
-    # 管理员独享最高治理权（全局策略封禁/放行、本地/GitHub 代码导入、脚手架开发、直接装包、重载、升级）
+    # 管理员独享最高治理权（全局策略封禁/放行、本地/GitHub 代码导入、脚手架开发、直接装包、事件流、AI 审阅、全局配置、重载、升级、健康探针与静态检查）
     if (
         path.startswith("/api/plugins/import")
         or path.startswith("/api/plugins/scaffold")
         or path == "/api/plugins/install"
+        or path == "/api/plugins/events"
         or (path.startswith("/api/plugins/") and (
             path.endswith("/reload")
             or path.endswith("/upgrade")
+            or path.endswith("/ai_review")
+            or path.endswith("/config")
+            or path.endswith("/health")
+            or path.endswith("/check")
             or "/admin/" in path
         ))
     ):
         if role != "admin":
             return False, "插件全局治理、底层代码导入、重载升级与脚手架开发仅对系统管理员开放", "ADMIN_REQUIRED"
 
-    # 内置 AI 反代插件 (Claude / Mistral / DeepSeek) 的特权运维端点仅限系统管理员
-    if path.startswith(("/api/ai_proxies/claude/admin", "/api/ai_proxies/mistral/admin", "/api/ai_proxies/deepseek/admin")):
+    # 内置 AI 反代插件 (Claude / Mistral / DeepSeek / Unified) 的特权运维端点仅限系统管理员
+    if path.startswith((
+        "/api/ai_proxies/claude/admin",
+        "/api/ai_proxies/mistral/admin",
+        "/api/ai_proxies/deepseek/admin",
+        "/api/ai_proxies/unified/admin",
+    )):
         return False, "该内置 AI 反代高级管理功能仅对系统管理员开放", "ADMIN_REQUIRED"
 
     if not user_id and not is_admin:
@@ -383,7 +403,7 @@ def _verify_zero_trust_access(user_info: dict, method: str, path: str) -> tuple[
         "/api/features",
         "/api/collector/status",
         "/api/stats",
-    ) or path.startswith("/api/audit/"):
+    ) or path.startswith(("/api/audit/", "/api/verify/slider/")):
         return True, "", ""
 
     # GET /api/accounts 或带有 account_id 的基础账号读操作放行
@@ -420,7 +440,7 @@ def _verify_zero_trust_access(user_info: dict, method: str, path: str) -> tuple[
             return False, msg, "FEATURE_LOCKED_LIVE_RECORD"
 
     # 7. 直播监控与实时抓取特权 (VIP1+)
-    if path.startswith(("/api/live/", "/api/live_rank/cast/", "/webcast/")):
+    if path.startswith(("/api/live/", "/api/live_rank/cast/", "/webcast/", "/api/rank/")):
         allowed, msg, _ = check_user_feature(user_id, "live_monitor")
         if not allowed:
             return False, msg, "FEATURE_LOCKED_LIVE_MONITOR"
@@ -465,6 +485,62 @@ def _verify_zero_trust_access(user_info: dict, method: str, path: str) -> tuple[
     return True, "", ""
 
 
+_NON_ACCOUNT_ID_SEGMENTS = frozenset({
+    "matrix", "fingerprints", "import", "new",
+})
+
+
+def _extract_referenced_account_ids(scope: dict, path: str) -> list[str]:
+    """从 HTTP 路径 /api/accounts/{account_id}... 与 query ?account_id= 提取被引用的托管账号 ID。"""
+    refs: list[str] = []
+    if path.startswith("/api/accounts/"):
+        rest = path[len("/api/accounts/"):]
+        seg = rest.split("/", 1)[0].strip()
+        if seg and seg not in _NON_ACCOUNT_ID_SEGMENTS:
+            refs.append(seg)
+    raw_qs = scope.get("query_string") or b""
+    if raw_qs:
+        try:
+            from urllib.parse import parse_qsl
+            for k, v in parse_qsl(raw_qs.decode("latin-1", "replace"), keep_blank_values=False):
+                if k == "account_id":
+                    val = str(v or "").strip()
+                    if val and val != "new" and val not in refs:
+                        refs.append(val)
+        except Exception:
+            pass
+    return refs
+
+
+def _verify_account_scope_in_request(user_info: dict, scope: dict, path: str) -> tuple[bool, str, str]:
+    """集中式零信任托管账号归属拦截：非管理员禁止在任何路由路径或 query 中越权引用其他租户的 account_id。"""
+    if user_info.get("role") == "admin":
+        return True, "", ""
+    refs = _extract_referenced_account_ids(scope, path)
+    if not refs:
+        return True, "", ""
+    user_id = str(user_info.get("id") or "").strip()
+    if not user_id:
+        return False, "未登录，无权访问托管账号", "AUTH_REQUIRED"
+    try:
+        from .accounts import store as _acct_store
+        st = _acct_store()
+    except Exception:
+        return True, "", ""
+    for aid in refs:
+        try:
+            acct = st.get(aid)
+        except KeyError:
+            # 不存在的 account_id 交由下游路由返回 404/409，避免泄露存在性
+            continue
+        except Exception:
+            continue
+        acct_owner = (getattr(acct, "owner_id", "admin") or "admin").strip()
+        if acct_owner != user_id:
+            return False, "无权操作其他租户的账号", "ACCOUNT_FORBIDDEN"
+    return True, "", ""
+
+
 class TokenAuthMiddleware:
     """纯 ASGI Token 鉴权中间件。
 
@@ -494,6 +570,13 @@ class TokenAuthMiddleware:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
+        http_tok = in_http_request_var.set(True)
+        try:
+            await self._handle_http(scope, receive, send)
+        finally:
+            in_http_request_var.reset(http_tok)
+
+    async def _handle_http(self, scope: dict, receive: Any, send: Any) -> None:
         method = str(scope.get("method") or "GET").upper()
         path = str(scope.get("path") or "/")
         # 1) CORS 预检放行 (正常情况下已被外层 CORS 短路, 此处兜底)
@@ -516,6 +599,10 @@ class TokenAuthMiddleware:
                         user_info = {"id": "admin", "username": "admin",
                                      "role": "admin", "status": "active"}
                 if user_info:
+                    acc_ok, acc_err, acc_code = _verify_account_scope_in_request(user_info, scope, path)
+                    if not acc_ok:
+                        await _send_forbidden(send, acc_err, acc_code)
+                        return
                     scope.setdefault("state", {})["user"] = user_info
                     cv_tok = current_user_var.set(user_info)
                     try:
@@ -523,6 +610,13 @@ class TokenAuthMiddleware:
                     finally:
                         current_user_var.reset(cv_tok)
                     return
+            # 匿名请求若携带了 account_id 试图越权探查受保护状态端点，直接拒绝
+            if path in ("/api/collector/status", "/api/alerts/status", "/api/ai/stats"):
+                if _extract_referenced_account_ids(scope, path):
+                    await _send_forbidden(send, "未登录，无权查询指定账号数据", "AUTH_REQUIRED")
+                    return
+            # 匿名请求保持 current_user_var=None (符合 test_public_path_wrong_token_stays_anonymous 契约)，
+            # 同时外层已置 in_http_request_var=True，下游 client_for 据此拒绝回退管理员账号。
             await self.app(scope, receive, send)
             return
         # 3) 降级模式: 显式关闭鉴权 —— 保持**匿名语义** (P1-3)。
@@ -550,6 +644,9 @@ class TokenAuthMiddleware:
         if user_info:
             # 零信任分级权限端点拦截 (Zero-Trust Endpoint Guard)
             gate_ok, gate_err, gate_code = _verify_zero_trust_access(user_info, method, path)
+            if gate_ok:
+                # 零信任托管账号归属拦截：统一阻断非管理员在任何路由越权传入他人 account_id
+                gate_ok, gate_err, gate_code = _verify_account_scope_in_request(user_info, scope, path)
             if not gate_ok:
                 from .audit_log import record_audit
                 record_audit(

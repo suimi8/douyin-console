@@ -1,6 +1,6 @@
 import re, os
 
-p = r"D:\Downloads\抖音逆向\out\webjs\home.html"
+p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\webjs\home.html")
 h = open(p, encoding="utf-8", errors="replace").read()
 print("len=%d" % len(h))
 

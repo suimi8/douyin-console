@@ -1,8 +1,8 @@
 import os, re, sys
 
 ROOTS = [
-    r"C:\Users\suimi\AppData\Roaming\douyin\Cache\Cache_Data",
-    r"C:\Users\suimi\AppData\Roaming\douyin\Code Cache\js",
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Cache\Cache_Data"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Code Cache\js"),
 ]
 
 QUERIES = [
@@ -17,7 +17,7 @@ QUERIES = [
     ("SIGN_HOSTS",                rb"www-hj\.douyin\.com"),
 ]
 
-OUT = open(r"D:\Downloads\抖音逆向\tools\out\extract_defs.txt", "w", encoding="utf-8")
+OUT = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"tools\out\extract_defs.txt"), "w", encoding="utf-8")
 found = {q[0]: 0 for q in QUERIES}
 
 def clean(b):

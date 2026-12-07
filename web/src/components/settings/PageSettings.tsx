@@ -1,49 +1,158 @@
-// 需求② (R2): 全局设置分配到各功能 tab —— 功能页内"本页设置"弹层。
+// 需求② (R2) + Item 7: 各功能工具页内"本页参数设置"弹层 + 全量 13 域路由/归属元数据。
 //
 // 每个功能页用 <PageSettings prefixes={[...]} /> 挂一个入口按钮;
 // 弹层里只渲染与该页 prefix 匹配的设置项, 读写全部复用现有端点 (不造新协议):
-//   GET  /api/settings/panel            -> {revision, categories, danger_flags}
-//   PATCH /api/settings {patch,confirm} -> 保存 (高危路径沿用 SecuritySwitches 的确认流程)
-//   POST /api/settings/reset/{category}  -> 恢复默认 (仅整分类全部被本页覆盖时才提供按钮,
-//                                           否则会被本页看不到的字段一起重置)
-//   GET  /api/settings                   -> 保存后回读复核
+//   GET   /api/settings/panel            -> {revision, categories, danger_flags}
+//   PATCH /api/settings {patch,confirm}  -> 保存 (高危路径沿用 SecuritySwitches 的确认流程)
+//   POST  /api/settings/reset/{category} -> 恢复默认 (仅整分类全部被本页覆盖时才提供按钮)
+//   GET   /api/settings                  -> 保存后回读复核
 //
-// prefix 匹配: path === p 或 path.startsWith(p)。所以
-//   'room.'      只命中 room.*      'ai.schedule' 命中 ai.schedule_* (含 schedule_enabled/_task/...)
-// 保存语义与 Settings 页完全一致: PATCH 恒 HTTP 200, 拒绝在 results[].ok/.error, 必须回读。
-// live.* 域的数据归 Live 页 (另一代理) 维护, 这里默认不显示——除非调用方显式传入 'live.' 前缀。
-// 真正的高危开关 (security.allow_write 等 danger 字段) 仍跳转去设置页的安全开关区, 不在此双轨提交。
+// prefix 匹配: path === p 或 path.startsWith(p)。
+// 每项设置均经由 FieldEditor 自动附带悬浮 `?` 详细作用提示。
 
 import { Link } from 'react-router-dom'
 import { useEffect, useMemo, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { ApiError, api, useQuery } from '../../api'
-import { getLang, t } from '../../i18n'
+import { getLang, t, useLang } from '../../i18n'
 import { patchSettings, riskyPathsOf } from '../SecuritySwitches'
-import type { SettingsPanelResp } from '../SecuritySwitches'
+import type { SettingsPanelCategory, SettingsPanelField, SettingsPanelResp } from '../SecuritySwitches'
 import { Badge, Button, Confirm, ErrorBox, Modal, Mono } from '../ui'
-import { FieldEditor, ResetDialog } from './CategoryPanels'
-import type { SettingsPanelCategory, SettingsPanelField } from '../SecuritySwitches'
-import { pickPaths } from './shared'
+import type { BtnKind } from '../ui'
+import { FieldEditor, ResetDialog, isWideText } from './CategoryPanels'
+import { kindOf, pickPaths } from './shared'
 import type { Dict, SettingValue } from './shared'
 import { usePermissions } from '../../hooks/usePermissions'
+import { useViewMode } from '../../hooks/useViewMode'
 
 /**
- * backend settings 分类 -> 所属页面路由 (设置页概览的"前往页面"跳转用)。
- * security.* 的开关就在设置页本体, 所以指回 /settings (UI 上会显示为"留在本页")。
+ * backend settings 全量 13 分类 -> 当前规范页面路由。
  */
 export const DOMAIN_ROUTES: Record<string, string> = {
-  scheduler: '/rooms',
-  room: '/rooms',
-  collection: '/user',
-  retention: '/library',
-  ai: '/assistant',
-  im: '/im',
-  comment_ai: '/comment-ai',
-  websearch: '/assistant',
+  scheduler: '/admin/settings',
+  room: '/live',
+  record: '/plugins/live.ops.suite?tab=recorder',
+  collection: '/content',
+  retention: '/admin/settings',
+  ai: '/interaction',
+  im: '/interaction',
+  comment_ai: '/plugins/douyin.engagement.suite?tab=comment',
+  websearch: '/interaction',
   plugins: '/plugins',
-  security: '/settings',
-  alerts: '/alerts',
+  security: '/admin/settings',
+  alerts: '/admin/alerts',
+  guest: '/admin/users',
+}
+
+export interface DomainMeta {
+  route: string
+  toolName: string
+  toolNameEn: string
+  desc: string
+  descEn: string
+  core?: boolean
+}
+
+/**
+ * 13 个设置域的归属工具页元数据（供 Settings.tsx 分区卡片渲染与导航）。
+ * core=true 的 4 项属于全局核心基础设施，其余 9 项已下沉到对应业务工具页。
+ */
+export const DOMAIN_META: Record<string, DomainMeta> = {
+  security: {
+    route: '/admin/settings',
+    toolName: '系统设置 · 安全边界',
+    toolNameEn: 'System Settings · Security Boundaries',
+    desc: '全局写库总闸、下单双重锁、全量审计与日志密钥脱敏',
+    descEn: 'Global write lock, order dual-lock, full audit & secret redaction',
+    core: true,
+  },
+  scheduler: {
+    route: '/admin/settings',
+    toolName: '系统设置 · 并发与调度',
+    toolNameEn: 'System Settings · Concurrency & Scheduling',
+    desc: '房间并发上限、单账号 QPS 限流、任务队列与异常重启退避',
+    descEn: 'Room concurrency cap, per-account QPS, queue & restart backoff',
+    core: true,
+  },
+  retention: {
+    route: '/admin/settings',
+    toolName: '系统设置 · 数据保留（亦可于内容创作资料库调整）',
+    toolNameEn: 'System Settings · Data Retention (also in Content Library)',
+    desc: '原始明细与聚合统计的 SQLite 留存天数、清理与汇总间隔',
+    descEn: 'Raw and aggregate SQLite retention days, prune & rollup intervals',
+    core: true,
+  },
+  guest: {
+    route: '/admin/users',
+    toolName: '租户与会员管理 · 游客试用模式',
+    toolNameEn: 'Users & Tenants · Guest Trial Mode',
+    desc: '免登解析试用开关、单日综合/IP/设备指纹限额与防刷级别',
+    descEn: 'Guest trial toggle, daily/IP/fingerprint quotas & anti-abuse level',
+    core: true,
+  },
+  room: {
+    route: '/live',
+    toolName: '直播监控 · 直播间采集',
+    toolNameEn: 'Live Monitor · Live Room Collection',
+    desc: 'HTTP 轮询间隔、弹幕/WS/礼物/榜单/福袋/点赞开关与自愈超时',
+    descEn: 'HTTP polling, danmaku/WS/gift/rank/lottery/like switches & self-healing',
+  },
+  record: {
+    route: '/plugins/live.ops.suite?tab=recorder',
+    toolName: '直播全能运维套件 · 自动录制切片',
+    toolNameEn: 'Live Ops Suite · Auto Recording & Segments',
+    desc: '自动开录、清晰度、分段时长、磁盘低水位保护与自动清理',
+    descEn: 'Auto record, quality, segments, low-disk guard & retention cleanup',
+  },
+  collection: {
+    route: '/content',
+    toolName: '内容创作 · 用户批量采集',
+    toolNameEn: 'Content Studio · Bulk User Collection',
+    desc: '单用户最大采集作品数、分页大小、游标续采、本地去重与 UA',
+    descEn: 'Max works per user, page size, cursor resume, dedupe & User-Agent',
+  },
+  ai: {
+    route: '/interaction',
+    toolName: '智能互动 · AI 助手 & 报告',
+    toolNameEn: 'Smart Interaction · AI Assistant & Reports',
+    desc: '模型预算、温度/超时、多模型兜底链、DeepSeek 会话池与定时分析',
+    descEn: 'Budgets, temperature/timeouts, failover chain, DeepSeek pool & schedules',
+  },
+  im: {
+    route: '/interaction',
+    toolName: '智能互动 · 私信自动回复',
+    toolNameEn: 'Smart Interaction · DM Auto-Reply',
+    desc: '回复模式、频控限额、AI 人设与提示词、白名单、注入防护与演练模式',
+    descEn: 'Reply mode, rate limits, persona/prompts, whitelist, guard & dry-run',
+  },
+  comment_ai: {
+    route: '/plugins/douyin.engagement.suite?tab=comment',
+    toolName: '抖音私域互动获客 · 评论 AI',
+    toolNameEn: 'Douyin Engagement Suite · Comment AI',
+    desc: '作品评论巡检频率、人设话术、楼中楼回复、人工审批与跳过词',
+    descEn: 'Comment scan cadence, persona, nested replies, approval & skip keywords',
+  },
+  websearch: {
+    route: '/interaction',
+    toolName: '智能互动 · AI 助手联网搜索',
+    toolNameEn: 'Smart Interaction · AI Web Search',
+    desc: '搜索引擎源、地区偏好、结果条数、缓存、正文抓取与安全搜索',
+    descEn: 'Search provider, region, max results, cache, page fetch & safe search',
+  },
+  plugins: {
+    route: '/plugins',
+    toolName: '插件功能 · 插件市场',
+    toolNameEn: 'Plugins · Plugin Marketplace',
+    desc: '市场/安装目录、AI 安全研判、子进程沙箱、钩子超时与重启退避',
+    descEn: 'Market/install dirs, AI review, subprocess sandbox, hooks & restarts',
+  },
+  alerts: {
+    route: '/admin/alerts',
+    toolName: '监控告警',
+    toolNameEn: 'Monitoring & Alerts',
+    desc: '扫描窗口、Webhook 推送与弹幕/礼物/在线暴涨骤降触发阈值',
+    descEn: 'Scan window, Webhook push & danmaku/gift/online anomaly thresholds',
+  },
 }
 
 function pathMatches(path: string, prefixes: string[]): boolean {
@@ -84,22 +193,28 @@ export function filterCategories(
 export default function PageSettings(props: {
   /** 本页拥有的 settings 前缀, 例: ['room.', 'scheduler.']。 */
   prefixes: string[]
-  /** 入口按钮文案, 缺省 "设置"。 */
+  /** 入口按钮文案, 缺省 "⚙️ 本页参数设置"。 */
   buttonLabel?: ReactNode
+  /** 按钮样式，缺省 "ghost"。 */
+  buttonKind?: BtnKind
   /** 弹层标题, 缺省 "本页设置"。 */
   title?: ReactNode
+  /** 可选：保存或重置成功后通知父页面同步刷新。 */
+  onSaved?: () => void
 }) {
+  useLang()
+  const en = getLang() === 'en'
   const { isAdmin } = usePermissions()
+  const { showDetails } = useViewMode()
   const prefixes = props.prefixes
   const pk = prefixes.join('|')
   const [open, setOpen] = useState(false)
 
-  if (!isAdmin) return null
-  // enabled=false 时不发请求: 弹窗开着才拉 panel。
+  // enabled=false 时不发请求: 仅管理员且弹窗打开时才拉 panel。
   const panelQ = useQuery<SettingsPanelResp>(
     () => api.get<SettingsPanelResp>('/api/settings/panel'),
-    [open],
-    { enabled: open },
+    [open, isAdmin],
+    { enabled: open && isAdmin },
   )
 
   const [draft, setDraft] = useState<Record<string, SettingValue>>({})
@@ -116,7 +231,6 @@ export default function PageSettings(props: {
 
   const groups = useMemo(
     () => filterCategories(panelQ.data?.categories ?? [], pk.split('|')),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [panelQ.data, pk],
   )
   const serverValues = useMemo(() => {
@@ -139,7 +253,6 @@ export default function PageSettings(props: {
       }
       return changed ? next : prev
     })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [panelQ.data, serverValues])
 
   // 关弹窗 = 丢草稿 + 清反馈, 下次开是干净状态。
@@ -152,6 +265,8 @@ export default function PageSettings(props: {
       setVerified(null)
     }
   }, [open])
+
+  if (!isAdmin) return null
 
   const changedPaths = Object.keys(draft).filter((p) => p in serverValues)
   const risky = riskyPathsOf(draft)
@@ -169,6 +284,7 @@ export default function PageSettings(props: {
         return
       }
       panelQ.reload()
+      props.onSaved?.()
       // 回读 GET /api/settings 复核服务端真值, 避免 "200 却没生效" 被当成功。
       const paths = Object.keys(patch)
       try {
@@ -196,15 +312,29 @@ export default function PageSettings(props: {
 
   const pendingStyle: CSSProperties = { marginTop: 8 }
 
+  const defaultButtonContent = en ? '⚙️ Page Settings' : '⚙️ 本页参数设置'
+  const buttonContent =
+    props.buttonLabel !== undefined
+      ? typeof props.buttonLabel === 'string' && /^[\u2699⚙]/.test(props.buttonLabel.trim())
+        ? props.buttonLabel
+        : (
+            <>
+              ⚙️ {props.buttonLabel}
+            </>
+          )
+      : defaultButtonContent
+
+  if (!isAdmin || !showDetails) return null
+
   return (
     <>
       <Button
         size="sm"
-        kind="ghost"
+        kind={props.buttonKind ?? 'ghost'}
         onClick={() => setOpen(true)}
         title={t('setp.title')}
       >
-        ⚙ {props.buttonLabel ?? t('setp.button')}
+        {buttonContent}
       </Button>
 
       <Modal
@@ -213,7 +343,7 @@ export default function PageSettings(props: {
         onClose={() => {
           if (!save.busy) setOpen(false)
         }}
-        width={880}
+        width={900}
         footer={
           <>
             {changedPaths.length > 0 && (
@@ -253,9 +383,13 @@ export default function PageSettings(props: {
           </>
         }
       >
-        <div style={{ maxHeight: '62vh', overflowY: 'auto' }}>
+        <div className="page-settings-scroll">
           <div className="muted hint" style={{ marginBottom: 8 }}>
             {t('setp.hint')}
+            {' · '}
+            {en
+              ? 'Hover any ? icon beside a setting to see its exact effect.'
+              : '将鼠标悬停在任意参数旁的 ? 图标上可查看具体修改作用。'}
             <br />
             <Mono>{t('setp.prefixShown', { list: pk || '—' })}</Mono>
           </div>
@@ -268,7 +402,7 @@ export default function PageSettings(props: {
             <div className="state">
               <div className="muted">{t('setp.empty')}</div>
               <div className="hint">
-                <Link to="/settings">{t('setp.emptyHint')}</Link>
+                <Link to="/admin/settings">{t('setp.emptyHint')}</Link>
               </div>
             </div>
           ) : (
@@ -378,6 +512,7 @@ export default function PageSettings(props: {
               setResetCat(null)
               setVerified(null)
               panelQ.reload()
+              props.onSaved?.()
             }
           })
         }}
@@ -401,10 +536,11 @@ function GroupCard(props: {
   const dirty = props.group.fields.filter((f) => f.path in props.draft).length
   return (
     <div
+      className="settings-group-card"
       style={{
         border: '1px solid var(--line)',
         borderRadius: 'var(--radius)',
-        padding: 10,
+        padding: 12,
         marginBottom: 10,
       }}
     >
@@ -421,8 +557,9 @@ function GroupCard(props: {
       </div>
       <div className="form-grid">
         {props.group.fields.map((f) => {
+          const wide = f.type === 'text' || kindOf(f) === 'list' || isWideText(f.value)
           return (
-            <div key={f.path}>
+            <div key={f.path} className={wide ? 'full' : undefined}>
               <FieldEditor
                 field={f}
                 value={f.path in props.draft ? props.draft[f.path] : f.value}

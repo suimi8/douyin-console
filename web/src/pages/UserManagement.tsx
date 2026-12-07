@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom'
 import { api, ApiError } from '../api'
 import type { SaaSUser } from '../types'
 import { useAuth } from '../AuthContext'
+import PageSettings from '../components/settings/PageSettings'
+import { toast } from '../components/Toast'
 
 export default function UserManagement() {
   const { user: currentUser } = useAuth()
@@ -177,8 +179,7 @@ export default function UserManagement() {
       setTimeout(() => setSuccess(null), 3500)
       fetchUsers()
     } catch (err) {
-      if (err instanceof ApiError) alert(err.message)
-      else alert(`批量${actionLabel}失败`)
+      toast.error(err instanceof ApiError ? err.message : `批量${actionLabel}失败`)
     }
   }
 
@@ -196,8 +197,7 @@ export default function UserManagement() {
       setTimeout(() => setSuccess(null), 3500)
       fetchUsers()
     } catch (err) {
-      if (err instanceof ApiError) alert(err.message)
-      else alert('批量重置配额失败')
+      toast.error(err instanceof ApiError ? err.message : '批量重置配额失败')
     }
   }
 
@@ -238,7 +238,7 @@ export default function UserManagement() {
   const handleToggleStatus = async (target: SaaSUser) => {
     const nextStatus = target.status === 'active' ? 'disabled' : 'active'
     if (target.username === 'admin' || target.id === 'admin') {
-      alert('系统主管理员不能被禁用')
+      toast.warn('系统主管理员不能被禁用')
       return
     }
     if (!confirm(`确认要将用户 "${target.username}" 的状态改为 [${nextStatus === 'active' ? '正常' : '禁用'}] 吗？`)) {
@@ -248,15 +248,14 @@ export default function UserManagement() {
       await api.patch(`/api/admin/users/${target.id}`, { status: nextStatus })
       fetchUsers()
     } catch (err) {
-      if (err instanceof ApiError) alert(err.message)
-      else alert('更新用户状态失败')
+      toast.error(err instanceof ApiError ? err.message : '更新用户状态失败')
     }
   }
 
   const handleToggleRole = async (target: SaaSUser) => {
     const nextRole = target.role === 'admin' ? 'user' : 'admin'
     if (target.username === 'admin' || target.id === 'admin') {
-      alert('系统主管理员角色不可更改')
+      toast.warn('系统主管理员角色不可更改')
       return
     }
     if (!confirm(`确认要将用户 "${target.username}" 的角色更改为 [${nextRole === 'admin' ? '管理员' : '普通会员'}] 吗？`)) {
@@ -266,8 +265,7 @@ export default function UserManagement() {
       await api.patch(`/api/admin/users/${target.id}`, { role: nextRole })
       fetchUsers()
     } catch (err) {
-      if (err instanceof ApiError) alert(err.message)
-      else alert('更新用户角色失败')
+      toast.error(err instanceof ApiError ? err.message : '更新用户角色失败')
     }
   }
 
@@ -282,26 +280,30 @@ export default function UserManagement() {
       setSuccess(`已成功为 "${resetTargetUser.username}" 重置密码`)
       setTimeout(() => setSuccess(null), 3000)
     } catch (err) {
-      if (err instanceof ApiError) alert(err.message)
-      else alert('重置密码失败')
+      toast.error(err instanceof ApiError ? err.message : '重置密码失败')
     } finally {
       setResetBusy(false)
     }
   }
 
   const openVipModal = (target: SaaSUser) => {
+    if (target.username === 'admin' || target.id === 'admin') return
     setVipTargetUser(target)
     const lvl = target.vip_level ?? 0
     setVipLevel(lvl)
     setVipDurationDays(30)
-    if (lvl === 0) { setCustomQuota('20'); setCustomMaxAccounts('1') }
-    else if (lvl === 1) { setCustomQuota('200'); setCustomMaxAccounts('5') }
-    else if (lvl === 2) { setCustomQuota('1000'); setCustomMaxAccounts('20') }
-    else if (lvl === 3) { setCustomQuota('10000'); setCustomMaxAccounts('100') }
-    else {
-      setCustomQuota(target.quota_daily_limit !== undefined ? String(target.quota_daily_limit) : '')
-      setCustomMaxAccounts(target.max_accounts !== undefined ? String(target.max_accounts) : '')
-    }
+    const defaultQuotaByTier: Record<number, string> = { 0: '20', 1: '200', 2: '1000', 3: '10000' }
+    const defaultAccountsByTier: Record<number, string> = { 0: '1', 1: '5', 2: '20', 3: '100' }
+    setCustomQuota(
+      target.quota_daily_limit !== undefined && target.quota_daily_limit !== null
+        ? String(target.quota_daily_limit)
+        : (defaultQuotaByTier[lvl] ?? ''),
+    )
+    setCustomMaxAccounts(
+      target.max_accounts !== undefined && target.max_accounts !== null
+        ? String(target.max_accounts)
+        : (defaultAccountsByTier[lvl] ?? ''),
+    )
     setResetTodayQuota(false)
   }
 
@@ -328,8 +330,7 @@ export default function UserManagement() {
       setTimeout(() => setSuccess(null), 3000)
       fetchUsers()
     } catch (err) {
-      if (err instanceof ApiError) alert(err.message)
-      else alert('更新会员配置失败')
+      toast.error(err instanceof ApiError ? err.message : '更新会员配置失败')
     } finally {
       setVipBusy(false)
     }
@@ -337,7 +338,7 @@ export default function UserManagement() {
 
   const handleDeleteUser = async (target: SaaSUser) => {
     if (target.username === 'admin' || target.id === 'admin') {
-      alert('系统主管理员不可删除')
+      toast.warn('系统主管理员不可删除')
       return
     }
     if (!confirm(`危险操作！确认要彻底删除用户 "${target.username}" 吗？该用户名下的所有抖音账号数据也将被同步清理！`)) {
@@ -349,8 +350,7 @@ export default function UserManagement() {
       setTimeout(() => setSuccess(null), 3000)
       fetchUsers()
     } catch (err) {
-      if (err instanceof ApiError) alert(err.message)
-      else alert('删除用户失败')
+      toast.error(err instanceof ApiError ? err.message : '删除用户失败')
     }
   }
 
@@ -375,7 +375,13 @@ export default function UserManagement() {
             严格多租户数据隔离 · 四级 VIP 会员体系与特权配额管控 · 支持批量改级、状态启停与配额重置
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 12 }}>
+        <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+          <PageSettings
+            prefixes={['guest.']}
+            buttonLabel="⚙️ 游客试用参数"
+            buttonKind="default"
+            title="游客与试用模式设置"
+          />
           <button className="btn btn-secondary" onClick={fetchUsers} disabled={loading}>
             {loading ? '刷新中...' : '刷新列表'}
           </button>
@@ -740,15 +746,17 @@ export default function UserManagement() {
                   {/* Actions */}
                   <td style={{ padding: '14px 18px', textAlign: 'right' }}>
                     <div style={{ display: 'inline-flex', gap: 6 }}>
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        onClick={() => openVipModal(u)}
-                        style={{ fontSize: 11, padding: '3px 8px' }}
-                        title="配置该用户的 VIP 等级、配额与到期时间"
-                      >
-                        💎 会员配置
-                      </button>
+                      {!isMainAdmin && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => openVipModal(u)}
+                          style={{ fontSize: 11, padding: '3px 8px' }}
+                          title="配置该用户的 VIP 等级、配额与到期时间"
+                        >
+                          💎 会员配置
+                        </button>
+                      )}
 
                       <button
                         type="button"

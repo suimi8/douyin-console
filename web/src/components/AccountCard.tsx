@@ -8,12 +8,14 @@
 
 import { useState } from 'react'
 import SliderVerifyModal from './SliderVerifyModal'
+import QrLogin from './QrLogin'
 import { ApiError, api } from '../api'
 import { t } from '../i18n'
+import { usePermissions } from '../hooks/usePermissions'
+import { toast } from './Toast'
 import {
   Badge,
   Button,
-  Card,
   Confirm,
   ErrorBox,
   Field,
@@ -202,6 +204,7 @@ export default function AccountCard(props: {
   mstoken?: MstokenPublic
 }) {
   const a = props.account
+  const { isAdmin } = usePermissions()
   const [edit, setEdit] = useState(false)
   const [del, setDel] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -215,6 +218,8 @@ export default function AccountCard(props: {
   const [clearBusy, setClearBusy] = useState(false)
   const [proxyCheckBusy, setProxyCheckBusy] = useState(false)
   const [proxyCheckResult, setProxyCheckResult] = useState<any>(null)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [qrOpen, setQrOpen] = useState(false)
 
   const handleCheckProxy = async () => {
     setProxyCheckBusy(true)
@@ -240,18 +245,28 @@ export default function AccountCard(props: {
   const cookies = typeof a.cookie_count === 'number' ? a.cookie_count : null
   const isDefault = a.is_default === true || props.isDefault === true
   const enabled = a.enabled !== false
-  // 本账号自身的 sig.msToken (存在性+长度, 无明文)。
+  // 本账号自身的 sig.msToken / webid (存在性+长度, 无明文)。
   const msOwn = asItem(a.material ? a.material['sig.msToken'] : null)
+  const webidOwn = asItem(
+    a.material ? (a.material['webid'] ?? a.material['cookie.ttwid'] ?? a.material['sig.webid']) : null,
+  )
 
-  const fail = (e: unknown) =>
-    setErr(e instanceof ApiError ? e : new ApiError(0, String(e)))
+  const toLocalErr = (e: unknown): ApiError =>
+    e instanceof ApiError
+      ? e
+      : new ApiError(0, e instanceof Error ? e.message : String(e), undefined, 'validation')
+
+  const fail = (e: unknown) => setErr(toLocalErr(e))
 
   const toggleEnabled = (v: boolean) => {
     setEnabledBusy(true)
     setErr(null)
     api
       .patch<AccountResp>(`/api/accounts/${encodeURIComponent(a.account_id)}`, { enabled: v })
-      .then(() => props.onChanged())
+      .then(() => {
+        toast.success(v ? '已启用该托管账号' : '已停用该托管账号')
+        props.onChanged()
+      })
       .catch(fail)
       .finally(() => setEnabledBusy(false))
   }
@@ -261,7 +276,10 @@ export default function AccountCard(props: {
     setErr(null)
     api
       .post<AccountResp>(`/api/accounts/${encodeURIComponent(a.account_id)}/default`)
-      .then(() => props.onChanged())
+      .then(() => {
+        toast.success(`已将「${a.label || a.account_id}」设为默认账号`)
+        props.onChanged()
+      })
       .catch(fail)
       .finally(() => setDefaultBusy(false))
   }
@@ -274,13 +292,17 @@ export default function AccountCard(props: {
       .post<{ ok?: boolean }>(`/api/accounts/${encodeURIComponent(a.account_id)}/fingerprint`, {
         mode: 'random',
       })
-      .then(() => props.onChanged())
+      .then(() => {
+        toast.success('已重新生成并绑定设备指纹')
+        props.onChanged()
+      })
       .catch(fail)
       .finally(() => setFpBusy(false))
   }
 
   const [loginBusy, setLoginBusy] = useState(false)
   const [loginMsg, setLoginMsg] = useState('')
+  const [lastCheckTs, setLastCheckTs] = useState<number | null>(null)
 
   // 网页登录态 ≠ 本地物料齐全：cookie 都在也可能被上游判成"用户未登录"。
   // 这条探测是只读 profile/self，用来解释"为什么小黄车/私信没数据"。
@@ -292,9 +314,13 @@ export default function AccountCard(props: {
         `/api/accounts/${encodeURIComponent(a.account_id)}/login_check`,
       )
       .then((r) => {
-        setLoginMsg(r.ok
+        setLastCheckTs(Date.now())
+        const msg = r.ok
           ? `网页登录有效${r.uid ? ` · uid=${r.uid}` : ''}${r.nickname ? ` · ${r.nickname}` : ''}`
-          : (r.hint || r.error || `网页登录态失效 (status_code=${r.status_code})`))
+          : (r.hint || r.error || `网页登录态失效 (status_code=${r.status_code})`)
+        setLoginMsg(msg)
+        if (r.ok) toast.success(msg, { title: '登录态检测通过' })
+        else toast.warn(msg, { title: '登录态需续期' })
       })
       .catch(fail)
       .finally(() => setLoginBusy(false))
@@ -370,9 +396,7 @@ export default function AccountCard(props: {
       .finally(() => setPasteBusy(false))
   }
 
-  // W4-2: 会话诊断 —— beat + get_list 各 1 次只读探测, 确定性给出
-  // 结果部分 (im_ok / session_kicked_or_expired / ...), 把
-  // “昨天还能用今天为什么死了” 用漂移+成功同步成绩说清楚。
+  // W4-2: 会话诊断
   const diagIm = () => {
     setImBusy(true)
     setImMsg('')
@@ -415,132 +439,253 @@ export default function AccountCard(props: {
 
   const fpg = a.fingerprint
   const fpBound = !!fpg?.fp
+  const shortUid =
+    a.account_id.length > 16
+      ? `${a.account_id.slice(0, 8)}…${a.account_id.slice(-4)}`
+      : a.account_id
+
+  const primaryRole = a.role_tags?.[0]
+  const roleLabel =
+    primaryRole === 'master'
+      ? '👑 主号'
+      : primaryRole === 'monitor'
+        ? '📡 监控'
+        : primaryRole === 'commenter'
+          ? '💬 互动'
+          : primaryRole === 'service'
+            ? '🎧 客服'
+            : primaryRole || ''
+
+  // 签名材料简明状态 (webid / fp / msToken)
+  const msReady = msOwn?.present === true || props.mstoken?.cached === true
+  const sigToneClass =
+    missing.length > 0
+      ? 'is-bad'
+      : usable === true
+        ? 'is-ok'
+        : usable === false
+          ? 'is-warn'
+          : ''
+  const sigSummary =
+    missing.length > 0
+      ? `缺 ${missing.length} 项`
+      : usable === true
+        ? `${fpBound ? 'fp✓' : 'fp—'} · ${msReady ? 'ms✓' : 'ms—'}`
+        : usable === false
+          ? '待续期'
+          : '待检测'
+  const sigTooltip = [
+    `webid: ${webidOwn?.present ? '已就绪' : usable ? '自动补全' : '未知'}`,
+    `fp: ${fpBound ? maskFp(fpg?.fp) : '未绑定'}`,
+    `msToken: ${msOwn?.present ? `本号 (${msOwn.len ?? 0}B)` : props.mstoken?.cached ? '全局缓存' : '缺失'}`,
+  ].join(' | ')
+
+  const statusTone = !enabled
+    ? 'bad'
+    : usable === true
+      ? 'ok'
+      : usable === false
+        ? 'warn'
+        : 'neutral'
+  const statusLabel = !enabled
+    ? t('acct.disabled')
+    : usable === true
+      ? '有效'
+      : usable === false
+        ? '需续期'
+        : '待检测'
+
+  const recentTs = lastCheckTs ?? a.last_used ?? null
 
   return (
-    <Card
-      title={a.label || a.account_id}
-      subtitle={
-        <span>
-          <Mono>{a.account_id}</Mono>
-          {a.note ? <span className="muted"> · {a.note}</span> : null}
-        </span>
-      }
-      actions={
-        <>
-          {isDefault && <Badge tone="info">{t('acct.default')}</Badge>}
-          {a.owner_id && <Badge tone="neutral">归属: {a.owner_id}</Badge>}
-          {!enabled && <Badge tone="bad">{t('acct.disabled')}</Badge>}
-          <Badge tone={usable === true ? 'ok' : usable === false ? 'bad' : 'neutral'}>
-            {usable === true ? t('acct.matOk') : usable === false ? t('acct.matMissing') : t('acct.matUnknown')}
-          </Badge>
-          <Badge tone={cookies && cookies > 0 ? 'ok' : 'neutral'}>
-            {t('acct.cookieItems', { n: cookies ?? 0 })}
-          </Badge>
-        </>
-      }
-    >
-      {/* 凭据健康逐行展示 (kvlist): 不再挤成一坨无结构的小字 */}
-      <div className="kvlist">
-        <div className="kvitem">
-          <span className="muted">{t('acct.created')}</span>
-          <span>{fmtTime(a.created_at)}</span>
+    <section className={'card acct-card-clean' + (!enabled ? ' is-disabled' : '')}>
+      {/* 顶行：名称 + 角色 + 短 UID + 最多 2 个精炼徽标 */}
+      <div className="acct-card-top">
+        <div className="acct-card-identity">
+          <div className="acct-card-title-row">
+            <h3 className="acct-card-name" title={a.label || a.account_id}>
+              {a.label || a.account_id}
+            </h3>
+            {roleLabel && <span className="acct-role-chip">{roleLabel}</span>}
+          </div>
+          <div className="acct-card-sub">
+            <span className="acct-uid" title={a.account_id}>UID {shortUid}</span>
+            {a.note ? <span className="acct-sub-sep">· {a.note}</span> : null}
+            {isAdmin && a.owner_id ? (
+              <span className="acct-sub-owner" title={`归属租户: ${a.owner_id}`}>
+                · 归属 {a.owner_id}
+              </span>
+            ) : null}
+          </div>
         </div>
-        <div className="kvitem">
-          <span className="muted">{t('acct.lastUsed')}</span>
-          <span>{a.last_used ? ago(a.last_used) : t('acct.neverUsed')}</span>
+
+        <div className="acct-card-badges">
+          {isDefault && <Badge tone="info">默认账号</Badge>}
+          <Badge tone={statusTone}>{statusLabel}</Badge>
         </div>
-        <div className="kvitem">
-          <span className="muted">{t('acct.cookieCount')}</span>
-          <span>{cookies ?? 0}</span>
+      </div>
+
+      {/* 紧凑 4 列核心指标带 */}
+      <div className="acct-card-metrics">
+        <div className="acct-metric-cell">
+          <span className="acct-metric-lb">Cookie 项数</span>
+          <span className="acct-metric-val">{cookies ?? 0} 项</span>
         </div>
-        <div className="kvitem">
-          <span className="muted">{t('acct.matUsable')}</span>
-          <span>{usable === true ? t('common.yes') : usable === false ? t('common.no') : t('common.unknown')}</span>
+        <div className="acct-metric-cell" title={sigTooltip}>
+          <span className="acct-metric-lb">签名材料</span>
+          <span className={`acct-metric-val ${sigToneClass}`}>{sigSummary}</span>
         </div>
-        <div className="kvitem">
-          <span className="muted">{t('acct.msToken')}</span>
-          <span>
-            {msOwn?.present === true
-              ? t('acct.msTokenOwnOk', { n: msOwn.len ?? 0 })
-              : msOwn?.present === false
-                ? t('acct.msTokenOwnAbsent')
-                : t('common.unknown')}
-          </span>
+        <div className="acct-metric-cell" title={a.proxy_url || '本机直连 (未配独立代理)'}>
+          <span className="acct-metric-lb">代理通道</span>
+          <span className="acct-metric-val">{a.proxy_url ? '独立代理' : '本机直连'}</span>
         </div>
-        <MstokenCacheRow mstoken={props.mstoken} />
-        {/* F1 设备指纹绑定区: 同一账号再登录沿用同一指纹; 随机/自定义均可改 */}
-        <div className="kvitem">
-          <span className="muted">{t('acct.fp.title')}</span>
-          <span>
-            {fpBound ? (
-              <Mono title={t('acct.fp.maskedHint')}>
-                {maskFp(fpg?.fp)}
-              </Mono>
-            ) : (
-              <span className="muted">{t('acct.fp.unbound')}</span>
+        <div className="acct-metric-cell" title={recentTs ? fmtTime(recentTs) : undefined}>
+          <span className="acct-metric-lb">最近同步/检测</span>
+          <span className="acct-metric-val">{recentTs ? ago(recentTs) : t('acct.neverUsed')}</span>
+        </div>
+      </div>
+
+      {missing.length > 0 && (
+        <div className="acct-missing-bar" role="alert">
+          <strong>{t('acct.matIncomplete')}：</strong>
+          <span>{missing.join(', ')}</span>
+        </div>
+      )}
+
+      {/* 可折叠技术详情：收敛 10 项底层指纹与签名物料 */}
+      <details className="acct-tech-details">
+        <summary className="acct-tech-summary">查看签名与指纹详情</summary>
+        <div className="kvlist acct-tech-kv">
+          <div className="kvitem">
+            <span className="muted">账号 ID</span>
+            <span><Mono>{a.account_id}</Mono></span>
+          </div>
+          <div className="kvitem">
+            <span className="muted">{t('acct.created')}</span>
+            <span>{fmtTime(a.created_at)}</span>
+          </div>
+          <div className="kvitem">
+            <span className="muted">矩阵分组 / 角色</span>
+            <span>
+              {a.group_name || '默认矩阵分组'}
+              {a.role_tags && a.role_tags.length > 0 ? ` · ${a.role_tags.join(', ')}` : ''}
+            </span>
+          </div>
+          <div className="kvitem">
+            <span className="muted">{t('acct.matUsable')}</span>
+            <span>{usable === true ? t('common.yes') : usable === false ? t('common.no') : t('common.unknown')}</span>
+          </div>
+          <div className="kvitem">
+            <span className="muted">{t('acct.msToken')}</span>
+            <span>
+              {msOwn?.present === true
+                ? t('acct.msTokenOwnOk', { n: msOwn.len ?? 0 })
+                : msOwn?.present === false
+                  ? t('acct.msTokenOwnAbsent')
+                  : t('common.unknown')}
+            </span>
+          </div>
+          <MstokenCacheRow mstoken={props.mstoken} />
+          <div className="kvitem">
+            <span className="muted">{t('acct.fp.title')}</span>
+            <span>
+              {fpBound ? (
+                <Mono title={t('acct.fp.maskedHint')}>{maskFp(fpg?.fp)}</Mono>
+              ) : (
+                <span className="muted">{t('acct.fp.unbound')}</span>
+              )}
+            </span>
+          </div>
+          <div className="kvitem">
+            <span className="muted">verifyFp</span>
+            <span>
+              {fpBound ? (
+                <Mono title={t('acct.fp.maskedHint')}>{maskFp(fpg?.verify_fp)}</Mono>
+              ) : (
+                <span className="muted">—</span>
+              )}
+            </span>
+          </div>
+          <div className="kvitem">
+            <span className="muted">{t('acct.fp.kind')} / {t('acct.fp.updated')}</span>
+            <span>
+              {fpBound
+                ? `${fpg?.kind === 'custom' ? t('acct.fp.kind.custom') : t('acct.fp.kind.random')} · ${fpg?.updated_at ? fmtTime(fpg.updated_at) : '—'}`
+                : '—'}
+            </span>
+          </div>
+          <div className="kvitem">
+            <span className="muted">代理地址</span>
+            <span>
+              {a.proxy_url ? (
+                <Mono title={a.proxy_url}>
+                  {a.proxy_url.length > 28 ? a.proxy_url.slice(0, 25) + '…' : a.proxy_url}
+                </Mono>
+              ) : (
+                <span className="muted">本机直连</span>
+              )}
+            </span>
+          </div>
+        </div>
+      </details>
+
+      {/* 结构化操作底栏：核心 4-5 项主按钮 + 可折叠「更多工具」 */}
+      <div className="acct-card-actions">
+        <div className="acct-card-actions-main">
+          <Button
+            size="sm"
+            kind={isDefault ? 'ghost' : 'default'}
+            busy={defaultBusy}
+            disabled={isDefault}
+            onClick={makeDefault}
+          >
+            {isDefault ? '✓ 默认' : t('acct.setDefault')}
+          </Button>
+          <Button size="sm" kind="default" busy={loginBusy} onClick={checkLogin}>
+            检测登录态
+          </Button>
+          <Button size="sm" kind="primary" onClick={() => setQrOpen(true)}>
+            扫码续期
+          </Button>
+          <Button size="sm" kind="ghost" onClick={() => setEdit(true)}>
+            {t('common.edit')}
+          </Button>
+          <Button size="sm" kind="danger" onClick={() => setDel(true)}>
+            {t('common.delete')}
+          </Button>
+        </div>
+
+        <Button
+          size="sm"
+          kind="ghost"
+          onClick={() => setMoreOpen((v) => !v)}
+        >
+          {moreOpen ? '收起工具 ▴' : '更多工具 ▾'}
+        </Button>
+      </div>
+
+      {/* 高级工具折叠区（普通租户隐藏管理员专用的「从 PC 客户端导入」） */}
+      {moreOpen && (
+        <div className="acct-more-menu">
+          <div className="acct-more-btns">
+            <MaterialButton accountId={a.account_id} />
+            {isAdmin && (
+              <Button size="sm" kind="primary" busy={pcBusy} onClick={importPc}>
+                {t('acct.pcImportBtn')}
+              </Button>
             )}
-          </span>
-        </div>
-        <div className="kvitem">
-          <span className="muted">verifyFp</span>
-          <span>
-            {fpBound ? (
-              <Mono title={t('acct.fp.maskedHint')}>
-                {maskFp(fpg?.verify_fp)}
-              </Mono>
-            ) : (
-              <span className="muted">—</span>
-            )}
-          </span>
-        </div>
-        <div className="kvitem">
-          <span className="muted">{t('acct.fp.kind')}</span>
-          <span>
-            {fpBound ? (
-              <Badge tone="info">
-                {fpg?.kind === 'custom' ? t('acct.fp.kind.custom') : t('acct.fp.kind.random')}
-              </Badge>
-            ) : (
-              <span className="muted">—</span>
-            )}
-          </span>
-        </div>
-        <div className="kvitem">
-          <span className="muted">{t('acct.fp.updated')}</span>
-          <span>{fpBound && fpg?.updated_at ? fmtTime(fpg.updated_at) : '—'}</span>
-        </div>
-        <div className="kvitem">
-          <span className="muted">矩阵角色</span>
-          <span>
-            {a.role_tags && a.role_tags.length > 0 ? (
-              <Row gap={4}>
-                {a.role_tags.map((tag) => (
-                  <Badge key={tag} tone={tag === 'master' ? 'warn' : tag === 'monitor' ? 'info' : 'ok'}>
-                    {tag === 'master' ? '👑 主号' : tag === 'monitor' ? '📡 监控' : tag === 'commenter' ? '💬 互动' : tag === 'service' ? '🎧 客服' : tag}
-                  </Badge>
-                ))}
-              </Row>
-            ) : (
-              <span className="muted">未分配角色</span>
-            )}
-          </span>
-        </div>
-        <div className="kvitem">
-          <span className="muted">矩阵分组</span>
-          <span>
-            <Badge tone="neutral">{a.group_name || '默认矩阵分组'}</Badge>
-          </span>
-        </div>
-        <div className="kvitem">
-          <span className="muted">网络出口 / 代理</span>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            {a.proxy_url ? (
-              <span style={{ fontSize: 12 }}><Mono title={a.proxy_url}>
-                {a.proxy_url.length > 25 ? a.proxy_url.slice(0, 22) + '...' : a.proxy_url}
-              </Mono></span>
-            ) : (
-              <Badge tone="neutral">本机直连 (未配独立IP)</Badge>
-            )}
+            <Button size="sm" kind="ghost" onClick={() => setPasteOpen(true)}>
+              {t('acct.imPasteBtn')}
+            </Button>
+            <Button size="sm" kind="ghost" busy={imBusy} onClick={checkIm}>
+              {t('acct.checkImBtn')}
+            </Button>
+            <Button size="sm" kind="ghost" busy={imBusy} onClick={diagIm}>
+              {t('acct.imDiagBtn')}
+            </Button>
+            <Button size="sm" kind="ghost" busy={clearBusy} onClick={clearIm}>
+              {t('acct.imClearBtn')}
+            </Button>
             <Button
               size="sm"
               kind="ghost"
@@ -550,101 +695,34 @@ export default function AccountCard(props: {
             >
               🔍 测出口 IP
             </Button>
-          </span>
-        </div>
-        <div className="kvitem">
-          <span className="muted">{t('acct.missingMat')}</span>
-          <span>
-            {missing.length ? (
-              <Row gap={4}>
-                {missing.map((m) => (
-                  <Badge key={m} tone="bad">
-                    {m}
-                  </Badge>
-                ))}
-              </Row>
-            ) : (
-              <Badge tone="ok">{t('common.none')}</Badge>
-            )}
-          </span>
-        </div>
-      </div>
-
-      {missing.length > 0 && (
-        <div className="errbox" role="alert">
-          <div className="errbox-hd">
-            <strong>{t('acct.matIncomplete')}</strong>
+            <Button size="sm" kind="ghost" busy={fpBusy} onClick={randomizeFingerprint}>
+              {t('acct.fp.randomBtn')}
+            </Button>
+            <Button size="sm" kind="ghost" onClick={() => setFpEdit(true)}>
+              {t('acct.fp.customBtn')}
+            </Button>
+            <Button size="sm" kind="ghost" onClick={() => setSliderOpen(true)}>
+              🧩 安全校验 (滑块)
+            </Button>
           </div>
-          <ul>
-            <li>{t('acct.matMissingList', { list: missing.join(', ') })}</li>
-          </ul>
+          <div className="acct-more-toggle">
+            <Toggle
+              checked={enabled}
+              disabled={enabledBusy}
+              onChange={toggleEnabled}
+              label={enabled ? t('acct.enabled') : t('acct.disabled')}
+              hint={t('acct.enabledHint')}
+            />
+          </div>
         </div>
       )}
 
-      {/* 启停直接 PATCH enabled；停用的账号仍在列表中，但不再参与自动选号。 */}
-      <div style={{ borderTop: '1px solid var(--line)', paddingTop: 8 }}>
-        <Toggle
-          checked={enabled}
-          disabled={enabledBusy}
-          onChange={toggleEnabled}
-          label={enabled ? t('acct.enabled') : t('acct.disabled')}
-          hint={t('acct.enabledHint')}
-        />
-      </div>
-
-      <div className="hstack">
-        <Button size="sm" onClick={() => setEdit(true)}>
-          {t('common.edit')}
-        </Button>
-        <Button
-          size="sm"
-          kind="ghost"
-          busy={defaultBusy}
-          disabled={isDefault}
-          onClick={makeDefault}
-        >
-          {isDefault ? t('acct.default') : t('acct.setDefault')}
-        </Button>
-        <MaterialButton accountId={a.account_id} />
-        <Button size="sm" kind="primary" busy={pcBusy} onClick={importPc}>
-          {t('acct.pcImportBtn')}
-        </Button>
-        <Button size="sm" kind="primary" onClick={() => setPasteOpen(true)}>
-          {t('acct.imPasteBtn')}
-        </Button>
-        <Button size="sm" kind="ghost" busy={loginBusy} onClick={checkLogin}>
-          检测网页登录
-        </Button>
-        <Button size="sm" kind="ghost" busy={imBusy} onClick={checkIm}>
-          {t('acct.checkImBtn')}
-        </Button>
-        <Button size="sm" kind="ghost" busy={imBusy} onClick={diagIm}>
-          {t('acct.imDiagBtn')}
-        </Button>
-        <Button size="sm" kind="ghost" busy={clearBusy} onClick={clearIm}>
-          {t('acct.imClearBtn')}
-        </Button>
-        <Button size="sm" kind="ghost" busy={fpBusy} onClick={randomizeFingerprint}>
-          {t('acct.fp.randomBtn')}
-        </Button>
-        <Button size="sm" kind="ghost" onClick={() => setSliderOpen(true)}>
-          🧩 安全校验 (滑块)
-        </Button>
-        <Button size="sm" kind="ghost" onClick={() => setFpEdit(true)}>
-          {t('acct.fp.customBtn')}
-        </Button>
-        <Button size="sm" kind="danger" onClick={() => setDel(true)}>
-          {t('common.delete')}
-        </Button>
-      </div>
-
       {err && <ErrorBox error={err} onRetry={() => setErr(null)} />}
-      {loginMsg && <div className="muted hint" style={{ marginTop: 8 }}>{loginMsg}</div>}
-      {imMsg && <div className="muted hint" style={{ marginTop: 8 }}>{imMsg}</div>}
+      {loginMsg && <div className="muted hint acct-inline-msg">{loginMsg}</div>}
+      {imMsg && <div className="muted hint acct-inline-msg">{imMsg}</div>}
       {proxyCheckResult && (
         <div
           style={{
-            marginTop: 8,
             padding: '8px 10px',
             borderRadius: 'var(--radius)',
             fontSize: 12,
@@ -675,6 +753,21 @@ export default function AccountCard(props: {
           </div>
         </div>
       )}
+
+      <Modal
+        open={qrOpen}
+        title={`扫码续期 · ${a.label || a.account_id}`}
+        onClose={() => setQrOpen(false)}
+        width={640}
+      >
+        <QrLogin
+          onImported={() => {
+            setQrOpen(false)
+            toast.success(`账号「${a.label || a.account_id}」扫码续期完成！`, { title: '续期成功' })
+            props.onChanged()
+          }}
+        />
+      </Modal>
 
       <EditModal
         open={edit}
@@ -767,9 +860,10 @@ export default function AccountCard(props: {
             .del(`/api/accounts/${encodeURIComponent(a.account_id)}`)
             .then(() => {
               setDel(false)
+              toast.success(`已删除账号「${a.label || a.account_id}」`)
               props.onChanged()
             })
-            .catch((e: unknown) => setErr(e instanceof ApiError ? e : new ApiError(0, String(e))))
+            .catch((e: unknown) => setErr(toLocalErr(e)))
             .finally(() => setBusy(false))
         }}
         body={
@@ -782,7 +876,7 @@ export default function AccountCard(props: {
           </>
         }
       />
-    </Card>
+    </section>
   )
 }
 
@@ -807,7 +901,14 @@ function MaterialButton(props: { accountId: string }) {
       .get<{ material?: MaterialReport }>(`/api/accounts/${encodeURIComponent(props.accountId)}/material`)
       .then((r) => setState({ loading: false, error: null, data: r.material ?? {} }))
       .catch((e: unknown) =>
-        setState({ loading: false, error: e instanceof ApiError ? e : new ApiError(0, String(e)), data: null }),
+        setState({
+          loading: false,
+          error:
+            e instanceof ApiError
+              ? e
+              : new ApiError(0, e instanceof Error ? e.message : String(e), undefined, 'validation'),
+          data: null,
+        }),
       )
   }
 
@@ -978,7 +1079,11 @@ function EditModal(props: {
         props.onSaved()
       })
       .catch((e: unknown) =>
-        setErr(e instanceof ApiError ? e : new ApiError(0, String(e))),
+        setErr(
+          e instanceof ApiError
+            ? e
+            : new ApiError(0, e instanceof Error ? e.message : String(e), undefined, 'validation'),
+        ),
       )
       .finally(() => setBusy(false))
   }
@@ -1152,7 +1257,11 @@ function FingerprintModal(props: {
         props.onSaved()
       })
       .catch((e: unknown) =>
-        setErr(e instanceof ApiError ? e : new ApiError(0, String(e))),
+        setErr(
+          e instanceof ApiError
+            ? e
+            : new ApiError(0, e instanceof Error ? e.message : String(e), undefined, 'validation'),
+        ),
       )
       .finally(() => setBusy(false))
   }

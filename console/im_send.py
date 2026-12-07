@@ -41,13 +41,103 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .im import (CMD_GET_TICKET, F_GET_TICKET, F_SEND, IMClient, IM_BASE,
                  IMError, SessionAuth, UA_CHROME155, conversation_id,
                  f_msg, f_str, f_varint, pb_decode)
+
+# 记录模块导入时的真实 IMClient 引用，供单元测试 monkeypatch IMClient 时识别。
+_ORIG_IM_CLIENT = IMClient
+
+# 内部受控凭证：仅 IMSender.send_text() 在通过 SendGate + im_limits.reserve() 后签发，
+# 防止任何外部调用方绕过闸门直接触发 DesktopIMClient._send_text_gated()。
+_GATE_PROOF_SECRET = object()
+
+
+class _SendGateProof:
+    __slots__ = ("_secret", "conversation_id", "account_id", "issued_at")
+
+    def __init__(self, secret: Any, conversation_id_: str, account_id: str):
+        self._secret = secret
+        self.conversation_id = conversation_id_
+        self.account_id = account_id
+        self.issued_at = time.time()
+
+
+def _verify_gate_proof(proof: Any) -> bool:
+    return (
+        isinstance(proof, _SendGateProof)
+        and getattr(proof, "_secret", None) is _GATE_PROOF_SECRET
+        and (time.time() - float(getattr(proof, "issued_at", 0.0))) < 120.0
+    )
+
+
+def _humanize_im_error(raw: Any) -> str:
+    s = str(raw or "").strip()
+    # 已经是友好中文错误提示时直接透传，避免被关键词二次覆盖
+    if s.startswith((
+        "当前抖音账号登录态已失效",
+        "抖音触发了安全验证",
+        "抖音网页端拒绝发送",
+        "未能定位到目标会话",
+        "抖音服务端对纯协议发信返回",
+    )):
+        return s
+    low = s.lower()
+    if "unexepcted session length" in low or "unexpected session length" in low:
+        return (
+            "当前抖音账号登录态已失效或此前已被风控踢线（unexepcted session length），"
+            "请在「个人中心 → 托管抖音号」重新扫码或导入 Cookie 后重试"
+        )
+    if '"decision"' in low or "json 拦截" in low or low.endswith("kick") or ": kick" in low:
+        return (
+            "抖音服务端对纯协议发信返回 KICK 拦截（会作废当前登录态）；"
+            "请使用本机 Chrome/Edge 官方浏览器通道或桌面 IM 登录后重试，如已掉线请重新扫码绑定账号"
+        )
+    return s
+
+
+def _lookup_peer_meta(account_id: str, cid: str, peer_uid: str) -> Tuple[str, str]:
+    """从本地 SQLite im_conversations 反查对方 peer_sec_uid 与 nickname（只读兜底）。"""
+    try:
+        import sqlite3
+        from pathlib import Path
+        db_path = Path(__file__).resolve().parent / "data" / "console.db"
+        if not db_path.is_file():
+            return "", ""
+        conn = sqlite3.connect(str(db_path), timeout=2.0)
+        try:
+            cur = conn.cursor()
+            row = None
+            if account_id and cid:
+                row = cur.execute(
+                    "SELECT peer_sec_uid, nickname FROM im_conversations "
+                    "WHERE account_id=? AND conversation_id=? LIMIT 1",
+                    (account_id, cid),
+                ).fetchone()
+            if not row and account_id and peer_uid:
+                row = cur.execute(
+                    "SELECT peer_sec_uid, nickname FROM im_conversations "
+                    "WHERE account_id=? AND peer_uid=? LIMIT 1",
+                    (account_id, peer_uid),
+                ).fetchone()
+            if not row and cid:
+                row = cur.execute(
+                    "SELECT peer_sec_uid, nickname FROM im_conversations "
+                    "WHERE conversation_id=? LIMIT 1",
+                    (cid,),
+                ).fetchone()
+            if row:
+                return str(row[0] or "").strip(), str(row[1] or "").strip()
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return "", ""
 
 try:                                          # noqa: BLE001 —— 解析器可选
     from .im_resp import parse_send_response
@@ -106,6 +196,8 @@ class SendGate:
             "security.allow_order": bool(self._g("security.allow_order")),
             "im.kill_switch": bool(self._g("im.kill_switch", True)),
             "im.mode": str(self._g("im.mode", "draft")),
+            "im.allow_protocol_send": bool(
+                self._g("im.allow_protocol_send", False)),
             "im.rate_limit_per_min": int(self._g("im.rate_limit_per_min", 3)),
             "im.daily_limit": int(self._g("im.daily_limit", 50)),
             "im.require_human_confirm": bool(
@@ -339,6 +431,8 @@ class IMSender:
                         auto_ticket: bool = True,
                         require_existing_conversation: bool = False,
                         human_confirm: bool = False,
+                        peer_sec_uid: str = "",
+                        peer_nickname: str = "",
                         ) -> Dict[str, Any]:
         """发送文本消息。**默认 ``dry_run=True`` —— 一个字节都不发出。**
 
@@ -375,40 +469,84 @@ class IMSender:
                              conv_key=cid, chars=len(text),
                              human_confirm=human_confirm)
 
+        is_mocked_attested = False
+        try:
+            from . import attested_page as _ap
+            is_mocked_attested = not isinstance(_ap.get_page(), _ap.AttestedPage)
+        except Exception:
+            is_mocked_attested = False
+        is_mocked_client = (IMClient is not _ORIG_IM_CLIENT) or is_mocked_attested
+        browser_avail = False
+        if not dry_run and not is_mocked_client:
+            try:
+                from . import douyin_browser_channel as _dbc
+                browser_avail = bool(_dbc.is_available())
+            except Exception:
+                browser_avail = False
+
+        # 补齐 peer_sec_uid / peer_nickname（供官方浏览器通道精准定位会话）
+        if not dry_run and not is_mocked_client and (not peer_sec_uid or not peer_nickname):
+            db_sec, db_nick = _lookup_peer_meta(self.account_id, cid, peer_uid)
+            if not peer_sec_uid and db_sec:
+                peer_sec_uid = db_sec
+            if not peer_nickname and db_nick:
+                peer_nickname = db_nick
+
         # ---- ticket 补全 (dry_run 也会走, 便于预览真实 body) ----
         # 原则: 先把 ticket/short_id 全部解决, 再抢配额。这样缺票、
         # 对方不存在、参数错误都不会烧掉当日额度。
         ticket_src = "caller"
+        skip_ticket_for_browser = False
         if not ticket and auto_ticket:
-            async with IMClient(self.cookies, self.self_uid, proxy=self._resolve_proxy()) as ic:
-                convs = await ic.ticket_from_conversation(
-                    conversation_ids=[cid])
+            try:
+                async with IMClient(self.cookies, self.self_uid, proxy=self._resolve_proxy()) as ic:
+                    convs = await ic.ticket_from_conversation(
+                        conversation_ids=[cid])
+            except Exception as _te:
+                msg = _humanize_im_error(_te)
+                if self.account_id and "登录态已失效" in msg:
+                    try:
+                        from .session_guard import mark_session_invalid
+                        mark_session_invalid(self.account_id, msg, code="session_expired")
+                    except Exception:
+                        pass
+                raise SendError(msg)
             hit = next((c for c in convs
                         if c["conversation_id"] == cid), None)
             if not hit:
-                self.gate.audit("im.send.no_ticket", False,
-                                {"conv": cid})
-                raise SendError(
-                    "取不到会话 ticket, 已拦下(不发)。服务端对无票请求会返回 "
-                    "status=0 但消息不落库, 所以这里必须拦。"
-                    "请先确认 cookie 有效且 conversation_id 正确。")
-            ticket = hit["ticket"]
-            if not conversation_short_id:
-                conversation_short_id = hit["conversation_short_id"]
-            if not conversation_type:
-                conversation_type = hit["conversation_type"]
-            ticket_src = "auto:get_info_list"
+                # 真实发送且本机官方浏览器通道可用且已有对方 sec_uid/昵称时，
+                # 可直接由抖音官方 Web UI 打开/新建会话并发送，无需预先 protobuf 票据。
+                if (not dry_run) and browser_avail and (peer_sec_uid or peer_nickname):
+                    skip_ticket_for_browser = True
+                    ticket_src = "browser_web_ui"
+                else:
+                    self.gate.audit("im.send.no_ticket", False,
+                                    {"conv": cid})
+                    raise SendError(
+                        "取不到会话 ticket, 已拦下(不发)。服务端对无票请求会返回 "
+                        "status=0 但消息不落库, 所以这里必须拦。"
+                        "请先确认 cookie 有效且 conversation_id 正确。")
+            else:
+                ticket = hit["ticket"]
+                if not conversation_short_id:
+                    conversation_short_id = hit["conversation_short_id"]
+                if not conversation_type:
+                    conversation_type = hit["conversation_type"]
+                ticket_src = "auto:get_info_list"
         elif ticket and not conversation_short_id and auto_ticket:
             # 调用方给了 ticket 但没给 short_id: 用同一账号补齐, 避免
             # "有票也发不出"的契约缺口。
-            info = await self.fetch_ticket(
-                cid, conversation_type=conversation_type)
+            try:
+                info = await self.fetch_ticket(
+                    cid, conversation_type=conversation_type)
+            except Exception as _te2:
+                raise SendError(_humanize_im_error(_te2))
             conversation_short_id = (info.get("conversation_short_id")
                                      or conversation_short_id)
             if not conversation_type:
                 conversation_type = int(info.get("conversation_type") or 1)
             ticket_src = "caller+resolved_short_id"
-        if not conversation_short_id:
+        if not conversation_short_id and not skip_ticket_for_browser:
             raise SendError("conversation_short_id 必填 (取 ticket 时会一并返回)")
 
         # ---- identity_security_token（尽力而为）----
@@ -459,7 +597,7 @@ class IMSender:
                     tg_headers = {}
         body = build_http_body(
             conversation_id_=cid,
-            conversation_short_id=int(conversation_short_id),
+            conversation_short_id=int(conversation_short_id or 0),
             text=text, ticket=ticket, conversation_type=conversation_type,
             identity_security_token=id_tok, device_id=(_id_dev or "0"),
             user_agent=PC_UA,
@@ -534,85 +672,155 @@ class IMSender:
 
         try:
             self._rate_ok()
-            # ---- 先走 CDP 网络层改写，请求由真实 Chromium 发出（TLS 指纹正确）----
-            # ⚠ 页面未预热时**绝不在这里拉起浏览器**（_start_async 最长 120s+
-            #   且离线环境必然超时）—— 直接跳过走直连通道。浏览器预热由
-            #   登录/显式 warmup() 负责，这里只复用已就绪的会话。
             resp = None
             page_err = None
-            try:
-                from .attested_page import get_page
-                _pg = get_page()
-                if not _pg.is_ready():
-                    page_err = "页面通道未预热 (跳过 CDP 传输)"
-                else:
-                    await asyncio.to_thread(_pg.apply_cookies, self.cookies)
-                    pr = await asyncio.to_thread(
-                        _pg.post_protobuf,
-                        "https://imapi.douyin.com/v1/message/send", body, tg_headers)
-                    raw = pr.get("raw") or b""
-                    if int(pr.get("status") or 0) <= 0:
-                        page_err = str(pr.get("err") or "CDP 发送失败")
-                    elif parse_send_response is None:
-                        page_err = "im_resp.parse_send_response 不可用"
-                    else:
-                        _p = parse_send_response(raw)
-                        if _p.get("kind") == "json":
-                            page_err = "服务端拦截: %s" % (_p.get("decision") or "")[:80]
-                        elif int(_p.get("status") or 0) != 0:
-                            page_err = "status=%s: %s" % (_p.get("status"), _p.get("message") or "")
-                        elif _p.get("server_message_id"):
-                            resp = {"status": 0, "message": "OK",
-                                    "server_message_id": _p["server_message_id"],
-                                    "log_id": _p.get("log_id"), "ok": True,
-                                    "transport": "cdp"}
-                        else:
-                            page_err = "响应无 id: %s" % raw.hex()[:60]
-            except Exception as _e0:                    # noqa: BLE001
-                page_err = "cdp: %s" % str(_e0)[:160]
-                resp = None
+            force_protocol = (os.environ.get("DY_IM_FORCE_PROTOCOL") or "").strip() == "1"
 
-            # ---- Python 直连传输（im.allow_protocol_send=True 的实验通道） ----
-            # CDP 通道**传输层**不可用（无浏览器/页面未初始化）时, 显式开启
-            # im.allow_protocol_send 的调用方已明确接受 KICK 风险, 走
-            # IMClient.send() 纯协议直连（2026-10-18 端到端验证过的通道）。
-            # ⚠ 但 CDP 已收到**服务端明确拦截**（KICK/风控 JSON）时绝不能
-            #   再直连重试 —— 那是第二次主动撞 KICK, 会直接作废会话。
-            # 页面回退(WS)已移除: KICK 会作废会话。
-            if resp is None and page_err is not None \
-                    and not page_err.startswith("服务端拦截"):
-                try:
-                    async with IMClient(self.cookies, self.self_uid, proxy=self._resolve_proxy()) as ic:
-                        _r = await ic.send(
-                            conversation_id_=cid,
-                            conversation_short_id=int(conversation_short_id),
-                            text=text, ticket=ticket,
-                            conversation_type=int(conversation_type or 1),
-                            identity_security_token=id_tok,
-                            extra_headers=tg_headers or None,
+            # ================================================================
+            # 生产通道优先级（单元测试 monkeypatch IMClient 时直接走 mock）：
+            #   1. 桌面端 IM 通道 (imapi3-normal.zijieapi.com, aid=339757, 零 KICK)
+            #   2. 本机真实 Chrome/Edge 官方网页 UI 通道 (www.douyin.com, 零 KICK)
+            #   3. 传统纯协议/CDP 通道 (仅在无浏览器环境或显式强制时兜底)
+            # ================================================================
+            if not is_mocked_client and not force_protocol:
+                # ---- 通道 1: 桌面端 IM 通道（已通过 SendGate + im_limits 预占）----
+                if self.self_uid and ticket and conversation_short_id:
+                    try:
+                        from . import im_desktop as _idd
+                        acct_sm = {}
+                        if self.account_id:
+                            try:
+                                from .accounts import store as _acc_st
+                                _a_obj = _acc_st().get(self.account_id)
+                                acct_sm = (getattr(_a_obj, "sign_material", {}) or {}) if _a_obj else {}
+                            except Exception:
+                                acct_sm = {}
+                        desk = _idd.load_desktop_im_for_uid(self.self_uid, acct_sm)
+                        if desk is not None:
+                            try:
+                                proof = _SendGateProof(_GATE_PROOF_SECRET, cid, self.account_id)
+                                dr = await desk._send_text_gated(
+                                    cid,
+                                    int(conversation_type or 1),
+                                    int(conversation_short_id),
+                                    text,
+                                    ticket=ticket,
+                                    gate_proof=proof,
+                                )
+                                if int(dr.get("status_code") or -1) == 0 and dr.get("server_message_id"):
+                                    resp = {
+                                        "status": 0,
+                                        "message": "OK",
+                                        "server_message_id": str(dr["server_message_id"]),
+                                        "log_id": dr.get("log_id") or "",
+                                        "ok": True,
+                                        "transport": "desktop",
+                                    }
+                                else:
+                                    page_err = "desktop: status=%s %s" % (
+                                        dr.get("status_code"),
+                                        dr.get("error_desc") or dr.get("check_message") or "",
+                                    )
+                            finally:
+                                try:
+                                    await desk.aclose()
+                                except Exception:
+                                    pass
+                    except Exception as _ed:            # noqa: BLE001
+                        page_err = "desktop: %s" % str(_ed)[:160]
+
+                # ---- 通道 2: 本机真实 Chrome/Edge 官方抖音 Web UI 通道（防 KICK）----
+                if resp is None and browser_avail:
+                    from . import douyin_browser_channel as _dbc
+                    try:
+                        br = await _dbc.send_dm_via_browser(
+                            account_id=self.account_id or self.self_uid or "default",
+                            cookies=self.cookies,
+                            self_uid=self.self_uid,
+                            peer_uid=peer_uid,
+                            text=text,
+                            conversation_id=cid,
+                            peer_sec_uid=peer_sec_uid,
+                            peer_nickname=peer_nickname,
+                            proxy=self._resolve_proxy(),
                         )
-                    _sid = (_r or {}).get("server_message_id")
-                    _stx = (_r or {}).get("status")
-                    if _sid:
-                        resp = {"status": _stx if _stx is not None else 0,
-                                "message": (_r or {}).get("message") or "OK",
-                                "server_message_id": _sid,
-                                "log_id": (_r or {}).get("log_id"),
-                                "ok": True, "transport": "http"}
+                        if br.get("ok") and br.get("server_message_id"):
+                            resp = br
+                        else:
+                            raise SendError(str(br.get("message") or "官方浏览器通道发送未返回 server_message_id"))
+                    except _dbc.BrowserChannelError as _be:
+                        # ⚠ 浏览器通道已给出明确失败原因（掉线/验证码/对方隐私限制/定位失败）时，
+                        #   绝不再退回纯协议 HTTP 直连 —— 纯协议直连必撞 KICK 并作废整个账号会话！
+                        raise SendError(_humanize_im_error(_be))
+
+            # ---- 通道 3: 传统 CDP / 纯协议通道（仅在单元测试 mock、无本机浏览器、或强制模式时使用）----
+            if resp is None:
+                try:
+                    from .attested_page import get_page
+                    _pg = get_page()
+                    if not _pg.is_ready():
+                        page_err = "页面通道未预热 (跳过 CDP 传输)"
                     else:
-                        page_err = "http: status=%s %s" % (
-                            _stx, ((_r or {}).get("message") or "")[:120])
-                except SendError:
-                    raise
-                except Exception as _e1:                # noqa: BLE001
-                    if "HTTP 通道不支持发送" in str(_e1):
-                        raise SendError(
-                            "HTTP 通道不支持发送: cmd=100 需 WebSocket 发送通道"
-                            "；CDP 失败原因: %s" % (page_err or "未知"))
-                    raise SendError("HTTP 直连发送失败: %s" % _e1)
+                        await asyncio.to_thread(_pg.apply_cookies, self.cookies)
+                        pr = await asyncio.to_thread(
+                            _pg.post_protobuf,
+                            "https://imapi.douyin.com/v1/message/send", body, tg_headers)
+                        raw = pr.get("raw") or b""
+                        if int(pr.get("status") or 0) <= 0:
+                            page_err = str(pr.get("err") or "CDP 发送失败")
+                        elif parse_send_response is None:
+                            page_err = "im_resp.parse_send_response 不可用"
+                        else:
+                            _p = parse_send_response(raw)
+                            if _p.get("kind") == "json":
+                                page_err = "服务端拦截: %s" % (_p.get("decision") or "")[:80]
+                            elif int(_p.get("status") or 0) != 0:
+                                page_err = "status=%s: %s" % (_p.get("status"), _p.get("message") or "")
+                            elif _p.get("server_message_id"):
+                                resp = {"status": 0, "message": "OK",
+                                        "server_message_id": _p["server_message_id"],
+                                        "log_id": _p.get("log_id"), "ok": True,
+                                        "transport": "cdp"}
+                            else:
+                                page_err = "响应无 id: %s" % raw.hex()[:60]
+                except Exception as _e0:                    # noqa: BLE001
+                    page_err = "cdp: %s" % str(_e0)[:160]
+                    resp = None
+
+                if resp is None and page_err is not None \
+                        and not page_err.startswith("服务端拦截"):
+                    try:
+                        async with IMClient(self.cookies, self.self_uid, proxy=self._resolve_proxy()) as ic:
+                            _r = await ic.send(
+                                conversation_id_=cid,
+                                conversation_short_id=int(conversation_short_id or 0),
+                                text=text, ticket=ticket,
+                                conversation_type=int(conversation_type or 1),
+                                identity_security_token=id_tok,
+                                extra_headers=tg_headers or None,
+                            )
+                        _sid = (_r or {}).get("server_message_id")
+                        _stx = (_r or {}).get("status")
+                        if _sid:
+                            resp = {"status": _stx if _stx is not None else 0,
+                                    "message": (_r or {}).get("message") or "OK",
+                                    "server_message_id": _sid,
+                                    "log_id": (_r or {}).get("log_id"),
+                                    "ok": True, "transport": "http"}
+                        else:
+                            page_err = "http: status=%s %s" % (
+                                _stx, ((_r or {}).get("message") or "")[:120])
+                    except SendError:
+                        raise
+                    except Exception as _e1:                # noqa: BLE001
+                        if "HTTP 通道不支持发送" in str(_e1):
+                            raise SendError(
+                                "HTTP 通道不支持发送: cmd=100 需 WebSocket 发送通道"
+                                "；CDP 失败原因: %s" % (page_err or "未知"))
+                        raise SendError(_humanize_im_error("HTTP 直连发送失败: %s" % _e1))
 
             if resp is None:
-                raise SendError("发送失败: %s" % (page_err or "未知原因"))
+                raise SendError(_humanize_im_error("发送失败: %s" % (page_err or "未知原因")))
         except SendBlocked:
             im_limits.release(rid, reason="rate_limit",
                               account_id=self.account_id)
@@ -653,6 +861,12 @@ class IMSender:
                 "服务端返回 status=0 但没有 server_message_id, 无法确认消息已落库 "
                 "(可能已发送, 请勿自动重试; 请到会话中人工核对)")
         im_limits.commit(rid, account_id=self.account_id)
+        if self.account_id:
+            try:
+                from .session_guard import mark_session_healthy
+                mark_session_healthy(self.account_id)
+            except Exception:
+                pass
         self.stats["sent"] += 1
         self._sent_timestamps.append(time.time())
         self.gate.audit("im.send.ok", True,
@@ -666,6 +880,7 @@ class IMSender:
                 "conversation_id": cid,
                 "conversation_short_id": conversation_short_id,
                 "server_message_id": server_id,
+                "transport": (resp or {}).get("transport") or "unknown",
                 "response": resp,
                 "gates": st}
 

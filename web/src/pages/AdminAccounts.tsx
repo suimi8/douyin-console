@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback, useMemo } from 'react'
 import { api, ApiError } from '../api'
 import type { SaaSUser } from '../types'
 import { useAuth } from '../AuthContext'
+import { toast } from '../components/Toast'
 
 interface GlobalAccount {
   account_id: string
@@ -97,7 +98,7 @@ export default function AdminAccounts() {
       await api.delete(`/api/accounts/${encodeURIComponent(accountId)}`)
       fetchData()
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : '删除失败')
+      toast.error(err instanceof ApiError ? err.message : '删除失败')
     }
   }
 

@@ -168,6 +168,21 @@ class Account:
         missing += [k for k in REQUIRED_SIGN if not self.sign_material.get(k)]
         rep["missing_required"] = missing
         rep["usable"] = not missing
+        try:
+            from .ticket_guard import assess_account_ticket_guard
+            tg_info = assess_account_ticket_guard(self.cookies, self.sign_material)
+            rep["protocol_comment"] = {
+                "ready": bool(tg_info.get("ready")),
+                "bound_session": bool(tg_info.get("bound_session")),
+                "has_priv_key": bool(tg_info.get("has_priv_key")),
+                "key_matched": bool(tg_info.get("key_matched")),
+                "has_ticket": bool(tg_info.get("has_ticket")),
+                "has_ts_sign": bool(tg_info.get("has_ts_sign")),
+                "has_dtrait": bool(tg_info.get("has_dtrait")),
+                "reason_code": str(tg_info.get("reason_code") or "ok"),
+            }
+        except Exception:
+            pass
         return rep
 
     def public(self, is_default: Optional[bool] = None) -> Dict[str, Any]:
@@ -207,11 +222,12 @@ def fetch_webid_sync(cookies: Optional[Dict[str, str]] = None) -> str:
     import urllib.request
     import re
     try:
+        from .session_guard import CANONICAL_WEB_UA
         cookie_hdr = "; ".join(f"{k}={v}" for k, v in (cookies or {}).items()) if cookies else ""
         req = urllib.request.Request(
             "https://www.douyin.com/api/user/registerWebId",
             headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+                "User-Agent": CANONICAL_WEB_UA,
                 "Referer": "https://www.douyin.com/",
                 **({"Cookie": cookie_hdr} if cookie_hdr else {})
             }
@@ -334,6 +350,7 @@ class AccountStore:
         # 此时拒绝任何 _save, 防止空库覆盖导致数据丢失。
         self._load_error: Optional[str] = None
         self._default_id: Optional[str] = None
+        self._owner_defaults: Dict[str, str] = {}
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         self._accounts: Dict[str, Account] = {}
         with _STORE_LOCK:
@@ -351,6 +368,7 @@ class AccountStore:
 
     def _load_locked(self) -> None:
         self._default_id = None
+        self._owner_defaults = {}
         if not os.path.exists(self.path):
             return
         try:
@@ -381,6 +399,13 @@ class AccountStore:
             did = data.get("default_id")
             if isinstance(did, str) and did:
                 self._default_id = did
+            raw_od = data.get("owner_defaults")
+            if isinstance(raw_od, dict):
+                self._owner_defaults = {
+                    str(k).strip(): str(v).strip()
+                    for k, v in raw_od.items()
+                    if str(k).strip() and str(v).strip()
+                }
         for item in data.get("accounts", []):
             try:
                 cookies = item.get("cookies") or {}
@@ -407,10 +432,12 @@ class AccountStore:
                         migrated = True
                 sm = _derive_sign_material(cookies, uid=uid,
                                            fingerprint=fp_binding)
-                # IM 专用 PC sessionid 不属于 Web 签名物料，加载时必须保留，
-                # 否则重启后 imapi 又会退回失效的网页 sessionid。
+                # IM 专用 PC sessionid 与纯协议 TicketGuard EC 密钥材料不属于 cookie 派生，
+                # 加载时必须保留，避免重启后丢失。
                 for key in ("im_sessionid", "im_session_uid",
-                            "im_session_source"):
+                            "im_session_source", "tg_priv_key",
+                            "tg_ticket", "tg_ts_sign", "tg_aes_sign_safari",
+                            "tg_server_cert", "dtrait"):
                     if stored.get(key):
                         sm[key] = stored[key]
                 if uid and sm.get("im_session_uid") and sm.get("im_session_uid") != str(uid):
@@ -450,7 +477,8 @@ class AccountStore:
                     % self._load_error)
             payload = json.dumps(
                 {"accounts": [asdict(a) for a in self._accounts.values()],
-                 "default_id": self._default_id},
+                 "default_id": self._default_id,
+                 "owner_defaults": dict(self._owner_defaults)},
                 ensure_ascii=False)
             doc = {
                 "enc": 1,
@@ -488,6 +516,8 @@ class AccountStore:
         with _STORE_LOCK:
             accts = list(self._accounts.values())
             if not is_admin and owner_id is not None:
+                if not str(owner_id).strip():
+                    return []
                 accts = [a for a in accts if getattr(a, "owner_id", "admin") == owner_id]
             return sorted(accts, key=lambda a: (a.created_at, a.account_id))
 
@@ -504,15 +534,28 @@ class AccountStore:
             proxy_url: Optional[str] = None,
             role_tags: Optional[List[str]] = None,
             group_name: str = "默认矩阵分组",
-            daily_quota: Optional[Dict[str, int]] = None) -> Account:
+            daily_quota: Optional[Dict[str, int]] = None,
+            security_material: Optional[Dict[str, str]] = None) -> Account:
         with _STORE_LOCK:
             aid = account_id or uuid.uuid4().hex[:12]
             previous = self._accounts.get(aid)
+            eff_uid = uid
+            if not eff_uid:
+                try:
+                    from .pc_session import uid_from_cookies
+                    eff_uid = uid_from_cookies(cookies or {}) or None
+                except Exception:
+                    eff_uid = None
+            sm = _derive_sign_material(cookies or {}, uid=eff_uid)
+            if isinstance(security_material, dict):
+                for key in ("tg_priv_key", "tg_ticket", "tg_ts_sign",
+                            "tg_aes_sign_safari", "tg_server_cert", "dtrait"):
+                    if security_material.get(key):
+                        sm[key] = str(security_material[key])
             a = Account(account_id=aid,
                         label=label or ("账号-" + aid[:4]),
                         cookies=dict(cookies or {}),
-                        sign_material=_derive_sign_material(cookies or {},
-                                                            uid=uid),
+                        sign_material=sm,
                         note=note,
                         owner_id=owner_id or "admin",
                         proxy_url=proxy_url,
@@ -529,6 +572,11 @@ class AccountStore:
                 else:
                     self._accounts[aid] = previous
                 raise
+            try:
+                from .session_guard import clear_account_session
+                clear_account_session(aid)
+            except Exception:
+                pass
             return a
 
     def update(self, account_id: str, **kw) -> Account:
@@ -541,21 +589,31 @@ class AccountStore:
             old_uid = a.sign_material.get("uid")
             old_sm = dict(a.sign_material)
             old_webid = str(a.cookies.get("webid") or "")
+            old_tg_pub = str(a.cookies.get("bd_ticket_guard_pubKey") or "")
+            old_sid = str(a.cookies.get("sessionid") or "")
             different_account = False
+            session_replaced = False
             if cookies:
                 cookies = dict(cookies)
                 new_webid = str(cookies.get("webid") or "")
+                new_tg_pub = str(cookies.get("bd_ticket_guard_pubKey") or "")
+                new_sid = str(cookies.get("sessionid") or "")
                 # 换到另一个账号的 cookie 时不能沿用旧 uid, 否则自动回复
                 # 会把"自己"判成对方; 同账号刷新则保留。
                 if old_webid and new_webid and old_webid != new_webid:
                     old_uid = None
                     different_account = True
+                if (old_tg_pub and new_tg_pub and old_tg_pub != new_tg_pub) or (
+                    old_sid and new_sid and old_sid != new_sid
+                ):
+                    session_replaced = True
                 if not new_webid and old_webid:
                     # 网页登录只下发 session, 不下发 webid; 设备 webid 属于
                     # 同一浏览器, 刷新 cookie 时补回, 否则签名物料会被清空。
                     cookies["webid"] = old_webid
                 a.cookies = cookies
-            if cookies or uid is not None:
+            security_material = kw.get("security_material")
+            if cookies or uid is not None or security_material:
                 effective_uid = uid if uid is not None else old_uid
                 sm = _derive_sign_material(a.cookies, uid=effective_uid,
                                            fingerprint=a.fingerprint)
@@ -563,11 +621,22 @@ class AccountStore:
                     for key in ("webid", "uifid", "msToken", "verifyFp", "fp"):
                         if not sm.get(key) and old_sm.get(key):
                             sm[key] = old_sm[key]
-                # 更新网页 cookies 时保留 PC/IM 专用会话，只有 clear_im_session
-                # 才允许删除；否则扫码重登会静默把 IM 会话弄丢。
+                # 更新网页 cookies 时保留 PC/IM 专用会话；
+                # 仅在未替换 sessionid / bd_ticket_guard_pubKey 时才继承旧 TicketGuard 私钥，
+                # 避免用旧私钥去签新 Cookie 触发公钥不匹配或踢线。
                 for key in ("im_sessionid", "im_session_uid", "im_session_source"):
                     if old_sm.get(key):
                         sm[key] = old_sm[key]
+                if not (different_account or session_replaced):
+                    for key in ("tg_priv_key", "tg_ticket", "tg_ts_sign",
+                                "tg_aes_sign_safari", "tg_server_cert", "dtrait"):
+                        if old_sm.get(key):
+                            sm[key] = old_sm[key]
+                if isinstance(security_material, dict):
+                    for key in ("tg_priv_key", "tg_ticket", "tg_ts_sign",
+                                "tg_aes_sign_safari", "tg_server_cert", "dtrait"):
+                        if security_material.get(key):
+                            sm[key] = str(security_material[key])
                 a.sign_material = sm
             for k in ("label", "note", "proxy_url", "role_tags", "group_name", "daily_quota"):
                 if k in kw:
@@ -585,6 +654,12 @@ class AccountStore:
                 (a.label, a.cookies, a.sign_material, a.note,
                  a.last_used, a.enabled) = snapshot
                 raise
+            if cookies:
+                try:
+                    from .session_guard import clear_account_session
+                    clear_account_session(account_id)
+                except Exception:
+                    pass
             return a
 
     def im_cookies(self, a: Any) -> Dict[str, str]:
@@ -619,6 +694,11 @@ class AccountStore:
             except Exception:
                 a.sign_material = old_sm
                 raise
+            try:
+                from .session_guard import clear_account_session
+                clear_account_session(account_id)
+            except Exception:
+                pass
             return a
 
     def clear_im_session(self, account_id: str) -> Account:
@@ -634,25 +714,58 @@ class AccountStore:
             except Exception:
                 a.sign_material = old_sm
                 raise
+            try:
+                from .session_guard import clear_account_session
+                clear_account_session(account_id)
+            except Exception:
+                pass
             return a
 
     def delete(self, account_id: str) -> None:
         with _STORE_LOCK:
             old = self.get(account_id)
             old_default = self._default_id
+            old_owner_defaults = dict(self._owner_defaults)
             del self._accounts[account_id]
             if self._default_id == account_id:
                 self._default_id = None
+            for oid, aid in list(self._owner_defaults.items()):
+                if aid == account_id:
+                    self._owner_defaults.pop(oid, None)
             try:
                 self._save()
             except Exception:
                 self._accounts[account_id] = old
                 self._default_id = old_default
+                self._owner_defaults = old_owner_defaults
                 raise
 
-    def set_default(self, account_id: str) -> Account:
+    def set_default(
+        self,
+        account_id: str,
+        owner_id: Optional[str] = None,
+        is_admin: bool = True,
+    ) -> Account:
+        """设置默认账号：管理员更新全局 default_id；普通租户仅更新自身 owner_defaults。"""
         with _STORE_LOCK:
             a = self.get(account_id)
+            if not is_admin:
+                oid = str(owner_id or "").strip()
+                if not oid:
+                    raise PermissionError("未登录，无权设置默认账号")
+                acct_owner = str(getattr(a, "owner_id", "admin") or "admin").strip()
+                if acct_owner != oid:
+                    raise PermissionError("无权将其他租户的账号设为默认")
+                old_od = dict(self._owner_defaults)
+                if self._owner_defaults.get(oid) == account_id:
+                    return a
+                self._owner_defaults[oid] = account_id
+                try:
+                    self._save()
+                except Exception:
+                    self._owner_defaults = old_od
+                    raise
+                return a
             old_default = self._default_id
             if old_default == account_id:
                 return a
@@ -777,7 +890,17 @@ class AccountStore:
             raise FileNotFoundError("缺少 cookie 文件: %s" % p)
         with open(p, encoding="utf-8") as f:
             cookies = json.load(f)
-        return self.add(label, cookies, note=note, owner_id=owner_id)
+        if not isinstance(cookies, dict) or not cookies:
+            raise ValueError("cookie 文件必须是扁平的 JSON 键值对象")
+        clean_cookies: Dict[str, str] = {}
+        for k, v in cookies.items():
+            if not isinstance(k, str) or not isinstance(v, str):
+                raise ValueError("cookie 文件只允许字符串键和字符串值，拒绝嵌套对象或列表")
+            if k.strip() and v.strip():
+                clean_cookies[k.strip()] = v.strip()
+        if not clean_cookies:
+            raise ValueError("cookie 文件中不包含有效的字符串 Cookie 键值")
+        return self.add(label, clean_cookies, note=note, owner_id=owner_id)
 
     def import_current(self, label: str = "默认账号", note: str = "", owner_id: str = "admin") -> Account:
         """把仓库里现成的单账号物料导入为第一个账号(幂等: 同 webid 覆盖)。"""
@@ -788,17 +911,27 @@ class AccountStore:
         return self.import_cookie_file(label, p, note, owner_id=owner_id)
 
     def default(self, owner_id: Optional[str] = None, is_admin: bool = False) -> Optional[Account]:
-        """显式默认(且启用)优先, 否则第一个启用账号, 全禁用则 None。支持按租户隔离。"""
+        """显式默认(且启用)优先, 否则第一个启用账号, 全禁用则 None。严格按租户隔离。"""
         with _STORE_LOCK:
-            if not is_admin and owner_id:
-                if self._default_id:
-                    a = self._accounts.get(self._default_id)
-                    if a is not None and a.enabled and getattr(a, "owner_id", "admin") == owner_id:
-                        return a
-                for a in self.list(owner_id=owner_id, is_admin=False):
-                    if a.enabled:
-                        return a
-                return None
+            if not is_admin:
+                # 严禁匿名/空 owner_id 在非管理员模式下回退到全局/admin 默认账号（fail-closed）
+                oid = str(owner_id or "").strip() if owner_id is not None else ""
+                if owner_id is not None and not oid:
+                    return None
+                if oid:
+                    od = self._owner_defaults.get(oid)
+                    if od:
+                        a = self._accounts.get(od)
+                        if a is not None and a.enabled and getattr(a, "owner_id", "admin") == oid:
+                            return a
+                    if self._default_id:
+                        a = self._accounts.get(self._default_id)
+                        if a is not None and a.enabled and getattr(a, "owner_id", "admin") == oid:
+                            return a
+                    for a in self.list(owner_id=oid, is_admin=False):
+                        if a.enabled:
+                            return a
+                    return None
             if self._default_id:
                 a = self._accounts.get(self._default_id)
                 if a is not None and a.enabled:
@@ -896,13 +1029,18 @@ def store() -> AccountStore:
 
 def client_for(account_id: str = None, **kw):
     """取账号并构造客户端; account_id 省略时用当前租户默认账号。执行严格租户隔离校验。"""
-    from .auth import get_current_user
+    from .auth import current_user_var, get_current_user, in_http_request_var
+    raw_ctx = current_user_var.get()
+    in_http = in_http_request_var.get()
     u = get_current_user()
     is_admin = (u.get("role") == "admin")
     user_id = (u.get("id") or "").strip()
     st = store()
     if not user_id:
-        # 无外部用户请求上下文或后台任务/守护线程环境：回退至系统可用账号
+        # 区分「真正的后台守护线程 (raw_ctx is None 且不在 HTTP 请求链中)」与「未登录 HTTP 匿名请求」：
+        # 未登录 HTTP 请求严禁回退到管理员/系统账号（fail-closed）！
+        if raw_ctx is not None or in_http:
+            raise PermissionError("未登录，无权使用任何托管账号")
         if account_id:
             a = st.get(account_id)
         else:

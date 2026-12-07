@@ -26,12 +26,12 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 # ---- 从本机客户端提取的会话参数 (来源见 dump_state.py) ----
 DEFAULT_SESSION = {
     "webid": "7630150606146504226",
-    "ttwid": ("1|uFepjA_Pf0x3U7G1JKSVz3GyrvD0_FLIvnbovY_vJFA|1791478316|"
+    "ttwid": ("<REDACTED_TTWID>"
               "865af9a2efaeceed1ba9a8cede61fba56a4f515c2dd13a84baf6690888b4fb94"),
     "s_v_web_id": "7630150606146504226",
-    "sec_uid": "MS4wLjABAAAAGuWZCPfCWiYLUsCYB5o4rpYeYXr4XaxgcrRn71oPq_A",
-    "iid": "MS4wLjABAAAANwkJuWIRFOzg5uCpDRpMj4OX-QryoDgn-yYlXQnRwQQ",
-    "uid": "78385063547",
+    "sec_uid": "MS4wLjABAAAA_REDACTED_SEC_UID",
+    "iid": "MS4wLjABAAAA_REDACTED_IID",
+    "uid": "<REDACTED_UID>",
 }
 
 # ---- 公共参数模板（逆向自 app.asar / 实测对齐） ----

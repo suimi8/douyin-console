@@ -29,10 +29,11 @@ COPY console/ ./console/
 COPY protocol/ ./protocol/
 COPY --from=web-builder /src/console/static ./console/static
 
-# 创建非 root 运行用户并准备持久化数据目录
+# 创建非 root 运行用户并准备持久化数据与插件目录
 RUN useradd -m -u 1000 appuser \
-    && mkdir -p /app/console/data \
-    && chown -R appuser:appuser /app/console/data
+    && mkdir -p /app/console/data /app/console/plugins/installed /app/console/plugins/market/imported /app/out /app/recordings \
+    && chown -R appuser:appuser /app/console/data /app/console/plugins/installed /app/console/plugins/market/imported /app/out /app/recordings \
+    && chmod 700 /app/console/data
 
 USER appuser
 

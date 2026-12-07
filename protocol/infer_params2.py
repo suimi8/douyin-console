@@ -15,7 +15,7 @@ sys.path.insert(0, HERE)
 from infer_params import (load_hdr, call, FORBIDDEN, COMMON)   # 复用
 import infer_params as IP
 
-SEC = "MS4wLjABAAAAGuWZCPfCWiYLUsCYB5o4rpYeYXr4XaxgcrRn71oPq_A"
+SEC = "MS4wLjABAAAA_REDACTED_SEC_UID"
 
 
 def build_plan(ids):
@@ -45,7 +45,7 @@ def build_plan(ids):
             {"sec_user_id": SEC, "cursor": 0, "count": 20},
         ]),
         ("/aweme/v1/web/query/account/type/", [
-            {"uid": "78385063547"}, {"uid": "78385063547", "sec_user_id": SEC},
+            {"uid": "<REDACTED_UID>"}, {"uid": "<REDACTED_UID>", "sec_user_id": SEC},
         ]),
         ("/aweme/v1/web/ad/hotspot/", [
             {"type": 1, "cursor": 0, "count": 20},

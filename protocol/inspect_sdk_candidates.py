@@ -1,6 +1,6 @@
 import os, re
 
-D = r"D:\Downloads\抖音逆向\out\acrawler"
+D = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\acrawler")
 CAND = ["f_006229_raw.js", "f_006250_raw.js", "f_00631b_raw.js", "f_00631d_raw.js",
         "f_006264_raw.js", "f_0062a8_raw.js", "f_006201_raw.js"]
 out = []
@@ -28,5 +28,5 @@ for fn in CAND:
             break   # 每文件每关键词只看第一处
     W("")
 
-open(r"D:\Downloads\抖音逆向\out\acrawler_candidates.txt", "w", encoding="utf-8").write("\n".join(out))
+open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\acrawler_candidates.txt"), "w", encoding="utf-8").write("\n".join(out))
 print("wrote acrawler_candidates.txt (%d lines)" % len(out))

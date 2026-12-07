@@ -111,7 +111,17 @@ if (require.main === module) {
     const queue = [];
     const handle = (req) => {
       try {
-        const body = req.body_b64 ? Buffer.from(req.body_b64, 'base64') : (req.body || null);
+        let body = null;
+        if (typeof req.body === 'string') {
+          // 关键修复：bdms.js 在 vm 沙箱内通过字符串分支对 form/json POST body 参与哈希，
+          // 传 Node host realm 的 Buffer 会被静默忽略（等同 body=null），导致写接口 403。
+          body = req.body;
+        } else if (req.body_b64) {
+          const buf = Buffer.from(req.body_b64, 'base64');
+          body = req.body_type === 'binary'
+            ? new signer.sandbox.Uint8Array(buf)
+            : buf.toString('utf8');
+        }
         const r = signer.sign(req.url, req.method || 'GET', body);
         return { id: req.id, ok: !!r.a_bogus, len: r.a_bogus.length, ...r };
       } catch (e) {

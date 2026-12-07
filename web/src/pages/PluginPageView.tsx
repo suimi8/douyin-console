@@ -1,26 +1,29 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Suspense, useEffect, useState, type ReactNode } from 'react'
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import { api, useQuery } from '../api'
 import { useAuth } from '../AuthContext'
-import { Page, Button, Confirm, Badge } from '../components/ui'
+import { useViewMode } from '../hooks/useViewMode'
+import { Page, Button, Confirm, Badge, ErrorBox, Loading } from '../components/ui'
+import { lazyWithRetry } from '../lib/lazyRetry'
 
-const AudienceMessengerTab = lazy(() => import('../components/AudienceMessengerTab'))
-const LiveCartRanker = lazy(() => import('../components/LiveCartRanker'))
-const Analytics = lazy(() => import('./Analytics'))
-const Live = lazy(() => import('./Live'))
-const LiveRank = lazy(() => import('./LiveRank'))
-const Rank = lazy(() => import('./Rank'))
-const Recordings = lazy(() => import('./Recordings'))
-const Discover = lazy(() => import('./Discover'))
-const CommentAI = lazy(() => import('./CommentAI'))
-const AIReports = lazy(() => import('./AIReports'))
-const DanmakuLotteryView = lazy(() => import('../components/DanmakuLotteryView'))
-const LeadGrowthCenter = lazy(() => import('./LeadGrowthCenter'))
-const OutboundCenter = lazy(() => import('./OutboundCenter'))
-const ClaudeProxyWorkbench = lazy(() => import('./ClaudeProxyWorkbench'))
-const MistralProxyWorkbench = lazy(() => import('./MistralProxyWorkbench'))
-const DeepSeekProxyWorkbench = lazy(() => import('./DeepSeekProxyWorkbench'))
-const PanelViewer = lazy(() => import('./Plugins').then((m) => ({ default: m.PanelViewer })))
+const AudienceMessengerTab = lazyWithRetry(() => import('../components/AudienceMessengerTab'))
+const LiveCartRanker = lazyWithRetry(() => import('../components/LiveCartRanker'))
+const Analytics = lazyWithRetry(() => import('./Analytics'))
+const Live = lazyWithRetry(() => import('./Live'))
+const LiveRank = lazyWithRetry(() => import('./LiveRank'))
+const Rank = lazyWithRetry(() => import('./Rank'))
+const Recordings = lazyWithRetry(() => import('./Recordings'))
+const Discover = lazyWithRetry(() => import('./Discover'))
+const CommentAI = lazyWithRetry(() => import('./CommentAI'))
+const AIReports = lazyWithRetry(() => import('./AIReports'))
+const DanmakuLotteryView = lazyWithRetry(() => import('../components/DanmakuLotteryView'))
+const LeadGrowthCenter = lazyWithRetry(() => import('./LeadGrowthCenter'))
+const OutboundCenter = lazyWithRetry(() => import('./OutboundCenter'))
+const UnifiedProxyWorkbench = lazyWithRetry(() => import('./UnifiedProxyWorkbench'))
+const ClaudeProxyWorkbench = lazyWithRetry(() => import('./ClaudeProxyWorkbench'))
+const MistralProxyWorkbench = lazyWithRetry(() => import('./MistralProxyWorkbench'))
+const DeepSeekProxyWorkbench = lazyWithRetry(() => import('./DeepSeekProxyWorkbench'))
+const PanelViewer = lazyWithRetry(() => import('./Plugins').then((m) => ({ default: m.PanelViewer })))
 
 function LazySlot({ children }: { children: ReactNode }) {
   return <Suspense fallback={<div className="loading">加载中...</div>}>{children}</Suspense>
@@ -88,9 +91,9 @@ const LEGACY_ALIAS_MAP: Record<string, LegacyRouteResolution> = {
   'ai.outbound.bot': { canonicalId: 'growth.outbound.suite', defaultTab: 'outbound' },
   'ai-outbound-bot': { canonicalId: 'growth.outbound.suite', defaultTab: 'outbound' },
 
-  // 5. AI 反代网关中心 (3 合 1)
-  'ai.proxy.hub': { canonicalId: 'ai.proxy.hub', defaultTab: 'claude' },
-  'ai-proxy-hub': { canonicalId: 'ai.proxy.hub', defaultTab: 'claude' },
+  // 5. AI 反代网关中心 (统一聚合出口 + Claude / Mistral / DeepSeek 独立号池管理)
+  'ai.proxy.hub': { canonicalId: 'ai.proxy.hub', defaultTab: 'unified' },
+  'ai-proxy-hub': { canonicalId: 'ai.proxy.hub', defaultTab: 'unified' },
   'claude.free.proxy': { canonicalId: 'ai.proxy.hub', defaultTab: 'claude' },
   'claude-free-proxy': { canonicalId: 'ai.proxy.hub', defaultTab: 'claude' },
   'mistral.pool.proxy': { canonicalId: 'ai.proxy.hub', defaultTab: 'mistral' },
@@ -103,12 +106,14 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
   const { pluginId, initialTab } = props
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
+  const { showDetails } = useViewMode()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
 
   const normalizedKey = pluginId.trim().toLowerCase()
   const resolved = LEGACY_ALIAS_MAP[normalizedKey]
   const canonicalId = resolved?.canonicalId || pluginId
+  const shouldRedirect = Boolean(resolved && normalizedKey !== resolved.canonicalId)
   const queryTab = searchParams.get('tab') || ''
   const preferredTab = queryTab || initialTab || resolved?.defaultTab || 'default'
 
@@ -122,10 +127,24 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
     setActiveTab(preferredTab)
   }, [canonicalId, preferredTab])
 
+  useEffect(() => {
+    setActionErr('')
+  }, [canonicalId])
+
   const q = useQuery<{ plugins?: InstalledPluginRecord[] }>(
     () => api.get<{ plugins?: InstalledPluginRecord[] }>('/api/plugins'),
     [canonicalId],
+    { enabled: !shouldRedirect },
   )
+
+  if (shouldRedirect && resolved) {
+    return (
+      <Navigate
+        to={`/plugins/${resolved.canonicalId}?tab=${encodeURIComponent(queryTab || initialTab || resolved.defaultTab)}`}
+        replace
+      />
+    )
+  }
 
   const plugin = (q.data?.plugins ?? []).find(
     (p) =>
@@ -196,25 +215,17 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
   }
 
   const renderStatusBanner = () => {
-    if (actionErr) {
-      return (
-        <div
-          style={{
-            background: 'rgba(239, 68, 68, 0.1)',
-            border: '1px solid rgba(239, 68, 68, 0.3)',
-            padding: '10px 16px',
-            borderRadius: 8,
-            marginBottom: 14,
-            fontSize: 13,
-            color: '#ef4444',
-          }}
-        >
-          ❌ {actionErr}
-        </div>
-      )
-    }
-    if (!q.loading && !plugin) {
-      return (
+    const errNode = actionErr ? (
+      <div style={{ marginBottom: 14 }}>
+        <ErrorBox error={new Error(actionErr)} onClose={() => setActionErr('')} />
+      </div>
+    ) : null
+
+    let statusNode: ReactNode = null
+    if (!isAdmin && q.loading) {
+      statusNode = null
+    } else if (!q.loading && !plugin) {
+      statusNode = (
         <div
           style={{
             background: 'var(--bg-warn, rgba(245, 158, 11, 0.1))',
@@ -244,9 +255,8 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
           </div>
         </div>
       )
-    }
-    if (plugin && plugin.blocked_by_admin && !isAdmin) {
-      return (
+    } else if (plugin && plugin.blocked_by_admin && !isAdmin) {
+      statusNode = (
         <div
           style={{
             background: 'rgba(239, 68, 68, 0.1)',
@@ -267,9 +277,8 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
           </Button>
         </div>
       )
-    }
-    if (plugin && !plugin.enabled) {
-      return (
+    } else if (plugin && !plugin.enabled) {
+      statusNode = (
         <div
           style={{
             background: 'var(--bg-warn, rgba(245, 158, 11, 0.1))',
@@ -291,12 +300,19 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
         </div>
       )
     }
-    return null
+
+    if (!errNode && !statusNode) return null
+    return (
+      <>
+        {errNode}
+        {statusNode}
+      </>
+    )
   }
 
-  const actionsNode = (
+  const actionsNode = showDetails ? (
     <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-      {plugin ? (
+      {q.loading && !plugin ? null : plugin ? (
         <>
           <Badge tone={plugin.blocked_by_admin ? 'bad' : plugin.enabled ? 'ok' : 'warn'}>
             {plugin.blocked_by_admin ? '管理员禁用' : plugin.enabled ? '已启用' : '已停用'}
@@ -325,6 +341,12 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
           重新安装
         </Button>
       )}
+      <Button size="sm" kind="ghost" onClick={() => navigate('/plugins')}>
+        🛍️ 插件市场
+      </Button>
+    </div>
+  ) : (
+    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
       <Button size="sm" kind="ghost" onClick={() => navigate('/plugins')}>
         🛍️ 插件市场
       </Button>
@@ -376,8 +398,13 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
     </div>
   )
 
-  // 普通用户尚未安装或已被管理员禁用时，阻止渲染主体并提示安装/返回市场
-  const blockedForUser = !isAdmin && (!q.loading && (!plugin || plugin.blocked_by_admin || !plugin.enabled))
+  // 普通用户仍在拉取权限/安装态、尚未安装、停用或已被管理员禁用时，阻止过早挂载子工作台
+  const blockedForUser = !isAdmin && (q.loading || !plugin || plugin.blocked_by_admin || !plugin.enabled)
+  const renderGuarded = (content: ReactNode) => {
+    if (!isAdmin && q.loading) return <Loading />
+    if (blockedForUser) return null
+    return content
+  }
 
   // 1. 🎬 直播全能运维套件 (5 合 1)
   if (canonicalId === 'live.ops.suite') {
@@ -386,11 +413,15 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
       <Page
         fullWidth
         title="🎬 直播全能运维套件"
-        desc="五合一整合：直播伴侣推流 · 自动录制切片 · 人气榜投屏与跨房大盘 · 弹幕抽奖守护 · 企微/飞书/TG 告警推送"
+        desc={
+          showDetails
+            ? '五合一整合：直播伴侣推流 · 自动录制切片 · 人气榜投屏与跨房大盘 · 弹幕抽奖守护 · 企微/飞书/TG 告警推送'
+            : '按上方功能标签选择：开播推流、自动录屏、实时榜单或弹幕抽奖'
+        }
         actions={actionsNode}
       >
         {renderStatusBanner()}
-        {!blockedForUser && (
+        {renderGuarded(
           <>
             {renderTabBar(
               [
@@ -414,7 +445,7 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
                     跨房间横向大盘
                   </Button>
                 </div>
-                <LazySlot>{rankSubTab === 'cross' ? <Rank /> : <LiveRank />}</LazySlot>
+                <LazySlot>{rankSubTab === 'cross' ? <Rank /> : <LiveRank embedded />}</LazySlot>
               </div>
             )}
             {cur === 'lottery' && <LazySlot><DanmakuLotteryView /></LazySlot>}
@@ -423,7 +454,7 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
                 <PanelViewer pluginId="live.ops.suite" panelKey="webhook_bot_overview" />
               </LazySlot>
             )}
-          </>
+          </>,
         )}
         {deleteConfirmModal}
       </Page>
@@ -437,11 +468,15 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
       <Page
         fullWidth
         title="📊 电商带货与数据洞察"
-        desc="四合一整合：小黄车全量销量榜单 · 带货运营综合分析 · AI 复盘诊断周报 · 全网热点与创作灵感 · 16688 商家供货对接"
+        desc={
+          showDetails
+            ? '四合一整合：小黄车全量销量榜单 · 带货运营综合分析 · AI 复盘诊断周报 · 全网热点与创作灵感 · 16688 商家供货对接'
+            : '查看小黄车热销榜、带货数据分析、AI 复盘报告与热门选题'
+        }
         actions={actionsNode}
       >
         {renderStatusBanner()}
-        {!blockedForUser && (
+        {renderGuarded(
           <>
             {renderTabBar(
               [
@@ -462,7 +497,7 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
                 <PanelViewer pluginId="commerce.insights.suite" panelKey="merchant_16688" />
               </LazySlot>
             )}
-          </>
+          </>,
         )}
         {deleteConfirmModal}
       </Page>
@@ -476,11 +511,15 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
       <Page
         fullWidth
         title="🎯 抖音私域互动获客"
-        desc="二合一整合：直播间 200+ 在线观众采集批量私信触达 · 作品评论区 AI 人设智能回复与防违规草稿审校"
+        desc={
+          showDetails
+            ? '二合一整合：直播间 200+ 在线观众采集批量私信触达 · 作品评论区 AI 人设智能回复与防违规草稿审校'
+            : '给直播间观众群发问候私信，或开启评论区 AI 自动回复'
+        }
         actions={actionsNode}
       >
         {renderStatusBanner()}
-        {!blockedForUser && (
+        {renderGuarded(
           <>
             {renderTabBar(
               [
@@ -491,7 +530,7 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
             )}
             {cur === 'audience' && <LazySlot><AudienceMessengerTab /></LazySlot>}
             {cur === 'comment' && <LazySlot><CommentAI embedded={true} /></LazySlot>}
-          </>
+          </>,
         )}
         {deleteConfirmModal}
       </Page>
@@ -505,11 +544,15 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
       <Page
         fullWidth
         title="📡 线索雷达与 AI 外呼中心"
-        desc="二合一全链路获客转化：全网视频评论/直播弹幕线索雷达（含测试/真发强显开关）→ 司机 CRM 沉淀 → 5 阶段拟人 AI 语音外呼"
+        desc={
+          showDetails
+            ? '二合一全链路获客转化：全网视频评论/直播弹幕线索雷达（含测试/真发强显开关）→ 司机 CRM 沉淀 → 5 阶段拟人 AI 语音外呼'
+            : '按下方步骤引导操作：找目标视频 → 筛高意向客户 → 回复引流或 AI 语音外呼'
+        }
         actions={actionsNode}
       >
         {renderStatusBanner()}
-        {!blockedForUser && (
+        {renderGuarded(
           <>
             {renderTabBar(
               [
@@ -520,38 +563,48 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
             )}
             {cur === 'radar' && <LazySlot><LeadGrowthCenter embedded /></LazySlot>}
             {cur === 'outbound' && <LazySlot><OutboundCenter embedded /></LazySlot>}
-          </>
+          </>,
         )}
         {deleteConfirmModal}
       </Page>
     )
   }
 
-  // 5. 🤖 AI 反代网关中心 (3 合 1: Claude / Mistral / DeepSeek 各自独立完整多 Tab WebUI)
+  // 5. 🤖 AI 反代网关中心 (统一聚合出口 + Claude / Mistral / DeepSeek 各自独立号池管理)
   if (canonicalId === 'ai.proxy.hub') {
-    const cur = ['claude', 'mistral', 'deepseek'].includes(activeTab) ? activeTab : 'claude'
+    const cur = ['unified', 'claude', 'mistral', 'deepseek'].includes(activeTab) ? activeTab : 'unified'
     return (
       <Page
         fullWidth
         title="🤖 AI 反代网关中心"
-        desc="三合一多模型反代工作台：Claude / Mistral / DeepSeek 各自保留完整独立多 Tab WebUI、DuckDuckGo 联网搜索与管理员高危特权隔离"
+        desc={
+          showDetails
+            ? '统一聚合出口 + 独立号池管理：免 API Key / 免 Base URL 一键聚合 Claude / Mistral / DeepSeek 全模型，同时保留各自号池独立运维工作台'
+            : '免配 Key 与地址：在「统一聚合出口」直接任选全部模型对话，号池可在对应标签页独立管理'
+        }
         actions={actionsNode}
       >
         {renderStatusBanner()}
-        {!blockedForUser && (
+        {renderGuarded(
           <>
             {renderTabBar(
               [
-                { key: 'claude', label: '🧠 Claude 反代网关' },
-                { key: 'mistral', label: '🌪️ Mistral 反代网关' },
-                { key: 'deepseek', label: '🐳 DeepSeek 反代网关' },
+                { key: 'unified', label: '🚀 统一聚合出口' },
+                { key: 'claude', label: '🧠 Claude 号池' },
+                { key: 'mistral', label: '🌪️ Mistral 号池' },
+                { key: 'deepseek', label: '🐳 DeepSeek 账号' },
               ],
               cur,
+            )}
+            {cur === 'unified' && (
+              <LazySlot>
+                <UnifiedProxyWorkbench onManagePool={(pool) => switchTab(pool)} />
+              </LazySlot>
             )}
             {cur === 'claude' && <LazySlot><ClaudeProxyWorkbench embedded /></LazySlot>}
             {cur === 'mistral' && <LazySlot><MistralProxyWorkbench embedded /></LazySlot>}
             {cur === 'deepseek' && <LazySlot><DeepSeekProxyWorkbench embedded /></LazySlot>}
-          </>
+          </>,
         )}
         {deleteConfirmModal}
       </Page>
@@ -564,7 +617,7 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
   return (
     <Page fullWidth title={plugin?.name || canonicalId} actions={actionsNode}>
       {renderStatusBanner()}
-      {!blockedForUser && (
+      {renderGuarded(
         <div className="plugin-workbench-card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -585,7 +638,7 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
               <PanelViewer pluginId={plugin?.plugin_id || canonicalId} panelKey={firstPanel} />
             </LazySlot>
           </div>
-        </div>
+        </div>,
       )}
       {deleteConfirmModal}
     </Page>

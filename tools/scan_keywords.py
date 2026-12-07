@@ -1,10 +1,10 @@
 import os, re, sys, json, collections
 
 ROOTS = [
-    r"C:\Users\suimi\AppData\Roaming\douyin\Code Cache\js",
-    r"C:\Users\suimi\AppData\Roaming\douyin\Code Cache\wasm",
-    r"C:\Users\suimi\AppData\Roaming\douyin\GPUCache",
-    r"C:\Users\suimi\AppData\Roaming\douyin\Cache\Cache_Data",
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Code Cache\js"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Code Cache\wasm"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\GPUCache"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Cache\Cache_Data"),
 ]
 
 def u16(s):
@@ -121,10 +121,10 @@ print()
 print("### ZERO-HIT NEEDLES")
 print(", ".join(n for n in NEEDLES if not hits.get(n)) or "(none)")
 
-with open(r"D:\Downloads\抖音逆向\tools\out\hits.json", "w", encoding="utf-8") as f:
+with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"tools\out\hits.json"), "w", encoding="utf-8") as f:
     json.dump({n: [{"p": p, "o": o, "e": e} for p, o, e in hits[n]] for n in hits}, f, ensure_ascii=False)
 
-with open(r"D:\Downloads\抖音逆向\tools\out\endpoints.json", "w", encoding="utf-8") as f:
+with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"tools\out\endpoints.json"), "w", encoding="utf-8") as f:
     json.dump({k: {"count": v, "files": sorted(web_path_files[k])} for k, v in web_paths.items()},
               f, ensure_ascii=False, indent=1)
 

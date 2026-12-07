@@ -10,7 +10,7 @@
 //   还原成 '/'，统计 token 长度必须先 decode，否则会把 192 量成 194-210。
 const crypto = require('crypto');
 
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36';
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.7103.59 Safari/537.36';
 
 function storage() {
   const m = new Map();
@@ -108,9 +108,9 @@ function buildSandbox(opts) {
       maxTouchPoints: 0, cookieEnabled: true, onLine: true, doNotTrack: null,
       plugins: { length: 0 }, mimeTypes: { length: 0 }, javaEnabled: () => false, sendBeacon: () => true,
       userAgentData: {
-        brands: [{ brand: 'Chromium', version: '138' }, { brand: 'Not.A/Brand', version: '99' }],
+        brands: [{ brand: 'Chromium', version: '136' }, { brand: 'Not.A/Brand', version: '24' }, { brand: 'Google Chrome', version: '136' }],
         mobile: false, platform: 'Windows',
-        getHighEntropyValues: () => Promise.resolve({ platform: 'Windows', platformVersion: '10.0.0', architecture: 'x86', bitness: '64', model: '', uaFullVersion: '138.0.0.0' }),
+        getHighEntropyValues: () => Promise.resolve({ platform: 'Windows', platformVersion: '10.0.0', architecture: 'x86', bitness: '64', model: '', uaFullVersion: '136.0.7103.59' }),
       },
       connection: { effectiveType: '4g', rtt: 50, downlink: 10, saveData: false },
     },

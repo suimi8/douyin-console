@@ -1,7 +1,7 @@
 import pefile, struct, json, os
 
 DLL = r"E:\douyin\8.7.0\sscronet.dll"
-OUT = r"D:\Downloads\抖音逆向\out"
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out")
 
 pe = pefile.PE(DLS := DLL)
 img = pe.OPTIONAL_HEADER.ImageBase

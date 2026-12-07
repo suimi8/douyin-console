@@ -242,7 +242,7 @@ def _node_bin() -> Optional[str]:
     found = shutil.which("node")
     if found:
         return found
-    for cand in (r"C:\Users\suimi\.openagents\nodejs\node.exe",
+    for cand in (os.path.expanduser(r"~\.openagents\nodejs\node.exe"),
                  r"C:\Program Files\nodejs\node.exe"):
         if os.path.exists(cand):
             return cand

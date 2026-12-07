@@ -1,10 +1,10 @@
 import os, sys, json
 
 ROOTS = [
-    r"C:\Users\suimi\AppData\Roaming\douyin\Code Cache\js",
-    r"C:\Users\suimi\AppData\Roaming\douyin\Code Cache\wasm",
-    r"C:\Users\suimi\AppData\Roaming\douyin\GPUCache",
-    r"C:\Users\suimi\AppData\Roaming\douyin\Cache\Cache_Data",
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Code Cache\js"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Code Cache\wasm"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\GPUCache"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Cache\Cache_Data"),
 ]
 
 total_files = 0

@@ -5,6 +5,7 @@ import { isRankTrigger } from '../lib/rankCast'
 import LivePushPanel from '../components/LivePushPanel'
 import { useAccount } from '../AccountContext'
 import { useAuth } from '../AuthContext'
+import { useViewMode, SimpleGuideBox } from '../hooks/useViewMode'
 import VIPCompareModal from '../components/VIPCompareModal'
 import { t , useLang } from '../i18n'
 import { Badge, Button, Confirm, Empty, Field, Input, Mono, Modal, Textarea } from '../components/ui'
@@ -13,8 +14,10 @@ import LiveInsights from '../components/LiveInsights'
 import LivePlayer from '../components/LivePlayer'
 import ThumbCard from '../components/ThumbCard'
 import WhaleDrawer from '../components/WhaleDrawer'
+import { StepWizardBar, type WizardStepDef } from '../components/StepWizard'
 import { feedWhaleFrame } from '../lib/whaleBridge'
 import type { WhaleAudioPrimary } from '../lib/whaleBridge'
+import { safeExternalUrl } from '../lib/safeUrl'
 
 type RecSession = {
   room_id?: string
@@ -125,6 +128,7 @@ type RankKind = 'aud' | 'gift'
 type Gift = { id?: string | number; name?: string; diamond_count?: number }
 
 type TabKey = 'chat' | 'rank' | 'stat' | 'auto'
+type LiveGuideStep = 'account' | 'rooms' | 'stream' | 'interact'
 
 type AutoDmCfg = {
   enabled?: boolean
@@ -656,6 +660,7 @@ export default function Live() {
   // 订阅语言切换：让 t() 的文案随中/EN 切换重渲染
   useLang()
   const { user } = useAuth()
+  const { showDetails } = useViewMode()
   const isAdmin = user?.role === 'admin'
   const isVip0 = !isAdmin && (user?.vip_level ?? 0) < 1
   const isUnderVip2 = !isAdmin && (user?.vip_level ?? 0) < 2
@@ -668,6 +673,10 @@ export default function Live() {
   const [batchInput, setBatchInput] = useState('')
   // 页面内子分类导航（纯布局分区，调度逻辑与之无关）。
   const [sec, setSec] = useState<'board' | 'hist'>('board')
+  const [guideStep, setGuideStep] = useState<LiveGuideStep | null>(null)
+  const accountBarRef = useRef<HTMLDivElement | null>(null)
+  const addBoxRef = useRef<HTMLDivElement | null>(null)
+  const boardRef = useRef<HTMLDivElement | null>(null)
   const [colWidth, setColWidth] = useState('340')
   /** 当前打开「直播数据」面板的房间（每列独立管理） */
   const [insightsRid, setInsightsRid] = useState('')
@@ -711,6 +720,7 @@ export default function Live() {
     for (const k of Object.keys(streamsRef.current)) streamsRef.current[k].abort()
     streamsRef.current = {}
     setSlots({})
+    setGuideStep(null)
   }, [accountId])
 
   // 私信卡片深链: /#/live?room_id=xxx (兼容 rid=)。keep-alive 页面常驻 + hash
@@ -1235,6 +1245,105 @@ export default function Live() {
   }
 
 
+  const liveRoomCount = useMemo(
+    () => list.filter((s) => s.live || s.room?.status === 2).length,
+    [list],
+  )
+  const anyRecording = useMemo(
+    () => Boolean((rec?.running ?? 0) > 0 || list.some((s) => Boolean(recMap[s.rid]))),
+    [rec?.running, list, recMap],
+  )
+  const autoGuideStep: LiveGuideStep = !accountId
+    ? 'account'
+    : list.length === 0
+      ? 'rooms'
+      : liveRoomCount === 0 && !showPush
+        ? 'stream'
+        : 'interact'
+  const activeGuideStep = guideStep ?? autoGuideStep
+
+  const liveGuideSteps = useMemo<WizardStepDef<LiveGuideStep>[]>(
+    () => [
+      {
+        id: 'account',
+        title: '选定托管账号',
+        desc: '在顶部切换用于多房采集与伴侣推流的抖音账号',
+        done: Boolean(accountId),
+        badge: accountId ? '已选定' : '待选择',
+      },
+      {
+        id: 'rooms',
+        title: '添加或导入直播间',
+        desc: '输入房间号/分享链接，或一键导入关注在播间',
+        done: list.length > 0,
+        unlocked: Boolean(accountId) || list.length > 0,
+        lockReason: '请先在顶部选定一个已登录的托管账号',
+        badge: list.length > 0 ? `${list.length} 房间` : '待添加',
+      },
+      {
+        id: 'stream',
+        title: '启动开播推流 / 实时采集',
+        desc: '开启伴侣推流面板或刷新各列实时弹幕流',
+        done: liveRoomCount > 0 || showPush,
+        unlocked: list.length > 0 || showPush,
+        lockReason: '请先在第 2 步添加或导入至少 1 个直播间',
+        badge: showPush
+          ? '推流已开'
+          : liveRoomCount > 0
+            ? `${liveRoomCount} 路实时`
+            : '待启动',
+      },
+      {
+        id: 'interact',
+        title: '弹幕互动、录制与洞察',
+        desc: '在下方多房看板中播放、录制或查看直播数据洞察',
+        done: anyRecording || Boolean(insightsRid),
+        unlocked: list.length > 0 || liveRoomCount > 0 || showPush,
+        lockReason: '请先添加直播间并进入实时监控看板',
+        badge: anyRecording
+          ? `录制 ${rec?.running ?? 1} 路`
+          : insightsRid
+            ? '洞察中'
+            : list.length > 0
+              ? '就绪'
+              : '待进入',
+      },
+    ],
+    [accountId, list.length, liveRoomCount, showPush, anyRecording, insightsRid, rec?.running],
+  )
+
+  const handleGuideStep = (id: LiveGuideStep): void => {
+    setGuideStep(id)
+    if (id === 'account') {
+      accountBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      const ctrl = accountBarRef.current?.querySelector('button, select, input') as HTMLElement | null
+      ctrl?.focus()
+    } else if (id === 'rooms') {
+      setSec('board')
+      window.requestAnimationFrame(() => {
+        addBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+        addBoxRef.current?.querySelector('textarea')?.focus()
+      })
+    } else if (id === 'stream') {
+      setSec('board')
+      const idleRooms = list.filter((s) => !s.live)
+      if (idleRooms.length > 0 && !showPush) {
+        for (const s of idleRooms) {
+          void startLive(s.rid)
+          void refreshRoom(s.rid)
+        }
+        setTip(`已启动 ${idleRooms.length} 个直播间的实时采集与状态刷新；再次点击可切换推流伴侣面板`)
+      } else {
+        setShowPush((v) => !v)
+      }
+    } else if (id === 'interact') {
+      setSec('board')
+      window.requestAnimationFrame(() => {
+        boardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      })
+    }
+  }
+
   return (
     <div
       className="shell live-shell"
@@ -1244,7 +1353,7 @@ export default function Live() {
         minHeight: 0,
       }}
     >
-      <div className="hstack" style={{ gap: 8 }}>
+      <div ref={accountBarRef} className="hstack" style={{ gap: 8 }}>
         <span className="muted" style={{ fontSize: 12.5 }}>
           {t('live.account')}
         </span>
@@ -1252,7 +1361,7 @@ export default function Live() {
           <AccountSwitcher compact />
         </div>
         <span style={{ flex: '1 1 auto' }} />
-        <EnginePill />
+        {showDetails && <EnginePill />}
       </div>
       {isVip0 && (
         <div style={{
@@ -1310,11 +1419,25 @@ export default function Live() {
         ))}
       </div>
 
+      {/* 紧凑 4 步实时运维引导条 */}
+      <StepWizardBar
+        compact
+        title={showDetails ? '多房实时监控 & 推流伴侣指引' : '直播监控操作步骤'}
+        steps={liveGuideSteps}
+        activeId={activeGuideStep}
+        onChange={handleGuideStep}
+      />
+
+      <SimpleGuideBox
+        title="怎么快速盯盘直播间"
+        summary="在下方输入框粘贴直播间链接点「加入看板」（或点「从关注导入」），即可在下方卡片里实时看弹幕、播放画面或一键录制。"
+      />
+
       {/* 顶部一条工具栏 */}
       <div className="live-toolbar">
         {sec === 'board' && (
         <>
-        <div style={{ flex: '1 1 320px', minWidth: 220 }}>
+        <div ref={addBoxRef} style={{ flex: '1 1 320px', minWidth: 220 }}>
           <Field label={t('live.board.label', { n: list.length })}>
             <Textarea
               value={batchInput}
@@ -1345,9 +1468,11 @@ export default function Live() {
         <Button kind="ghost" busy={busy} onClick={() => void importFollowing()}>
           {t('live.board.import')}
         </Button>
-        <Field label={t('live.board.colwidth')}>
-          <Input value={colWidth} onChange={setColWidth} placeholder="340" style={{ width: 78 }} />
-        </Field>
+        {showDetails && (
+          <Field label={t('live.board.colwidth')}>
+            <Input value={colWidth} onChange={setColWidth} placeholder="340" style={{ width: 78 }} />
+          </Field>
+        )}
         <Button kind="ghost" onClick={() => setShowHist(true)}>
           {t('live.board.history')}{hist.length ? ` (${hist.length})` : ''}
         </Button>
@@ -1384,10 +1509,12 @@ export default function Live() {
               ■ 停止录制
             </Button>
 
-            <span className="muted" style={{ fontSize: 11.5 }}>
-              录制 {rec?.running ?? 0}/{rec?.max_concurrent ?? '—'} · 盘余 {rec?.disk_free_gb ?? '—'}GB
-              {rec && rec.ffmpeg_ok === false ? ' · 缺 ffmpeg' : ''}
-            </span>
+            {showDetails && (
+              <span className="muted" style={{ fontSize: 11.5 }}>
+                录制 {rec?.running ?? 0}/{rec?.max_concurrent ?? '—'} · 盘余 {rec?.disk_free_gb ?? '—'}GB
+                {rec && rec.ffmpeg_ok === false ? ' · 缺 ffmpeg' : ''}
+              </span>
+            )}
             <Button size="sm" kind="ghost" onClick={() => navigate('/recordings')}>
               {t('nav.recordings')}
             </Button>
@@ -1419,7 +1546,7 @@ export default function Live() {
 
       {/* 列区：横向滚动，高度按列数自适应，不再强制占满整屏 */}
       {sec === 'board' && (
-      <div className="live-board">
+      <div ref={boardRef} className="live-board">
         {list.length === 0 ? (
           <div style={{ margin: 'auto', textAlign: 'center' }}>
             <Empty
@@ -2491,15 +2618,19 @@ function ProductInline(props: {
                   overflow: 'auto',
                 }}
               >
-                {det.images.map((u, i) => (
-                  <a key={i} href={u} target="_blank" rel="noreferrer" title={t('live.pd.open')}>
-                    <img
-                      src={u}
-                      loading="lazy"
-                      style={{ width: '100%', height: 64, objectFit: 'cover', borderRadius: 4, display: 'block' }}
-                    />
-                  </a>
-                ))}
+                {det.images.map((u, i) => {
+                  const safeImgHref = safeExternalUrl(u)
+                  if (!safeImgHref) return null
+                  return (
+                    <a key={i} href={safeImgHref} target="_blank" rel="noopener noreferrer" title={t('live.pd.open')}>
+                      <img
+                        src={safeImgHref}
+                        loading="lazy"
+                        style={{ width: '100%', height: 64, objectFit: 'cover', borderRadius: 4, display: 'block' }}
+                      />
+                    </a>
+                  )
+                })}
               </div>
             </div>
           ) : null}

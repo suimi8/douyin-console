@@ -123,6 +123,15 @@ PROTECTED_SETTINGS = (
     "plugins.sandbox_enabled",   # 禁用沙箱总开关
     "alerts.webhook_url",        # 报警 Webhook (防 SSRF 与数据外发)
     "ai.allow_private_base_url", # 内网模型地址放行总开关
+    # HIGH-05: 补全插件配置/审核门禁/IM人工确认与注入防护/AI密钥环境变量保护
+    "plugin_config.",            # 禁止插件通过 settings:write 篡改任意插件配置
+    "plugins.trust_source",      # 市场信任来源层级
+    "plugins.require_ai_review", # 安装前强制 AI 审阅开关
+    "plugins.ai_review",         # AI 审阅总开关
+    "plugins.audit_denied",      # 权限拒绝审计开关
+    "im.require_human_confirm",  # IM 真实发信人工确认开关
+    "im.inject_guard",           # IM 提示词注入防护开关
+    "ai.api_key_env",            # AI API Key 环境变量名
 )
 
 
@@ -153,10 +162,6 @@ KNOWN_TOP_LEVEL = set(REQUIRED_FIELDS) | {
     "event_subscriptions", "ui", "config", "requires",
     # 允许的纯元数据扩展 (未知键只警告)
     "icon", "homepage", "license", "tags", "icon_url", "description_cn",
-    # P1-4 契约: 安装链路 (api.py) 写入的归属租户 id。校验侧只登记不约束
-    # (宿主写入的内部字段, 不是插件作者声明的意图); plugin_host 在 load 时
-    # 读它构造租户 scope, 不登记会让每次安装都多一条"未知顶层字段"警告。
-    "installer_owner",
     # P4 (2026-11-06): 进程隔离声明 (inprocess | subprocess)。登记在已知
     # 顶层键里, 否则每份 subprocess 清单都会多一条"未知顶层字段"警告。
     "isolation",
@@ -385,12 +390,16 @@ def validate_manifest(manifest: Any,
         return v
     m = dict(manifest)
 
-    # 1) 必填字段存在性
+    # 1) 必填字段存在性 & 内部保留字段防伪造 (CRIT-06)
+    if "installer_owner" in m:
+        err.append("installer_owner: 禁止在插件清单中声明内部保留字段 installer_owner")
     for f in REQUIRED_FIELDS:
         if f not in m:
             err.append("%s: 缺少必填字段" % f)
     # 2) 未知顶层键
     for k in m:
+        if k == "installer_owner":
+            continue
         if k not in KNOWN_TOP_LEVEL and not k.startswith("_"):
             warn.append("未知顶层字段 %r (已忽略, 建议清理)" % k)
 

@@ -1,6 +1,6 @@
 import re, ssl, urllib.request, urllib.parse, os, json, gzip, io
 
-TTWID = ("1|uFepjA_Pf0x3U7G1JKSVz3GyrvD0_FLIvnbovY_vJFA|1791478316|"
+TTWID = ("<REDACTED_TTWID>"
          "865af9a2efaeceed1ba9a8cede61fba56a4f515c2dd13a84baf6690888b4fb94")
 WEBID = "7630150606146504226"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -9,7 +9,7 @@ CTX = ssl.create_default_context()
 CTX.check_hostname = False
 CTX.verify_mode = ssl.CERT_NONE
 
-OUT = r"D:\Downloads\抖音逆向\out\webjs"
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\webjs")
 os.makedirs(OUT, exist_ok=True)
 log = []
 def W(s):
@@ -92,4 +92,4 @@ for u, n, h, sz in found:
 if not found:
     W("   (no UIFID SDK in homepage scripts; may be lazy-loaded chunk)")
 
-open(r"D:\Downloads\抖音逆向\out\webjs_fetch.log", "w", encoding="utf-8").write("\n".join(log))
+open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\webjs_fetch.log"), "w", encoding="utf-8").write("\n".join(log))

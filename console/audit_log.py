@@ -16,13 +16,14 @@ import csv
 import io
 import json
 import logging
+import os
 import re
 import sqlite3
 import threading
 import time
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 audit_recorded_var: ContextVar[bool] = ContextVar('audit_recorded_var', default=False)
 
@@ -123,12 +124,28 @@ def mask_sensitive_obj(obj: Any, depth: int = 0) -> Any:
     return obj
 
 
+_DEFAULT_TRUSTED_PROXIES = frozenset({"127.0.0.1", "::1", "testclient"})
+
+
+def _trusted_proxies() -> Set[str]:
+    """与 console/guest_quota.py 对齐的可信反代 peer 列表。"""
+    trusted = set(_DEFAULT_TRUSTED_PROXIES)
+    extra = os.environ.get("DY_TRUSTED_PROXIES", "")
+    for part in extra.split(","):
+        p = part.strip()
+        if p:
+            trusted.add(p)
+    return trusted
+
+
 def _extract_client_ip(request: Any) -> str:
-    """从 FastAPI/Starlette Request 提取真实客户端 IP (穿透反向代理)。"""
+    """从 FastAPI/Starlette Request 提取真实客户端 IP（仅当 peer 在可信代理名单内才信任转发头）。"""
     if not request:
         return "127.0.0.1"
+    client = getattr(request, "client", None)
+    peer_host = str(getattr(client, "host", "") or "").strip() if client else ""
     headers = getattr(request, "headers", None)
-    if headers:
+    if headers and peer_host in _trusted_proxies():
         # 优先 X-Forwarded-For 第一项
         x_forwarded = headers.get("x-forwarded-for") or headers.get("X-Forwarded-For")
         if x_forwarded:
@@ -137,11 +154,10 @@ def _extract_client_ip(request: Any) -> str:
                 return ip
         # 其次 X-Real-IP
         x_real = headers.get("x-real-ip") or headers.get("X-Real-IP")
-        if x_real:
+        if x_real and x_real.strip():
             return x_real.strip()
-    client = getattr(request, "client", None)
-    if client and getattr(client, "host", None):
-        return str(client.host)
+    if peer_host:
+        return peer_host
     return "127.0.0.1"
 
 
@@ -275,8 +291,10 @@ def query_audit_logs(
     actual_user_id: Optional[str] = None
 
     if not is_admin:
-        # 普通用户强制锁定为自身 ID
-        actual_user_id = current_user.get("id")
+        # 普通用户强制锁定为自身 ID；空 ID / 匿名直接 fail-closed，严禁查全表
+        actual_user_id = str(current_user.get("id") or "").strip()
+        if not actual_user_id:
+            return [], 0
     else:
         # 管理员可按特定租户过滤, 未指定则查全部
         if target_user_id and target_user_id.strip():
@@ -344,8 +362,16 @@ def get_audit_stats(current_user: Dict[str, Any]) -> Dict[str, Any]:
     user_filter = ""
     params: List[Any] = []
     if not is_admin:
+        actual_user_id = str(current_user.get("id") or "").strip()
+        if not actual_user_id:
+            return {
+                "total_logs": 0,
+                "today_logs": 0,
+                "today_quota_cost": 0,
+                "failed_count": 0,
+            }
         user_filter = "WHERE user_id = ?"
-        params.append(current_user.get("id"))
+        params.append(actual_user_id)
 
     # 计算今日零点时间戳
     today_epoch = time.time() - (time.time() % 86400)
@@ -374,6 +400,16 @@ def get_audit_stats(current_user: Dict[str, Any]) -> Dict[str, Any]:
             }
         finally:
             conn.close()
+
+
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(val: Any) -> Any:
+    """防御 CSV 公式注入（Excel/Calc DDE）：以危险字符开头的字符串前加单引号。"""
+    if isinstance(val, str) and val and val[0] in _CSV_FORMULA_PREFIXES:
+        return "'" + val
+    return val
 
 
 def export_audit_logs_csv(
@@ -406,18 +442,18 @@ def export_audit_logs_csv(
         created_time_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["created_at"]))
         writer.writerow([
             r["id"],
-            created_time_str,
-            r["user_id"],
-            r["username"],
-            r["role"],
-            r["client_ip"],
-            r["action_group"],
-            r["action_name"],
-            r["target_res"],
-            r["status"],
+            _csv_safe(created_time_str),
+            _csv_safe(r["user_id"]),
+            _csv_safe(r["username"]),
+            _csv_safe(r["role"]),
+            _csv_safe(r["client_ip"]),
+            _csv_safe(r["action_group"]),
+            _csv_safe(r["action_name"]),
+            _csv_safe(r["target_res"]),
+            _csv_safe(r["status"]),
             r["cost_quota"],
             r["duration_ms"],
-            r["details_json"],
+            _csv_safe(r["details_json"]),
         ])
 
     return output.getvalue()

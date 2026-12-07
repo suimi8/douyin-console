@@ -3,6 +3,7 @@ import { useAuth } from '../AuthContext'
 import ThemeSwitch from '../components/ThemeSwitch'
 import LangSwitch from '../components/LangSwitch'
 import { ApiError, clearAllAuthTokens } from '../api'
+import { toast } from '../components/Toast'
 
 export default function Login() {
   const { login, register } = useAuth()
@@ -289,7 +290,7 @@ export default function Login() {
             onClick={() => {
               clearAllAuthTokens()
               setError(null)
-              alert('已清空本地全部残留会话与登录凭据，您可以输入账号密码登录。')
+              toast.success('已清空本地全部残留会话与登录凭据，您可以输入账号密码登录。', { title: '清理完成' })
             }}
             style={{
               background: 'transparent',

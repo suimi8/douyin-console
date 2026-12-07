@@ -372,8 +372,8 @@ export default function Discover() {
                       <Button kind="ghost" onClick={() => setSliderOpen(true)}>
                         🧩 手动过滑块验证
                       </Button>
-                      <Button kind="ghost" onClick={() => nav('/accounts')}>
-                        去「账号」页管理 Cookie
+                      <Button kind="ghost" onClick={() => nav('/user/accounts')}>
+                        去「托管抖音账号」管理 Cookie
                       </Button>
                     </div>
                   </div>

@@ -160,6 +160,7 @@ class _CDP:
         self.ws = ws
         self._mid = 0
         self._pending: Dict[int, asyncio.Future] = {}
+        self.last_dtrait: str = ""
 
     async def recv_loop(self) -> None:
         try:
@@ -170,6 +171,15 @@ class _CDP:
                     fut = self._pending.pop(mid, None)
                     if fut is not None and not fut.done():
                         fut.set_result(msg)
+                elif msg.get("method") == "Network.requestWillBeSent":
+                    try:
+                        hdrs = ((msg.get("params") or {}).get("request") or {}).get("headers") or {}
+                        for hk, hv in hdrs.items():
+                            if str(hk).lower() == "x-tt-session-dtrait" and hv:
+                                self.last_dtrait = str(hv).strip()
+                                break
+                    except Exception:
+                        pass
         except Exception:
             pass
 
@@ -425,6 +435,95 @@ class BrowserQRLogin:
             raise RuntimeError("页面返回非 JSON (HTTP %s): %s"
                                % (r.get("status"), str(body)[:300]))
 
+    async def export_security_material(self) -> Dict[str, str]:
+        """导出登录页 securitySDK (v3.3.38 cryptoSDK.getKeysInfo + localStorage 兜底) 中的签名材料与 dtrait。
+
+        注意：新版 securitySDK 将 EC 私钥与 ticket 迁移至 IndexedDB/OPFS/跨源存储，
+        仅读 localStorage 会拿不到私钥；这里优先调用 ``window.securitySDK.cryptoSDK.getKeysInfo``
+        与 ``getServerCert``，同时保留 localStorage 回退，并附带捕获到的 ``x-tt-session-dtrait``。
+        """
+        if self._cdp is None or self._sid is None:
+            return {}
+        js = r"""(async function(){
+          function readLS(k){
+            try{
+              var v = localStorage.getItem(k);
+              if(!v) return '';
+              try{ var o = JSON.parse(v); return (o && o.data) ? o.data : v; }catch(_){ return v; }
+            }catch(_){ return ''; }
+          }
+          var out = {};
+          // 1. 优先从新版 securitySDK.cryptoSDK 内存/OPFS/IndexedDB 异步读取完整密钥对与票据
+          try {
+            var c = window.securitySDK && window.securitySDK.cryptoSDK;
+            if (c && typeof c.getKeysInfo === 'function') {
+              for (var ct of ['cookie', 'header']) {
+                try {
+                  var ki = await c.getKeysInfo({certType: ct, scene: 'web_protect'});
+                  if (ki && ki.crypt && ki.crypt.ec_privateKey && !out.tg_priv_key) {
+                    out.tg_priv_key = String(ki.crypt.ec_privateKey);
+                  }
+                  if (ki && ki.sign) {
+                    if (ki.sign.ticket && !out.tg_ticket) out.tg_ticket = String(ki.sign.ticket);
+                    if (ki.sign.ts_sign && !out.tg_ts_sign) out.tg_ts_sign = String(ki.sign.ts_sign);
+                    if (ki.sign.aes_sign_safari && !out.tg_aes_sign_safari) out.tg_aes_sign_safari = String(ki.sign.aes_sign_safari);
+                  }
+                } catch(_){}
+              }
+              if (typeof c.getServerCert === 'function') {
+                try {
+                  var sc = await c.getServerCert();
+                  if (sc && String(sc).indexOf('BEGIN CERTIFICATE') !== -1) {
+                    out.tg_server_cert = String(sc);
+                  }
+                } catch(_){}
+              }
+            }
+          } catch(_){}
+          // 2. 兜底读 localStorage（兼容旧版 securitySDK）
+          try {
+            var signRaw = readLS('security-sdk/s_sdk_sign_data_key/web_protect');
+            if (signRaw) {
+              var s = JSON.parse(signRaw);
+              if (s && s.ticket && !out.tg_ticket) out.tg_ticket = String(s.ticket);
+              if (s && s.ts_sign && !out.tg_ts_sign) out.tg_ts_sign = String(s.ts_sign);
+              if (s && s.aes_sign_safari && !out.tg_aes_sign_safari) out.tg_aes_sign_safari = String(s.aes_sign_safari);
+            }
+          } catch(_){}
+          try {
+            var cryptRaw = readLS('security-sdk/s_sdk_crypt_sdk');
+            if (cryptRaw) {
+              var cr = JSON.parse(cryptRaw);
+              if (cr && cr.ec_privateKey && !out.tg_priv_key) out.tg_priv_key = String(cr.ec_privateKey);
+            }
+          } catch(_){}
+          if (!out.tg_server_cert) {
+            try {
+              for (var k of ['security-sdk/s_sdk_server_cert_key', 'dtrait-sdk/s_sdk_server_cert_key']) {
+                var cv = localStorage.getItem(k);
+                if (!cv) continue;
+                try {
+                  var co = JSON.parse(cv);
+                  if (co && co.cert) { out.tg_server_cert = String(co.cert); break; }
+                } catch(_){}
+                if (cv.indexOf('BEGIN CERTIFICATE') !== -1) { out.tg_server_cert = String(cv); break; }
+              }
+            } catch(_){}
+          }
+          return JSON.stringify(out);
+        })()"""
+        try:
+            raw = await self._cdp.evaluate(js, self._sid, timeout=18.0)
+            data = json.loads(raw) if isinstance(raw, str) and raw else {}
+            out = {str(k): str(v) for k, v in (data or {}).items() if v}
+            if getattr(self._cdp, "last_dtrait", ""):
+                out["dtrait"] = str(self._cdp.last_dtrait)
+            return out
+        except Exception:
+            if getattr(self._cdp, "last_dtrait", ""):
+                return {"dtrait": str(self._cdp.last_dtrait)}
+            return {}
+
     async def export_cookies(self) -> Dict[str, str]:
         """从浏览器导出 douyin 域下的全部 cookie。"""
         assert self._cdp is not None and self._sid is not None
@@ -469,6 +568,18 @@ class BrowserQRLogin:
             out["ok"] = True
         except Exception as exc:                           # noqa: BLE001
             out["fetch_error"] = "%s: %s" % (type(exc).__name__, exc)
+        # 若尚未在 Network 事件中观察到 x-tt-session-dtrait，触发一次只读心跳请求让 SDK 自动补齐
+        if not getattr(self._cdp, "last_dtrait", ""):
+            try:
+                await self._cdp.evaluate(
+                    "(async()=>{try{"
+                    "await fetch('/passport/token/beat/web',{"
+                    "method:'POST',credentials:'include',"
+                    "headers:{'content-type':'application/x-www-form-urlencoded'},"
+                    "body:'aid=6383'});}catch(_){}return true;})()",
+                    self._sid, timeout=12)
+            except Exception:
+                pass
         await asyncio.sleep(1.5)
         return out
 
@@ -606,10 +717,12 @@ async def run_browser_login(fp: str = "", verify_fp: str = "",
                 sess.message = "登录成功, 正在导出 cookie"
                 emit()
                 sess.cookies = await browser.export_cookies()
+                sec_mat = await browser.export_security_material()
                 sess.message = "登录成功"
                 emit()
                 return {"ok": True, "chrome": exe, **sess.public(),
-                        "cookies": sess.cookies}
+                        "cookies": sess.cookies,
+                        "security_material": sec_mat}
             sess.message = {"new": "等待扫码",
                             "scanned": "已扫码, 请在手机上确认"}.get(st, st)
             emit()

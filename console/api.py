@@ -54,7 +54,10 @@ from .live_rank_api import router as live_rank_router
 from .live_push_api import router as live_push_router
 from .live_cast_api import router as live_cast_router
 from . import live_rank_cast
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
+
+from . import logcfg as _logcfg
+_logcfg.install_redact_filter()
 
 _log = logging.getLogger("console.api")
 
@@ -130,19 +133,25 @@ async def _ensure_default_deepseek_proxy(reg) -> None:
                 temperature=0.6, note="反代深度思考 (R1/expert)"
             )
 
-        # 确保反代 API key (minsheng-ds-local)
+        # 确保反代 API key (minsheng-ds-local) —— 跨全部状态查重，避免 cooldown/revoked 时重复插入报错
         creds = reg.list_credentials(pid)
-        active_creds = [c for c in creds if c.get("state") == "active"]
-        if not active_creds:
+        has_default = any(
+            c.get("secret_tail") == "ocal" or c.get("label") == "DeepSeek-Proxy-Key"
+            for c in creds
+        )
+        if not has_default:
             await reg.add_credential(pid, "minsheng-ds-local", label="DeepSeek-Proxy-Key")
             logger.info("[llm] added active credential for deepseek_proxy")
 
-        # 关键要求：不要默认使用管理员的个人 DeepSeek 账号，清理 personal token
+        # 关键要求：不要默认使用管理员的个人 DeepSeek 账号，仅清理无租户归属前缀 ([u:...) 的遗留个人凭据
         ds_web_creds = reg.list_credentials("deepseek_web")
         for c in ds_web_creds:
+            lbl = str(c.get("label") or "")
+            if lbl.startswith("[u:"):
+                continue
             try:
-                await reg.remove_credential(c["id"])
-                logger.info("[llm] removed personal deepseek credential: %s", c.get("id"))
+                await reg.delete_credential(c["id"])
+                logger.info("[llm] removed legacy personal deepseek credential: %s", c.get("id"))
             except Exception:
                 pass
     except Exception as exc:
@@ -152,6 +161,7 @@ async def _ensure_default_deepseek_proxy(reg) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """启动: 打开数据库 -> 加载设置 -> 启动任务监管器 -> 打开 HTTP 连接池。"""
+    _logcfg.install_redact_filter()
     _lock_handle = None
     # SEC-15: 生产环境启动时获取单实例文件互斥锁，防止多实例并发破坏 SQLite
     if not os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("DY_DISABLE_SINGLETON_LOCK"):
@@ -265,18 +275,55 @@ async def lifespan(app: FastAPI):
                            allow_private_base_url=lambda: bool(
                                sg.get("ai.allow_private_base_url", False)))
 
-        async def _on_alert(sev, key, msg, extra=None):
+        async def _on_alert(payload_or_sev, key=None, msg=None, extra=None):
+            if isinstance(payload_or_sev, dict):
+                sev = str(payload_or_sev.get("severity") or "warn")
+                akey = str(payload_or_sev.get("key") or "llm")
+                label = str(payload_or_sev.get("label") or akey)
+                value = payload_or_sev.get("value")
+                detail = payload_or_sev.get("detail")
+                detail_dict = (
+                    detail if isinstance(detail, dict)
+                    else ({"detail": detail} if detail is not None else {})
+                )
+                item = {
+                    "severity": sev,
+                    "key": akey,
+                    "label": label,
+                    "value": value,
+                    "detail": detail_dict,
+                    "room_id": payload_or_sev.get("room_id") or "llm",
+                    "ts": payload_or_sev.get("ts") or time.time(),
+                }
+            else:
+                sev = str(payload_or_sev or "warn")
+                akey = str(key or "llm")
+                label = akey
+                value = msg
+                detail_dict = extra if isinstance(extra, dict) else {}
+                item = {
+                    "severity": sev,
+                    "key": akey,
+                    "label": label,
+                    "value": value,
+                    "detail": detail_dict,
+                    "room_id": "llm",
+                    "ts": time.time(),
+                }
             try:
-                await st.log_event("llm.alert", {"severity": sev, "key": key,
-                                                 "message": msg,
-                                                 "extra": extra or {}})
+                await st.log_event("llm.alert", {
+                    "severity": sev,
+                    "key": akey,
+                    "label": label,
+                    "message": value,
+                    "extra": detail_dict,
+                })
             except Exception:
                 pass
             a = get_alerter()
             if a is not None:
                 try:
-                    await a.emit("info", key, key, msg,
-                                 {"severity": sev, **(extra or {})})
+                    await a.emit(item)
                 except Exception:
                     pass
 
@@ -290,7 +337,8 @@ async def lifespan(app: FastAPI):
             key_cooldown_max_s=int(sg.get("ai.key_cooldown_max_s", 1800)),
             request_timeout_s=int(sg.get("ai.request_timeout_s", 120)),
             failover_mode=str(sg.get("ai.failover_mode", "serial")),
-            on_alert=_on_alert)
+            on_alert=_on_alert,
+            settings_get=sg.get)
         set_router(lrt)
         _state["llm_reg"] = lreg
         _state["llm_router"] = lrt
@@ -308,6 +356,20 @@ async def lifespan(app: FastAPI):
             _state["ds_web"] = None
         _state["_probe_task"] = asyncio.create_task(_llm_probe_loop(lreg, lrt))
         await _ensure_default_deepseek_proxy(lreg)
+        # 默认初始化 AI 反代统一聚合出口（免 API Key / 免 Base URL，聚合 Claude + Mistral + DeepSeek）
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                from .ai_proxy_unified import activate_unified_outlet
+                await activate_unified_outlet(
+                    lreg,
+                    uid="admin",
+                    is_admin=True,
+                    ds_web=_state.get("ds_web"),
+                    sync_all_models=True,
+                    live_probe=False,
+                )
+            except Exception as _ue:
+                logging.getLogger(__name__).warning("[llm] auto activate unified_ai_proxy failed: %s", _ue)
         # P3-b: AI 分析器 + 可选定时任务
         from .ai_analyze import AIAnalyzer, Scheduler as AIScheduler
         from .llm_router import get_router
@@ -436,9 +498,9 @@ async def lifespan(app: FastAPI):
                 type(exc).__name__, exc)
     yield
     try:
-        for _tkey in ("schedule_task", "maintenance_task"):
+        for _tkey in ("schedule_task", "maintenance_task", "_probe_task"):
             try:
-                _t = _state.get(_tkey)
+                _t = _state.pop(_tkey, None)
                 if _t is not None:
                     _t.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
@@ -507,6 +569,11 @@ async def lifespan(app: FastAPI):
             await live_browser.shutdown()
         except Exception:
             pass
+        try:
+            from . import douyin_browser_channel as _dbc
+            await _dbc.get_manager().close_all()
+        except Exception:
+            pass
         # 大肥鱼宿主（8017）：external 实例不接管，managed 实例在此停掉。
         _lhost = _state.get("live_host")
         if _lhost is not None:
@@ -554,6 +621,20 @@ async def lifespan(app: FastAPI):
         except Exception:
             pass
     finally:
+        try:
+            _lrt = _state.get("llm_router")
+            if _lrt is not None and hasattr(_lrt, "close"):
+                await _lrt.close()
+        except Exception:
+            pass
+        try:
+            from . import websearch as _ws
+            if hasattr(_ws, "get_searcher"):
+                _srch = _ws.get_searcher()
+                if _srch is not None and hasattr(_srch, "close"):
+                    await _srch.close()
+        except Exception:
+            pass
         for _cleanup in (st.flush, close_http, st.close):
             try:
                 await _cleanup()
@@ -611,6 +692,15 @@ async def _cf_aware_http_exception_handler(request: Request, exc: HTTPException)
         return JSONResponse({"detail": exc.detail}, status_code=status_code, headers=headers)
     return JSONResponse({"detail": exc.detail}, status_code=status_code)
 
+
+@app.exception_handler(PermissionError)
+async def _permission_error_handler(request: Request, exc: PermissionError):
+    """兜底拦截所有未显式捕获的 PermissionError（如 client_for 跨租户拦截），统一回 403。"""
+    return JSONResponse(
+        {"detail": str(exc) or "无权执行此操作"},
+        status_code=403,
+    )
+
 app.include_router(live_rank_router)
 # 直播直推：推流地址解析 + ffmpeg 起停（无账号上下文）。
 app.include_router(live_push_router)
@@ -646,35 +736,81 @@ def _plugin_http_getter(url: str, params: Optional[Dict[str, Any]] = None,
     (低频插件请求可接受), 隔离优先。
     """
     import httpx
-    from .plugin_host import _host_permissions_ok
+    from .plugin_host import _host_permissions_ok, _peer_addr_ok
+
+    def _origin_of(u: str) -> Tuple[str, str, Optional[int]]:
+        p = urlparse(u)
+        sch = (p.scheme or "").lower()
+        host = (p.hostname or "").lower()
+        port = p.port or (443 if sch == "https" else (80 if sch == "http" else None))
+        return (sch, host, port)
+
+    _SENSITIVE_REDIRECT_HDRS = frozenset({"authorization", "cookie", "proxy-authorization"})
 
     async def _run() -> Dict[str, Any]:
         cur = url
+        cur_headers: Dict[str, str] = dict(headers or {})
         req_timeout = min(float(timeout or 15.0), 30.0)
         async with _PLUGIN_HTTP_SEMAPHORE:
-            # 每次请求全新 client: 无 cookie jar 持久化 (P3-5), 无共享池状态。
+            # 每次请求全新 client: trust_env=False 防环境代理 SSRF/泄漏，无 cookie jar 持久化 (P3-5)。
             async with httpx.AsyncClient(timeout=req_timeout,
-                                         follow_redirects=False) as cl:
+                                         follow_redirects=False,
+                                         trust_env=False) as cl:
                 for hop in range(5):
                     ok, why = _host_permissions_ok(cur)
                     if not ok:
                         raise PermissionError("HTTP 被拒: %s (%s)" % (why, cur))
-                    r = await cl.get(cur, params=params if hop == 0 else None,
-                                     headers=headers)
+                    req = cl.build_request(
+                        "GET", cur,
+                        params=params if hop == 0 else None,
+                        headers=cur_headers or None,
+                    )
+                    r = await cl.send(req, stream=True)
+                    # MED-02: 建立连接后先复检真实 peer IP 再读响应体，堵住 DNS Rebinding TOCTOU
+                    peer_ok, peer_why = _peer_addr_ok(r.extensions)
+                    if not peer_ok:
+                        await r.aclose()
+                        raise PermissionError("HTTP 连接后复检被拒: %s (%s)" % (peer_why, cur))
                     if r.status_code in (301, 302, 303, 307, 308):
                         loc = r.headers.get("location") or ""
+                        await r.aclose()
                         if not loc:
                             raise PermissionError("重定向缺少 Location: %s" % cur)
                         # Location 可能是相对地址, urljoin 解析成绝对地址再过闸。
-                        cur = urljoin(cur, loc)
+                        next_url = urljoin(cur, loc)
+                        # 跨源重定向时剥离敏感认证头，防止 Authorization/Cookie 泄露给第三方主机
+                        if _origin_of(next_url) != _origin_of(cur):
+                            cur_headers = {
+                                k: v for k, v in cur_headers.items()
+                                if k.lower() not in _SENSITIVE_REDIRECT_HDRS
+                            }
+                        cur = next_url
                         continue
-                    content = r.content
-                    if len(content) > _MAX_PLUGIN_HTTP_BYTES:
-                        raise PermissionError(f"HTTP 响应体积过大 ({len(content)/(1024*1024):.1f}MB > 10MB)，已熔断阻断防带宽滥用")
-                    return {"status": r.status_code, "ok": r.is_success,
-                            "bytes": len(content),
+                    try:
+                        cl_hdr = r.headers.get("content-length")
+                        if cl_hdr and cl_hdr.strip().isdigit() and int(cl_hdr.strip()) > _MAX_PLUGIN_HTTP_BYTES:
+                            raise PermissionError(
+                                "HTTP 响应体积过大 (>10MB)，已熔断阻断防带宽滥用"
+                            )
+                        buf = bytearray()
+                        async for chunk in r.aiter_bytes(chunk_size=65536):
+                            buf.extend(chunk)
+                            if len(buf) > _MAX_PLUGIN_HTTP_BYTES:
+                                raise PermissionError(
+                                    f"HTTP 响应体积过大 ({len(buf)/(1024*1024):.1f}MB > 10MB)，已熔断阻断防带宽滥用"
+                                )
+                        raw_bytes = bytes(buf)
+                        enc = r.encoding or "utf-8"
+                        text = raw_bytes.decode(enc, errors="replace")[:200000]
+                        return {
+                            "status": r.status_code,
+                            "ok": r.is_success,
+                            "bytes": len(raw_bytes),
                             "content_type": r.headers.get("content-type"),
-                            "text": r.text[:200000]}
+                            "text": text,
+                        }
+                    finally:
+                        await r.aclose()
             raise PermissionError("重定向跳数超限 (max 5)")
 
     return _run()
@@ -837,11 +973,49 @@ class RequestBodyLimitMiddleware:
         await res(scope={"type": "http"}, receive=None, send=send)
 
 
+class SecurityHeadersMiddleware:
+    """MED-05: 统一注入安全 HTTP 响应头（纯 ASGI，对 SSE/流式响应零包装）。"""
+
+    _HEADERS = (
+        (b"x-content-type-options", b"nosniff"),
+        (b"x-frame-options", b"SAMEORIGIN"),
+        (b"referrer-policy", b"strict-origin-when-cross-origin"),
+        (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+        (
+            b"content-security-policy",
+            b"default-src 'self'; script-src 'self' 'unsafe-inline'; "
+            b"style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; "
+            b"media-src 'self' https: blob:; connect-src 'self' ws: wss:; "
+            b"frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
+        ),
+    )
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def _send_with_headers(message: dict) -> None:
+            if message.get("type") == "http.response.start":
+                hdrs = list(message.get("headers") or [])
+                existing = {k.lower() for k, _ in hdrs}
+                for k, v in self._HEADERS:
+                    if k not in existing:
+                        hdrs.append((k, v))
+                message = {**message, "headers": hdrs}
+            await send(message)
+
+        await self.app(scope, receive, _send_with_headers)
+
+
 from .api_crypto import ApiCryptoMiddleware, get_crypto_manager
 
 # 执行顺序 = user_middleware 列表顺序 (add_middleware 是 insert(0): 后注册
 # 者插到列表头部 → 列表头是外层、最先执行; 列表顺序 = 执行顺序 = 注册顺序
-# 的**逆序**)。按执行顺序 CORS → RequestBodyLimit → ApiCrypto → TokenAuth → TenantScope 排布:
+# 的**逆序**)。按执行顺序 SecurityHeaders → CORS → RequestBodyLimit → ApiCrypto → TokenAuth → TenantScope 排布:
 app.add_middleware(TenantScopeMiddleware)      # 先注册 → 列表尾 → 最内层
 
 # Token 鉴权 (阶段1-③): 注册在 TenantScope 之后
@@ -858,6 +1032,9 @@ app.add_middleware(
     allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
 )
 
+# MED-05: 安全响应头中间件位于最外层，覆盖全部 HTTP 响应（含 401/403/413/429/静态页）
+app.add_middleware(SecurityHeadersMiddleware)
+
 # 模块级自检: user_middleware 列表顺序 = 执行顺序
 _mw_order = [mw.cls for mw in app.user_middleware]
 for _mw_name, _mw_cls in (
@@ -865,7 +1042,8 @@ for _mw_name, _mw_cls in (
         ("TokenAuthMiddleware", TokenAuthMiddleware),
         ("ApiCryptoMiddleware", ApiCryptoMiddleware),
         ("RequestBodyLimitMiddleware", RequestBodyLimitMiddleware),
-        ("CORSMiddleware", CORSMiddleware)):
+        ("CORSMiddleware", CORSMiddleware),
+        ("SecurityHeadersMiddleware", SecurityHeadersMiddleware)):
     _mw_count = _mw_order.count(_mw_cls)
     if _mw_count != 1:  # pragma: no cover - 重复注册时立即暴露
         raise RuntimeError(
@@ -878,13 +1056,14 @@ try:
     _idx_crypto = _mw_order.index(ApiCryptoMiddleware)
     _idx_body = _mw_order.index(RequestBodyLimitMiddleware)
     _idx_cors = _mw_order.index(CORSMiddleware)
+    _idx_sec = _mw_order.index(SecurityHeadersMiddleware)
 except ValueError as _e:  # pragma: no cover - 注册遗漏时立即暴露
     raise RuntimeError("中间件注册缺失, 顺序自检失败: %s" % _e) from _e
-if not (_idx_cors < _idx_body < _idx_crypto < _idx_auth < _idx_scope):  # pragma: no cover
+if not (_idx_sec < _idx_cors < _idx_body < _idx_crypto < _idx_auth < _idx_scope):  # pragma: no cover
     raise RuntimeError(
-        "中间件执行顺序错误 (CORS@%d Body@%d Crypto@%d TokenAuth@%d TenantScope@%d): 必须"
-        "按注册顺序 TenantScope → TokenAuth → ApiCrypto → RequestBodyLimit → CORS"
-        % (_idx_cors, _idx_body, _idx_crypto, _idx_auth, _idx_scope))
+        "中间件执行顺序错误 (Sec@%d CORS@%d Body@%d Crypto@%d TokenAuth@%d TenantScope@%d): 必须"
+        "按注册顺序 TenantScope → TokenAuth → ApiCrypto → RequestBodyLimit → CORS → SecurityHeaders"
+        % (_idx_sec, _idx_cors, _idx_body, _idx_crypto, _idx_auth, _idx_scope))
 
 
 # ---------------- P1: 用户侧批量采集 ----------------
@@ -1336,17 +1515,29 @@ async def user_batch_tasks_query(task_id: str = "", sec_uid: str = "",
         raise HTTPException(status_code=400, detail="offset 不能为负")
     if state and state not in _UB_TERMINAL:
         raise HTTPException(status_code=400, detail="state 非法")
+    from .auth import current_user_var as _cuv, in_http_request_var as _ihrv
     st = _store()
-    acc = str(account_id or "")
+    owner_id, is_admin = _tenant_scope()
+    enforced = (_cuv.get() is not None) or _ihrv.get()
+    acc = str(account_id or "").strip()
+    if acc and enforced and not is_admin:
+        _account_or_409(acc)
+    elif not acc and enforced and not is_admin:
+        # 非管理员无 account_id 时仅允许看到自己名下账号的任务；无任何账号直接返回空集，绝不落入全表/legacy 扫描
+        owned_ids = [a.account_id for a in store().list(owner_id=owner_id, is_admin=False)]
+        if not owned_ids:
+            return {"ok": True, "account_scoped": False, "count": 0,
+                    "total": 0, "limit": int(limit), "offset": int(offset),
+                    "running_excluded": 0, "legacy": False,
+                    "legacy_unscoped": False, "tasks": []}
     res = await asyncio.to_thread(
         st.user_batch_tasks_list, acc or None, task_id, sec_uid, batch_id,
         float(hours), [state] if state else None, int(limit), int(offset))
     rows = list(res.get("rows") or [])
-    # include_legacy: 0=不降级; 1=仅无账号时降级（默认, 语义不变）;
-    # 2=带账号且新表为空时也返回未绑定账号的存量派生行（显式降级）。
+    # include_legacy: 仅管理员（或无 HTTP 上下文的内部调用）允许扫描未归属账号的历史存量行，非管理员严格隔离
     legacy_used = False
     legacy_unscoped = False
-    can_legacy = bool(include_legacy) and (not acc or include_legacy == 2)
+    can_legacy = (is_admin or not enforced) and bool(include_legacy) and (not acc or include_legacy == 2)
     if not rows and can_legacy and not task_id and not sec_uid:
         legacy = await asyncio.to_thread(st.user_batch_legacy_scan, int(limit))
         rows = list(legacy)
@@ -1675,7 +1866,9 @@ async def me_content(kind: str = "posts", max_items: int = 60,
         r = await ac.collections_batch(max_items=n, page_size=ps)
         items = [awamod.slim_aweme(x) for x in (r.get("items") or [])]
         meta = {"status_code": r.get("status_code"),
-                "status_msg": r.get("status_msg"), "signed": r.get("signed")}
+                "status_msg": r.get("status_msg"),
+                "signed": r.get("signed"),
+                "error": r.get("error")}
     elif kind in ("likes", "favorite"):
         r = await ac.favorites_batch(sec, max_items=n, page_size=ps,
                                      resume=False)
@@ -1705,6 +1898,24 @@ async def me_content(kind: str = "posts", max_items: int = 60,
                           "follower_count", "following_count",
                           "collect_count", "watchlater_count")},
             "count": len(items), "items": items, **meta}
+
+
+@app.get("/api/capability/live")
+async def capability_live(request: Request) -> Dict[str, Any]:
+    """运维面板「逆向探针」实时运行态数据汇总（仅管理员）。"""
+    _require_admin(request)
+    from .capability_probe import collect_live_capability
+    return collect_live_capability(_settings(), run_sign_probe=False)
+
+
+@app.post("/api/capability/probe")
+async def capability_probe_run(request: Request) -> Dict[str, Any]:
+    """运维面板触发一次真实的 a_bogus + web_sign + X-Bogus 签名自检（仅管理员）。"""
+    _require_admin(request)
+    from .capability_probe import collect_live_capability
+    return await asyncio.to_thread(
+        collect_live_capability, _settings(), run_sign_probe=True
+    )
 
 
 @app.get("/api/me/cached")
@@ -1822,8 +2033,11 @@ async def comment_ai_config(b: CommentAIConfigIn,
         if auto is None:
             # auto_send 与 dry_run 互为反义; dry_run 缺省按 True(只预览)兜底。
             auto = not _as_bool_or_400(patch.get("dry_run"), "dry_run", True)
-        patch["auto_send"] = _as_bool_or_400(auto, "auto_send", False)
-        patch["dry_run"] = not _as_bool_or_400(auto, "auto_send", False)
+        auto_bool = _as_bool_or_400(auto, "auto_send", False)
+        # 只保留规范键 dry_run 写入（若历史库中已存有 auto_send，Settings.set
+        # 会自动镜像同步），同时避免 auto_send 先落库后 dry_run 被拦截导致状态分裂。
+        patch.pop("auto_send", None)
+        patch["dry_run"] = not auto_bool
     changed = []
     for key, val in patch.items():
         r = await sg.set("comment_ai.%s" % key, val, by="api")
@@ -1835,12 +2049,217 @@ async def comment_ai_config(b: CommentAIConfigIn,
             **_comment_ai().status(a.account_id)}
 
 
+class CommentAIScanIn(BaseModel):
+    target: Optional[str] = None
+
+
+class CommentAITargetToggleIn(BaseModel):
+    enabled: bool = True
+    account_id: Optional[str] = None
+    desc: str = ""
+
+
+class CommentAIPreviewIn(BaseModel):
+    comment_text: str = ""
+    aweme_desc: str = ""
+    author: str = "网友"
+    mode: str = "own_reply"
+    topic_prompt: str = ""
+    video_url: str = ""
+    auto_recognize: bool = True
+    persona_override: Optional[str] = None
+    prompt_override: Optional[str] = None
+    account_id: Optional[str] = None
+
+
+class CommentAIRecognizeVideoIn(BaseModel):
+    target: str
+    with_vision: bool = True
+    force_refresh: bool = False
+    account_id: Optional[str] = None
+
+
+class OtherVideoSearchIn(BaseModel):
+    keyword: str
+    count: int = 12
+    account_id: Optional[str] = None
+
+
+class OtherVideoPreviewBatchIn(BaseModel):
+    videos: List[Dict[str, Any]]
+    reply_mode: str = "ai_topic"
+    topic_prompt: str = ""
+    templates: List[str] = Field(default_factory=list)
+    persona_override: str = ""
+    prompt_override: str = ""
+    auto_recognize: bool = True
+    with_vision: bool = True
+    account_id: Optional[str] = None
+
+
+class OtherVideoPublishBatchIn(BaseModel):
+    items: List[Dict[str, Any]]
+    confirm: bool = False
+    min_interval_s: float = 4.0
+    max_interval_s: float = 8.0
+    account_id: Optional[str] = None
+
+
 @app.post("/api/comment_ai/scan")
-async def comment_ai_scan(account_id: Optional[str] = None,
+async def comment_ai_scan(request: Request,
+                          b: Optional[CommentAIScanIn] = None,
+                          account_id: Optional[str] = None,
                           force: bool = True) -> Dict[str, Any]:
-    _require_feature("ai_copywriting")
+    _require_feature("ai_copywriting", request=request)
     a = _account_or_409(account_id)
-    return await _comment_ai().scan(a.account_id, manual=True, force=force)
+    target_aweme_id: Optional[str] = None
+    raw_target = (b.target or "").strip() if b and b.target else ""
+    if raw_target:
+        m = re.search(r"(\d{18,20})", raw_target)
+        if m:
+            target_aweme_id = m.group(1)
+        elif "douyin.com" in raw_target or "iesdouyin.com" in raw_target:
+            try:
+                ac, _c, _a = await _aw(a.account_id)
+                resolved = await ac.resolve_aweme_id(raw_target)
+                if resolved:
+                    target_aweme_id = str(resolved)
+            except Exception:
+                pass
+    return await _comment_ai().scan(
+        a.account_id, manual=True, force=force, target_aweme_id=target_aweme_id
+    )
+
+
+@app.post("/api/comment_ai/discover")
+async def comment_ai_discover(request: Request,
+                              account_id: Optional[str] = None) -> Dict[str, Any]:
+    """主动拉取并刷新当前账号自己的全部最新作品清单。"""
+    _require_feature("ai_copywriting", request=request)
+    a = _account_or_409(account_id)
+    ac, _c, _a = await _aw(a.account_id)
+    found = await _comment_ai().discover(a.account_id, ac)
+    return {
+        "ok": True,
+        "account_id": a.account_id,
+        "discovered": len(found),
+        "targets": _store().comment_ai_targets(a.account_id),
+    }
+
+
+@app.post("/api/comment_ai/targets/{aweme_id}/toggle")
+async def comment_ai_target_toggle(aweme_id: str,
+                                   b: CommentAITargetToggleIn,
+                                   request: Request) -> Dict[str, Any]:
+    """为指定自己的作品开启或暂停 AI 自动回复。"""
+    _require_feature("ai_copywriting", request=request)
+    a = _account_or_409(b.account_id)
+    return await _comment_ai().set_target_enabled(
+        a.account_id, aweme_id, bool(b.enabled), desc=b.desc
+    )
+
+
+@app.post("/api/comment_ai/recognize_video")
+async def comment_ai_recognize_video(b: CommentAIRecognizeVideoIn,
+                                     request: Request) -> Dict[str, Any]:
+    """粘贴抖音视频链接/分享文案/视频ID，自动识别视频标题、标签、画面内容与热评焦点。"""
+    _require_feature("ai_copywriting", request=request)
+    u = _current_user(request)
+    uid = str(u.get("id") or "")
+    is_admin = (u.get("role") == "admin")
+    aid = ""
+    if b.account_id:
+        aid = _account_or_409(b.account_id).account_id
+    else:
+        try:
+            aid = _account_or_409(None).account_id
+        except HTTPException as he:
+            if he.status_code == 403:
+                raise
+            aid = ""
+        except Exception:
+            aid = ""
+    return await _comment_ai().recognize_video_target(
+        aid,
+        b.target,
+        with_vision=bool(b.with_vision),
+        force_refresh=bool(b.force_refresh),
+        uid=uid,
+        is_admin=is_admin,
+    )
+
+
+@app.post("/api/comment_ai/other_videos/search")
+async def comment_ai_other_videos_search(b: OtherVideoSearchIn,
+                                         request: Request) -> Dict[str, Any]:
+    """独立流程「评论他人视频」：按关键词搜索他人视频列表。"""
+    _require_feature("ai_copywriting", request=request)
+    a = _account_or_409(b.account_id)
+    return await _comment_ai().search_other_videos(a.account_id, b.keyword, count=b.count)
+
+
+@app.post("/api/comment_ai/other_videos/preview_batch")
+async def comment_ai_other_videos_preview_batch(b: OtherVideoPreviewBatchIn,
+                                                request: Request) -> Dict[str, Any]:
+    """独立流程「评论他人视频」：批量自动识别视频内容并生成观众视角评论预览（不外发）。"""
+    _require_feature("ai_copywriting", request=request)
+    u = _current_user(request)
+    uid = str(u.get("id") or "admin")
+    is_admin = (u.get("role") == "admin")
+    a = _account_or_409(b.account_id)
+    return await _comment_ai().preview_other_videos_batch(
+        a.account_id,
+        b.videos,
+        reply_mode=b.reply_mode,
+        topic_prompt=b.topic_prompt,
+        templates=b.templates,
+        persona_override=b.persona_override,
+        prompt_override=b.prompt_override,
+        auto_recognize=bool(b.auto_recognize),
+        with_vision=bool(b.with_vision),
+        uid=uid,
+        is_admin=is_admin,
+    )
+
+
+@app.post("/api/comment_ai/other_videos/publish_batch")
+async def comment_ai_other_videos_publish_batch(b: OtherVideoPublishBatchIn,
+                                                request: Request) -> Dict[str, Any]:
+    """独立流程「评论他人视频」：通过写闸门安全批量发表一级公开评论。"""
+    _require_feature("ai_copywriting", request=request)
+    a = _account_or_409(b.account_id)
+    return await _comment_ai().publish_other_videos_batch(
+        a.account_id,
+        b.items,
+        confirm=bool(b.confirm),
+        min_interval_s=b.min_interval_s,
+        max_interval_s=b.max_interval_s,
+    )
+
+
+@app.post("/api/comment_ai/preview")
+async def comment_ai_preview(b: CommentAIPreviewIn,
+                             request: Request) -> Dict[str, Any]:
+    """试测 AI 评论生成效果（支持自动识别视频内容及「给别人视频写评论」与「回复自己作品评论」双视角，绝不对外发布）。"""
+    _require_feature("ai_copywriting", request=request)
+    u = _current_user(request)
+    uid = str(u.get("id") or "admin")
+    is_admin = (u.get("role") == "admin")
+    a = _account_or_409(b.account_id)
+    return await _comment_ai().preview_reply(
+        a.account_id,
+        b.comment_text,
+        aweme_desc=b.aweme_desc,
+        author=b.author or "网友",
+        mode=b.mode or "own_reply",
+        topic_prompt=b.topic_prompt or "",
+        video_url=b.video_url or "",
+        auto_recognize=bool(b.auto_recognize),
+        persona_override=b.persona_override,
+        prompt_override=b.prompt_override,
+        uid=uid,
+        is_admin=is_admin,
+    )
 
 
 @app.get("/api/comment_ai/pending")
@@ -1853,6 +2272,11 @@ def comment_ai_pending(account_id: Optional[str] = None,
 
 @app.post("/api/comment_ai/pending/{rid}/resolve")
 async def comment_ai_resolve(rid: int, b: CommentAIResolveIn) -> Dict[str, Any]:
+    job = _store().comment_ai_job(rid)
+    if not job:
+        return {"ok": False, "error": "记录不存在"}
+    # 严格校验证该待审评论任务归属当前租户，禁止越权操作他人待审队列
+    _account_or_409(str(job.get("account_id") or ""))
     return await _comment_ai().resolve(rid, b.action, b.text, by="api")
 
 
@@ -1863,14 +2287,30 @@ class AIPersonaIn(BaseModel):
 
 
 @app.get("/api/ai/persona")
-def ai_persona() -> Dict[str, Any]:
-    """获取机器人人设（支持全局自定义覆盖 + 系统默认备用）。"""
+def ai_persona(request: Request = None) -> Dict[str, Any]:
+    """获取机器人人设（普通用户读取个人专属人设并回退全局默认，管理员读取全局配置）。"""
     from . import ai_safety as safety
     sg = _state.get("settings")
-    custom = str(sg.get("ai.web_chat_persona", "") or "") if sg else ""
+    st = _state.get("store") or (getattr(sg, "store", None) if sg is not None else None)
+    global_custom = str(sg.get("ai.web_chat_persona", "") or "") if sg else ""
+    u = _current_user(request) if request is not None else get_current_user()
+    uid = str((u or {}).get("id") or "").strip()
+    is_admin = ((u or {}).get("role") == "admin")
+    scope = "global"
+    custom = global_custom
+    if not is_admin and uid:
+        scope = "user"
+        user_val = None
+        if st is not None:
+            user_val = st.get_setting(f"ai.web_chat_persona.{uid}", None)
+        elif sg is not None:
+            user_val = sg.get(f"ai.web_chat_persona_users.{uid}", None)
+        if user_val is not None and str(user_val).strip():
+            custom = str(user_val)
     summary = safety.safety_policy_summary()
     return {
         "ok": True,
+        "scope": scope,
         "persona_name": safety.PERSONA_NAME,
         "default_persona": safety.DEFAULT_PERSONA,
         "custom_persona": custom,
@@ -1881,18 +2321,38 @@ def ai_persona() -> Dict[str, Any]:
 
 @app.post("/api/ai/persona")
 async def ai_set_persona(b: AIPersonaIn, request: Request) -> Dict[str, Any]:
-    """用户/管理员保存全局自定义 AI 人设（实时生效）。"""
+    """管理员保存全局 AI 人设；普通用户仅保存个人租户专属人设，绝不覆盖全局配置。"""
     sg = _state.get("settings")
     if not sg:
         raise HTTPException(status_code=500, detail="Settings 未就绪")
+    u = _current_user(request)
+    uid = str((u or {}).get("id") or "").strip()
+    is_admin = ((u or {}).get("role") == "admin")
     val = (b.persona or "").strip()
-    await sg.set("ai.web_chat_persona", val)
     from . import ai_safety as safety
+    if is_admin:
+        await sg.set("ai.web_chat_persona", val)
+        return {
+            "ok": True,
+            "scope": "global",
+            "custom_persona": val,
+            "current_persona": val or safety.DEFAULT_PERSONA,
+            "message": "全局 AI 人设配置已保存并立即生效！后续对话将默认采用此设定",
+        }
+    if not uid:
+        raise HTTPException(status_code=401, detail="请先登录账号后再自定义 AI 人设")
+    st = _state.get("store") or getattr(sg, "store", None)
+    if st is not None:
+        await st.set_setting(f"ai.web_chat_persona.{uid}", val, by=f"user:{uid}")
+    else:
+        await sg.set(f"ai.web_chat_persona_users.{uid}", val, by=f"user:{uid}")
+    global_custom = str(sg.get("ai.web_chat_persona", "") or "")
     return {
         "ok": True,
+        "scope": "user",
         "custom_persona": val,
-        "current_persona": val or safety.DEFAULT_PERSONA,
-        "message": "AI 人设配置已保存并立即生效！后续所有对话将采用此设定",
+        "current_persona": val or global_custom.strip() or safety.DEFAULT_PERSONA,
+        "message": "个人 AI 人设配置已保存并立即生效！仅对当前账号生效，不影响其他用户",
     }
 
 
@@ -2458,8 +2918,39 @@ class LlmChatIn(BaseModel):
     mode: Optional[str] = None          # serial | parallel, 覆盖全局
 
 
+def _filter_llm_credentials_for_user(
+    creds: List[Dict[str, Any]], request: Request
+) -> List[Dict[str, Any]]:
+    """HIGH-02: 普通用户仅可见自己命名空间 `[u:<uid>]` 下的 LLM 凭据。"""
+    u = _current_user(request)
+    if (u or {}).get("role") == "admin":
+        return creds
+    uid = str((u or {}).get("id") or "").strip()
+    if not uid or (u or {}).get("role") == "anonymous":
+        return []
+    prefix = f"[u:{uid}]"
+    return [c for c in creds if str((c or {}).get("label") or "").startswith(prefix)]
+
+
+def _assert_llm_key_owner(reg: Any, cid: str, request: Request) -> Dict[str, Any]:
+    """HIGH-02: 校验当前用户有权操作指定 LLM 凭据（管理员或 `[u:<uid>]` 归属者）。"""
+    row = reg.get_credential(cid)
+    if not row:
+        raise HTTPException(status_code=404, detail="凭据不存在")
+    u = _current_user(request)
+    if (u or {}).get("role") == "admin":
+        return row
+    uid = str((u or {}).get("id") or "").strip()
+    if not uid or (u or {}).get("role") == "anonymous":
+        raise HTTPException(status_code=401, detail="需要登录")
+    lbl = str(row.get("label") or "")
+    if not lbl.startswith(f"[u:{uid}]"):
+        raise HTTPException(status_code=403, detail="无权操作其他租户的凭据")
+    return row
+
+
 @app.get("/api/llm/providers")
-def llm_providers() -> Dict[str, Any]:
+def llm_providers(request: Request) -> Dict[str, Any]:
     """provider + 模型 + 账号池总览。凭据只返回掩码, 永不返回密文。"""
     reg = _lreg()
     if not reg:
@@ -2471,9 +2962,10 @@ def llm_providers() -> Dict[str, Any]:
             m = dict(m)
             m["provider_name"] = p["name"]
             models.append(m)
+    creds = _filter_llm_credentials_for_user(reg.list_all_credentials(), request)
     return {"providers": providers,
             "models": models,
-            "credentials": reg.list_all_credentials(),
+            "credentials": creds,
             "chain": reg.chain_preview(),
             "stats": reg.stats()}
 
@@ -2572,12 +3064,13 @@ async def llm_add_key(pid: str, b: LlmKeyIn) -> Dict[str, Any]:
 
 
 @app.get("/api/llm/keys")
-def llm_keys(provider_id: Optional[str] = None) -> Dict[str, Any]:
+def llm_keys(request: Request, provider_id: Optional[str] = None) -> Dict[str, Any]:
     reg = _lreg()
     if not reg:
         raise HTTPException(status_code=409, detail="LLM registry 未初始化")
-    return {"credentials": (reg.list_credentials(provider_id)
-                            if provider_id else reg.list_all_credentials()),
+    creds = (reg.list_credentials(provider_id)
+             if provider_id else reg.list_all_credentials())
+    return {"credentials": _filter_llm_credentials_for_user(creds, request),
             "crypto": _llm_crypto_status()}
 
 
@@ -2592,19 +3085,7 @@ async def llm_reveal_key(cid: str, b: LlmRevealIn,
     reg = _lreg()
     if not reg:
         raise HTTPException(status_code=409, detail="LLM registry 未初始化")
-    u = _current_user(request)
-    is_admin = (u.get("role") == "admin")
-    if not is_admin:
-        uid = str(u.get("id") or "admin").strip()
-        row = reg.get_credential(cid)
-        if not row:
-            raise HTTPException(status_code=404, detail="凭据不存在")
-        lbl = str(row.get("label") or "")
-        if not lbl.startswith(f"[u:{uid}]"):
-            raise HTTPException(status_code=403, detail="无权查看其他租户的凭据")
-    row = reg.get_credential(cid)
-    if not row:
-        raise HTTPException(status_code=404, detail="凭据不存在")
+    row = _assert_llm_key_owner(reg, cid, request)
     if not b.confirm_tail or b.confirm_tail != row["secret_tail"]:
         raise HTTPException(status_code=400, detail="后4位校验失败")
     try:
@@ -2626,24 +3107,16 @@ async def llm_delete_key(cid: str, request: Request) -> Dict[str, Any]:
     reg = _lreg()
     if not reg:
         raise HTTPException(status_code=409, detail="LLM registry 未初始化")
-    u = _current_user(request)
-    is_admin = (u.get("role") == "admin")
-    if not is_admin:
-        uid = str(u.get("id") or "admin").strip()
-        row = reg.get_credential(cid)
-        if not row:
-            raise HTTPException(status_code=404, detail="凭据不存在")
-        lbl = str(row.get("label") or "")
-        if not lbl.startswith(f"[u:{uid}]"):
-            raise HTTPException(status_code=403, detail="无权操作其他租户的凭据")
+    _assert_llm_key_owner(reg, cid, request)
     return await reg.delete_credential(cid)
 
 
 @app.post("/api/llm/keys/{cid}/state")
-async def llm_set_key_state(cid: str, b: Dict[str, Any]) -> Dict[str, Any]:
+async def llm_set_key_state(cid: str, b: Dict[str, Any], request: Request) -> Dict[str, Any]:
     reg = _lreg()
     if not reg:
         raise HTTPException(status_code=409, detail="LLM registry 未初始化")
+    _assert_llm_key_owner(reg, cid, request)
     st = b.get("state")
     if st not in ("active", "cooldown", "revoked"):
         raise HTTPException(status_code=400, detail="state 非法")
@@ -2651,18 +3124,20 @@ async def llm_set_key_state(cid: str, b: Dict[str, Any]) -> Dict[str, Any]:
 
 
 @app.post("/api/llm/keys/{cid}/probe")
-async def llm_probe_key(cid: str) -> Dict[str, Any]:
+async def llm_probe_key(cid: str, request: Request) -> Dict[str, Any]:
     rt = _lrt()
     if not rt:
         raise HTTPException(status_code=409, detail="router 未初始化")
-    row = _lreg().get_credential(cid)
-    if not row:
-        raise HTTPException(status_code=404, detail="凭据不存在")
+    reg = _lreg()
+    if not reg:
+        raise HTTPException(status_code=409, detail="LLM registry 未初始化")
+    row = _assert_llm_key_owner(reg, cid, request)
     return await rt.probe_credential(row["provider_id"], cid)
 
 
 @app.post("/api/llm/providers/{pid}/probe")
-async def llm_probe_provider(pid: str, deep: bool = False) -> Dict[str, Any]:
+async def llm_probe_provider(pid: str, request: Request, deep: bool = False) -> Dict[str, Any]:
+    _require_admin(request)
     rt = _lrt()
     if not rt:
         raise HTTPException(status_code=409, detail="router 未初始化")
@@ -2670,7 +3145,8 @@ async def llm_probe_provider(pid: str, deep: bool = False) -> Dict[str, Any]:
 
 
 @app.post("/api/llm/probe_all")
-async def llm_probe_all() -> Dict[str, Any]:
+async def llm_probe_all(request: Request) -> Dict[str, Any]:
+    _require_admin(request)
     rt = _lrt()
     if not rt:
         raise HTTPException(status_code=409, detail="router 未初始化")
@@ -2700,7 +3176,8 @@ def llm_health() -> Dict[str, Any]:
 
 
 @app.delete("/api/llm/probe_log")
-async def llm_clear_probe_log() -> Dict[str, Any]:
+async def llm_clear_probe_log(request: Request) -> Dict[str, Any]:
+    _require_admin(request)
     reg = _lreg()
     if not reg:
         raise HTTPException(status_code=409, detail="LLM registry 未初始化")
@@ -3077,12 +3554,20 @@ async def deepseek_login(b: DeepSeekLoginIn, request: Request) -> Dict[str, Any]
 
 
 @app.post("/api/llm/deepseek/models")
-async def deepseek_fetch_models(b: DeepSeekModelsIn) -> Dict[str, Any]:
+async def deepseek_fetch_models(b: DeepSeekModelsIn, request: Request) -> Dict[str, Any]:
+    u = _current_user(request)
+    uid = str(u.get("id") or "").strip()
+    is_admin = (u.get("role") == "admin")
     reg = _lreg()
     p = _ds_provider(b.provider_id)
     ds = _state.get("ds_web")
     if ds is None:
         raise HTTPException(status_code=409, detail="DeepSeek 适配器未初始化")
+    target = reg.get_credential(b.credential_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail=f"credential 不存在: {b.credential_id}")
+    if not (is_admin or (uid and str(target.get("label") or "").startswith(f"[u:{uid}]"))):
+        raise HTTPException(status_code=403, detail="无权探测其他用户的 DeepSeek 凭据")
     try:
         token = reg.reveal_credential(b.credential_id)
     except Exception as e:                                  # noqa: BLE001
@@ -3117,9 +3602,10 @@ async def deepseek_session_delete(request: Request,
                                   all: bool = False) -> Dict[str, Any]:
     from .deepseek_web import sessions as dss
     u = _current_user(request)
-    uid = str(u.get("id") or "admin").strip()
-    is_admin = (u.get("role") == "admin")
-    from .deepseek_web import sessions as dss
+    uid = str((u or {}).get("id") or "").strip()
+    is_admin = ((u or {}).get("role") == "admin")
+    if not is_admin and (not uid or (u or {}).get("role") == "anonymous"):
+        raise HTTPException(status_code=401, detail="需要登录")
     reg = _lreg()
     ds = _state.get("ds_web")
     if ds is None:
@@ -3145,6 +3631,8 @@ async def deepseek_session_delete(request: Request,
         return {"ok": True, "deleted": n}
     if not user_key:
         raise HTTPException(status_code=400, detail="缺少 user_key 或 all=true")
+    if not is_admin and not (user_key.startswith(f"web:{uid}:") or user_key.startswith(f"{uid}:")):
+        raise HTTPException(status_code=403, detail="无权删除其他用户的 DeepSeek 会话")
     row = dss.get(_store(), provider_id, user_key)
     token = ""
     if row:
@@ -3162,9 +3650,8 @@ async def deepseek_session_delete(request: Request,
 def _im_account_cookies(acct) -> tuple:
     """返回 (cookies, uid)。优先使用 PC 客户端 IM 专用 sessionid。
 
-    ``im_session_uid`` 可能是上一次扫码留下的旧 uid（本账号实测曾残留
-    64193211584，而真实账号 uid 是 78385063547），会让会话归一化把
-    “自己”当成对方，生成大量「小小的碎米 / 用户不存在」垃圾会话。
+    ``im_session_uid`` 可能是上一次扫码留下的旧 uid（若与当前真实账号 uid
+    不一致），会让会话归一化把“自己”当成对方，生成大量「用户不存在」垃圾会话。
     因此始终以账号 sign_material.uid 为准，只有它为空时才回退。
     """
     uid = str(acct.sign_material.get("uid") or "")
@@ -3319,8 +3806,10 @@ def mstoken_status() -> Dict[str, Any]:
 
 
 @app.post("/api/mstoken/refresh")
-def mstoken_refresh() -> Dict[str, Any]:
+def mstoken_refresh(request: Request = None) -> Dict[str, Any]:
     """强制刷新 msToken (node -> http 渠道), 返回结果摘要 (len/source/保质期), 不回传明文。"""
+    if request is not None:
+        _require_admin(request)
     from . import mstoken
     r = mstoken.get_ms_token(force=True)
     out: Dict[str, Any] = {
@@ -3370,9 +3859,10 @@ def ai_tasks() -> Dict[str, Any]:
 async def ai_analyze(b: AnalyzeIn) -> Dict[str, Any]:
     """全量分析。返回结构化结果 + 按 output_format 渲染的成品。"""
     _require_feature("ai_copywriting")
+    eff_aid = _account_or_409(b.account_id).account_id if b.account_id else None
     try:
         res = await _analyzer().run(
-            task=b.task, room_id=b.room_id, account_id=b.account_id,
+            task=b.task, room_id=b.room_id, account_id=eff_aid,
             minutes=b.minutes, output_format=b.output_format,
             use_cache=b.use_cache, persist=b.persist, title=b.title)
     except LLMCallError as e:
@@ -3426,10 +3916,12 @@ async def ai_analyze_custom(body: Dict[str, Any],
     except Exception:
         minutes = 1440
     minutes = max(1, min(minutes, 60 * 24 * 30))
+    raw_aid = account_id or body.get("account_id")
+    eff_aid = _account_or_409(str(raw_aid)).account_id if raw_aid else None
     try:
         return await _analyzer().run_custom(
             prompt=prompt, scope=scope, room_id=room_id,
-            account_id=account_id or body.get("account_id"),
+            account_id=eff_aid,
             minutes=minutes,
             persist=_as_bool_or_400(body.get("persist"), "persist", True),
             title=body.get("title"),
@@ -3444,21 +3936,49 @@ async def ai_analyze_custom(body: Dict[str, Any],
 @app.get("/api/ai/reports")
 def ai_reports(task: Optional[str] = None, limit: int = 50,
                account_id: Optional[str] = None) -> Dict[str, Any]:
+    owner_id, is_admin = _tenant_scope()
+    if account_id:
+        _account_or_409(account_id)
+    elif not is_admin:
+        if not owner_id:
+            return {"reports": []}
+        owned_ids = {a.account_id for a in store().list(owner_id=owner_id, is_admin=False)}
+        if not owned_ids:
+            return {"reports": []}
+        rows = _analyzer().list_reports(task, limit, None)
+        return {"reports": [r for r in rows if str((r or {}).get("account_id") or "") in owned_ids]}
     return {"reports": _analyzer().list_reports(task, limit, account_id)}
 
 
 @app.get("/api/ai/reports/{report_id}")
 def ai_report(report_id: str,
               account_id: Optional[str] = None) -> Dict[str, Any]:
+    owner_id, is_admin = _tenant_scope()
+    if account_id:
+        _account_or_409(account_id)
     r = _analyzer().get_report(report_id, account_id)
     if not r:
         raise HTTPException(status_code=404, detail="报告不存在")
+    if not is_admin:
+        owned_ids = {a.account_id for a in store().list(owner_id=owner_id, is_admin=False)}
+        if str(r.get("account_id") or "") not in owned_ids:
+            raise HTTPException(status_code=403, detail="无权查看其他租户的报告")
     return r
 
 
 @app.delete("/api/ai/reports/{report_id}")
 async def ai_report_del(report_id: str,
                         account_id: Optional[str] = None) -> Dict[str, Any]:
+    owner_id, is_admin = _tenant_scope()
+    if account_id:
+        _account_or_409(account_id)
+    if not is_admin:
+        r = _analyzer().get_report(report_id, account_id)
+        if not r:
+            raise HTTPException(status_code=404, detail="报告不存在")
+        owned_ids = {a.account_id for a in store().list(owner_id=owner_id, is_admin=False)}
+        if str(r.get("account_id") or "") not in owned_ids:
+            raise HTTPException(status_code=403, detail="无权删除其他租户的报告")
     okk = await _analyzer().delete_report(report_id, account_id)
     if not okk:
         raise HTTPException(status_code=404, detail="报告不存在")
@@ -3467,6 +3987,9 @@ async def ai_report_del(report_id: str,
 
 @app.get("/api/ai/stats")
 def ai_stats() -> Dict[str, Any]:
+    owner_id, is_admin = _tenant_scope()
+    if not is_admin and not owner_id:
+        return {"stats": {}, "scheduler": None}
     a = _state.get("ai_analyzer")
     return {"stats": a.stats if a else {},
             "scheduler": (_state.get("ai_scheduler").status()
@@ -3474,8 +3997,10 @@ def ai_stats() -> Dict[str, Any]:
 
 
 @app.post("/api/ai/schedule")
-async def ai_schedule(body: Dict[str, Any]) -> Dict[str, Any]:
+async def ai_schedule(body: Dict[str, Any], request: Request = None) -> Dict[str, Any]:
     """开关定时自动分析 (可选功能, 默认关闭)。"""
+    if request is not None:
+        _require_admin(request)
     s = _state.get("ai_scheduler")
     if s is None:
         raise HTTPException(status_code=409, detail="调度器未初始化")
@@ -3810,23 +4335,39 @@ async def alerts_scan(minutes: int = 5, room_ids: Optional[str] = None,
 
 @app.get("/api/alerts/status")
 def alerts_status(account_id: Optional[str] = None) -> Dict[str, Any]:
+    owner_id, is_admin = _tenant_scope()
+    if not is_admin and not owner_id:
+        return {"active": False, "recent": []}
     al = _al()
     if not al:
-        return {"active": False}
+        return {"active": False, "recent": []}
+    if account_id is not None:
+        _account_or_409(account_id)
     st = dict(al.status())
     if account_id is not None:
         st["recent"] = [x for x in al.recent
                         if x.get("account_id") == account_id][:20]
+    elif not is_admin:
+        owned_ids = {a.account_id for a in store().list(owner_id=owner_id, is_admin=False)}
+        st["recent"] = [x for x in al.recent
+                        if x.get("account_id") in owned_ids][:20]
     return st
 
 
 @app.get("/api/alerts/recent")
 def alerts_recent(limit: int = 50,
                   account_id: Optional[str] = None) -> Dict[str, Any]:
+    owner_id, is_admin = _tenant_scope()
+    if not is_admin and not owner_id:
+        return {"items": []}
     al = _al()
     items = al.recent if al else []
     if account_id is not None:
+        _account_or_409(account_id)
         items = [x for x in items if x.get("account_id") == account_id]
+    elif not is_admin:
+        owned_ids = {a.account_id for a in store().list(owner_id=owner_id, is_admin=False)}
+        items = [x for x in items if x.get("account_id") in owned_ids]
     return {"items": items[:limit]}
 
 
@@ -3954,8 +4495,9 @@ async def async_chat_batch(room_ids: str, seconds: float = 10.0,
 
 
 @app.get("/api/runtime/http")
-def runtime_http() -> Dict[str, Any]:
+def runtime_http(request: Request) -> Dict[str, Any]:
     """HTTP 连接池指标 (请求数/成功率/延迟/重试)。"""
+    _require_admin(request)
     return (_state.get("http") or get_http()).stats()
 
 
@@ -4000,8 +4542,9 @@ async def settings_reset(category: str) -> Dict[str, Any]:
 
 
 @app.get("/api/runtime/status")
-def runtime_status() -> Dict[str, Any]:
+def runtime_status(request: Request) -> Dict[str, Any]:
     """运行时健康总览: 任务、限流器、队列、数据库。"""
+    _require_admin(request)
     sup = _sup()
     st = _store()
     from . import live_browser
@@ -4017,12 +4560,14 @@ def runtime_status() -> Dict[str, Any]:
 
 
 @app.get("/api/runtime/queue")
-def runtime_queue() -> Dict[str, Any]:
+def runtime_queue(request: Request) -> Dict[str, Any]:
+    _require_admin(request)
     return _sup().queue.snapshot()
 
 
 @app.get("/api/runtime/limiters")
-def runtime_limiters() -> Dict[str, Any]:
+def runtime_limiters(request: Request) -> Dict[str, Any]:
+    _require_admin(request)
     return _sup().limiters.snapshot()
 
 
@@ -4167,8 +4712,20 @@ def _plugin_installer_owner() -> Optional[str]:
     return uid or None
 
 
+def _set_pending_owner_safe(pm: Any, plugin_id: str, owner: Optional[str]) -> None:
+    """MED-02: 在 pm.install() / pm.load() 之前预登记安装者归属租户。"""
+    if not plugin_id:
+        return
+    if hasattr(pm, "set_pending_owner"):
+        try:
+            pm.set_pending_owner(str(plugin_id), owner)
+        except Exception:                                    # noqa: BLE001
+            pass
+
+
 def _set_installer_owner_safe(pm: Any, plugin_id: str, owner: Optional[str]) -> None:
     """P1-4: 尽力写入归属 (宿主缺新接口时不炸安装主流程)。"""
+    _set_pending_owner_safe(pm, plugin_id, owner)
     fn = getattr(pm, "set_installer_owner", None)
     if fn is None:
         return
@@ -4178,15 +4735,29 @@ def _set_installer_owner_safe(pm: Any, plugin_id: str, owner: Optional[str]) -> 
         pass
 
 
+def _peek_zip_plugin_id(pm: Any, zip_path: str) -> str:
+    """尽量在 install 之前从 zip 中读取 manifest.plugin_id，供 set_pending_owner 预登记。"""
+    try:
+        desc_fn = getattr(pm, "_describe_zip", None)
+        if callable(desc_fn):
+            desc = desc_fn(Path(zip_path))
+            if isinstance(desc, dict) and desc.get("plugin_id"):
+                return str(desc["plugin_id"]).strip()
+    except Exception:                                    # noqa: BLE001
+        pass
+    return ""
+
+
+def _sanitize_plugin_row_for_user(row: Dict[str, Any]) -> Dict[str, Any]:
+    """MED-02: 对普通用户剥离宿主机内部路径与底层异常信息。"""
+    for k in ("source", "path", "last_error", "root"):
+        row.pop(k, None)
+    return row
+
+
 def _reject_plugin_code(zip_path: Optional[str] = None,
                         dir_path: Optional[str] = None) -> None:
-    """P1-8: 安装/导入前扫描插件 .py 源码体, 拒绝级违规 → 400。
-
-    与市场侧 ``static_check`` 共用同一套 ``scan_plugin_code`` 词表;
-    GitHub / 本地导入路径不经过市场闸, 必须在此强制同一道扫描。
-    扫描本身异常 (读不出源码等) 不阻断安装 —— 后续 manifest 校验与
-    解包流程还有自己的闸, 这里只拦"代码体明确含高危原语"的情形。
-    """
+    """P1-8 / MED-02: 安装/导入前扫描插件 .py 源码体, 拒绝级违规 → 400 (fail-closed)。"""
     from . import plugin_market as pmm
     try:
         if zip_path:
@@ -4195,8 +4766,13 @@ def _reject_plugin_code(zip_path: Optional[str] = None,
             srcs = pmm.read_dir_py_sources(dir_path or "")
         blocks = [x for x in pmm.scan_plugin_code(srcs)
                   if x.startswith("block:")]
-    except Exception:                                    # noqa: BLE001
-        return
+    except HTTPException:
+        raise
+    except Exception as exc:                                    # noqa: BLE001
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "插件代码体安全扫描失败，已拒绝安装 (fail-closed)",
+                    "errors": [f"{type(exc).__name__}: {exc}"]})
     if blocks:
         raise HTTPException(
             status_code=400,
@@ -4303,6 +4879,10 @@ def _ensure_user_plugin_access(request: Optional[Request], plugin_id: str) -> st
     pol = st.get_plugin_policy(pid)
     if not pol.get("allow_users", True):
         raise HTTPException(status_code=403, detail=f"管理员已全局禁用插件 {pid}，普通用户暂不可使用")
+    pm = _state.get("plugin_manager")
+    rec = pm.get_record(pid) if pm is not None else None
+    if rec is not None and not rec.enabled:
+        raise HTTPException(status_code=403, detail=f"管理员已在全站停用插件 {pid}")
     up = st.get_user_plugin(uid, pid)
     if not up or not up.get("installed"):
         raise HTTPException(status_code=403, detail=f"您尚未在插件市场安装 {pid}，请先前往「插件市场」安装")
@@ -4427,6 +5007,7 @@ def plugins_list(request: Request) -> Dict[str, Any]:
         base["policy_note"] = str(pol.get("note") or "")
         base["state"] = "blocked" if blocked_by_admin else ("enabled" if eff_enabled else "disabled")
         base["scope"] = "user"
+        _sanitize_plugin_row_for_user(base)
         user_list.append(base)
 
     return {
@@ -4443,9 +5024,11 @@ def plugins_list(request: Request) -> Dict[str, Any]:
 
 
 @app.get("/api/plugins/events")
-def plugins_events(limit: int = 50,
+def plugins_events(request: Request,
+                   limit: int = 50,
                    name: Optional[str] = None) -> Dict[str, Any]:
-    """事件登记表 + 最近事件 + 订阅关系。"""
+    """事件登记表 + 最近事件 + 订阅关系（仅管理员）。"""
+    _require_admin_plugin(request)
     b = _bus()
     if b is None:
         return {"registry": event_registry(), "recent": [], "bus": None,
@@ -4492,6 +5075,8 @@ def plugins_market(request: Request, q: str = "", category: str = "", limit: int
 
     enriched: List[Dict[str, Any]] = []
     for e in entries_raw:
+        if not is_admin and str(e.get("tier") or "") == "imported":
+            continue
         row = dict(e)
         mf_pid = str(row.get("manifest_plugin_id") or (row.get("manifest") or {}).get("plugin_id") or row.get("plugin_id") or "")
         row["manifest_plugin_id"] = mf_pid
@@ -4519,27 +5104,42 @@ def plugins_market(request: Request, q: str = "", category: str = "", limit: int
             row["user_enabled"] = u_en
             row["enabled"] = bool(u_inst and u_en and not blocked)
             row["blocked_by_admin"] = blocked
+            _sanitize_plugin_row_for_user(row)
         enriched.append(row)
+
+    remote_meta = dict(m.remote_meta() or {})
+    if not is_admin:
+        remote_meta.pop("market_index_url", None)
 
     return {
         "entries": enriched,
-        "remote": m.remote_meta(),
+        "remote": remote_meta,
         "trust_source": str(_settings().get("plugins.trust_source", "official")),
         "role": "admin" if is_admin else "user",
     }
 
 
 @app.get("/api/plugins/market/{plugin_id}")
-def plugins_market_one(plugin_id: str) -> Dict[str, Any]:
+def plugins_market_one(plugin_id: str, request: Request) -> Dict[str, Any]:
+    _, _, is_admin = _plugin_actor(request)
     e = _mkt().get(plugin_id)
     if not e:
         raise HTTPException(status_code=404, detail="市场里没有这个插件")
-    return {"entry": e, "check": _mkt().static_check(plugin_id)}
+    if not is_admin and str(e.get("tier") or "") == "imported":
+        raise HTTPException(status_code=404, detail="市场里没有这个插件")
+    entry_out = dict(e)
+    chk = _mkt().static_check(plugin_id)
+    if not is_admin:
+        _sanitize_plugin_row_for_user(entry_out)
+        if isinstance(chk, dict):
+            chk = dict(chk)
+            _sanitize_plugin_row_for_user(chk)
+    return {"entry": entry_out, "check": chk}
 
 
 @app.post("/api/plugins/market/{plugin_id}/check")
-def plugins_market_check(plugin_id: str) -> Dict[str, Any]:
-    """安装前静态检查 (不执行插件代码)。
+def plugins_market_check(plugin_id: str, request: Request) -> Dict[str, Any]:
+    """安装前静态检查 (不执行插件代码，仅系统管理员)。
 
     返回 **200 + ``ok=false``** 而不是 4xx —— 前端要把 ``errors`` 逐条列给人看，
     用 4xx 会被 ErrorBox 折叠成一句「请求失败」，用户不知道该改哪里。
@@ -4547,12 +5147,14 @@ def plugins_market_check(plugin_id: str) -> Dict[str, Any]:
     真正的**拦截**在 ``install_from_market`` 里（它自己会重跑 static_check），
     这里只负责「把哪里不对说清楚」。
     """
+    _require_admin_plugin(request)
     return _mkt().static_check(plugin_id)
 
 
 @app.post("/api/plugins/market/{plugin_id}/ai_review")
-async def plugins_market_ai(plugin_id: str) -> Dict[str, Any]:
-    """AI 审阅插件清单。**仅供参考, 不作为安装依据** (模型可能被投毒)。"""
+async def plugins_market_ai(plugin_id: str, request: Request) -> Dict[str, Any]:
+    """AI 审阅插件清单（仅管理员）。**仅供参考, 不作为安装依据** (模型可能被投毒)。"""
+    _require_admin_plugin(request)
     r = await _mkt().ai_review(plugin_id)
     if not r.get("ok"):
         raise HTTPException(status_code=409, detail=r.get("error"))
@@ -4594,26 +5196,19 @@ async def plugins_market_install(b: MarketInstallIn, request: Request) -> Dict[s
                 status_code=403,
                 detail=f"管理员已在全站停用插件 {loaded_id}，暂不可安装启用",
             )
-        # 若宿主机尚未装入该官方市场插件，自动把经校验的官方插件装入宿主供多租户共享运行
+        # MED-02: 严禁普通用户触发宿主机 install_from_market / pm.load / pm.enable
         if rec is None:
-            if e.get("tier") != "official":
-                raise HTTPException(
-                    status_code=403,
-                    detail="非官方导入插件需由系统管理员审核安装后，普通用户方可使用",
-                )
-            r_host = m.install_from_market(dir_slug, b.expect_sha256)
-            if not r_host.get("ok"):
-                raise HTTPException(status_code=400, detail={"errors": r_host.get("errors")})
-            await pm.load(loaded_id)
-            await pm.enable(loaded_id)
-        else:
-            # 校验 sha256（若前端显式传入）
-            actual_sha = str(e.get("sha256") or "")
-            if b.expect_sha256 and actual_sha and b.expect_sha256 != actual_sha:
-                raise HTTPException(
-                    status_code=400,
-                    detail={"errors": [f"sha256 不匹配: 期望 {b.expect_sha256[:12]} 实际 {actual_sha[:12]}"]},
-                )
+            raise HTTPException(
+                status_code=403,
+                detail="该插件未由管理员在宿主机安装启用",
+            )
+        # 校验 sha256（若前端显式传入）
+        actual_sha = str(e.get("sha256") or "")
+        if b.expect_sha256 and actual_sha and b.expect_sha256 != actual_sha:
+            raise HTTPException(
+                status_code=400,
+                detail={"errors": [f"sha256 不匹配: 期望 {b.expect_sha256[:12]} 实际 {actual_sha[:12]}"]},
+            )
         up = await st.set_user_plugin(uid, loaded_id, installed=True, enabled=True)
         return {
             "ok": True,
@@ -4642,7 +5237,10 @@ async def plugins_market_install(b: MarketInstallIn, request: Request) -> Dict[s
                             detail={"errors": r.get("errors")})
 
     try:
+        owner = _plugin_installer_owner() or uid or "admin"
+        _set_pending_owner_safe(pm, loaded_id, owner)
         await pm.load(loaded_id)
+        _set_installer_owner_safe(pm, loaded_id, owner)
         await pm.enable(loaded_id)
     except Exception as exc:
         _log.warning("market install load/enable %s warn: %s", loaded_id, exc)
@@ -4652,13 +5250,20 @@ async def plugins_market_install(b: MarketInstallIn, request: Request) -> Dict[s
 
 
 @app.post("/api/plugins/import/local")
-async def plugins_import_local(body: Dict[str, Any]) -> Dict[str, Any]:
+async def plugins_import_local(body: Dict[str, Any],
+                               request: Request = None) -> Dict[str, Any]:
     """任务 12: 本地路径导插件 —— 可能是「含 manifest.json 的目录」或 .zip。
 
-    安全: 必须 confirm=true (执行第三方代码); zip 命中 64MB 上限防磁盘炸弹;
-    其余校验和安全解包复用 plugin_host.install() (拒绝路径穿越/符号链接)。
+    安全: 仅系统管理员可调用；必须 confirm=true (执行第三方代码); zip 命中 64MB 上限防磁盘炸弹;
+    目录导入严格落入 market/imported/<pid>（绝不写入 official 市场根目录），并拒绝任何符号链接；
+    zip 导入先落临时文件扫描，失败立即删除不留残骸。
     """
+    if request is not None:
+        _require_admin_plugin(request)
     from pathlib import Path as _P
+    import shutil as _sh
+    import tempfile as _tf
+    from .plugin_manifest import ID_RE, ManifestError, validate_manifest
     if not _as_bool_or_400(body.get("confirm"), "confirm", False):
         raise HTTPException(status_code=428,
                             detail="导入会执行第三方插件代码, 需要 confirm=true")
@@ -4668,86 +5273,136 @@ async def plugins_import_local(body: Dict[str, Any]) -> Dict[str, Any]:
     p = _P(raw)
     if not p.exists():
         raise HTTPException(status_code=404, detail="路径不存在: %s" % raw)
-    zip_p: Optional[str] = None
+    if p.is_symlink():
+        raise HTTPException(status_code=400, detail="禁止导入符号链接路径")
     if p.is_file():
         if p.suffix.lower() not in (".zip",):
             raise HTTPException(status_code=400,
                                 detail="本地导入只接受 .zip 文件或含 manifest.json 的目录")
         if p.stat().st_size > _IMPORT_ZIP_MAX_BYTES:
             raise HTTPException(status_code=400, detail="zip 超过 64MB 上限")
-        # 统一复制进市场目录, 让后续 /api/plugins/install 的市场限制复用
-        dest = _market_dir() / "imported" / p.name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        import shutil as _sh
-        _sh.copy2(p, dest)
+        # MED-02: 先暂存临时文件做代码体扫描，拒绝时立即 unlink，绝不遗留恶意 zip 到市场目录
+        tmp_zip_path: Optional[Path] = None
+        try:
+            with _tf.NamedTemporaryFile(prefix="plg_zip_", suffix=".zip", delete=False) as tf_obj:
+                tmp_zip_path = _P(tf_obj.name)
+            _sh.copy2(p, tmp_zip_path)
+            _reject_plugin_code(zip_path=str(tmp_zip_path))
+            imp_dir = (_market_dir() / "imported").resolve()
+            imp_dir.mkdir(parents=True, exist_ok=True)
+            safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", p.name)
+            if not safe_name.lower().endswith(".zip"):
+                safe_name += ".zip"
+            dest = (imp_dir / safe_name).resolve()
+            if dest.parent != imp_dir:
+                raise HTTPException(status_code=400, detail="zip 文件名非法")
+            _sh.move(str(tmp_zip_path), str(dest))
+            tmp_zip_path = None
+        finally:
+            if tmp_zip_path is not None:
+                try:
+                    tmp_zip_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
         zip_p = str(dest)
-    else:
-        if not (p / "manifest.json").is_file():
-            raise HTTPException(status_code=400,
-                                detail="目录里没有 manifest.json: %s" % raw)
-        import shutil as _sh
-        rm = json.loads((p / "manifest.json").read_text(encoding="utf-8"))
-        pid = str(rm.get("plugin_id") or "").strip()
-        if not pid:
-            raise HTTPException(status_code=400,
-                                detail="manifest.json 缺少 plugin_id")
-        if pid != p.name:
-            raise HTTPException(status_code=400, detail=(
-                "目录名 (%s) 与 manifest.plugin_id (%s) 不一致, 重命名目录后重试"
-                % (p.name, pid)))
-        # P1-8 (2026-11-06): 本地导入也要过代码体扫描 —— 导入路径不经过
-        # 市场闸, "manifest 干净、代码体 os.system(...)" 不能借这条路装进来。
-        _reject_plugin_code(dir_path=str(p))
-        # P1-4: 归属租户接线。manifest 里自带的 installer_owner 一律剥除
-        # (防伪装提权), 归属以当前请求用户为准; 无身份 → None (fail-closed)。
-        rm.pop("installer_owner", None)
         owner = _plugin_installer_owner()
         pm = _pm()
-        _set_installer_owner_safe(pm, pid, owner)
-        # 目录已在市场目录下时 (scaffold 直接过), 不拷贝; 否则拷贝进市场目录
-        if p.resolve() != (_market_dir() / pid).resolve():
-            dest = _market_dir() / pid
-            if dest.exists():
-                _sh.rmtree(dest, ignore_errors=True)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            _sh.copytree(p, dest)
-        from .plugin_manifest import ManifestError
+        zip_pid = _peek_zip_plugin_id(pm, zip_p)
+        if zip_pid:
+            _set_pending_owner_safe(pm, zip_pid, owner)
         try:
-            # 目录型安装: 显式传 manifest, 交由 _stage_from_market 搬运安装
             r = await pm.install(
-                rm, None, enable=_as_bool_or_400(body.get("enable"),
-                                                 "enable", False))
+                None, zip_p, enable=_as_bool_or_400(body.get("enable"),
+                                                    "enable", False))
         except ManifestError as e:
             raise HTTPException(status_code=400,
                                 detail={"error": str(e), "errors": e.errors})
         except HTTPException:
             raise
-        except Exception as e:                            # noqa: BLE001
+        except Exception as e:                                # noqa: BLE001
             raise HTTPException(status_code=400,
                                 detail="%s: %s" % (type(e).__name__, e))
-        # install 后按真实落位 pid 再写一次: zip/磁盘 manifest 可能自带
-        # installer_owner 键, 其优先级高于 pending 预登记, 必须显式覆盖。
-        _set_installer_owner_safe(pm, str(r.get("plugin_id") or pid), owner)
+        _set_installer_owner_safe(
+            pm, str(r.get("plugin_id") or zip_pid), owner)
         return r
-    from .plugin_manifest import ManifestError
-    # P1-8: zip 导入同一道代码体扫描。
-    _reject_plugin_code(zip_path=zip_p)
+
+    # 目录导入分支
+    if not (p / "manifest.json").is_file() or (p / "manifest.json").is_symlink():
+        raise HTTPException(status_code=400,
+                            detail="目录里没有合法 manifest.json: %s" % raw)
+    try:
+        rm = json.loads((p / "manifest.json").read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="manifest.json 解析失败: %s" % exc)
+    if not isinstance(rm, dict):
+        raise HTTPException(status_code=400, detail="manifest.json 必须是 JSON 对象")
+    pid = str(rm.get("plugin_id") or "").strip()
+    if not pid:
+        raise HTTPException(status_code=400,
+                            detail="manifest.json 缺少 plugin_id")
+    if not ID_RE.match(pid):
+        raise HTTPException(status_code=400,
+                            detail="manifest.plugin_id 格式非法: %r" % pid)
+    if pid != p.name:
+        raise HTTPException(status_code=400, detail=(
+            "目录名 (%s) 与 manifest.plugin_id (%s) 不一致, 重命名目录后重试"
+            % (p.name, pid)))
+    # MED-02: 递归拒绝源目录中任何符号链接，防止目录逃逸/任意文件复制
+    for dirpath, dirnames, filenames in os.walk(p, followlinks=False):
+        dp = _P(dirpath)
+        if dp.is_symlink():
+            raise HTTPException(status_code=400, detail="插件目录包含符号链接，已拒绝导入")
+        for ename in list(dirnames) + list(filenames):
+            if (dp / ename).is_symlink():
+                raise HTTPException(status_code=400, detail="插件目录包含符号链接 (%s)，已拒绝导入" % ename)
+    # 剥除自声明 installer_owner，并在拷贝任何文件之前先跑完整清单校验与代码体扫描
+    rm.pop("installer_owner", None)
+    v = validate_manifest(rm)
+    if not v.ok:
+        raise HTTPException(status_code=400,
+                            detail={"error": "清单校验失败", "errors": v.errors})
+    _reject_plugin_code(dir_path=str(p))
+
     owner = _plugin_installer_owner()
     pm = _pm()
+    _set_pending_owner_safe(pm, pid, owner)
+    _set_installer_owner_safe(pm, pid, owner)
+
+    # MED-02: 目录导入一律落入 market/imported/<pid>（绝不落入 official 市场根目录）
+    official_dir = (_market_dir() / pid).resolve()
+    imp_root = (_market_dir() / "imported").resolve()
+    imp_dest = (imp_root / pid).resolve()
+    if imp_dest.parent != imp_root:
+        raise HTTPException(status_code=400, detail="导入目标路径越界")
+    src_resolved = p.resolve()
+    if src_resolved != official_dir:
+        if src_resolved != imp_dest:
+            if imp_dest.exists():
+                _sh.rmtree(imp_dest, ignore_errors=True)
+            imp_root.mkdir(parents=True, exist_ok=True)
+            _sh.copytree(p, imp_dest, symlinks=False)
+        # 同步暂存到 install_dir/<pid> 以供 pm.install() 直接加载（不污染 official 市场根目录）
+        install_root = pm.install_dir().resolve()
+        install_dest = (install_root / pid).resolve()
+        if install_dest.parent != install_root:
+            raise HTTPException(status_code=400, detail="安装目标路径越界")
+        install_root.mkdir(parents=True, exist_ok=True)
+        if install_dest.exists():
+            _sh.rmtree(install_dest, ignore_errors=True)
+        _sh.copytree(imp_dest, install_dest, symlinks=False)
     try:
         r = await pm.install(
-            None, zip_p, enable=_as_bool_or_400(body.get("enable"),
-                                                "enable", False))
+            rm, None, enable=_as_bool_or_400(body.get("enable"),
+                                             "enable", False))
     except ManifestError as e:
         raise HTTPException(status_code=400,
                             detail={"error": str(e), "errors": e.errors})
     except HTTPException:
         raise
-    except Exception as e:                                # noqa: BLE001
+    except Exception as e:                            # noqa: BLE001
         raise HTTPException(status_code=400,
                             detail="%s: %s" % (type(e).__name__, e))
-    _set_installer_owner_safe(
-        pm, str(r.get("plugin_id") or ""), owner)
+    _set_installer_owner_safe(pm, str(r.get("plugin_id") or pid), owner)
     return r
 
 
@@ -4792,15 +5447,17 @@ def _safe_subdir_parts(subdir: str) -> Optional[List[str]]:
 
 
 @app.post("/api/plugins/import/github")
-async def plugins_import_github(b: GithubImportIn) -> Dict[str, Any]:
+async def plugins_import_github(b: GithubImportIn,
+                                request: Request) -> Dict[str, Any]:
     """任务 12: GitHub 仓库导插件 (zipball 下载 → 走统一安装管线)。
 
     repo 支持 ``owner/repo``、GitHub 页面链接和 ``owner/repo@branch``;
     subdir 用于插件不在仓库根目录的场合 (直接按子目录安装)。
 
-    安全 (P3-12/P3-13/P1-8): name/ref 白名单 (禁路径穿越)、subdir 逐段
+    安全 (P3-12/P3-13/P1-8): 仅系统管理员可调用；name/ref 白名单 (禁路径穿越)、subdir 逐段
     拒绝 ".." + resolve 断言、安装前强制代码体扫描 (拒绝级 → 400)。
     """
+    _require_admin_plugin(request)
     import httpx as _hx
     from pathlib import Path as _P
     from .plugin_manifest import ManifestError
@@ -4871,60 +5528,109 @@ async def plugins_import_github(b: GithubImportIn) -> Dict[str, Any]:
             if len(blob) > _IMPORT_ZIP_MAX_BYTES:
                 raise HTTPException(status_code=400,
                                     detail="仓库 zip 超过 64MB 上限")
-            dest = _market_dir() / "imported" / ("%s-%s.zip" % (name, ref or "zip"))
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(blob)
     except HTTPException:
         raise
     except _hx.HTTPError as e:
         raise HTTPException(status_code=400, detail="GitHub 网络失败: %s" % e)
-    if b.subdir:
-        # 子目录场景: 把整包解出来后, 只按子目录装 (仍走同样校验)
-        import tempfile as _tf, zipfile as _zf
-        with _tf.TemporaryDirectory(prefix="plg_imp_") as td:
-            td_root = _P(td).resolve()
-            with _zf.ZipFile(dest) as zf:
-                for i in zf.infolist():
-                    if i.is_dir():
-                        continue
-                    norm = i.filename.replace("\\", "/")
-                    rel = norm.split("/", 1)[1] if "/" in norm else ""
-                    if not rel or ".." in rel.split("/"):
-                        continue
-                    tgt = _P(td, *rel.split("/"))
-                    # P3-13 纵深: 逐段过滤后仍以 resolve() 事实断言解包
-                    # 目标不出临时目录 (Windows 盘符/绝对路径段双保险)。
-                    if not str(tgt.resolve()).startswith(str(td_root)):
-                        continue
-                    tgt.parent.mkdir(parents=True, exist_ok=True)
-                    with zf.open(i) as src, open(tgt, "wb") as dst:
-                        dst.write(src.read())
-            # P3-13: subdir 已逐段拒绝 "..", 这里再用 resolve() 断言
-            # 解析结果确实落在临时解包目录内, 否则 400。
-            sub = _P(td, *b.subdir.split("/"))
-            if not str(sub.resolve()).startswith(str(td_root)):
-                raise HTTPException(status_code=400, detail=(
-                    "subdir 解析越界: %s" % b.subdir))
-            if not (sub / "manifest.json").is_file():
-                raise HTTPException(status_code=400, detail=(
-                    "subdir=%s 下没有 manifest.json" % b.subdir))
-            # 复用 local 目录导入 (目录名需与 plugin_id 一致)
-            rm = json.loads((sub / "manifest.json").read_text(encoding="utf-8"))
-            stage = _P(td, "_stage")
-            stage.mkdir(parents=True, exist_ok=True)
-            import shutil as _sh
-            final = stage / str(rm.get("plugin_id") or "plugin")
-            if final.name == str(rm.get("plugin_id")):
-                _sh.copytree(sub, final)
+    import shutil as _sh
+    import tempfile as _tf
+    import zipfile as _zf
+    from .plugin_manifest import ID_RE
+    from .plugin_host import (
+        _ZIP_MAX_FILE_BYTES,
+        _ZIP_MAX_FILES,
+        _ZIP_MAX_TOTAL_BYTES,
+    )
+    tmp_gh_zip: Optional[Path] = None
+    try:
+        with _tf.NamedTemporaryFile(prefix="plg_gh_", suffix=".zip", delete=False) as tf_obj:
+            tmp_gh_zip = _P(tf_obj.name)
+        tmp_gh_zip.write_bytes(blob)
+
+        if b.subdir:
+            # 子目录场景: 在临时目录中流式安全解包（拒绝符号链接/越界/解压炸弹），只按子目录装
+            with _tf.TemporaryDirectory(prefix="plg_imp_") as td:
+                td_root = _P(td).resolve()
+                extracted_files = 0
+                extracted_total = 0
+                with _zf.ZipFile(tmp_gh_zip) as zf:
+                    for i in zf.infolist():
+                        if i.is_dir():
+                            continue
+                        if (i.external_attr >> 16) & 0o170000 == 0o120000:
+                            raise HTTPException(status_code=400, detail="仓库 zip 包含符号链接条目，已拒绝")
+                        norm = i.filename.replace("\\", "/")
+                        rel = norm.split("/", 1)[1] if "/" in norm else ""
+                        if (
+                            not rel
+                            or "\x00" in rel
+                            or ":" in rel
+                            or rel.startswith("/")
+                            or ".." in rel.split("/")
+                        ):
+                            continue
+                        extracted_files += 1
+                        if extracted_files > _ZIP_MAX_FILES:
+                            raise HTTPException(status_code=400, detail="仓库 zip 文件数超过上限")
+                        tgt = (td_root / _P(*rel.split("/"))).resolve()
+                        if not tgt.is_relative_to(td_root):
+                            continue
+                        tgt.parent.mkdir(parents=True, exist_ok=True)
+                        file_written = 0
+                        with zf.open(i) as src, open(tgt, "wb") as dst:
+                            while True:
+                                chunk = src.read(65536)
+                                if not chunk:
+                                    break
+                                file_written += len(chunk)
+                                extracted_total += len(chunk)
+                                if file_written > _ZIP_MAX_FILE_BYTES:
+                                    raise HTTPException(status_code=400, detail="仓库 zip 单文件解压超过上限")
+                                if extracted_total > _ZIP_MAX_TOTAL_BYTES:
+                                    raise HTTPException(status_code=400, detail="仓库 zip 解压总量超过上限")
+                                dst.write(chunk)
+                sub = (td_root / _P(*b.subdir.split("/"))).resolve()
+                if not sub.is_relative_to(td_root):
+                    raise HTTPException(status_code=400, detail=(
+                        "subdir 解析越界: %s" % b.subdir))
+                if not (sub / "manifest.json").is_file():
+                    raise HTTPException(status_code=400, detail=(
+                        "subdir=%s 下没有 manifest.json" % b.subdir))
+                rm = json.loads((sub / "manifest.json").read_text(encoding="utf-8"))
+                sub_pid = str((rm or {}).get("plugin_id") or "").strip()
+                if not sub_pid or not ID_RE.match(sub_pid):
+                    raise HTTPException(status_code=400, detail=(
+                        "manifest.json 缺少有效 plugin_id"))
+                stage = (td_root / "_stage").resolve()
+                stage.mkdir(parents=True, exist_ok=True)
+                final = (stage / sub_pid).resolve()
+                if not final.is_relative_to(stage) or final.name != sub_pid:
+                    raise HTTPException(status_code=400, detail="manifest.json 缺少有效 plugin_id")
+                _sh.copytree(sub, final, symlinks=False)
                 return await plugins_import_local(
-                    {"path": str(final), "confirm": True, "enable": b.enable})
-            raise HTTPException(status_code=400, detail=(
-                "manifest.json 缺少有效 plugin_id"))
-    # P1-8 (2026-11-06): GitHub 导入路径不经过市场闸 (trust_gate/AI 研判
-    # 只在 install_from_market), 安装前必须强制同一道代码体扫描。
-    _reject_plugin_code(zip_path=str(dest))
+                    {"path": str(final), "confirm": True, "enable": b.enable},
+                    request=request)
+
+        # P1-8 / MED-02: 先对临时文件做代码体扫描，拒绝时自动 unlink 不留残骸到市场目录
+        _reject_plugin_code(zip_path=str(tmp_gh_zip))
+        imp_dir = (_market_dir() / "imported").resolve()
+        imp_dir.mkdir(parents=True, exist_ok=True)
+        dest = (imp_dir / ("%s-%s.zip" % (name, ref or "zip"))).resolve()
+        if dest.parent != imp_dir:
+            raise HTTPException(status_code=400, detail="导入目标路径越界")
+        _sh.move(str(tmp_gh_zip), str(dest))
+        tmp_gh_zip = None
+    finally:
+        if tmp_gh_zip is not None:
+            try:
+                tmp_gh_zip.unlink(missing_ok=True)
+            except OSError:
+                pass
     gh_owner = _plugin_installer_owner()
     gh_pm = _pm()
+    gh_pid = _peek_zip_plugin_id(gh_pm, str(dest))
+    if gh_pid:
+        _set_pending_owner_safe(gh_pm, gh_pid, gh_owner)
     try:
         r = await gh_pm.install(None, str(dest), enable=b.enable)
     except ManifestError as e:
@@ -4937,13 +5643,14 @@ async def plugins_import_github(b: GithubImportIn) -> Dict[str, Any]:
                             detail="%s: %s" % (type(e).__name__, e))
     # P1-4: 归属租户接线 (zip 内 manifest 可能自带 installer_owner 伪装,
     # install 后按真实落位 pid 显式覆盖; 无身份 → None, 插件侧拒绝)。
-    _set_installer_owner_safe(gh_pm, str(r.get("plugin_id") or ""), gh_owner)
+    _set_installer_owner_safe(gh_pm, str(r.get("plugin_id") or gh_pid), gh_owner)
     return r
 
 
 @app.post("/api/plugins/scaffold")
-def plugins_scaffold(b: "ScaffoldIn") -> Dict[str, Any]:
-    """在插件市场目录生成一个最小可运行插件骨架（不自动安装）。"""
+def plugins_scaffold(b: "ScaffoldIn", request: Request) -> Dict[str, Any]:
+    """在插件市场目录生成一个最小可运行插件骨架（仅管理员，不自动安装）。"""
+    _require_admin_plugin(request)
     import re as _re
     pid = (b.plugin_id or "").strip()
     if not _re.match(r"^[a-z0-9][a-z0-9_.-]{2,48}$", pid):
@@ -5011,13 +5718,16 @@ def setup(ctx):
 
 
 @app.post("/api/plugins/install")
-async def plugins_install(b: PluginInstallIn) -> Dict[str, Any]:
+async def plugins_install(b: PluginInstallIn,
+                          request: Request = None) -> Dict[str, Any]:
     """安装插件。body: manifest (+ 可选 zip_path)。校验失败返回 400 并列出全部问题。
 
-    阶段1-③加固: (1) 需 confirm=true 显式确认; (2) zip_path 只允许
+    阶段1-③加固: (0) 仅系统管理员可调用; (1) 需 confirm=true 显式确认; (2) zip_path 只允许
     插件市场目录内的 .zip (见 _resolve_market_zip), 堵死"任意本地 zip
     -> 解包执行"的远程 RCE 通道。
     """
+    if request is not None:
+        _require_admin_plugin(request)
     from .plugin_manifest import ManifestError
     if not b.confirm:
         raise HTTPException(status_code=400,
@@ -5039,7 +5749,10 @@ async def plugins_install(b: PluginInstallIn) -> Dict[str, Any]:
     owner = _plugin_installer_owner()
     pm = _pm()
     pid0 = str((manifest or {}).get("plugin_id") or "")
+    if not pid0 and zip_path:
+        pid0 = _peek_zip_plugin_id(pm, zip_path)
     if pid0:
+        _set_pending_owner_safe(pm, pid0, owner)
         _set_installer_owner_safe(pm, pid0, owner)
     try:
         r = await pm.install(manifest, zip_path, enable=b.enable)
@@ -5059,7 +5772,7 @@ async def plugins_install(b: PluginInstallIn) -> Dict[str, Any]:
 
 @app.get("/api/plugins/{plugin_id}")
 def plugins_get(plugin_id: str, request: Request) -> Dict[str, Any]:
-    pid = _resolve_plugin_id(plugin_id)
+    pid = _ensure_user_plugin_access(request, plugin_id)
     pm = _pm()
     rec = pm.get_record(pid)
     if not rec:
@@ -5078,6 +5791,7 @@ def plugins_get(plugin_id: str, request: Request) -> Dict[str, Any]:
         out["user_enabled"] = bool(up and up.get("enabled"))
         out["blocked_by_admin"] = blocked
         out["enabled"] = bool(out["installed"] and out["user_enabled"] and not blocked)
+        _sanitize_plugin_row_for_user(out)
     return out
 
 
@@ -5169,8 +5883,9 @@ async def plugins_uninstall(plugin_id: str,
 
 
 @app.get("/api/plugins/{plugin_id}/health")
-def plugins_health(plugin_id: str) -> Dict[str, Any]:
-    """健康状态: 崩溃次数 / 最后错误 / 重启次数 / 订阅投递统计。"""
+def plugins_health(plugin_id: str, request: Request) -> Dict[str, Any]:
+    """健康状态: 崩溃次数 / 最后错误 / 重启次数 / 订阅投递统计（仅管理员）。"""
+    _require_admin_plugin(request)
     return _pm().health(_resolve_plugin_id(plugin_id))
 
 
@@ -5194,8 +5909,9 @@ async def plugins_ui_panel(plugin_id: str, panel_key: str, request: Request) -> 
 
 @app.post("/api/plugins/{plugin_id}/config")
 async def plugins_set_config(plugin_id: str, b: PluginConfigIn, request: Request) -> Dict[str, Any]:
-    """保存插件自定义配置 (供 form 组件调用，普通用户需已启用该插件；管理员全局可写)。"""
-    pid = _ensure_user_plugin_access(request, plugin_id)
+    """仅系统管理员：保存插件全局自定义配置。"""
+    _require_admin_plugin(request)
+    pid = _resolve_plugin_id(plugin_id)
     pm = _pm()
     rec = pm.get_record(pid)
     if not rec:
@@ -5233,11 +5949,12 @@ async def plugins_upgrade(plugin_id: str, request: Request) -> Dict[str, Any]:
 
 @app.post("/api/plugins/{plugin_id}/action/{action_name}")
 async def plugins_action(plugin_id: str, action_name: str, body: Optional[Dict[str, Any]] = None, request: Request = None) -> Dict[str, Any]:
-    """调用插件暴露的方法或动作 (支持旧插件 ID 自动映射至合并套件与多租户权限校验)。"""
+    """调用插件暴露的 action_* 动作 (支持旧插件 ID 自动映射至合并套件与多租户权限校验)。"""
     from .auth import current_user_var
     pid = _ensure_user_plugin_access(request, plugin_id) if request is not None else _resolve_plugin_id(plugin_id)
-    u = _current_user(request) if request else None
-    cv_tok = current_user_var.set(u) if u else None
+    act = str(action_name or "").strip()
+    if not act or act.startswith("_") or not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", act):
+        raise HTTPException(status_code=400, detail=f"非法插件动作名: {action_name}")
     pm = _pm()
     rec = pm.get_record(pid)
     if not rec:
@@ -5248,15 +5965,18 @@ async def plugins_action(plugin_id: str, action_name: str, body: Optional[Dict[s
         raise HTTPException(status_code=400, detail=f"插件实例未就绪: {pid}")
 
     inst = rec.instance
-    method_name = f"action_{action_name}" if hasattr(inst, f"action_{action_name}") else action_name
-    fn = getattr(inst, method_name, None)
+    fn = getattr(inst, f"action_{act}", None)
     if not fn or not callable(fn):
         raise HTTPException(status_code=404, detail=f"插件 {pid} 未定义动作: {action_name}")
 
     import inspect
     sig = inspect.signature(fn)
     params = sig.parameters
+    u = _current_user(request) if request is not None else None
+    cv_tok = None
     try:
+        if u:
+            cv_tok = current_user_var.set(u)
         if len(params) == 0:
             res = fn()
         elif len(params) == 1 and list(params.keys())[0] in ("params", "body", "data", "payload"):
@@ -5384,24 +6104,54 @@ def features() -> Dict[str, Any]:
 # ---------------- accounts ----------------
 
 def _resolve_cookie_file(p: str) -> Path:
-    """import 端点 cookie_file 路径白名单。
+    """import 端点 cookie_file 路径白名单 (CRIT-04)。
 
-    resolve 后必须位于 console/data/ 目录内且为 .json 文件;
-    拒绝路径逃逸 (../ 回溯、指向目录外、符号链接外链) 与非 cookie 数据文件
-    (如 master.key / console.db)。
+    仅允许:
+      1. ``console/data/imports/`` 目录内的 ``.json`` 文件;
+      2. 向后兼容: 直接位于 ``console/data/`` 根目录且文件名以 ``cookie`` 开头的 ``.json`` 文件。
+    严禁访问 ``plugins/``、``attested_profile/``、``accounts.json*``、
+    ``im_desktop_state.json``、``mstoken.json``、``mstok_body.json``、
+    ``protocol_profile.json``、``live_*.json`` 及符号链接外链。
     """
+    raw_p = str(p or "").strip()
+    if not raw_p or "\x00" in raw_p:
+        raise ValueError("cookie_file 路径非法")
     base = Path(_state.get("_data_dir") or "console/data").resolve()
-    rp = Path(p).resolve()
-    rp_parts, base_parts = rp.parts, base.parts
-    inside = len(rp_parts) > len(base_parts) and all(
-        a.lower() == b.lower()
-        for a, b in zip(rp_parts[:len(base_parts)], base_parts))
-    if not inside:
-        raise ValueError("cookie_file 必须位于 console/data/ 目录内")
+    imports_dir = (base / "imports").resolve()
+    cand = Path(raw_p)
+    if cand.is_symlink():
+        raise ValueError("cookie_file 不允许使用符号链接")
+    rp = cand.resolve()
     if rp.suffix.lower() != ".json":
         raise ValueError("cookie_file 必须是 .json 文件")
     if rp.is_dir():
         raise ValueError("cookie_file 不能是目录")
+    try:
+        rel = rp.relative_to(base)
+    except ValueError:
+        raise ValueError("cookie_file 必须位于 console/data/imports/ 目录内")
+    denied_dirs = {"plugins", "attested_profile", "verify_assets"}
+    denied_files = {
+        "accounts.json",
+        "im_desktop_state.json",
+        "mstoken.json",
+        "mstok_body.json",
+        "protocol_profile.json",
+    }
+    parts_lower = [part.lower() for part in rel.parts]
+    fname = rp.name.lower()
+    if any(seg in denied_dirs for seg in parts_lower[:-1]):
+        raise ValueError("cookie_file 禁止访问受保护的内部目录")
+    if (
+        fname in denied_files
+        or fname.startswith("accounts.json")
+        or fname.startswith("live_")
+    ):
+        raise ValueError("cookie_file 禁止读取系统状态/凭据文件")
+    in_imports = rp.is_relative_to(imports_dir)
+    direct_cookie = (rp.parent == base and fname.startswith("cookie"))
+    if not (in_imports or direct_cookie):
+        raise ValueError("cookie_file 必须位于 console/data/imports/ 目录内")
     return rp
 
 
@@ -5691,13 +6441,17 @@ def list_accounts(request: Request) -> Dict[str, Any]:
     st = store()
     u = _current_user(request)
     is_adm = (u.get("role") == "admin")
-    accts = st.list(owner_id=u["id"], is_admin=is_adm)
-    d = st.default(owner_id=u["id"], is_admin=is_adm)
-    return {"accounts": [a.public() for a in accts],
+    uid = str(u.get("id") or "").strip()
+    if not is_adm and not uid:
+        return {"accounts": [], "default_id": None,
+                "store_path": "", "store_error": None, "mstoken": {}}
+    accts = st.list(owner_id=uid, is_admin=is_adm)
+    d = st.default(owner_id=uid, is_admin=is_adm)
+    return {"accounts": [a.public(is_default=(d is not None and a.account_id == d.account_id)) for a in accts],
             "default_id": d.account_id if d is not None else None,
-            "store_path": st.path,
-            "store_error": st.load_error,
-            "mstoken": _mstoken_public()}
+            "store_path": st.path if is_adm else "",
+            "store_error": st.load_error if is_adm else None,
+            "mstoken": _mstoken_public() if is_adm else {}}
 
 
 @app.post("/api/accounts")
@@ -5748,13 +6502,13 @@ def add_account(body: AccountIn, request: Request) -> Dict[str, Any]:
 
 @app.post("/api/accounts/import")
 def import_account(body: ImportIn, request: Request) -> Dict[str, Any]:
+    u = _require_admin(request)
     cookie_file: Optional[str] = None
     if body.cookie_file:
         try:
             cookie_file = str(_resolve_cookie_file(body.cookie_file))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
-    u = _current_user(request)
     from .user_auth import check_account_binding_limit
     from .audit_log import record_audit
     st = store()
@@ -5771,7 +6525,7 @@ def import_account(body: ImportIn, request: Request) -> Dict[str, Any]:
         a = st.import_current(label=body.label, note=body.note, owner_id=u["id"]) \
             if not cookie_file else \
             st.import_cookie_file(body.label, cookie_file, note=body.note, owner_id=u["id"])
-    except FileNotFoundError as e:
+    except (FileNotFoundError, ValueError, json.JSONDecodeError) as e:
         raise HTTPException(status_code=400, detail=str(e))
     _rebind_account_runtime(a.account_id)
     record_audit(
@@ -5823,27 +6577,35 @@ def set_default_account(account_id: str, request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(e))
     if not a.enabled:
         raise HTTPException(status_code=409, detail="禁用账号不能设为默认")
-    store().set_default(account_id)
-    _rebind_account_runtime(account_id)
-    _sync_default_manager()
+    u = _current_user(request)
+    is_admin = ((u or {}).get("role") == "admin")
+    uid = str((u or {}).get("id") or "").strip()
+    if is_admin:
+        store().set_default(account_id, owner_id=uid or "admin", is_admin=True)
+        _rebind_account_runtime(account_id)
+        _sync_default_manager()
+    else:
+        if not uid:
+            raise HTTPException(status_code=401, detail="需要登录")
+        store().set_default(account_id, owner_id=uid, is_admin=False)
+        _rebind_account_runtime(account_id)
     return {"ok": True, "default_id": account_id,
             "account": a.public(is_default=True)}
 
 
 @app.get("/api/accounts/{account_id}/tasks")
-def account_tasks(account_id: str) -> Dict[str, Any]:
-    try:
-        a = store().get(account_id)
-    except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+def account_tasks(account_id: str, request: Request) -> Dict[str, Any]:
+    a = _verify_account_owner(account_id, request)
     m = get_manager(account_id)
     max_rooms = int(_settings().get("scheduler.max_rooms", 20))
     collector = m.status() if m else {
         "account_id": account_id, "active_rooms": 0,
         "max_rooms": max_rooms, "rooms": []}
+    u = _current_user(request)
+    is_adm = (u.get("role") == "admin")
     return {
         "account_id": account_id,
-        "default": bool(store().is_default(account_id)),
+        "default": bool(store().is_default(account_id, owner_id=u.get("id"), is_admin=is_adm)),
         "enabled": bool(a.enabled),
         "running": bool(m and m.client),
         "collector": collector,
@@ -5971,17 +6733,16 @@ async def account_tasks_sync(account_id: str, body: TaskSyncIn
 
 
 @app.get("/api/accounts/fingerprints")
-def list_account_fingerprints() -> List[Dict[str, Any]]:
-    """各账号的设备指纹绑定一览 (F1)。
-
-    fp / verifyFp 是**设备指纹 ID, 非密钥**: 会随请求 URL 参数下发, 接口
-    直接给出明文以便核对/审计; 列表不含任何 cookie / token / msToken。
-    ``bound`` 表示该账号已有指纹绑定; ``bordered`` 为同期任务字段名的
-    等值别名 (same value), 仅作兼容保留。
-    """
+def list_account_fingerprints(request: Request) -> List[Dict[str, Any]]:
+    """各账号的设备指纹绑定一览 (F1)。严格按当前租户过滤，禁止泄露其他租户账号。"""
     st = store()
+    u = _current_user(request)
+    is_adm = (u.get("role") == "admin")
+    uid = str(u.get("id") or "").strip()
+    if not is_adm and not uid:
+        return []
     out: List[Dict[str, Any]] = []
-    for a in st.list():
+    for a in st.list(owner_id=uid, is_admin=is_adm):
         f = a.fingerprint or {}
         bound = bool(f.get("fp"))
         out.append({
@@ -6004,11 +6765,10 @@ class FingerprintIn(BaseModel):
 
 
 @app.post("/api/accounts/{account_id}/fingerprint")
-async def set_account_fingerprint(account_id: str, b: FingerprintIn
-                                  ) -> Dict[str, Any]:
-    """绑定/修改账号设备指纹 (random|custom)。成功写审计事件 topic=
-    ``accounts.fingerprint_set`` (by="fingerprint:<mode>")。custom 校验不过
-    返回 400 + 原因。"""
+async def set_account_fingerprint(account_id: str, b: FingerprintIn,
+                                  request: Request) -> Dict[str, Any]:
+    """绑定/修改账号设备指纹 (random|custom)。严格校验证账号归属。"""
+    _verify_account_owner(account_id, request)
     try:
         a = store().set_fingerprint(account_id, b.mode,
                                     fp=b.fp, verify_fp=b.verify_fp)
@@ -6038,21 +6798,15 @@ async def set_account_fingerprint(account_id: str, b: FingerprintIn
 
 
 @app.get("/api/accounts/{account_id}/material")
-def account_material(account_id: str) -> Dict[str, Any]:
-    try:
-        a = store().get(account_id)
-    except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+def account_material(account_id: str, request: Request) -> Dict[str, Any]:
+    a = _verify_account_owner(account_id, request)
     return {"material": a.material_report()}
 
 
 @app.post("/api/accounts/{account_id}/proxy_check")
 async def account_proxy_check(account_id: str, request: Request) -> Dict[str, Any]:
     """通过该账号的专属网络隔离舱探测实际对外出口 IP，校验代理有效性与防泄露状态。"""
-    try:
-        a = store().get(account_id)
-    except KeyError:
-        raise HTTPException(status_code=404, detail="账号不存在")
+    a = _verify_account_owner(account_id, request)
 
     proxy_url = a.get_proxy_url() if hasattr(a, "get_proxy_url") else (getattr(a, "proxy_url", None) or None)
 
@@ -6152,15 +6906,12 @@ async def account_login_check(account_id: str) -> Dict[str, Any]:
 
 
 @app.post("/api/accounts/{account_id}/im_check")
-async def account_im_check(account_id: str) -> Dict[str, Any]:
+async def account_im_check(account_id: str, request: Request) -> Dict[str, Any]:
     """用一次只读 get_list 验证该账号是否能被 IM HTTP 接受。
 
     用于 PC 扫码/导入 Cookie 后自检，不发送任何消息。
     """
-    try:
-        store().get(account_id)
-    except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+    _verify_account_owner(account_id, request)
     try:
         aid, client = _im_clients(account_id)
         async with client:
@@ -6192,19 +6943,13 @@ def _im_last_sync(account_id: str) -> Dict[str, Any]:
 
 
 @app.post("/api/accounts/{account_id}/im_session_diag")
-async def account_im_session_diag(account_id: str) -> Dict[str, Any]:
-    """IM 会话诊断: beat + get_list 各 1 次只读探测, 归一成确定结论。
-
-    W4 (2026-10-21): 会话被顶替/过期是「imapi 拒 + beat 会话过期」的
-    固定组合指纹; 端点同时回传会话来源 (im_sessionid / 上次扫码),
-    同 uid 其它账号 (漂移显示) 与最近一次成功同步成绩, 方便前端把
-    "为什么昨天还能用" 说清楚。绝不触发送信、绝不返回 cookie 值。
-    """
+async def account_im_session_diag(account_id: str, request: Request) -> Dict[str, Any]:
+    """IM 会话诊断: beat + get_list 各 1 次只读探测, 归一成确定结论。"""
     from .pc_session import classify_session_probes, probe_im, probe_passport
-    try:
-        acct = store().get(account_id)
-    except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+    acct = _verify_account_owner(account_id, request)
+    u = _current_user(request)
+    is_adm = (u.get("role") == "admin")
+    uid_owner = str(u.get("id") or "")
     cookies, uid = _im_account_cookies(acct)
     sm = acct.sign_material or {}
     sm_direct = str(sm.get("im_sessionid") or "")
@@ -6221,7 +6966,7 @@ async def account_im_session_diag(account_id: str) -> Dict[str, Any]:
     hb = await probe_passport(cookies)
     im = await probe_im(cookies, uid)
     scan = classify_session_probes(im, hb)
-    same_uid = sorted({a.account_id for a in store().list()
+    same_uid = sorted({a.account_id for a in store().list(owner_id=uid_owner, is_admin=is_adm)
                        if str(a.sign_material.get("uid") or "") == uid
                        and a.account_id != acct.account_id})
     out: Dict[str, Any] = {
@@ -6254,12 +6999,9 @@ async def account_im_session_diag(account_id: str) -> Dict[str, Any]:
 
 
 @app.post("/api/accounts/{account_id}/im_session_clear")
-async def account_im_session_clear(account_id: str) -> Dict[str, Any]:
+async def account_im_session_clear(account_id: str, request: Request) -> Dict[str, Any]:
     """清掉 IM 专用 sessionid (网页 cookies 保持不动), 回退默认通道。"""
-    try:
-        acct = store().get(account_id)
-    except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+    acct = _verify_account_owner(account_id, request)
     had = bool(str((acct.sign_material or {}).get("im_sessionid") or ""))
     if had:
         store().clear_im_session(account_id)
@@ -6289,15 +7031,20 @@ class ImSessionImportIn(BaseModel):
 async def _im_session_import_core(content: str, *, account_id: str = "",
                                   create: bool = False, label: str = "",
                                   dry_run: bool = False,
-                                  owner_id: str = "admin") -> Dict[str, Any]:
+                                  owner_id: str = "admin",
+                                  is_admin: Optional[bool] = None) -> Dict[str, Any]:
     """导入一条仍存活的登录态到「现号或新号」的共同实现 (W4b 收束)。
 
     与账号库为空/省略账号时的语义: ``create=True`` (或账号库全空且未显式
     指定已存在账号) 则**导入即建号**, uid 取自 IM 探测响应本身
     (会话列表会话 ID 的 self uid —— 由服务端数据反推, 无需猜测);
     ``account_id`` 指向已存在账号时则导入到现号, 并做归属核对。
-    校验不过不改任何存储; 导入期间 im.mode 压成 draft, 同步后还原。
+    校验不过不改任何存储; 管理员导入期间 im.mode 压成 draft, 同步后还原。
     """
+    eff_owner = str(owner_id or "").strip()
+    eff_is_admin = (eff_owner == "admin") if is_admin is None else bool(is_admin)
+    if not eff_is_admin and not eff_owner:
+        raise HTTPException(status_code=401, detail="需要登录")
     from .pc_session import parse_cookie_text, probe_im, probe_passport, \
         uid_from_cookies
     cookies = parse_cookie_text(content)
@@ -6328,11 +7075,14 @@ async def _im_session_import_core(content: str, *, account_id: str = "",
     pairs = [c for c in convs if c.startswith("0:1:")]
     st = store()
     existing: Optional[Any] = None
-    if account_id:
+    if account_id and account_id != "new":
         try:
             existing = st.get(account_id)
         except KeyError:
             existing = None
+        if existing is not None and not eff_is_admin:
+            if str(getattr(existing, "owner_id", "admin") or "admin").strip() != eff_owner:
+                raise HTTPException(status_code=403, detail="无权操作其他租户的账号")
     target_uid = ""
     if existing is not None:
         target_uid = str(existing.sign_material.get("uid") or "")
@@ -6359,8 +7109,8 @@ async def _im_session_import_core(content: str, *, account_id: str = "",
                         hint=("IM 探测成功但没有会话可反推会话主人 uid"
                               "(新号空会话?), cookies 里也没有显式 uid; "
                               "建号需要 uid; 未写入"))
-        # 导入到现号优先: 同 uid 的账号已存在 → 不建号, 直接导入现号
-        for a0 in st.list():
+        # HIGH-03: 仅在当前租户自己的账号列表中匹配现号，绝不跨租户匹配或覆写他人账号
+        for a0 in st.list(owner_id=eff_owner, is_admin=eff_is_admin):
             if str(a0.sign_material.get("uid") or "") == probe_uid:
                 existing = a0
                 break
@@ -6381,7 +7131,7 @@ async def _im_session_import_core(content: str, *, account_id: str = "",
         if created:
             existing = st.add(label or ("IM 导入-" + probe_uid), dict(cookies),
                               note="im_session_import 手动导入（IM-only 会话）",
-                              uid=probe_uid, owner_id=owner_id)
+                              uid=probe_uid, owner_id=eff_owner or "admin")
             target_uid = probe_uid
         a = st.set_im_session(existing.account_id, sid, uid=target_uid or probe_uid,
                               source="manual_paste")
@@ -6404,7 +7154,8 @@ async def _im_session_import_core(content: str, *, account_id: str = "",
         pass
     _s = _settings()
     old_mode = _s.get("im.mode")
-    draft_tmp = old_mode != "draft"
+    # HIGH-03: 仅管理员导入时允许临时切换全局 im.mode，严禁普通租户篡改全站全局设置
+    draft_tmp = bool(eff_is_admin and old_mode != "draft")
     if draft_tmp:
         await _s.set("im.mode", "draft", by="im_session_import")
     try:
@@ -6430,28 +7181,29 @@ async def _im_session_import_core(content: str, *, account_id: str = "",
 
 @app.post("/api/accounts/{account_id}/im_session_import")
 async def account_im_session_import(
-        account_id: str, b: ImSessionImportIn) -> Dict[str, Any]:
-    """手动粘贴导入 IM 专用 sessionid（im_session_import 兜底通道）。
-
-    背景: 2026-10-21 起网页扫码会话被 imapi 拒（unexepcted session
-    length），PC 客户端会话又会随重新登录失效；当两者都不可用时，
-    兜底 = 用户把一份**仍存活**的登录态（官方页面 SDK 登录 / PC 客户端
-    导出的整段 Cookie）粘进来。流程: 解析 → IM 只读校验（get_list
-    limit=1）→ 会话归属核对 → 只写 sign_material.im_sessionid /
-    im_session_uid / im_session_source，**绝不替换账号网页 cookies** →
-    立即触发一轮 /api/im/sync（期间 im.mode 临时压成 draft，防止同步
-    挂点自动回复打扰真实用户，结束后还原）。校验不过不写任何数据。
-
-    W4b: 账号库为空/指定账号不存在时, 可带 ``create_if_missing=true``
-    或 ``account_id="new"`` 走「导入即建号」。已存在账号一律导入现号。
-    """
+        account_id: str, b: ImSessionImportIn, request: Request) -> Dict[str, Any]:
+    u = _current_user(request)
+    uid = str((u or {}).get("id") or "").strip()
+    is_admin = ((u or {}).get("role") == "admin")
+    if not is_admin and (not uid or (u or {}).get("role") == "anonymous"):
+        raise HTTPException(status_code=401, detail="需要登录")
+    if account_id and account_id != "new":
+        # 若账号已存在，严格校验归属；不存在且允许 create_if_missing 才建新号
+        try:
+            store().get(account_id)
+        except KeyError:
+            pass
+        else:
+            _verify_account_owner(account_id, request)
     try:
         return await _im_session_import_core(
             b.content, account_id="new" if account_id == "new" else account_id,
             create=_as_bool_or_400(b.create_if_missing, "create_if_missing",
                                    False) or account_id == "new",
             label=b.label or "",
-            dry_run=_as_bool_or_400(b.dry_run, "dry_run", True))
+            dry_run=_as_bool_or_400(b.dry_run, "dry_run", True),
+            owner_id=(uid or "admin"),
+            is_admin=is_admin)
     except HTTPException:
         raise
 
@@ -6487,10 +7239,13 @@ def probe_live(body: ProbeIn) -> Dict[str, Any]:
     """用真实 room_id 探测 webcast 端点族。只读, 不做写操作。"""
     if not body.room_id.strip():
         raise HTTPException(status_code=400, detail="room_id 不能为空")
+    eff_aid = _account_or_409(body.account_id).account_id if body.account_id else None
     try:
         results = livemod.probe_targets(
-            body.room_id.strip(), account_id=body.account_id,
+            body.room_id.strip(), account_id=eff_aid,
             only=body.only, include_alt_host=body.include_alt_host)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
@@ -6673,8 +7428,11 @@ def video_detail(aweme_id: str = "", short_url: str = "",
             raise HTTPException(status_code=429, detail=quota_msg)
 
     _t_parse_start = time.time()
+    used_system_probe = False
     try:
         if is_guest:
+            if account_id:
+                raise HTTPException(status_code=403, detail="未登录状态下禁止指定托管账号")
             from .accounts import store as _acc_store, AccountClient
             st = _acc_store()
             a = st.default(owner_id="admin", is_admin=False) or next(
@@ -6683,6 +7441,7 @@ def video_detail(aweme_id: str = "", short_url: str = "",
             )
             if a is None:
                 raise RuntimeError("系统解析探针初始化中，请稍后再试")
+            used_system_probe = True
             c = AccountClient.build(a)
         else:
             try:
@@ -6700,6 +7459,7 @@ def video_detail(aweme_id: str = "", short_url: str = "",
                 )
                 if a is None:
                     raise RuntimeError("系统解析探针初始化中，请稍后再试")
+                used_system_probe = True
                 c = AccountClient.build(a)
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))
@@ -6751,13 +7511,14 @@ def video_detail(aweme_id: str = "", short_url: str = "",
         slim.get("play_candidates") or [], aw)
     slim["resolve"] = _resolve_diag(
         str(aweme_id or short_url or share_aid or ""), aw, entry="aweme")
-    try:
-        _store().library_upsert_sync(
-            "image_text" if slim.get("has_images") else "video",
-            str(slim.get("aweme_id") or aweme_id or share_aid),
-            str(slim.get("desc") or ""), slim, "parse")
-    except Exception:
-        pass
+    if not is_guest:
+        try:
+            _store().library_upsert_sync(
+                "image_text" if slim.get("has_images") else "video",
+                str(slim.get("aweme_id") or aweme_id or share_aid),
+                str(slim.get("desc") or ""), slim, "parse")
+        except Exception:
+            pass
     record_audit(
         user_id=u["id"] if not is_guest else "guest",
         username=u["username"] if not is_guest else f"guest_{client_ip}",
@@ -6768,7 +7529,7 @@ def video_detail(aweme_id: str = "", short_url: str = "",
         details={"aweme_id": str(slim.get("aweme_id") or "")},
         request=request
     )
-    res_dict = {"account": a.account_id if a else "", "aweme": slim}
+    res_dict = {"account": "" if used_system_probe else (a.account_id if a else ""), "aweme": slim}
     if is_guest:
         res_dict["_guest"] = {
             "is_guest": True,
@@ -6998,8 +7759,11 @@ def image_text_detail(aweme_id: str, account_id: Optional[str] = None, request: 
                 details={"reason": quota_msg}, request=request
             )
             raise HTTPException(status_code=429, detail=quota_msg)
+    used_system_probe = False
     try:
         if is_guest:
+            if account_id:
+                raise HTTPException(status_code=403, detail="未登录状态下禁止指定托管账号")
             from .accounts import store as _acc_store, AccountClient
             st = _acc_store()
             a = st.default(owner_id="admin", is_admin=False) or next(
@@ -7008,6 +7772,7 @@ def image_text_detail(aweme_id: str, account_id: Optional[str] = None, request: 
             )
             if a is None:
                 raise RuntimeError("系统解析探针初始化中，请稍后再试")
+            used_system_probe = True
             c = AccountClient.build(a)
         else:
             try:
@@ -7025,6 +7790,7 @@ def image_text_detail(aweme_id: str, account_id: Optional[str] = None, request: 
                 )
                 if a is None:
                     raise RuntimeError("系统解析探针初始化中，请稍后再试")
+                used_system_probe = True
                 c = AccountClient.build(a)
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))
@@ -7034,15 +7800,16 @@ def image_text_detail(aweme_id: str, account_id: Optional[str] = None, request: 
         raise HTTPException(status_code=502, detail="%s: %s" % (type(e).__name__, e))
     aw = _require_aweme(c, aw, aweme_id, account_id=a.account_id)
     if not c.is_image_post(aw):
-        return {"account": a.account_id, "is_image_text": False,
+        return {"account": "" if used_system_probe else a.account_id, "is_image_text": False,
                 "hint": "该作品不是图文, 走 /api/video/detail"}
     slim = _slim_aweme(aw)
-    try:
-        _store().library_upsert_sync("image_text", str(aweme_id),
-                                     str(slim.get("desc") or ""), slim, "parse")
-    except Exception:
-        pass
-    return {"account": a.account_id, "is_image_text": True,
+    if not is_guest:
+        try:
+            _store().library_upsert_sync("image_text", str(aweme_id),
+                                         str(slim.get("desc") or ""), slim, "parse")
+        except Exception:
+            pass
+    return {"account": "" if used_system_probe else a.account_id, "is_image_text": True,
             # pick_images 返回 (index, kind, w, h, ext, url) 元组; 前端只认
             # string[], 必须在 API 边界拍平, 不能把元组直接下发。
             "images": parse_media.image_urls_from_pick(c.pick_images(aw)),
@@ -7168,7 +7935,9 @@ def media_download_file(
     """允许使用者将服务端已下载好的解析媒体文件通过浏览器直接下载保存到本地计算机"""
     category = (category or "parse").strip()
     if category != "parse":
-        _current_user(request)
+        u = _current_user(request) if request is not None else get_current_user()
+        if not str((u or {}).get("id") or "").strip() or str((u or {}).get("role") or "").strip().lower() == "anonymous":
+            raise HTTPException(status_code=401, detail="需要登录")
 
     # SEC-14: category 严格禁止 . 与路径分隔符；基于 resolve().is_relative_to 彻底杜绝路径穿越
     category = (category or "parse").strip()
@@ -7290,8 +8059,9 @@ async def media_proxy_stream(
     if not ok:
         raise HTTPException(status_code=400, detail="Invalid URL: %s" % why)
 
+    from .session_guard import CANONICAL_WEB_UA as _CDN_UA
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "User-Agent": _CDN_UA,
         "Referer": "https://www.douyin.com/",
     }
     # 用项目自带的异步 HTTP 池 (共享连接池/超时/并发闸), 不要用同步 requests:
@@ -7480,7 +8250,9 @@ def library_get(rid: int) -> Dict[str, Any]:
 
 @app.delete("/api/library/{rid}")
 async def library_delete(rid: int) -> Dict[str, Any]:
-    await _store().library_delete(rid)
+    deleted = await _store().library_delete(rid)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="记录不存在或无权删除")
     await _store().log_event("library.delete_one", {"id": rid})
     return {"ok": True, "id": rid}
 
@@ -8292,7 +9064,14 @@ def render_index(request: Optional[Request] = None) -> HTMLResponse:
     except Exception:
         raise HTTPException(status_code=500, detail="index.html 读取失败")
 
-    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+    return HTMLResponse(
+        html,
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -8312,7 +9091,14 @@ async def verify_official_page_html(request: Request) -> Any:
             "</body></html>", status_code=403)
     from . import second_verify as sv
     html = sv.render_page(ov.host.boot, token)
-    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+    return HTMLResponse(
+        html,
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
+    )
 
 
 @app.post("/__ucall", include_in_schema=False)
@@ -8380,13 +9166,47 @@ async def verify_official_asset(name: str) -> Any:
     return FileResponse(target, media_type=ctype)
 
 
+def _require_slider_user(request: Request) -> Dict[str, Any]:
+    """CRIT-02: 滑块验证 API 强制登录校验，严禁匿名调用。"""
+    u = _current_user(request)
+    uid = str((u or {}).get("id") or "").strip()
+    role = str((u or {}).get("role") or "").strip().lower()
+    if not uid or role == "anonymous":
+        raise HTTPException(status_code=401, detail="需要登录")
+    return u
+
+
+def _assert_slider_session_owner(sess: Any, u: Dict[str, Any]) -> None:
+    """CRIT-02: 仅允许会话创建者或管理员查询/提交滑块验证会话。"""
+    if (u or {}).get("role") == "admin":
+        return
+    uid = str((u or {}).get("id") or "").strip()
+    sess_owner = str(getattr(sess, "owner_id", "") or "").strip()
+    if not uid or not sess_owner or sess_owner != uid:
+        raise HTTPException(status_code=403, detail="无权访问其他用户的验证会话")
+
+
 @app.post("/api/verify/slider/start")
 async def verify_slider_start(request: Request, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    u = _require_slider_user(request)
+    uid = str(u["id"]).strip()
+    is_admin = (u.get("role") == "admin")
     body = body or {}
-    account_id = str(body.get("account_id") or "")
+    account_id = str(body.get("account_id") or "").strip()
     scene = str(body.get("scene") or "search")
+    if account_id:
+        acct = _verify_account_owner(account_id, request)
+        account_id = acct.account_id
+    else:
+        acct = store().default(owner_id=uid, is_admin=is_admin)
+        account_id = acct.account_id if acct is not None else ""
     from . import verify_official as vo
-    sess = vo.SliderVerifySession(account_id=account_id, scene=scene)
+    sess = vo.SliderVerifySession(
+        account_id=account_id,
+        scene=scene,
+        owner_id=uid,
+        is_admin=is_admin,
+    )
     sess.start()
     token = sess.session_token
     public_url = f"/verify-official/?token={token}"
@@ -8399,18 +9219,21 @@ async def verify_slider_start(request: Request, body: Optional[Dict[str, Any]] =
 
 
 @app.get("/api/verify/slider/poll")
-async def verify_slider_poll(token: str = "") -> Dict[str, Any]:
+async def verify_slider_poll(request: Request, token: str = "") -> Dict[str, Any]:
+    u = _require_slider_user(request)
     if not token:
         raise HTTPException(status_code=400, detail="token 必填")
     from . import verify_official as vo
     sess = vo.get_by_token(token)
     if not sess:
         raise HTTPException(status_code=404, detail="验证会话不存在或已过期")
+    _assert_slider_session_owner(sess, u)
     return {"ok": True, **sess.poll()}
 
 
 @app.post("/api/verify/slider/complete")
-async def verify_slider_complete(body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+async def verify_slider_complete(request: Request, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    u = _require_slider_user(request)
     body = body or {}
     token = str(body.get("token") or "")
     if not token:
@@ -8419,6 +9242,7 @@ async def verify_slider_complete(body: Optional[Dict[str, Any]] = None) -> Dict[
     sess = vo.get_by_token(token)
     if not sess:
         raise HTTPException(status_code=404, detail="验证会话不存在或已过期")
+    _assert_slider_session_owner(sess, u)
     sess.finish(body.get("result") or {"fp": body.get("fp")})
     return {"ok": True, "fp": sess.fp, "status": sess.status}
 
@@ -8460,42 +9284,65 @@ if _STATIC.is_dir():
         """
         if spa_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="Not Found")
-        # 按 StaticFiles 的规则找真实文件 (含目录 -> index.html)
+        # CRIT-01: 严格拒绝 Windows 盘符 (:), 反斜杠 (\), 空字节, 控制字符与 .. 穿越段
         if spa_path:
-            _safe = (spa_path.lstrip("/")
-                     .replace("\\", "/").split("/"))
+            if (
+                any(ch in spa_path for ch in (":", "\\", "\x00"))
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in spa_path)
+            ):
+                raise HTTPException(status_code=404, detail="Not Found")
+            _safe = spa_path.lstrip("/").split("/")
+            if any(_seg == ".." for _seg in _safe):
+                raise HTTPException(status_code=404, detail="Not Found")
             if _safe and _safe[0] == "static":
                 _safe = _safe[1:]
-            _cand = _STATIC
+            static_root = _STATIC.resolve()
+            _cand = static_root
             _ok = True
             for _seg in _safe:
-                if _seg in (".", "..", ""):
+                if _seg in ("", "."):
                     continue
-                if ".." in _cand.parts:
+                if any(ch in _seg for ch in (":", "\\", "\x00")) or _seg == "..":
+                    raise HTTPException(status_code=404, detail="Not Found")
+                _cand = _cand / _seg
+                try:
+                    _step = _cand.resolve()
+                except OSError:
                     _ok = False
                     break
-                _cand = _cand / _seg
-                if not _cand.is_dir() and not _cand.is_file():
+                if not _step.is_relative_to(static_root):
+                    raise HTTPException(status_code=404, detail="Not Found")
+                if not _step.is_dir() and not _step.is_file():
                     _ok = False
                     break
             if _ok:
-                if _cand.is_dir():
-                    _cand = _cand / "index.html"
-                if _cand.is_file():
+                try:
+                    resolved = _cand.resolve()
+                    if resolved.is_dir():
+                        resolved = (resolved / "index.html").resolve()
+                except OSError:
+                    resolved = None
+                if resolved is not None and not resolved.is_relative_to(static_root):
+                    raise HTTPException(status_code=404, detail="Not Found")
+                if resolved is not None and resolved.is_relative_to(static_root) and resolved.is_file():
                     # index.html 走 render_index (注入 token);
                     # 其他静态文件 (js/css/图片) 原样返回, 绝不能注入。
-                    if _cand == _STATIC / "index.html":
+                    if resolved == (static_root / "index.html").resolve():
                         return render_index(request)
                     _hdrs = {}
-                    if "assets" in _cand.parts:
+                    if "assets" in resolved.relative_to(static_root).parts:
                         _hdrs["Cache-Control"] = "public, max-age=31536000, immutable"
-                    return FileResponse(str(_cand), headers=_hdrs)
+                    return FileResponse(str(resolved), headers=_hdrs)
         # ⚠ assets 下找不到就必须 404 —— 回 index.html 会让浏览器把 HTML
         #   当 JS/CSS 拿到, MIME 错误, React 静默不挂载, 页面全白。
         if spa_path.startswith(("assets/", "assets")):
             from . import second_verify as sv
-            v_asset = sv.ASSET_DIR / Path(spa_path).name
-            if v_asset.is_file():
+            v_root = sv.ASSET_DIR.resolve()
+            v_name = Path(spa_path).name
+            if not v_name or v_name in (".", "..") or any(ch in v_name for ch in (":", "\\", "/", "\x00")):
+                raise HTTPException(status_code=404, detail="Not Found")
+            v_asset = (v_root / v_name).resolve()
+            if v_asset.is_relative_to(v_root) and v_asset.is_file():
                 ctype = "application/javascript" if v_asset.name.endswith(".js") else "application/octet-stream"
                 return FileResponse(str(v_asset), media_type=ctype)
             raise HTTPException(status_code=404, detail="Not Found")
@@ -8954,22 +9801,20 @@ _LE_ORIG_LIFESPAN = app.router.lifespan_context
 
 @asynccontextmanager
 async def _le_engine_lifespan(fastapi_app: Any):
-    """心跳任务与原 lifespan 并存: 原结构不拆, 启动即挂任务。"""
-    task = asyncio.create_task(_le_engine_loop())
-    _LE_STATE["task"] = task
-    _LE_STATE["started"] = time.time()
-    try:
-        async with _LE_ORIG_LIFESPAN(fastapi_app):
+    """心跳任务与原 lifespan 并存: 原 lifespan 就绪后启动，并在关闭前干净取消。"""
+    async with _LE_ORIG_LIFESPAN(fastapi_app):
+        task = asyncio.create_task(_le_engine_loop())
+        _LE_STATE["task"] = task
+        _LE_STATE["started"] = time.time()
+        try:
             yield
-    finally:
-        t = _LE_STATE.get("task")
-        _LE_STATE["task"] = None
-        if t is not None:
-            t.cancel()
-            try:
-                await t
-            except Exception:                               # noqa: BLE001
-                pass
+        finally:
+            t = _LE_STATE.get("task")
+            _LE_STATE["task"] = None
+            if t is not None:
+                t.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await t
 
 
 app.router.lifespan_context = _le_engine_lifespan

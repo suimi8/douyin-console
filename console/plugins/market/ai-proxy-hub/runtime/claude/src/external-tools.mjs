@@ -319,26 +319,57 @@ function parseWikiOpenSearch(rawJson, maxCount) {
   return out;
 }
 
-async function firstNonEmpty(tasks) {
+async function firstNonEmpty(tasks, outerSignal = null) {
+  if (!Array.isArray(tasks) || tasks.length === 0) return [];
+  if (outerSignal?.aborted) throw makeAbortError(outerSignal);
+
+  const stageController = new AbortController();
+  const stageSignal = outerSignal
+    ? AbortSignal.any([stageController.signal, outerSignal])
+    : stageController.signal;
+
   return await new Promise((resolve, reject) => {
     let pending = tasks.length;
+    let settled = false;
+    let anyResolvedEmpty = false;
     let lastErr = null;
-    if (!pending) return resolve([]);
+
+    const finishResolve = (rows) => {
+      if (settled) return;
+      settled = true;
+      stageController.abort(new Error('firstNonEmpty winner resolved'));
+      resolve(rows);
+    };
+
+    const finishReject = (err) => {
+      if (settled) return;
+      settled = true;
+      stageController.abort(err);
+      reject(err);
+    };
+
     for (const fn of tasks) {
       Promise.resolve()
-        .then(fn)
+        .then(() => fn(stageSignal))
         .then((rows) => {
+          if (settled) return;
           if (Array.isArray(rows) && rows.length > 0) {
-            resolve(rows);
+            finishResolve(rows);
             return;
           }
-          if (--pending === 0) resolve([]);
+          anyResolvedEmpty = true;
+          if (--pending === 0) {
+            finishResolve([]);
+          }
         })
         .catch((e) => {
+          if (settled) return;
           lastErr = e;
           if (--pending === 0) {
-            if (lastErr) reject(lastErr);
-            else resolve([]);
+            if (outerSignal?.aborted) finishReject(makeAbortError(outerSignal));
+            else if (anyResolvedEmpty) finishResolve([]);
+            else if (lastErr) finishReject(lastErr);
+            else finishResolve([]);
           }
         });
     }
@@ -347,19 +378,19 @@ async function firstNonEmpty(tasks) {
 
 /**
  * 底层执行联网搜索：
- * 1) 并行请求 DuckDuckGo（HTML / Lite / Instant API，3.5s 竞速），任一命中即刻返回；
+ * 1) 并行请求 DuckDuckGo（HTML / Lite / Instant API，3.5s 竞速），任一命中即刻返回并中止其余慢请求；
  * 2) 若当前网络节点对 DDG 全超时/空结果，立即并行降级至 cn.bing.com / www.bing.com / Wikipedia。
  */
 async function doFetchDuckDuckGo(cleanQuery, maxCount, signal) {
   const ddgTasks = [
-    async () => {
+    async (stageSignal) => {
       const html = await fetchEngineText(
         `https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`,
-        { headers: { accept: 'text/html' }, timeoutMs: 3500, signal },
+        { headers: { accept: 'text/html' }, timeoutMs: 3500, signal: stageSignal },
       );
       return parseDdgHtml(html, maxCount, 'duckduckgo');
     },
-    async () => {
+    async (stageSignal) => {
       const html = await fetchEngineText(
         'https://lite.duckduckgo.com/lite/',
         {
@@ -367,43 +398,43 @@ async function doFetchDuckDuckGo(cleanQuery, maxCount, signal) {
           body: `q=${encodeURIComponent(cleanQuery)}`,
           headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'text/html' },
           timeoutMs: 3500,
-          signal,
+          signal: stageSignal,
         },
       );
       return parseDdgLite(html, maxCount);
     },
-    async () => {
+    async (stageSignal) => {
       const raw = await fetchEngineText(
         `https://api.duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&format=json&no_html=1&skip_disambig=1`,
-        { headers: { accept: 'application/json' }, timeoutMs: 3000, signal },
+        { headers: { accept: 'application/json' }, timeoutMs: 3000, signal: stageSignal },
       );
       return parseDdgInstant(raw, maxCount);
     },
   ];
 
   try {
-    const ddgRes = await firstNonEmpty(ddgTasks);
+    const ddgRes = await firstNonEmpty(ddgTasks, signal);
     if (ddgRes.length > 0) return ddgRes;
   } catch (e) {
     if (signal?.aborted) throw makeAbortError(signal);
   }
 
   const fallbackTasks = [
-    async () => {
+    async (stageSignal) => {
       const html = await fetchEngineText(
         `https://cn.bing.com/search?q=${encodeURIComponent(cleanQuery)}`,
-        { headers: { accept: 'text/html' }, timeoutMs: 6500, signal },
+        { headers: { accept: 'text/html' }, timeoutMs: 6500, signal: stageSignal },
       );
       return parseBingHtml(html, maxCount);
     },
-    async () => {
+    async (stageSignal) => {
       const html = await fetchEngineText(
         `https://www.bing.com/search?q=${encodeURIComponent(cleanQuery)}&setlang=zh-CN`,
-        { headers: { accept: 'text/html' }, timeoutMs: 6500, signal },
+        { headers: { accept: 'text/html' }, timeoutMs: 6500, signal: stageSignal },
       );
       return parseBingHtml(html, maxCount);
     },
-    async () => {
+    async (stageSignal) => {
       const wikiHost = /[\u4e00-\u9fff]/.test(cleanQuery) ? 'zh.wikipedia.org' : 'en.wikipedia.org';
       const raw = await fetchEngineText(
         `https://${wikiHost}/w/api.php?action=opensearch&search=${encodeURIComponent(cleanQuery)}&limit=${maxCount}&format=json`,
@@ -413,15 +444,19 @@ async function doFetchDuckDuckGo(cleanQuery, maxCount, signal) {
             'user-agent': 'DouyinConsoleProxy/1.0 (https://localhost; web-search)',
           },
           timeoutMs: 6500,
-          signal,
+          signal: stageSignal,
         },
       );
       return parseWikiOpenSearch(raw, maxCount);
     },
   ];
 
-  const fbRes = await firstNonEmpty(fallbackTasks);
-  return fbRes;
+  try {
+    return await firstNonEmpty(fallbackTasks, signal);
+  } catch (e) {
+    if (signal?.aborted) throw makeAbortError(signal);
+    return [];
+  }
 }
 
 /**

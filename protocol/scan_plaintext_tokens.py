@@ -1,6 +1,6 @@
 import os, re, json
 
-ROOT = r"C:\Users\suimi\AppData\Roaming\douyin"
+ROOT = os.path.expanduser(r"~\AppData\Roaming\douyin")
 KEYS = [b"msToken", b"ms_token", b"sessionid", b"sessionid_ss", b"sid_tt", b"uid_tt",
         b"UIFID", b"odin_tt", b"passport_csrf_token", b"web_sign_token", b"ttwid",
         b"s_v_web_id", b"webid", b"web_id", b"device_id", b"iid", b"sec_uid",

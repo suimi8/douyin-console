@@ -58,6 +58,7 @@ import inspect
 import itertools
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -79,6 +80,39 @@ READY_TIMEOUT_MIN_S = 10.0
 
 #: stderr 只保留尾部若干行给审计 (不能无界)。
 _STDERR_LINES = 50
+
+#: CRIT-06: 子进程最小允许继承的环境变量白名单 (显式剥离所有凭据/代理/部署密钥)
+_SANDBOX_SAFE_ENV_KEYS = frozenset({
+    "PATH", "SYSTEMROOT", "WINDIR", "PATHEXT", "COMSPEC",
+    "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE",
+    "HOMEDRIVE", "HOMEPATH", "SYSTEMDRIVE", "OS",
+    "LANG", "LC_ALL", "LC_CTYPE",
+    "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+    "PYTHONUTF8", "PYTHONPATH",
+})
+
+#: CRIT-06: 子进程并发 ctx_call 并发度与等待队列上限
+_MAX_CONCURRENT_CTX_CALLS = 16
+_MAX_PENDING_CTX_TASKS = 64
+
+#: CRIT-06: 子进程自定义审计/事件 topic 格式与宿主保留事件黑名单
+_CHILD_EVENT_TOPIC_RE = re.compile(r"^plugin\.[a-z0-9_.-]{1,64}$")
+_RESERVED_HOST_PLUGIN_EVENTS = frozenset({
+    "plugin.state",
+    "plugin.installed",
+    "plugin.uninstalled",
+    "plugin.enabled",
+    "plugin.disabled",
+    "plugin.reloaded",
+    "plugin.sandbox_started",
+    "plugin.sandbox_ready",
+    "plugin.permission_denied",
+    "plugin.write_blocked",
+    "plugin.setting_blocked",
+    "plugin.invalid_manifest",
+    "plugin.load_failed",
+    "plugin.crashed",
+})
 
 
 # ====================================================================== 错误
@@ -396,12 +430,17 @@ class SandboxContext:
         self.plugin_id = plugin_id
         self.manifest = manifest
         self.config = dict(config or manifest.get("config") or {})
-        self.permissions = set(manifest.get("permissions") or [])
+        self._permissions: frozenset[str] = frozenset(manifest.get("permissions") or [])
         self.denied: List[Dict[str, Any]] = []
         self.calls: Dict[str, int] = {}
         self.stats: Dict[str, Any] = {"calls": 0, "denied": 0,
                                       "llm_calls": 0, "http_calls": 0,
                                       "store_writes": 0, "events": 0}
+
+    @property
+    def permissions(self) -> frozenset[str]:
+        """已声明的权限集合 (只读不可变 frozenset, 防止子进程内插件篡改提权)。"""
+        return self._permissions
 
     # ------------------------------------------------------------ 闸门
     @property
@@ -690,6 +729,7 @@ class SandboxProcess:
         self._ready = asyncio.Event()
         self._exited = asyncio.Event()
         self._wlock = asyncio.Lock()
+        self._ctx_sem: Optional[asyncio.Semaphore] = None
         self._pending: Dict[int, asyncio.Future] = {}
         self._tasks: set = set()
         self._ids = itertools.count(1)
@@ -738,15 +778,30 @@ class SandboxProcess:
             "--full-trust", "1" if self._manager.full_trust() else "0",
         ]
 
+    @staticmethod
+    def _build_safe_env(plugin_root: Path) -> Dict[str, str]:
+        """构造最小白名单环境变量, 显式剥离 DY_CONSOLE_TOKEN / API Key / 代理密钥等敏感变量。"""
+        env: Dict[str, str] = {}
+        for k, v in os.environ.items():
+            ku = k.upper()
+            if ku in _SANDBOX_SAFE_ENV_KEYS:
+                env[k] = v
+        # 统一规范 PYTHONPATH / Python 编码与沙箱目录
+        prev_pp = env.pop("PYTHONPATH", "") or env.pop("pythonpath", "")
+        env["PYTHONPATH"] = os.pathsep.join(
+            [str(REPO_ROOT)] + ([prev_pp] if prev_pp else [])
+        )
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUNBUFFERED"] = "1"
+        env["DY_PLUGIN_SANDBOX_DIR"] = str(plugin_root)
+        return env
+
     async def start(self) -> "SandboxProcess":
         if self.is_running:
             return self
-        env = dict(os.environ)
-        env["PYTHONPATH"] = os.pathsep.join(
-            [str(REPO_ROOT)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
-        env["PYTHONIOENCODING"] = "utf-8"
-        env["PYTHONUNBUFFERED"] = "1"
-        env["DY_PLUGIN_SANDBOX_DIR"] = str(self.root)
+        env = self._build_safe_env(self.root)
+        self._ctx_sem = asyncio.Semaphore(_MAX_CONCURRENT_CTX_CALLS)
         self._ready = asyncio.Event()
         self._exited = asyncio.Event()
         self._stderr.clear()
@@ -936,6 +991,12 @@ class SandboxProcess:
             if op == "reply":
                 self._resolve_reply(msg)
             elif op == "ctx_call":
+                if len(self._tasks) >= _MAX_PENDING_CTX_TASKS:
+                    await self._send_or_ignore({
+                        "id": msg.get("id"), "op": "ctx_result", "ok": False,
+                        "error": {"type": "PluginError",
+                                  "message": "ctx 并发请求过多，已限流拒绝"}})
+                    continue
                 task = asyncio.create_task(self._serve_ctx(msg))
                 self._tasks.add(task)          # 保留强引用, 防止任务被 GC
                 task.add_done_callback(self._tasks.discard)
@@ -1054,9 +1115,12 @@ class SandboxProcess:
         method = str(msg.get("method") or "")
         args = list(msg.get("args") or [])
         kwargs = dict(msg.get("kwargs") or {})
+        if self._ctx_sem is None:
+            self._ctx_sem = asyncio.Semaphore(_MAX_CONCURRENT_CTX_CALLS)
         try:
-            result = await asyncio.wait_for(
-                self.call_ctx(method, args, kwargs), timeout=self.timeout)
+            async with self._ctx_sem:
+                result = await asyncio.wait_for(
+                    self.call_ctx(method, args, kwargs), timeout=self.timeout)
             await self._send({"id": rid, "op": "ctx_result", "ok": True,
                               "result": _jsonable(result)})
         except (asyncio.TimeoutError, TimeoutError):
@@ -1077,7 +1141,7 @@ class SandboxProcess:
             pass
 
     async def _on_child_event(self, msg: Dict[str, Any]) -> None:
-        name = str(msg.get("event") or "")
+        name = str(msg.get("event") or "").strip()
         payload = msg.get("payload")
         if not isinstance(payload, dict):
             payload = {}
@@ -1092,14 +1156,43 @@ class SandboxProcess:
                                           "plugin.permission_denied",
                                           payload, blocking=True)
             return
-        if name == "plugin.audit_extra":
-            await self._manager.audit(self.plugin_id,
-                                      str(payload.get("topic") or "plugin.audit"),
-                                      payload.get("payload"), blocking=True)
-            return
         if name == "plugin.handler_error":
             await self._manager.audit(self.plugin_id, "plugin.handler_error",
                                       payload, blocking=True)
+            return
+        if name == "plugin.log":
+            clean_log = {
+                "level": str(payload.get("level") or "info")[:20],
+                "message": str(payload.get("message") or "")[:500],
+            }
+            await self._manager.audit(self.plugin_id, "plugin.log",
+                                      clean_log, blocking=True)
+            return
+        if name == "plugin.audit_extra":
+            topic = str(payload.get("topic") or "plugin.audit").strip()
+            if (not _CHILD_EVENT_TOPIC_RE.match(topic)
+                    or topic in _RESERVED_HOST_PLUGIN_EVENTS):
+                self._manager.on_permission_denied(
+                    self.plugin_id, "write:store",
+                    "child_event:invalid_topic:%s" % topic[:64])
+                return
+            try:
+                self._manager.guard_write(self.plugin_id, "audit_extra:%s" % topic)
+            except PluginPermissionError:
+                return
+            await self._manager.audit(self.plugin_id, topic,
+                                      payload.get("payload"), blocking=True)
+            return
+        # CRIT-06: 其余任意子进程事件必须校验 topic 白名单并强制过 guard_write
+        if (not _CHILD_EVENT_TOPIC_RE.match(name)
+                or name in _RESERVED_HOST_PLUGIN_EVENTS):
+            self._manager.on_permission_denied(
+                self.plugin_id, "write:store",
+                "child_event:invalid_topic:%s" % name[:64])
+            return
+        try:
+            self._manager.guard_write(self.plugin_id, "child_event:%s" % name)
+        except PluginPermissionError:
             return
         await self._manager.audit(self.plugin_id, name, payload, blocking=True)
 

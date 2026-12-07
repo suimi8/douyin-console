@@ -21,13 +21,30 @@ import logging
 import secrets
 import time
 from typing import Any, Dict, List, Optional, Tuple
-import urllib.error
 import urllib.parse
-import urllib.request
+
+import httpx
 
 logger = logging.getLogger("console.merchant_16688")
 
 DEFAULT_GATEWAY = "https://www.16688.com.cn/openApi"
+_MAX_RESPONSE_BYTES = 5 * 1024 * 1024  # 5 MB 响应体上限
+
+
+def _validate_gateway_url(req_url: str, resolve_dns: bool = True) -> Tuple[bool, str]:
+    """校验 16688 网关 URL (仅允许 http/https 公网地址, 拒绝 file://、内网 IP 与高危端口)。"""
+    try:
+        u = urllib.parse.urlparse(req_url)
+    except Exception:
+        return False, "网关 URL 无法解析"
+    if u.scheme not in ("http", "https"):
+        return False, f"仅允许 http/https 协议，拒绝 {u.scheme or '空'}://"
+    if "#" in req_url or u.fragment:
+        return False, "网关 URL 不允许包含 '#' 片段"
+    if u.username or u.password:
+        return False, "网关 URL 不允许内嵌凭据"
+    from .plugin_host import _host_permissions_ok
+    return _host_permissions_ok(req_url, resolve_dns=resolve_dns)
 
 
 def endpoint_of(path: str) -> Tuple[str, str]:
@@ -107,11 +124,37 @@ class Client16688:
         return base + clean_path
 
     def call_api(self, path: str, biz_params: Optional[Dict[str, Any]] = None, timeout: float = 12.0) -> Dict[str, Any]:
-        """发起签名请求并返回解析后的字典响应。"""
+        """发起签名请求并返回解析后的字典响应 (强制 SSRF 闸 + 禁止重定向 + 流式 5MB 上限)。"""
+        req_url = self._build_url(path)
+
+        # 第一道闸 (同步离线): 先校验协议/片段/端口/字面内网 IP (拒绝 file:// 与 127.0.0.1 等)
+        ok_lit, why_lit = _validate_gateway_url(req_url, resolve_dns=False)
+        if not ok_lit:
+            logger.warning("16688 API 网关 URL 被安全闸拒绝: %s (%s)", req_url, why_lit)
+            return {
+                "code": 0,
+                "msg": f"网关地址被安全策略拒绝: {why_lit}",
+                "blocked": True,
+                "time": int(time.time()),
+                "data": None,
+            }
+
         if not self.is_configured():
             return {
                 "code": 0,
                 "msg": "未配置 16688 app_id 或 secret 凭证",
+                "time": int(time.time()),
+                "data": None,
+            }
+
+        # 第二道闸 (连接前 DNS 校验): 防御域名解析到内网/回环地址
+        ok_dns, why_dns = _validate_gateway_url(req_url, resolve_dns=True)
+        if not ok_dns:
+            logger.warning("16688 API 网关 DNS 校验被拒: %s (%s)", req_url, why_dns)
+            return {
+                "code": 0,
+                "msg": f"网关地址被安全策略拒绝: {why_dns}",
+                "blocked": True,
                 "time": int(time.time()),
                 "data": None,
             }
@@ -125,47 +168,100 @@ class Client16688:
         controller, action = endpoint_of(path)
         params["sign"] = calculate_sign(params, "POST", controller, action, self.secret)
 
-        req_url = self._build_url(path)
         req_data = json.dumps(params, ensure_ascii=False).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "DouyinConsole-16688-Plugin/1.0",
+        }
 
-        req = urllib.request.Request(
-            req_url,
-            data=req_data,
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "User-Agent": "DouyinConsole-16688-Plugin/1.0",
-            },
-        )
+        from .plugin_host import _peer_addr_ok
 
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw_text = resp.read().decode("utf-8", errors="ignore")
-                try:
-                    data = json.loads(raw_text)
-                    return data
-                except Exception:
-                    return {
-                        "code": 1 if resp.status == 200 else 0,
-                        "msg": f"HTTP {resp.status}",
-                        "raw": raw_text,
-                        "time": int(time.time()),
-                        "data": None,
-                    }
-        except urllib.error.HTTPError as e:
-            err_body = e.read().decode("utf-8", errors="ignore")
-            logger.warning("16688 API HTTPError [%s]: %s", e.code, err_body)
-            try:
-                err_json = json.loads(err_body)
-                return err_json
-            except Exception:
-                return {
-                    "code": 0,
-                    "msg": f"HTTP {e.code}: {e.reason}",
-                    "raw": err_body,
-                    "time": int(time.time()),
-                    "data": None,
-                }
+            with httpx.Client(
+                timeout=timeout,
+                follow_redirects=False,
+                trust_env=False,
+            ) as client:
+                with client.stream("POST", req_url, content=req_data, headers=headers) as resp:
+                    # 第三道闸: 连接建立后复检真实 peer IP (防 DNS rebinding)
+                    peer_ok, peer_why = _peer_addr_ok(getattr(resp, "extensions", None))
+                    if not peer_ok:
+                        logger.warning("16688 API 连接后 peer 复检被拒: %s (%s)", req_url, peer_why)
+                        return {
+                            "code": 0,
+                            "msg": f"网关连接复检被安全策略拒绝: {peer_why}",
+                            "blocked": True,
+                            "time": int(time.time()),
+                            "data": None,
+                        }
+
+                    status_code = resp.status_code
+                    if 300 <= status_code < 400:
+                        return {
+                            "code": 0,
+                            "msg": f"网关返回重定向 HTTP {status_code}，出于安全策略已禁止自动跟随",
+                            "time": int(time.time()),
+                            "data": None,
+                        }
+
+                    cl_hdr = resp.headers.get("content-length")
+                    if cl_hdr and cl_hdr.isdigit() and int(cl_hdr) > _MAX_RESPONSE_BYTES:
+                        return {
+                            "code": 0,
+                            "msg": "网关响应体积超过上限 (5MB)，已阻断",
+                            "time": int(time.time()),
+                            "data": None,
+                        }
+
+                    chunks: List[bytes] = []
+                    total_bytes = 0
+                    for chunk in resp.iter_bytes(65536):
+                        total_bytes += len(chunk)
+                        if total_bytes > _MAX_RESPONSE_BYTES:
+                            return {
+                                "code": 0,
+                                "msg": "网关响应体积超过上限 (5MB)，已阻断",
+                                "time": int(time.time()),
+                                "data": None,
+                            }
+                        chunks.append(chunk)
+                    raw_text = b"".join(chunks).decode("utf-8", errors="ignore")
+
+                    if status_code >= 400:
+                        logger.warning("16688 API HTTP %s: %s", status_code, raw_text[:500])
+                        try:
+                            err_json = json.loads(raw_text)
+                            if isinstance(err_json, dict):
+                                return err_json
+                        except Exception:
+                            pass
+                        return {
+                            "code": 0,
+                            "msg": f"HTTP {status_code}",
+                            "raw": raw_text[:2000],
+                            "time": int(time.time()),
+                            "data": None,
+                        }
+
+                    try:
+                        data = json.loads(raw_text)
+                        if isinstance(data, dict):
+                            return data
+                        return {
+                            "code": 1 if status_code == 200 else 0,
+                            "msg": f"HTTP {status_code}",
+                            "data": data,
+                            "time": int(time.time()),
+                        }
+                    except Exception:
+                        return {
+                            "code": 1 if status_code == 200 else 0,
+                            "msg": f"HTTP {status_code}",
+                            "raw": raw_text[:2000],
+                            "time": int(time.time()),
+                            "data": None,
+                        }
         except Exception as e:
             logger.error("16688 API 请求异常: %s", e)
             return {

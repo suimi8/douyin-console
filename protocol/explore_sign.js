@@ -63,7 +63,7 @@ for (const opt of [
   try { sdk.setConfig(opt); } catch (e) { /* ignore */ }
 }
 try { sdk.setTTWebid('7630150606146504226'); } catch (e) {}
-try { sdk.setTTWid('1|uFepjA_Pf0x3U7G1JKSVz3GyrvD0_FLIvnbovY_vJFA|1791860570|abc'); } catch (e) {}
+try { sdk.setTTWid('<REDACTED_TTWID>'); } catch (e) {}
 for (let i = 0; i < 3; i++) {
   const r = sdk.frontierSign({ 'X-MS-STUB': md5(QS) });
   const v = (r && (r['X-Bogus'] || Object.values(r)[0])) || '';

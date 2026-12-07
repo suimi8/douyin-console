@@ -918,9 +918,9 @@ class DesktopIMClient:
 
         ⚠ **已收口 (2026-11-06 审计 P2-13)**：桌面通道发信原语此前零闸门
         （无 SendGate / 无配额 / 无 dry_run），全库亦无调用点。为防「接线
-        即裸奔」，入口显式拒绝；**复用前必须先接** :class:`console.im_send.
-        SendGate` 同契约闸门（kill_switch / dry_run / allow_write + 确认）
-        与 im_limits 配额预占，否则保持 raise。
+        即裸奔」，入口显式拒绝；**仅允许**经由 :class:`console.im_send.IMSender`
+        通过 ``SendGate`` + ``im_limits.reserve()`` 后的内部受控方法
+        :meth:`_send_text_gated` 调用。
         """
         from .im_send import SendBlocked
         raise SendBlocked(
@@ -928,7 +928,30 @@ class DesktopIMClient:
             "desktop_send_disabled",
             {"conversation_id": conversation_id})
 
-        # ---- 以下原实现不可达, 供接闸后恢复参考 ----
+    async def _send_text_gated(self, conversation_id: str, conversation_type: int,
+                               conversation_short_id: int, text: str,
+                               ticket: str = "",
+                               client_message_id: Optional[str] = None,
+                               *,
+                               gate_proof: Any = None,
+                               ) -> Dict[str, Any]:
+        """受 SendGate + im_limits 严格保护的桌面端 cmd=100 发信原语。
+
+        仅允许 :class:`console.im_send.IMSender` 在全部五道闸门及配额预占通过后
+        携带内部 ``_SendGateProof`` 凭证调用；无合法凭证一律拒绝。
+        """
+        from .im_send import SendBlocked, _verify_gate_proof
+        if not _verify_gate_proof(gate_proof):
+            raise SendBlocked(
+                "desktop 通道发信缺少有效 SendGate 授权凭证",
+                "desktop_send_disabled",
+                {"conversation_id": conversation_id})
+        def _pb(fs: List[Field]) -> bytes:
+            return pb_encode([
+                (no, w, v.encode("utf-8") if isinstance(v, str) else v)
+                for no, w, v in fs
+            ])
+
         cmid = client_message_id or str(uuid.uuid4())
         ts = int(time.time() * 1000)
         content = json.dumps({"aweType": 700, "type": 0, "richTextInfos": [],
@@ -938,11 +961,11 @@ class DesktopIMClient:
             _vf(2, 0, conversation_type),
             _vf(3, 0, int(conversation_short_id)),
             _vf(4, 2, content),
-            _vf(5, 2, pb_encode([                # ext map<string,string>
+            _vf(5, 2, _pb([                # ext map<string,string>
                 _vf(1, 2, "s:mentioned_users"), _vf(2, 2, "")])),
-            _vf(5, 2, pb_encode([
+            _vf(5, 2, _pb([
                 _vf(1, 2, "s:client_message_id"), _vf(2, 2, cmid)])),
-            _vf(5, 2, pb_encode([
+            _vf(5, 2, _pb([
                 _vf(1, 2, "s:stime"),
                 _vf(2, 2, "%d.%04d" % (ts, ts % 10000))])),
             _vf(6, 0, 7),
@@ -950,10 +973,14 @@ class DesktopIMClient:
             _vf(8, 2, cmid),
         ]
         resp = await self.send_cookie_proto(100, "/v1/message/send",
-                                            [_vf(100, 2, pb_encode(inner))])
+                                            [_vf(100, 2, _pb(inner))])
         body = find_body_field(resp.get("body") or b"", 100) or b""
-        out: Dict[str, Any] = {"status_code": resp["status_code"],
-                               "client_message_id": cmid}
+        out: Dict[str, Any] = {
+            "status_code": resp["status_code"],
+            "error_desc": resp.get("error_desc") or "",
+            "log_id": resp.get("log_id") or "",
+            "client_message_id": cmid,
+        }
         for no, wire, val in pb_decode(body):
             if no == 1 and wire in (0, 2):
                 out["server_message_id"] = int(val)
@@ -1079,3 +1106,48 @@ class DesktopIMClient:
                             pass
             finally:
                 hb.cancel()
+
+
+def load_desktop_im_for_uid(
+    uid: str,
+    sign_material: Optional[Dict[str, Any]] = None,
+) -> Optional[DesktopIMClient]:
+    """为指定 uid 加载可用的桌面端 IM 会话客户端（aid=339757，无 KICK）。
+
+    仅当存在明确属于桌面聊天身份链的 sessionid（``im_desktop_state.json`` 匹配 uid，
+    或账号 ``sign_material.im_session_source`` 以 ``imdesktop`` 开头）时返回实例；
+    绝不拿普通网页版 sessionid 冒充桌面会话（那会触发 ``unexepcted session length``）。
+    """
+    uid_s = str(uid or "").strip()
+    if not uid_s:
+        return None
+    sess = DesktopIMSession()
+    loaded = sess.load()
+    # 1. 优先复用账号库里显式绑定的 imdesktop sessionid（搭配已注册的本机 device_id）
+    sm = sign_material or {}
+    im_src = str(sm.get("im_session_source") or "").strip().lower()
+    im_sid = str(sm.get("im_sessionid") or "").strip()
+    if im_sid and im_src.startswith("imdesktop") and sess.device_id:
+        jar = dict(sess.jar or {})
+        jar["sessionid"] = im_sid
+        jar.setdefault("sessionid_ss", im_sid)
+        return DesktopIMClient(jar, device_id=sess.device_id, install_id=sess.install_id or "0")
+
+    # 2. 否则使用 im_desktop_state.json 中同 uid 的持久化桌面会话
+    if loaded and str(sess.uid or "").strip() == uid_s and sess.jar.get("sessionid"):
+        return sess.im_client()
+    return None
+
+
+def desktop_im_status(uid: str = "") -> Dict[str, Any]:
+    """只读检查本机桌面 IM 会话绑定概况（不发网络请求）。"""
+    sess = DesktopIMSession()
+    loaded = sess.load()
+    uid_s = str(uid or "").strip()
+    matched = bool(loaded and (not uid_s or str(sess.uid or "").strip() == uid_s))
+    return {
+        "has_state": bool(loaded),
+        "device_registered": bool(sess.device_id),
+        "bound_uid": str(sess.uid or ""),
+        "matched_uid": matched,
+    }

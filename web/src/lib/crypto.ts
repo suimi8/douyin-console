@@ -88,15 +88,42 @@ export async function getServerPublicKey(): Promise<CryptoKey | null> {
 
 export interface EncryptedEnvelope {
   _enc: true
+  v?: 2 // 信封版本：2 = AES-GCM AAD 绑定 METHOD:PATH:TS
   k: string // RSA-OAEP 加密的单次 AES-GCM Key (Base64)
   iv: string // 12 字节随机 Nonce/IV (Base64)
   d: string // AES-256-GCM 密文 (Base64)
-  t: number // 防重放时戳 (秒)
+  t: number // 防重放时戳 (秒，整数)
+}
+
+export interface EncryptContext {
+  method: string
+  path: string
 }
 
 export interface EncryptedSession {
   aesKey: CryptoKey
   encKeyBase64: string
+}
+
+/**
+ * 提取与 FastAPI `request.url.path` 对齐的纯路径部分（不含 query / hash，且解码百分号转义）。
+ */
+export function normalizeRequestPath(rawUrl: string): string {
+  let pathname = rawUrl
+  try {
+    const base =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'http://localhost'
+    pathname = new URL(rawUrl, base).pathname
+  } catch {
+    pathname = rawUrl.split('?')[0].split('#')[0]
+  }
+  try {
+    return decodeURIComponent(pathname)
+  } catch {
+    return pathname
+  }
 }
 
 /** 为一次请求动态生成单次使用的一过性 AES-256-GCM 密钥，并用 RSA 公钥封装 */
@@ -118,27 +145,39 @@ export async function createEncryptedSession(rsaPubKey: CryptoKey): Promise<Encr
   }
 }
 
-/** 使用单次 AES-GCM 密钥加密请求载荷 */
+/** 使用单次 AES-GCM 密钥加密请求载荷（MED-04: v2 信封通过 AAD 绑定 METHOD:PATH:TS） */
 export async function encryptPayload(
   session: EncryptedSession,
   data: unknown,
+  ctx?: EncryptContext,
 ): Promise<EncryptedEnvelope> {
   const iv = window.crypto.getRandomValues(new Uint8Array(12))
   const jsonStr = JSON.stringify(data ?? {})
   const encodedData = new TextEncoder().encode(jsonStr)
+  const t = Math.floor(Date.now() / 1000)
+
+  const algo: AesGcmParams = { name: 'AES-GCM', iv }
+  let version: 2 | undefined
+  if (ctx) {
+    const pathOnly = normalizeRequestPath(ctx.path)
+    const aadStr = `${ctx.method.toUpperCase()}:${pathOnly}:${t}`
+    algo.additionalData = new TextEncoder().encode(aadStr)
+    version = 2
+  }
 
   const cipherBuffer = await window.crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv },
+    algo,
     session.aesKey,
     encodedData,
   )
 
   return {
     _enc: true,
+    ...(version ? { v: version } : {}),
     k: session.encKeyBase64,
     iv: arrayBufferToBase64(iv.buffer),
     d: arrayBufferToBase64(cipherBuffer),
-    t: Math.floor(Date.now() / 1000),
+    t,
   }
 }
 

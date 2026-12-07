@@ -2,12 +2,13 @@
 //
 // 后端: GET /api/me/identity + GET /api/me/content?kind=...
 // 全部按当前账号隔离 (api.ts 会自动注入 account_id, 这里仍显式传一份便于阅读)。
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, useQuery } from '../api'
 import { useAccount } from '../AccountContext'
 import { t, useLang } from '../i18n'
 import PageSettings from '../components/settings/PageSettings'
+import { toast } from '../components/Toast'
 import {
   Async,
   Badge,
@@ -87,6 +88,8 @@ interface MeContentResp {
   unsupported?: boolean
   cached?: boolean
   hint?: string
+  error?: string
+  reason_code?: string
   status_code?: number
   status_msg?: string
   signed?: boolean
@@ -112,10 +115,11 @@ const EMPTY_KEY: Record<MeKind, string> = {
 }
 
 function emptyHint(kind: MeKind, d: MeContentResp): string {
-  if (kind === 'daily') return t('me.hint.daily')
-  if (kind === 'favorites') return d.status_msg || t('me.hint.favorites')
-  if (kind === 'history') return d.status_msg || d.hint || t('me.hint.history')
-  return d.hint || t('me.empty.hint')
+  if (kind === 'daily') return d.hint || t('me.hint.daily')
+  if (kind === 'favorites') return d.hint || d.status_msg || t('me.hint.favorites')
+  if (kind === 'likes') return d.hint || d.status_msg || t('me.empty.hint')
+  if (kind === 'history') return d.hint || d.status_msg || t('me.hint.history')
+  return d.hint || d.status_msg || t('me.empty.hint')
 }
 
 /** 毫秒时长 -> m:ss。 */
@@ -240,6 +244,8 @@ export default function MyContent() {
   const { activeAccountId: accountId, activeAccount } = useAccount()
   const nav = useNavigate()
   const [kind, setKind] = useState<MeKind>('posts')
+  const [tabCounts, setTabCounts] = useState<Partial<Record<MeKind, number>>>({})
+  const manualRefreshRef = useRef<MeKind | null>(null)
 
   const scope = accountId ? { account_id: accountId } : undefined
   const idQ = useQuery(
@@ -259,10 +265,45 @@ export default function MyContent() {
     { enabled: !!accountId },
   )
 
+  useEffect(() => {
+    setTabCounts({})
+    manualRefreshRef.current = null
+  }, [accountId])
+
   // useQuery 在切 tab 时会保留上一份 data；只认 kind 匹配的响应，
   // 否则新 tab 会先闪一下旧 tab 的内容。
   const content =
     contentQ.data && (!contentQ.data.kind || contentQ.data.kind === kind) ? contentQ.data : null
+
+  useEffect(() => {
+    if (!content) return
+    const n = typeof content.count === 'number' ? content.count : (content.items?.length ?? 0)
+    setTabCounts((prev) => (prev[kind] === n ? prev : { ...prev, [kind]: n }))
+  }, [content, kind])
+
+  useEffect(() => {
+    if (manualRefreshRef.current !== kind || contentQ.loading) return
+    manualRefreshRef.current = null
+    const tabLabel = t(TABS.find((x) => x.key === kind)?.label ?? 'me.title')
+    if (contentQ.error) {
+      toast.error(contentQ.error.message || '刷新失败', { title: `刷新「${tabLabel}」失败` })
+    } else if (content) {
+      if (content.error) {
+        toast.warn(content.error, { title: `「${tabLabel}」上游返回异常` })
+      } else if (content.cached) {
+        toast.warn(content.hint || t('me.cached_hint'), { title: `「${tabLabel}」展示本地缓存` })
+      } else {
+        const n = typeof content.count === 'number' ? content.count : (content.items?.length ?? 0)
+        toast.success(`已刷新「${tabLabel}」，共加载 ${n} 条`)
+      }
+    }
+  }, [contentQ.loading, contentQ.error, content, kind])
+
+  const refreshContent = (alsoIdentity = false) => {
+    manualRefreshRef.current = kind
+    contentQ.reload()
+    if (alsoIdentity) idQ.reload()
+  }
 
   const openParse = (id: string) => nav('/parse', { state: { aweme_id: id } })
   const openCommentAI = () => nav('/comment-ai')
@@ -270,13 +311,18 @@ export default function MyContent() {
   const tabs = TABS.map((tb) => ({
     key: tb.key,
     label: t(tb.label),
-    count: tb.key === kind ? content?.count : undefined,
+    count: tabCounts[tb.key],
   }))
 
   if (!accountId) {
     return (
       <Page title={t('me.title')} desc={t('me.desc')}>
-        <Empty label={t('me.no_account')} hint={t('me.no_account_hint')} />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'flex-start' }}>
+          <Empty label={t('me.no_account')} hint={t('me.no_account_hint')} />
+          <Button size="sm" kind="primary" onClick={() => nav('/user/accounts')}>
+            前往账号管理
+          </Button>
+        </div>
       </Page>
     )
   }
@@ -292,10 +338,7 @@ export default function MyContent() {
             size="sm"
             kind="ghost"
             busy={contentQ.loading}
-            onClick={() => {
-              contentQ.reload()
-              idQ.reload()
-            }}
+            onClick={() => refreshContent(true)}
           >
             {t('me.btn.refresh')}
           </Button>
@@ -318,7 +361,7 @@ export default function MyContent() {
                       hint={d.hint || t('me.identity.failed_hint')}
                     />
                     <Row gap={8}>
-                      <Button size="sm" kind="primary" onClick={() => nav('/accounts')}>
+                      <Button size="sm" kind="primary" onClick={() => nav('/user/accounts')}>
                         {t('me.relogin')}
                       </Button>
                       <Button size="sm" onClick={idQ.reload}>
@@ -389,13 +432,13 @@ export default function MyContent() {
 
         <Card
           title={t(TABS.find((x) => x.key === kind)?.label ?? 'me.title')}
-          subtitle={t('me.count', { n: content?.count ?? 0 })}
+          subtitle={t('me.count', { n: content?.count ?? tabCounts[kind] ?? 0 })}
           actions={
             <Button
               size="sm"
               kind="ghost"
               busy={contentQ.loading}
-              onClick={() => contentQ.reload()}
+              onClick={() => refreshContent(false)}
             >
               {t('me.btn.refresh')}
             </Button>
@@ -405,17 +448,18 @@ export default function MyContent() {
             loading={contentQ.loading}
             error={contentQ.error}
             data={content}
-            onRetry={contentQ.reload}
+            onRetry={() => refreshContent(false)}
           >
             {(d) => {
               const items = d.items ?? []
+              const upstreamErr = (d.error ?? '').trim()
               const meta = (
                 <Row gap={8}>
                   {typeof d.pages === 'number' ? (
                     <span className="muted hint">{t('me.meta.pages', { n: d.pages })}</span>
                   ) : null}
                   {d.done ? <span className="muted hint">{t('me.meta.done')}</span> : null}
-                  {d.unsupported ? <Badge tone="warn">{t('me.unsupported')}</Badge> : null}
+                  {d.unsupported === true ? <Badge tone="warn">{t('me.unsupported')}</Badge> : null}
                   {d.cached ? <Badge tone="warn">{t('me.cached')}</Badge> : null}
                   {d.cached ? (
                     <span className="hint">{d.hint || t('me.cached_hint')}</span>
@@ -426,15 +470,52 @@ export default function MyContent() {
                   {typeof d.status_code === 'number' && d.status_code !== 0 ? (
                     <Badge tone="warn">{t('me.status.code', { code: d.status_code })}</Badge>
                   ) : null}
+                  {d.reason_code ? (
+                    <Badge tone="warn">{d.reason_code}</Badge>
+                  ) : null}
                   {d.status_msg ? <span className="muted hint">{d.status_msg}</span> : null}
                 </Row>
               )
+
+              const errorNotice = upstreamErr ? (
+                <div className="errbox" role="alert">
+                  <div className="errbox-hd">
+                    <strong>上游接口返回异常</strong>
+                    <Row gap={6}>
+                      <Button
+                        size="sm"
+                        kind="primary"
+                        busy={contentQ.loading}
+                        onClick={() => refreshContent(false)}
+                      >
+                        重试
+                      </Button>
+                      <Button
+                        size="sm"
+                        kind="ghost"
+                        onClick={() => nav('/user/accounts')}
+                      >
+                        {t('me.relogin')}
+                      </Button>
+                    </Row>
+                  </div>
+                  <ul>
+                    <li>{upstreamErr}</li>
+                    {d.hint && d.hint !== upstreamErr ? <li>{d.hint}</li> : null}
+                    {d.status_msg && d.status_msg !== upstreamErr && d.status_msg !== d.hint ? (
+                      <li>{d.status_msg}</li>
+                    ) : null}
+                  </ul>
+                </div>
+              ) : null
 
               if (!items.length) {
                 return (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                     {meta}
-                    <Empty label={t(EMPTY_KEY[kind])} hint={emptyHint(kind, d)} />
+                    {errorNotice ?? (
+                      <Empty label={t(EMPTY_KEY[kind])} hint={emptyHint(kind, d)} />
+                    )}
                   </div>
                 )
               }
@@ -442,6 +523,7 @@ export default function MyContent() {
               return (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   {meta}
+                  {errorNotice}
                   <Grid min={220}>
                     {items.map((a, i) => (
                       <WorkCard

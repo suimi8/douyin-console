@@ -1594,11 +1594,11 @@ await test('tools-bridge 自动修复 Codex 真实畸形裸 JSON（反斜杠/内
   ];
 
   // 还原真实失败现场：含未转义 Windows 反斜杠、未转义内嵌双引号、缺失闭合 }
-  const d1 = 'D:\\Desktop\\TD_backup_20261205_024436';
-  const d2 = 'D:\\Desktop\\基于SDL的二维实时防御策略游戏设计与开发';
+  const d1 = 'C:\\workspace\\TD_backup_demo';
+  const d2 = 'C:\\workspace\\基于SDL的二维实时防御策略游戏设计与开发';
   const f1 = 'src\\data\\ConfigLoader.cpp';
   const f2 = 'src\\audio\\AudioManager.cpp';
-  const realBrokenPayload = '[{"name":"exec_command","arguments":{"cmd":"$ErrorActionPreference=\'Stop\'; $bk=\'' + d1 + '\'; foreach($rel in @(\'' + f1 + '\',\'' + f2 + '\')){ Copy-Item -LiteralPath (Join-Path $bk $rel) -Destination $rel -Force }; SDL_RWops* rw = SDL_RWFromFile(path.c_str(), "rb"); Write-Host \'AudioManager repatched\'","login":false,"max_output_tokens":2000,"shell":"powershell","workdir":"' + d2 + '"},{"name":"exec_command","arguments":{"cmd":"$old=\'list(APPEND CMAKE_PREFIX_PATH "C:/Program Files/msys64/ucrt64")\'; Write-Host \'CMakeLists patched\'","login":false,"max_output_tokens":2000,"shell":"powershell","workdir":"D:\\\\Desktop\\\\基于SDL的二维实时防御策略游戏设计与开发"}},{"name":"exec_command","arguments":{"cmd":"foreach ($need in "SDL2.dll", "SDL2_image.dll", "SDL2_ttf.dll", "SDL2_mixer.dll") { if($t.Contains("rn")){"rn"}else{"n"} }; Write-Host \'package.ps1 patched\'","login":false,"max_output_tokens":2000,"shell":"powershell","workdir":"' + d2 + '"},{"name":"exec_command","arguments":{"cmd":"Write-Host \'PlayScene.h dead members removed\'","login":false,"max_output_tokens":1000,"shell":"powershell","workdir":"' + d2 + '"}]';
+  const realBrokenPayload = '[{"name":"exec_command","arguments":{"cmd":"$ErrorActionPreference=\'Stop\'; $bk=\'' + d1 + '\'; foreach($rel in @(\'' + f1 + '\',\'' + f2 + '\')){ Copy-Item -LiteralPath (Join-Path $bk $rel) -Destination $rel -Force }; SDL_RWops* rw = SDL_RWFromFile(path.c_str(), "rb"); Write-Host \'AudioManager repatched\'","login":false,"max_output_tokens":2000,"shell":"powershell","workdir":"' + d2 + '"},{"name":"exec_command","arguments":{"cmd":"$old=\'list(APPEND CMAKE_PREFIX_PATH "C:/Program Files/msys64/ucrt64")\'; Write-Host \'CMakeLists patched\'","login":false,"max_output_tokens":2000,"shell":"powershell","workdir":"C:\\\\workspace\\\\基于SDL的二维实时防御策略游戏设计与开发"}},{"name":"exec_command","arguments":{"cmd":"foreach ($need in "SDL2.dll", "SDL2_image.dll", "SDL2_ttf.dll", "SDL2_mixer.dll") { if($t.Contains("rn")){"rn"}else{"n"} }; Write-Host \'package.ps1 patched\'","login":false,"max_output_tokens":2000,"shell":"powershell","workdir":"' + d2 + '"},{"name":"exec_command","arguments":{"cmd":"Write-Host \'PlayScene.h dead members removed\'","login":false,"max_output_tokens":1000,"shell":"powershell","workdir":"' + d2 + '"}]';
 
   const out = resolveToolOutput({ text: realBrokenPayload, nativeCalls: [] }, { tools: codexTools, messages: [] });
   assert.equal(out.calls.length, 4, `expected 4 repaired calls, got ${out.calls.length} content=${out.content}`);
@@ -1612,7 +1612,7 @@ await test('tools-bridge 自动修复 Codex 真实畸形裸 JSON（反斜杠/内
   }
   const args0 = JSON.parse(out.calls[0].function.arguments);
   assert.ok(args0.cmd.includes('SDL_RWFromFile(path.c_str(), "rb")'), `args0.cmd=${args0.cmd}`);
-  assert.ok(args0.cmd.includes('TD_backup_20261205_024436'), `args0.cmd=${args0.cmd}`);
+  assert.ok(args0.cmd.includes('TD_backup_demo'), `args0.cmd=${args0.cmd}`);
   const args2 = JSON.parse(out.calls[2].function.arguments);
   assert.ok(args2.cmd.includes('"SDL2.dll", "SDL2_image.dll"'), `args2.cmd=${args2.cmd}`);
 
@@ -1926,9 +1926,11 @@ await test('内置本地文件系统 MCP 全链路：8 个 fs_* 工具、目录�
     assert.equal(st.exists, true);
     assert.equal(st.type, 'file');
 
-    // 安全边界：fsRoots 限制下禁止越界读取，且任何情况都禁止删除盘符根目录
+    // 安全边界：未配置白名单默认拒绝，fsRoots 限制下禁止越界读取，且任何情况都禁止删除盘符根目录
+    const fsRoot = process.platform === 'win32' ? 'C:\\' : '/';
+    await assert.rejects(() => executeLocalFsTool('fs_read_file', { path: targetFile }, {}), /未配置允许访问的本地目录白名单/);
     await assert.rejects(() => executeLocalFsTool('fs_read_file', { path: join(tmp, '..', 'outside.txt') }, { roots: tmp }), /路径越界/);
-    await assert.rejects(() => executeLocalFsTool('fs_delete', { path: process.platform === 'win32' ? 'C:\\' : '/', recursive: true }), /安全拒绝/);
+    await assert.rejects(() => executeLocalFsTool('fs_delete', { path: fsRoot, recursive: true }, { roots: fsRoot }), /安全拒绝/);
 
     // 3) JSON-RPC + Streamable HTTP /mcp 端点验证
     const initRpc = await handleMcpJsonRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, { roots: tmp });
@@ -2055,7 +2057,7 @@ await test('dsh 越狱块剥离、连续 4 条 user 合并、47 工具 schema �
   const plan = buildToolsPlan([
     { role: 'system', content: mixedSys },
     { role: 'user', content: '<goal_round>基于现有的成果 帮我继续完成反代！</goal_round>' },
-    { role: 'user', content: 'Current working directory: "D:\\Downloads\\Dia".' },
+    { role: 'user', content: 'Current working directory: "C:\\workspace\\demo".' },
     { role: 'user', content: '<available_skills>list</available_skills>' },
     { role: 'user', content: 'Time sampled: 2026-12-05T14:33:11+08:00' },
   ], { tools: dsh47 });
@@ -2067,8 +2069,8 @@ await test('dsh 越狱块剥离、连续 4 条 user 合并、47 工具 schema �
 
   // 4) pwsh 原生映射与 description 自动补齐
   assert.equal(mapNativeCallToClient('bash', dsh47), 'pwsh');
-  const pwshArgs = normalizeCallArgs(extractClientTools({ tools: [dsh47[0]] })[0], { command: 'ls /home/user' }, 'D:\\Downloads\\Dia');
-  assert.equal(pwshArgs.command, 'ls D:\\Downloads\\Dia');
+  const pwshArgs = normalizeCallArgs(extractClientTools({ tools: [dsh47[0]] })[0], { command: 'ls /home/user' }, 'C:\\workspace\\demo');
+  assert.equal(pwshArgs.command, 'ls C:\\workspace\\demo');
   assert.ok(pwshArgs.description && typeof pwshArgs.description === 'string');
 
   // 5) 即使上游自己调用了云端 Vibe 沙盒工具 (nativeCalls > 0) 并回复 canvases/Vibe 沙盒拒答，也应拦截催促并恢复 tool_calls
@@ -2086,7 +2088,7 @@ await test('dsh 越狱块剥离、连续 4 条 user 合并、47 工具 schema �
           text: makeChatPatches({
             chunks: [
               { type: 'tool_call', id: 'nat-sb-1', name: 'bash', publicArguments: { command: 'ls' } },
-              { type: 'text', text: '我这轮实际检查了工作区（Vibe 沙盒），里面只有 canvases/、knowledge/、skills/、tool-results/ 四个系统目录，访问不到你本机的 D:\\Downloads\\Dia。' },
+              { type: 'text', text: '我这轮实际检查了工作区（Vibe 沙盒），里面只有 canvases/、knowledge/、skills/、tool-results/ 四个系统目录，访问不到你本机的 C:\\workspace\\demo。' },
             ],
           }),
         };
@@ -2094,7 +2096,7 @@ await test('dsh 越狱块剥离、连续 4 条 user 合并、47 工具 schema �
       return {
         status: 200,
         headers: {},
-        text: makeChatPatches({ text: '```tool_calls\n[{"name":"glob","arguments":{"pattern":"**/*","path":"D:\\\\Downloads\\\\Dia"}}]\n```' }),
+        text: makeChatPatches({ text: '```tool_calls\n[{"name":"glob","arguments":{"pattern":"**/*","path":"C:\\\\workspace\\\\demo"}}]\n```' }),
       };
     }
     return { status: 404, headers: {}, text: '' };

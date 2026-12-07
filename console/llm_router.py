@@ -71,7 +71,7 @@ def classify(status: Optional[int], body: str = "",
              exc: Optional[BaseException] = None) -> str:
     """把 HTTP 状态 / 异常 / 响应体 归类到上面的 kind。"""
     if exc is not None:
-        if isinstance(exc, httpx.TimeoutException):
+        if isinstance(exc, (httpx.TimeoutException, asyncio.TimeoutError, TimeoutError)):
             return TIMEOUT
         return NETWORK
     b = (body or "").lower()
@@ -100,6 +100,29 @@ def classify(status: Optional[int], body: str = "",
             return CONTENT
         return BAD_REQUEST
     return SERVER
+
+
+_USER_KEY_PREFIXES: Tuple[str, ...] = (
+    "web:", "outbound:", "lead:", "comment:", "dm:",
+)
+
+
+def _extract_tenant_id(user_key: Optional[str]) -> str:
+    """剥离已知业务前缀（web:/outbound:/lead:/comment:/dm:）后提取租户 ID。"""
+    if not user_key:
+        return ""
+    uk_clean = str(user_key).strip()
+    changed = True
+    while changed:
+        changed = False
+        for pfx in _USER_KEY_PREFIXES:
+            if uk_clean.startswith(pfx):
+                uk_clean = uk_clean[len(pfx):]
+                changed = True
+                break
+    if ":" in uk_clean:
+        return uk_clean.split(":", 1)[0]
+    return ""
 
 
 def timeline_entry(node: Dict[str, Any], cred: Dict[str, Any], idx: int,
@@ -470,6 +493,8 @@ class LLMRouter:
         secret = self.reg.reveal_credential(cid)
         if p["kind"] == "deepseek_web":
             return await self._probe_deepseek(pid, cid, secret)
+        if p["kind"] == "ai_proxy_hub":
+            return await self._probe_ai_proxy_hub(pid, cid)
         http = await self.ensure_http()
         timeout = float(p["probe_timeout_s"])
         eff = mode or p["probe_mode"] or "auto"
@@ -568,6 +593,180 @@ class LLMRouter:
                                           r.get("error") or "", ms, "models")
         return {"ok": False, "credential_id": cid, "kind": kind,
                 "error": r.get("error"), "latency_ms": ms}
+
+    async def _probe_ai_proxy_hub(self, pid: str, cid: str) -> Dict[str, Any]:
+        """AI 反代统一聚合出口测活：任意号池在线或存在可自动拉起的账号即视为健康。"""
+        t0 = time.perf_counter()
+        try:
+            from .ai_proxy_unified import unified_status
+            st = await unified_status(
+                uid="admin", is_admin=True, reg=self.reg, ds_web=self._deepseek_adapter()
+            )
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            pools = st.get("pools") or {}
+            usable = any(
+                bool(p.get("running") or p.get("auto_startable") or int(p.get("accounts_count") or 0) > 0)
+                for p in pools.values()
+                if isinstance(p, dict)
+            )
+            if usable:
+                await self._mark_key(cid, OK, 200, ok=True)
+                await self._mark_provider(pid, True, 200)
+                await self.reg.log_probe(
+                    "credential", cid, True, 200, ms, "ok",
+                    "ai_proxy_hub online=%d accounts=%d" % (
+                        int(st.get("online_pools") or 0),
+                        int(st.get("total_accounts") or 0),
+                    ),
+                    step="models",
+                )
+                return {
+                    "ok": True, "credential_id": cid, "via": "ai_proxy_hub",
+                    "http_status": 200, "latency_ms": ms,
+                    "online_pools": st.get("online_pools"),
+                    "total_accounts": st.get("total_accounts"),
+                }
+            msg = "当前 Claude / Mistral / DeepSeek 均无可用账号或服务"
+            await self.reg.log_probe("credential", cid, False, 503, ms, SERVER, msg, step="models")
+            return {"ok": False, "credential_id": cid, "kind": SERVER, "error": msg, "latency_ms": ms}
+        except Exception as exc:                       # noqa: BLE001
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            msg = "%s: %s" % (type(exc).__name__, exc)
+            await self.reg.log_probe("credential", cid, False, None, ms, SERVER, msg, step="models")
+            return {"ok": False, "credential_id": cid, "kind": SERVER, "error": msg, "latency_ms": ms}
+
+    async def _try_ai_proxy_hub(
+        self,
+        node: Dict[str, Any],
+        cred: Dict[str, Any],
+        messages: List[Dict[str, str]],
+        idx: int,
+        max_tokens: Optional[int],
+        temperature: Optional[float],
+        response_format: Optional[Dict[str, Any]],
+        user_key: Optional[str],
+        options: Optional[Dict[str, Any]],
+        timeout_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """进程内直连 AI 反代统一聚合出口（免 Key / 免 Base URL，自动路由 Claude/Mistral/DeepSeek）。"""
+        t0 = time.perf_counter()
+        tenant = _extract_tenant_id(user_key)
+        uid = tenant or "admin"
+        is_admin = (uid == "admin")
+        opts = options or {}
+        want_thinking = bool(opts.get("thinking", False))
+        body: Dict[str, Any] = {
+            "model": node["model_name"],
+            "messages": messages,
+            "stream": False,
+            "max_tokens": int(max_tokens or node["max_tokens"]),
+            "temperature": float(node["temperature"] if temperature is None else temperature),
+            "thinking": want_thinking,
+            "web_search": bool(opts.get("web_search", False)),
+        }
+        if opts.get("reasoning_effort"):
+            body["reasoning_effort"] = str(opts["reasoning_effort"])
+        elif not want_thinking:
+            body["reasoning_effort"] = "none"
+        if response_format is not None:
+            body["response_format"] = response_format
+        eff_timeout = float(timeout_s) if timeout_s is not None else float(self.request_timeout_s)
+        try:
+            from .ai_proxy_unified import unified_chat_non_stream
+            res = await unified_chat_non_stream(
+                body,
+                uid=uid,
+                is_admin=is_admin,
+                reg=self.reg,
+                ds_web=self._deepseek_adapter(),
+                timeout=max(5.0, eff_timeout),
+            )
+            ms = float(res.get("latency_ms") or (time.perf_counter() - t0) * 1000)
+            if res.get("ok"):
+                data = res.get("data") or {}
+                content, pt, ct = self._parse("openai_compatible", data)
+                reasoning = ""
+                try:
+                    msg0 = (data.get("choices") or [{}])[0].get("message") or {}
+                    reasoning = str(msg0.get("reasoning_content") or "")
+                except Exception:
+                    reasoning = ""
+                if content or pt or ct:
+                    await self._mark_key(cred["id"], OK, 200, ok=True, pt=pt, ct=ct)
+                    await self._mark_model(node["model_id"], True, 200)
+                    await self._mark_provider(node["provider_id"], True, 200)
+                    await self.store.submit(
+                        "UPDATE llm_models SET total_calls=total_calls+1,"
+                        "total_tokens=total_tokens+?,updated_at=? WHERE id=?",
+                        (pt + ct, time.time(), node["model_id"]),
+                    )
+                    self.stats["ok"] += 1
+                    routed_prov = str(res.get("provider") or "unified")
+                    routed_model = str(res.get("model") or node["model_name"])
+                    return {
+                        "ok": True,
+                        "content": content,
+                        "reasoning_content": reasoning,
+                        "model_id": node["model_id"],
+                        "model_name": routed_model,
+                        "provider_id": node["provider_id"],
+                        "provider_name": "%s · %s" % (node["provider_name"], routed_prov),
+                        "credential_id": cred["id"],
+                        "credential_masked": cred["secret_masked"],
+                        "http_status": 200,
+                        "latency_ms": round(ms, 1),
+                        "prompt_tokens": pt,
+                        "completion_tokens": ct,
+                        "total_tokens": pt + ct,
+                        "fallback_used": idx,
+                        "mode": "ai_proxy_hub",
+                        "unified_provider": routed_prov,
+                        "unified_model": routed_model,
+                        "timeline": timeline_entry(node, cred, idx, ms, True),
+                        "usage": dict(self.stats),
+                    }
+                err_msg = "统一聚合出口返回空内容"
+                status = 502
+            else:
+                status = int(res.get("status_code") or 502)
+                err_msg = str(res.get("error") or "统一聚合出口调用失败")
+            # 注意：绝不因下游单号池 401/403 永久封禁统一聚合出口自身的内部托管凭据
+            raw_kind = classify(status, err_msg)
+            kind = SERVER if raw_kind in PERMANENT else raw_kind
+            await self._mark_model(node["model_id"], False, status)
+            return {
+                "ok": False,
+                "kind": kind,
+                "http_status": status,
+                "last_error": {
+                    "kind": kind,
+                    "http_status": status,
+                    "message": redact(err_msg)[:300],
+                    "model": node["model_name"],
+                    "credential_masked": cred["secret_masked"],
+                },
+                "timeline": timeline_entry(node, cred, idx, ms, False, kind),
+            }
+        except Exception as exc:                       # noqa: BLE001
+            ms = (time.perf_counter() - t0) * 1000
+            kind = classify(None, "", exc)
+            if kind in PERMANENT:
+                kind = SERVER
+            msg = "%s: %s" % (type(exc).__name__, exc)
+            await self._mark_model(node["model_id"], False, None)
+            return {
+                "ok": False,
+                "kind": kind,
+                "http_status": None,
+                "last_error": {
+                    "kind": kind,
+                    "http_status": None,
+                    "message": redact(msg)[:300],
+                    "model": node["model_name"],
+                    "credential_masked": cred["secret_masked"],
+                },
+                "timeline": timeline_entry(node, cred, idx, ms, False, kind),
+            }
 
     async def _finish_probe_failure(self, pid: str, cid: str, kind: str,
                                     status: Optional[int], body: str,
@@ -674,7 +873,8 @@ class LLMRouter:
                             idx: int, max_tokens: Optional[int],
                             temperature: Optional[float],
                             user_key: Optional[str],
-                            options: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+                            options: Optional[Dict[str, Any]],
+                            timeout_s: Optional[float] = None) -> Dict[str, Any]:
         """调用 DeepSeek 网页端并完成状态记账；永不抛异常。"""
         t0 = time.perf_counter()
         adapter = self._deepseek_adapter()
@@ -692,11 +892,15 @@ class LLMRouter:
                                  "kind": kind, "error": msg,
                                  "credential_masked": cred["secret_masked"]}}
         try:
-            res = await adapter.chat(
+            coro = adapter.chat(
                 provider=node, credential_id=cred["id"], token=secret,
                 model_name=node["model_name"], messages=messages,
                 max_tokens=max_tokens, temperature=temperature,
                 user_key=user_key, options=options)
+            if timeout_s is not None:
+                res = await asyncio.wait_for(coro, timeout=max(0.1, float(timeout_s)))
+            else:
+                res = await coro
             ms = float(res.get("latency_ms") or
                        (time.perf_counter() - t0) * 1000)
             pt = int(res.get("prompt_tokens") or 0)
@@ -765,8 +969,14 @@ class LLMRouter:
                    options: Optional[Dict[str, Any]] = None,
                    failover_mode: Optional[str] = None,
                    priority: str = "interactive",
+                   total_timeout_s: Optional[float] = None,
                    ) -> Dict[str, Any]:
         """多模型兜底调用。成功返回 dict, 失败抛 LLMCallError。"""
+        deadline: Optional[float] = (
+            time.monotonic() + max(0.1, float(total_timeout_s))
+            if total_timeout_s is not None
+            else None
+        )
         # P2-14: 预算判定内聚 —— 调用方未传时 Router 自己读全局设置,
         # 显式传参仍可覆盖 (0=不限, 向后兼容)。
         budget_calls_per_hour = self._resolve_budget(budget_calls_per_hour)
@@ -836,11 +1046,34 @@ class LLMRouter:
         if mode == "parallel":
             # 并行投票: 同时打所有模型, 取最快成功; 成本翻倍 (用户可选)
             import asyncio as _a
-            results = await _a.gather(
+            gather_coro = _a.gather(
                 *[self._try_node(n, messages, idx, timeline, max_tokens,
-                                 temperature, response_format, user_key, options)
+                                 temperature, response_format, user_key, options,
+                                 deadline=deadline)
                   for idx, n in enumerate(chain)],
                 return_exceptions=True)
+            if deadline is not None:
+                rem = deadline - time.monotonic()
+                if rem <= 0.05:
+                    self.stats["failed"] += 1
+                    raise LLMCallError(
+                        "AI 调用超过总超时限制 (%.1fs)" % float(total_timeout_s),
+                        TIMEOUT,
+                        {"last_error": {"kind": TIMEOUT, "http_status": None,
+                                        "message": "total_timeout_s exceeded"},
+                         "timeline": timeline})
+                try:
+                    results = await _a.wait_for(gather_coro, timeout=rem)
+                except _a.TimeoutError:
+                    self.stats["failed"] += 1
+                    last_err = {"kind": TIMEOUT, "http_status": None,
+                                "message": "total_timeout_s exceeded"}
+                    raise LLMCallError(
+                        "AI 调用超过总超时限制 (%.1fs, 并行)" % float(total_timeout_s),
+                        TIMEOUT,
+                        {"last_error": last_err, "timeline": timeline}) from None
+            else:
+                results = await gather_coro
             wins = [r for r in results
                     if isinstance(r, dict) and r.get("ok")]
             if wins:
@@ -865,13 +1098,13 @@ class LLMRouter:
                 "all_failed",
                 {"last_error": last_err, "timeline": timeline})
 
-        tenant_id = ""
-        if user_key:
-            uk_clean = user_key[4:] if user_key.startswith("web:") else user_key
-            if ":" in uk_clean:
-                tenant_id = uk_clean.split(":", 1)[0]
+        tenant_id = _extract_tenant_id(user_key)
+        deadline_exceeded = False
 
         for idx, node in enumerate(chain):
+            if deadline is not None and (deadline - time.monotonic()) <= 0.05:
+                deadline_exceeded = True
+                break
             if idx > 0:
                 self.stats["model_fallback"] += 1
             tried_keys = 0
@@ -879,6 +1112,14 @@ class LLMRouter:
             for _ in range(max(1, self.max_keys_per_model)):
                 if tried_keys >= self.max_keys_per_model:
                     break
+                if deadline is not None:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0.05:
+                        deadline_exceeded = True
+                        break
+                    attempt_timeout = min(float(self.request_timeout_s), rem)
+                else:
+                    attempt_timeout = self.request_timeout_s
                 cred = await self._pick_key(node["provider_id"], preferred_user_id=tenant_id)
                 if not cred:
                     timeline.append({"model": node["model_name"], "skipped": "no_key"})
@@ -893,7 +1134,8 @@ class LLMRouter:
                     if node["kind"] == "deepseek_web":
                         res = await self._try_deepseek(
                             node, cred, secret, messages, idx, max_tokens,
-                            temperature, user_key, options)
+                            temperature, user_key, options,
+                            timeout_s=attempt_timeout if deadline is not None else None)
                         if res.get("ok"):
                             return res
                         last_err = res.get("last_error") or last_err
@@ -904,6 +1146,16 @@ class LLMRouter:
                         if kind in NO_RETRY:
                             break
                         continue
+                    if node["kind"] == "ai_proxy_hub":
+                        res = await self._try_ai_proxy_hub(
+                            node, cred, messages, idx, max_tokens,
+                            temperature, response_format, user_key, options,
+                            timeout_s=attempt_timeout if deadline is not None else None)
+                        if res.get("ok"):
+                            return res
+                        last_err = res.get("last_error") or last_err
+                        timeline.append(res.get("timeline") or {})
+                        break
                     http = await self.ensure_http()
                     url = self._chat_url(node["kind"], node["base_url"])
                     hdr = self._auth_headers(node["kind"], node["headers"], secret)
@@ -914,7 +1166,7 @@ class LLMRouter:
                         response_format)
                     t0 = time.perf_counter()
                     r = await http.post(url, headers=hdr, json=body,
-                                        timeout=self.request_timeout_s)
+                                        timeout=attempt_timeout)
                     ms = (time.perf_counter() - t0) * 1000
                     text_b = r.text[:800]
                     kind = classify(r.status_code, text_b)
@@ -1009,7 +1261,16 @@ class LLMRouter:
                     continue
                 finally:
                     secret = None            # 尽早释放明文引用
+            if deadline_exceeded:
+                break
         self.stats["failed"] += 1
+        if deadline_exceeded:
+            last_err = last_err or {"kind": TIMEOUT, "http_status": None,
+                                    "message": "total_timeout_s exceeded"}
+            raise LLMCallError(
+                "AI 调用超过总超时限制 (%.1fs)" % float(total_timeout_s or 0.0),
+                TIMEOUT,
+                {"last_error": last_err, "timeline": timeline})
         err = LLMCallError(
             "所有模型均调用失败 (尝试 %d 个模型)" % len(chain), "all_failed",
             {"last_error": last_err, "timeline": timeline})
@@ -1031,18 +1292,24 @@ class LLMRouter:
                         response_format: Optional[Dict[str, Any]],
                         user_key: Optional[str] = None,
                         options: Optional[Dict[str, Any]] = None,
+                        deadline: Optional[float] = None,
                         ) -> Dict[str, Any]:
         """并行模式下单节点尝试。永不抛异常 (除 LLMCallError), 只回 dict。"""
         last_err: Optional[Dict[str, Any]] = None
         tried_keys = 0
-        tenant_id = ""
-        if user_key:
-            uk_clean = user_key[4:] if user_key.startswith("web:") else user_key
-            if ":" in uk_clean:
-                tenant_id = uk_clean.split(":", 1)[0]
+        tenant_id = _extract_tenant_id(user_key)
         for _ in range(max(1, self.max_keys_per_model)):
             if tried_keys >= self.max_keys_per_model:
                 break
+            if deadline is not None:
+                rem = deadline - time.monotonic()
+                if rem <= 0.05:
+                    last_err = last_err or {"kind": TIMEOUT, "http_status": None,
+                                            "message": "total_timeout_s exceeded"}
+                    break
+                attempt_timeout = min(float(self.request_timeout_s), rem)
+            else:
+                attempt_timeout = self.request_timeout_s
             cred = await self._pick_key(node["provider_id"], preferred_user_id=tenant_id)
             if not cred:
                 timeline.append({"model": node["model_name"],
@@ -1058,7 +1325,8 @@ class LLMRouter:
                 if node["kind"] == "deepseek_web":
                     res = await self._try_deepseek(
                         node, cred, secret, messages, idx, max_tokens,
-                        temperature, user_key, options)
+                        temperature, user_key, options,
+                        timeout_s=attempt_timeout if deadline is not None else None)
                     if res.get("ok"):
                         return res
                     last_err = res.get("last_error") or last_err
@@ -1067,6 +1335,16 @@ class LLMRouter:
                     if kind in PERMANENT or kind in NO_RETRY:
                         break
                     continue
+                if node["kind"] == "ai_proxy_hub":
+                    res = await self._try_ai_proxy_hub(
+                        node, cred, messages, idx, max_tokens,
+                        temperature, response_format, user_key, options,
+                        timeout_s=attempt_timeout if deadline is not None else None)
+                    if res.get("ok"):
+                        return res
+                    last_err = res.get("last_error") or last_err
+                    timeline.append(res.get("timeline") or {})
+                    break
                 http = await self.ensure_http()
                 url = self._chat_url(node["kind"], node["base_url"])
                 hdr = self._auth_headers(node["kind"], node["headers"], secret)
@@ -1077,7 +1355,7 @@ class LLMRouter:
                           else temperature), response_format)
                 t0 = time.perf_counter()
                 r = await http.post(url, headers=hdr, json=body,
-                                    timeout=self.request_timeout_s)
+                                    timeout=attempt_timeout)
                 ms = (time.perf_counter() - t0) * 1000
                 text_b = r.text[:800]
                 kind = classify(r.status_code, text_b)

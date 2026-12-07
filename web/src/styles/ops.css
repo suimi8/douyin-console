@@ -1,0 +1,799 @@
+/* ============================================================
+   运维面板 · 逆向探针 (Capability) + 系统设置工作台 (Settings)
+   与全局 Linear / Vercel 暗/亮主题令牌完全对齐
+   ============================================================ */
+
+/* ------------------------------------------------------------ 通用状态胶囊 */
+.ops-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 9999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  border: 1px solid var(--line);
+  background: var(--bg3);
+  color: var(--fg2);
+}
+
+.ops-pill-ready {
+  background: var(--ok-bg);
+  border-color: var(--ok-line);
+  color: var(--ok);
+}
+
+.ops-pill-gated {
+  background: var(--info-bg);
+  border-color: var(--info-line);
+  color: var(--info);
+}
+
+.ops-pill-limited {
+  background: var(--warn-bg);
+  border-color: var(--warn-line);
+  color: var(--warn);
+}
+
+.ops-pill-standby {
+  background: var(--bg3);
+  border-color: var(--line-strong);
+  color: var(--fg2);
+}
+
+.ops-pill-degraded {
+  background: var(--err-bg);
+  border-color: var(--err-line);
+  color: var(--err-fg);
+}
+
+/* ------------------------------------------------------------ 逆向探针 · 顶部 KPI 与闸门总览 */
+.ops-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ops-kpi-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg3) 40%, var(--bg2) 60%) 0%,
+    var(--bg2) 100%
+  );
+  box-shadow: var(--shadow-sm);
+}
+
+.ops-kpi-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg2);
+}
+
+.ops-kpi-value {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.ops-kpi-hint {
+  font-size: 11.5px;
+  color: var(--fg3);
+  line-height: 1.45;
+}
+
+/* 实时发送闸门与协议自检总览条 */
+.ops-gates-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 13px 16px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--bg2) 86%, var(--bg3) 14%);
+  box-shadow: var(--shadow-sm);
+}
+
+.ops-gates-left {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 420px;
+  min-width: 0;
+}
+
+.ops-gates-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--fg);
+}
+
+.ops-gates-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ops-gate-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg3);
+  font-size: 12px;
+  color: var(--fg);
+}
+
+.ops-gate-chip.is-open {
+  border-color: var(--ok-line);
+  background: var(--ok-bg);
+}
+
+.ops-gate-chip.is-locked {
+  border-color: var(--line-strong);
+  background: color-mix(in srgb, var(--bg3) 70%, var(--bg2) 30%);
+}
+
+.ops-gate-blockers {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--fg2);
+}
+
+.ops-blocker-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-line);
+  color: var(--warn);
+}
+
+/* ------------------------------------------------------------ 逆向探针 · 签名诊断卡片 */
+.ops-sign-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ops-sign-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg3) 50%, var(--bg2) 50%);
+}
+
+.ops-sign-item-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ops-sign-item-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.ops-sign-item-val {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.ops-sign-item-sub {
+  font-size: 11.5px;
+  color: var(--fg2);
+  line-height: 1.45;
+}
+
+.ops-caveat-box {
+  margin-top: 12px;
+  padding: 10px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--warn-line);
+  background: color-mix(in srgb, var(--warn-bg) 70%, var(--bg2) 30%);
+  font-size: 12px;
+  color: var(--fg2);
+  line-height: 1.55;
+}
+
+.ops-caveat-title {
+  font-weight: 700;
+  color: var(--warn);
+  margin-bottom: 4px;
+}
+
+.ops-caveat-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+/* ------------------------------------------------------------ 逆向探针 · 实时能力矩阵 */
+.ops-cap-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ops-cap-group-hd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--fg2);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.ops-cap-group-line {
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.ops-cap-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ops-cap-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 13px 15px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg3) 38%, var(--bg2) 62%);
+  transition: border-color var(--duration) var(--ease);
+}
+
+.ops-cap-card:hover {
+  border-color: var(--line-strong);
+}
+
+.ops-cap-card-hd {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ops-cap-card-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--fg);
+  line-height: 1.35;
+}
+
+.ops-cap-card-summary {
+  font-size: 12.5px;
+  color: var(--fg2);
+  line-height: 1.5;
+}
+
+.ops-cap-card-caveat {
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+  font-size: 11.5px;
+  color: var(--fg3);
+  line-height: 1.45;
+}
+
+/* LiveCards · WS 空态与控制行 */
+.ops-ws-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--line-strong);
+  background: color-mix(in srgb, var(--bg3) 45%, var(--bg2) 55%);
+}
+
+.ops-ws-empty-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ops-ws-client-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg3) 42%, var(--bg2) 58%);
+}
+
+/* ============================================================
+   系统设置工作台 (Settings.tsx + SecuritySwitches + TokenSection)
+   ============================================================ */
+
+/* 4 顶层工作台标签栏 */
+.set-workspace-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg2) 85%, var(--bg3) 15%);
+  overflow-x: auto;
+  flex-wrap: nowrap;
+}
+
+.set-ws-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: calc(var(--radius) - 3px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg2);
+  font-size: 13px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--duration) var(--ease), color var(--duration) var(--ease), border-color var(--duration) var(--ease), box-shadow var(--duration) var(--ease);
+}
+
+.set-ws-tab:hover {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--bg3) 65%, transparent);
+}
+
+.set-ws-tab.is-active {
+  color: var(--nav-on-fg);
+  background: var(--nav-on-bg);
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+  box-shadow: var(--shadow-sm);
+}
+
+.set-ws-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-line);
+  color: var(--warn);
+}
+
+/* 精简 2x2 核心总控开关卡片 */
+.set-master-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.set-master-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 15px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg3) 44%, var(--bg2) 56%);
+  transition: border-color var(--duration) var(--ease), background var(--duration) var(--ease);
+}
+
+.set-master-card.is-live {
+  border-color: var(--ok-line);
+  background: color-mix(in srgb, var(--ok-bg) 52%, var(--bg2) 48%);
+}
+
+.set-master-card.is-active {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+}
+
+.set-master-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.set-master-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--fg);
+  min-width: 0;
+}
+
+.set-master-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.set-master-summary {
+  font-size: 12px;
+  color: var(--fg2);
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.set-master-summary.is-warn {
+  color: var(--fg2);
+}
+
+.set-blocker-count {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-line);
+  color: var(--warn);
+}
+
+/* Token 紧凑单行条 */
+.set-token-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--bg2);
+}
+
+.set-token-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.set-token-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 参数配置 · 全局瞬时搜索条 */
+.set-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line-strong);
+  background: var(--bg2);
+  transition: border-color var(--duration) var(--ease), box-shadow var(--duration) var(--ease);
+}
+
+.set-search-wrap:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.set-search-icon {
+  font-size: 14px;
+  color: var(--fg3);
+  flex: 0 0 auto;
+}
+
+.set-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--fg);
+  font-size: 13.5px;
+  font-family: inherit;
+}
+
+.set-search-input::placeholder {
+  color: var(--fg3);
+}
+
+.set-search-clear {
+  border: none;
+  background: var(--bg3);
+  color: var(--fg2);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.set-search-clear:hover {
+  background: var(--bg4);
+  color: var(--fg);
+}
+
+/* 参数配置 · 双栏主从布局 (VS Code / Linear 风格) */
+.set-master-detail {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.set-nav-rail {
+  position: sticky;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--bg2);
+  box-shadow: var(--shadow-sm);
+}
+
+.set-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.set-nav-group-label {
+  padding: 4px 8px 5px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--fg3);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.set-nav-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--radius-sm);
+  transition: background var(--duration) var(--ease);
+}
+
+.set-nav-row:hover {
+  background: color-mix(in srgb, var(--bg3) 70%, transparent);
+}
+
+.set-nav-row.is-active {
+  background: var(--nav-on-bg);
+}
+
+.set-nav-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 9px;
+  border: none;
+  background: transparent;
+  color: var(--fg2);
+  font-size: 13px;
+  font-weight: 500;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.set-nav-row.is-active .set-nav-btn {
+  color: var(--nav-on-fg);
+  font-weight: 600;
+}
+
+.set-nav-btn-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.set-nav-dirty {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+  flex: 0 0 auto;
+  box-shadow: 0 0 0 2px var(--warn-bg);
+}
+
+.set-nav-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg3);
+  padding: 0 5px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--bg3) 80%, transparent);
+  flex: 0 0 auto;
+}
+
+.set-nav-row.is-active .set-nav-count {
+  color: var(--nav-on-fg);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.set-nav-jump {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 4px;
+  border-radius: 5px;
+  color: var(--fg3);
+  text-decoration: none;
+  font-size: 12px;
+  flex: 0 0 auto;
+  transition: color var(--duration) var(--ease), background var(--duration) var(--ease);
+}
+
+.set-nav-jump:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.set-detail-pane {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.set-tool-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: var(--nav-on-bg);
+  color: var(--nav-on-fg);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: filter var(--duration) var(--ease), border-color var(--duration) var(--ease);
+}
+
+.set-tool-pill:hover {
+  border-color: var(--accent);
+  filter: brightness(1.06);
+}
+
+/* 搜索结果分组 */
+.set-search-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.set-search-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 36px 20px;
+  border-radius: var(--radius);
+  border: 1px dashed var(--line-strong);
+  background: var(--bg2);
+  color: var(--fg2);
+  text-align: center;
+}
+
+/* 粘底保存条 */
+.set-sticky-save {
+  position: sticky;
+  bottom: 12px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-radius: var(--radius);
+  border: 1px solid var(--warn-line);
+  background: color-mix(in srgb, var(--bg2) 92%, var(--warn-bg) 8%);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-card);
+}
+
+/* ------------------------------------------------------------ 响应式适配 */
+@media (max-width: 1120px) {
+  .ops-kpi-grid,
+  .ops-sign-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .set-master-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .set-nav-rail {
+    position: static;
+  }
+  .ops-cap-grid,
+  .set-master-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 600px) {
+  .ops-kpi-grid,
+  .ops-sign-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

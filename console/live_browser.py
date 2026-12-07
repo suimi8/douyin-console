@@ -25,18 +25,23 @@ Chromium 主进程 + 每房间渲染进程合计约 1.5–2.5 GB。
 from __future__ import annotations
 
 import asyncio
+import glob
 import os
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 
-DEFAULT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-              " (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36")
+from .session_guard import CANONICAL_WEB_UA as DEFAULT_UA
+
+
+def _playwright_chrome_hints() -> List[str]:
+    local_app_data = os.environ.get("LOCALAPPDATA") or os.path.expanduser(r"~\AppData\Local")
+    pattern = os.path.join(local_app_data, "ms-playwright", "chromium-*", "chrome-win*", "chrome.exe")
+    return sorted(glob.glob(pattern), reverse=True)
+
 
 _CHROME_HINTS = (
     os.environ.get("CONSOLE_CHROME_PATH") or "",
     os.environ.get("GOOGLE_CHROME_PATH") or "",
-    r"C:\Users\suimi\AppData\Local\ms-playwright\chromium-1243"
-    r"\chrome-win64\chrome.exe",
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
 )
@@ -58,7 +63,7 @@ _last_error = ""
 
 
 def _find_chrome() -> str:
-    for path in _CHROME_HINTS:
+    for path in (*_CHROME_HINTS[:2], *_playwright_chrome_hints(), *_CHROME_HINTS[2:]):
         if path and os.path.isfile(path):
             return path
     return ""

@@ -1,8 +1,8 @@
 import base64, json, os, sqlite3, shutil, ctypes, hashlib
 from ctypes import wintypes
 
-SRC = r"C:\Users\suimi\AppData\Roaming\douyin"
-WORK = r"C:\Users\suimi\AppData\Local\Temp\opencode\dy_state"
+SRC = os.path.expanduser(r"~\AppData\Roaming\douyin")
+WORK = os.path.expanduser(r"~\AppData\Local\Temp\opencode\dy_state")
 OUT = os.path.join(WORK, "cookies_decrypted.txt")
 
 lines = []

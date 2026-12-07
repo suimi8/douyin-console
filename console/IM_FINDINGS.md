@@ -256,7 +256,7 @@ AuthType = { UNKNOWN_AUTH:0, SESSION_AUTH:1, TOKEN_AUTH:2,
 
 ```
 conversation_id = "1:<selfUid>:<peerUid>"
-例: 1:78385063547:902058372244155
+例: 1:<SELF_UID>:902058372244155
 ```
 同时服务端主要认 `conversation_short_id` (会话列表返回)。
 
@@ -1235,23 +1235,23 @@ access_key = hashlib.md5(
 
 | X-Device-Id | HTTP | status_code | 响应字节 | user.uid |
 |---|---|---|---|---|
-| 7630150606146504226 | 200 | 0 | 15649 | 78385063547 |
-| 7681444744085685803 | 200 | 0 | 15649 | 78385063547 |
-| 1234567890123456789 (随机) | 200 | 0 | 15649 | 78385063547 |
-| 7d0e94c1e387bb976cb08cc146499c06 (uid_tt) | 200 | 0 | 15649 | 78385063547 |
+| 7630150606146504226 | 200 | 0 | 15649 | <SELF_UID> |
+| 7681444744085685803 | 200 | 0 | 15649 | <SELF_UID> |
+| 1234567890123456789 (随机) | 200 | 0 | 15649 | <SELF_UID> |
+| 7d0e94c1e387bb976cb08cc146499c06 (uid_tt) | 200 | 0 | 15649 | <SELF_UID> |
 
 **响应字节数完全相同, 服务端不按这个头分流**, 它无法用来判定 webId 对错。
 
 ### 顺带拿到真实身份
 
 ```
-user.uid       = 78385063547                    <- 真实抖音 UID(11 位)
-user.sec_uid   = MS4wLjABAAAAGuWZCPfCWiYLUsCYB5o4rpYeYXr4XaxgcrRn71oPq_A
+user.uid       = <SELF_UID>                    <- 真实抖音 UID(11 位)
+user.sec_uid   = <REDACTED_SEC_UID>
 user.short_id  = 365348517
 user.im_primary_role_id = 9, im_role_ids = [9]
 ```
 
-注意 **`user.uid = 78385063547` 与 `web_sign_token` 的 `id = 7630150606146504226`
+注意 **`user.uid = <SELF_UID>` 与 `web_sign_token` 的 `id = 7630150606146504226`
 不是同一个值**, 印证 F.3 的判断: `user_unique_id` 是 web 侧 id, 不是 uid。
 
 ## G.5 离线手段已穷尽
@@ -1324,7 +1324,7 @@ wss://frontier-im.douyin.com/ws/v2
   &access_key=79719e520e422fedbb1007abec6633c4
   &fpid=9
   &aid=6383
-  &device_id=78385063547
+  &device_id=<SELF_UID>
   &xsack=0&xaack=0&xsqos=0&qos_sdk_version=2
 
 Sec-WebSocket-Protocol: pbbp2
@@ -1336,7 +1336,7 @@ X-Frontier-Logid: 021792251715825fdbddc02000f034700000000000000284ce977
 
 ```
 wss://frontier-im.douyin.com/ws/v2
-  ?aid=6383&fpid=9&device_id=78385063547
+  ?aid=6383&fpid=9&device_id=<SELF_UID>
   &access_key=79719e520e422fedbb1007abec6633c4
   &device_platform=douyin_pc&version_code=360000
 
@@ -1354,20 +1354,20 @@ Sec-WebSocket-Protocol: binary, base64, pbbp2     <-- 三段, 注意
 |---|---|
 | host = `frontier-pc.douyin.com` | **`frontier-im.douyin.com`** |
 | `fpid=32` | **`fpid=9`** |
-| deviceID = 19 位 user_unique_id (7630150606146504226) | **`device_id=78385063547`** —— 就是账号 uid (11 位) |
+| deviceID = 19 位 user_unique_id (7630150606146504226) | **`device_id=<SELF_UID>`** —— 就是账号 uid (11 位) |
 
 抓包 bundle 里的 `url:"ws://frontier-pc.douyin.com"` + `fpID:"32"` 是
 **旧版本 / 另一条业务线**的配置 (IM SDK 有多个 fpID 实例)。
 我一直在复现那段代码, 而真实在跑的是另一份配置。
 
-**关于 device_id**: `78385063547` 与 `user.uid`、`PhoneResumeUidCacheV1`
+**关于 device_id**: `<SELF_UID>` 与 `user.uid`、`PhoneResumeUidCacheV1`
 cookie 的键完全一致 —— FWS 的 deviceID **直接用 uid, 不需要 webId**。
 附录 E~G 那整条 webId 追查线对这个问题而言走错了方向
 (虽然它对 HTTP 侧仍然有效)。
 
 ## H.4 access_key 的盐按 fpID 绑定
 
-用 fpID=9 + deviceID=78385063547 试了 4 种拼法, 都不等于抓到的
+用 fpID=9 + deviceID=<SELF_UID> 试了 4 种拼法, 都不等于抓到的
 `79719e520e422fedbb1007abec6633c4`:
 
 | 拼法 | md5 |
@@ -1585,15 +1585,15 @@ f12/f13/f20/f21/f22 varint 0
 
 ```
 d0 05                 field 26 varint = 720
-12 1b "0:1:178385063547:9318838546"
+12 1b "0:1:<PEER_UID>:9318838546"
 18 01                 field 3 varint = 1
 20 01                 field 4 varint = 1
-2a ea 04 0a 1b "0:1:178385063547:9318838546"   (重复)
+2a ea 04 0a 1b "0:1:<PEER_UID>:9318838546"   (重复)
 ```
 
 即**会话 short_id 形如 `0:1:<uidA>:<conversationId>`**,
-其中 `178385063547`(12 位) 是对端 uid, `9318838546` 是会话号,
-自己那侧是本账号 uid `78385063547`。
+其中 `<PEER_UID>`(12 位) 是对端 uid, `9318838546` 是会话号,
+自己那侧是本账号 uid `<SELF_UID>`。
 
 ## J.4 帧长度与内容对应
 
@@ -1628,7 +1628,7 @@ H.3 把 host 说成"被证伪"是错的, 已在 I.3 修正过一次, 这里再�
 | | frontier-pc | frontier-im (web) | frontier-im (pc) |
 |---|---|---|---|
 | fpid | 32 | 9 | 9 |
-| device_id | 7630150606146504226 (user_unique_id) | 78385063547 (uid) | 78385063547 (uid) |
+| device_id | 7630150606146504226 (user_unique_id) | <SELF_UID> (uid) | <SELF_UID> (uid) |
 | version_code | fws_1.0.0 | fws_1.0.0 | 360000 |
 | conn_tag | aweme_pc_web | - | - |
 
@@ -1853,10 +1853,10 @@ byted_acrawler = { init, setConfig, ... }   // 需要先 init 才会签
 
 ## L.5 在线验证结论 (诚实记录, ≤3 次预算)
 
-本次只允许只读 GET + 对自家 uid (78385063547) 的一次测试消息。实做:
+本次只允许只读 GET + 对自家 uid (<SELF_UID>) 的一次测试消息。实做:
 
 1. 离线账号库 (console/data/accounts.json, SecretBox 加密) 仅有
-   账号 77ba7fe1b323 (uid 78385063547, 有 sessionid); 对该账号直接用
+   账号 77ba7fe1b323 (uid <SELF_UID>, 有 sessionid); 对该账号直接用
    `/v1/conversation/get_list` 做只读探测 →
    `IMError: /v1/conversation/get_list -> status=1 b'unexepcted session length'`
    (IM 会话 cookie 已失效, 无法离线实证任何陌生人路径)。
@@ -1917,7 +1917,7 @@ byted_acrawler = { init, setConfig, ... }   // 需要先 init 才会签
 
 - `/api/accounts` 现返回 0 账号; accounts.json 最后写入 20:34 (空库), 备份
   `accounts.json.bak-20261021-115505` 与 `bak-20261020-081715` 各含 1 个历史账号,
-  uid 均为 78385063547 (与 W4 G.4 抓的 son 一致)。漂移链 77ba→aa777→ba717 实为
+  uid 均为 <SELF_UID> (与 W4 G.4 抓的 son 一致)。漂移链 77ba→aa777→ba717 实为
   单会话策略: 每次重新登录都会把上一会话顶掉 (指纹:
   `im_session_invalid + beat session_expired` = `session_kicked_or_expired`)。
 - event_log 里没有 accounts.delete 审计 —— 删号动作未留痕, 建议账号区补
@@ -2021,7 +2021,7 @@ test_parse_media_v5.py (W3 区, 1 例) 与 test_plugins_harness.py (W2 区,
        error_desc='StatusCodeRouteNotFound' body_len=0
 ```
 
-## N.2 实测（真实账号会话，uid=78385063547；只读、未发消息）
+## N.2 实测（真实账号会话，uid=<SELF_UID>；只读、未发消息）
 
 | cmd | 路由（桌面） | 请求体 | 实测结果 |
 |---|---|---|---|

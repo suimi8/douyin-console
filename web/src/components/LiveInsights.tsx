@@ -9,6 +9,7 @@ import { api, useAction, useQuery } from '../api'
 import { t } from '../i18n'
 import AiAnalyzeButton from './AiAnalyzeButton'
 import { Markdown } from './Markdown'
+import { safeExternalUrl } from '../lib/safeUrl'
 import {
   Async,
   Badge,
@@ -386,8 +387,10 @@ export default function LiveInsights(props: {
             {share.result?.share_url && (
               <>
                 <CopyButton text={share.result.share_url} label={t('li.events.copy_share')} />
-                <a className="btn btn-sm" href={share.result.share_url} target="_blank"
-                   rel="noreferrer">{t('li.events.open')}</a>
+                {safeExternalUrl(share.result.share_url) && (
+                  <a className="btn btn-sm" href={safeExternalUrl(share.result.share_url)} target="_blank"
+                     rel="noopener noreferrer">{t('li.events.open')}</a>
+                )}
               </>
             )}
           </Row>
@@ -520,9 +523,9 @@ export default function LiveInsights(props: {
                                       onClick={() => void detailLoad.run(r)}>
                                 {t('li.cart.detail')}
                               </Button>
-                              {r.detail_url && (
-                                <a className="btn btn-sm btn-ghost" href={r.detail_url}
-                                   target="_blank" rel="noreferrer">{t('li.cart.open')}</a>
+                              {safeExternalUrl(r.detail_url) && (
+                                <a className="btn btn-sm btn-ghost" href={safeExternalUrl(r.detail_url)}
+                                   target="_blank" rel="noopener noreferrer">{t('li.cart.open')}</a>
                               )}
                             </Row>
                           ) },
@@ -919,9 +922,9 @@ export default function LiveInsights(props: {
             <Row gap={8}>
               <Badge tone="neutral">{t('li.product.images', { n: detailData.image_count ?? 0 })}</Badge>
               <Badge tone="neutral">{t('li.product.attrs', { n: detailData.attribute_count ?? 0 })}</Badge>
-              {detailData.jump_url && (
-                <a className="btn btn-sm" href={detailData.jump_url} target="_blank"
-                   rel="noreferrer">{t('li.product.open')}</a>
+              {safeExternalUrl(detailData.jump_url) && (
+                <a className="btn btn-sm" href={safeExternalUrl(detailData.jump_url)} target="_blank"
+                   rel="noopener noreferrer">{t('li.product.open')}</a>
               )}
             </Row>
             {(detailData.attributes ?? []).length > 0 && (

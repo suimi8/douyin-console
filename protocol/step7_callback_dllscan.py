@@ -2,7 +2,7 @@
 """Step7: dump do_sign_set call sites to get callback address; inventory Douyin DLLs; scan them for gorgon/argus."""
 import pefile, struct, os, glob, mmap
 
-OUT = r"D:\Downloads\抖音逆向\out"
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out")
 os.makedirs(OUT, exist_ok=True)
 
 def to_log(*a):

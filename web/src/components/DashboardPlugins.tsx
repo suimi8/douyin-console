@@ -1,5 +1,6 @@
 import { t } from '../i18n'
 import { api, useQuery } from '../api'
+import { useAuth } from '../AuthContext'
 import { Badge, Card, Grid, StatTile, Table } from './ui'
 
 /**
@@ -122,9 +123,12 @@ function PluginPanel({ p }: { p: PluginRow }) {
 }
 
 export default function DashboardPlugins() {
-  const q = useQuery(() => api.get<{ plugins?: PluginRow[] }>('/api/plugins'), [], {
+  const { isAuthenticated, user } = useAuth()
+  const q = useQuery(() => api.get<{ plugins?: PluginRow[] }>('/api/plugins'), [user?.id], {
     intervalMs: 30000,
+    enabled: isAuthenticated,
   })
+  if (!isAuthenticated) return null
   const list = (q.data?.plugins || []).filter(
     (p) => p.enabled && (p.ui_panels || []).length,
   )

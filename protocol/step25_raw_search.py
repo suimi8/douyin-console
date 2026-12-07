@@ -7,7 +7,7 @@ DLLS = {
     "metasecml": os.path.join(BASE, "mssdk", "metasecml.dll"),
     "main": os.path.join(BASE, "main.dll"),
 }
-OUT = r"D:\Downloads\抖音逆向\out\step25_result.log"
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\step25_result.log")
 
 def log(f, s):
     f.write(s + "\n")

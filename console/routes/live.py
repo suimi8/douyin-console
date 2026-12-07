@@ -821,9 +821,17 @@ def live_record_files(limit: int = 500) -> Dict[str, Any]:
 @router.get("/api/live/record/file")
 def live_record_file(path: str = ""):
     """播放/下载单个录像文件；<video> 不能带自定义头，token 走查询参数。"""
-    target = _h()._recorder().resolve_file(path)
+    rec = _h()._recorder()
+    target = rec.resolve_file(path)
     if target is None:
         raise HTTPException(status_code=404, detail="录像文件不存在")
+    # MED-01: 强制按解析后的规范相对路径校验顶层目录归属，阻止跨租户下载
+    try:
+        rel_norm = str(target.relative_to(rec.out_root().resolve())).replace("\\", "/")
+    except ValueError:
+        raise HTTPException(status_code=404, detail="录像文件不存在")
+    if not rec._path_allowed(rec._rel_top(rel_norm)):
+        raise HTTPException(status_code=403, detail="无权访问其他租户的录像文件")
     return FileResponse(str(target), media_type="video/mp4")
 
 

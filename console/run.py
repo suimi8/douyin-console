@@ -11,7 +11,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if __name__ == "__main__":
     import uvicorn
     from console import auth as _console_auth
+    from console import logcfg as _console_logcfg
     from console import singleton as _singleton
+
+    _console_logcfg.install_redact_filter()
 
     host = os.environ.get("DY_CONSOLE_HOST", "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
     port = int(os.environ.get("PORT") or os.environ.get("DY_CONSOLE_PORT", "8848"))

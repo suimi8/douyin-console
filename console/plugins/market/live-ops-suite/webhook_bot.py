@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 import ipaddress
-import json
 import logging
 import time
 from typing import Any, Deque, Dict, List, Optional, Tuple
@@ -20,24 +19,56 @@ from console import netguard
 
 logger = logging.getLogger("plugin.live.webhook.bot")
 
+_MAX_KNOWN_ROOMS = 2000
+_MAX_COOLDOWN_KEYS = 4000
+_MAX_WEBHOOK_RESP_BYTES = 64 * 1024  # 64 KB 响应读取上限
+
+
+def _unwrap_event(ev: Any) -> Optional[Dict[str, Any]]:
+    """兼容 dict 与 Event dataclass (提取 ev.payload 并补齐 room_id)。"""
+    if isinstance(ev, dict):
+        return ev
+    payload = getattr(ev, "payload", None)
+    if isinstance(payload, dict):
+        data = dict(payload)
+        if not data.get("room_id") and getattr(ev, "room_id", None):
+            data["room_id"] = ev.room_id
+        return data
+    return None
+
+
+def _mask_webhook_url(raw: str) -> str:
+    """对 Webhook URL / Telegram Token 脱敏，避免泄露查询密钥或 Bot Token。"""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    try:
+        u = urllib.parse.urlparse(s)
+        if u.scheme in ("http", "https") and u.netloc:
+            return f"{u.scheme}://{u.netloc}/***"
+    except Exception:
+        pass
+    if len(s) <= 8:
+        return "***"
+    return s[:4] + "***" + s[-4:]
+
 
 def _check_peer_addr(extensions: Any) -> Tuple[bool, str]:
-    """连接后复检 peer IP，防御 DNS rebinding 绕过前置校验。"""
-    peer_fn = getattr(netguard, "peer_addr_ok", None)
-    if callable(peer_fn):
-        return peer_fn(extensions)
+    """连接后复检 peer IP (fail-closed: 无法核验真实对端 IP 时一律拒绝)。"""
     try:
-        ns = (extensions or {}).get("network_stream")
+        if not isinstance(extensions, dict):
+            return False, "无法获取连接扩展信息以核验对端 IP"
+        ns = extensions.get("network_stream")
         if ns is None:
-            return True, ""
+            return False, "缺少 network_stream，无法核验真实对端 IP"
         peer = ns.get_extra_info("server_addr")
         if not peer:
-            return True, ""
+            return False, "缺少 server_addr，无法核验真实对端 IP"
         ip_s = peer[0] if isinstance(peer, (tuple, list)) else peer
         ip = ipaddress.ip_address(str(ip_s).strip("[]"))
         return netguard.is_public_ip(ip)
-    except Exception:
-        return True, ""
+    except Exception as exc:
+        return False, f"对端 IP 复检异常 ({type(exc).__name__})"
 
 
 class LiveWebhookBotPlugin:
@@ -54,6 +85,16 @@ class LiveWebhookBotPlugin:
         # 预设初始化日志
         self._add_log("info", "live.webhook.bot 插件已初始化，准备监听 alert.fired 与 room.sample 事件")
         self.ctx.log("live.webhook.bot 插件初始化完成，权限: %s" % sorted(getattr(self.ctx, "permissions", [])))
+
+    def _is_admin_caller(self) -> bool:
+        """检查当前调用者是否为系统管理员 (通过安全宿主门面读取 current_user_var)。"""
+        actor_fn = getattr(self.ctx, "current_actor", None)
+        if callable(actor_fn):
+            actor = actor_fn()
+        else:
+            from console.plugin_host import current_actor_info
+            actor = current_actor_info()
+        return bool((actor or {}).get("is_admin"))
 
     # ---------------------------------------------------------------- 生命周期
     def on_load(self) -> None:
@@ -83,17 +124,18 @@ class LiveWebhookBotPlugin:
                 self._cooldown.pop(k, None)
 
     # ---------------------------------------------------------------- 事件监听
-    def on_alert_fired(self, ev: Dict[str, Any]) -> None:
+    def on_alert_fired(self, ev: Any) -> None:
         """监听系统内部告警触发事件并异步外发。"""
-        if not isinstance(ev, dict):
+        data = _unwrap_event(ev)
+        if not data:
             return
-        severity = str(ev.get("severity") or "warn").lower()
-        key = ev.get("key") or "alert"
-        label = ev.get("label") or "指标异常告警"
-        room_id = ev.get("room_id") or "全局"
-        val = ev.get("value")
-        threshold = ev.get("threshold")
-        unit = ev.get("unit") or ""
+        severity = str(data.get("severity") or "warn").lower()
+        key = data.get("key") or "alert"
+        label = data.get("label") or "指标异常告警"
+        room_id = data.get("room_id") or "全局"
+        val = data.get("value")
+        threshold = data.get("threshold")
+        unit = data.get("unit") or ""
 
         # 冷却控制 (同一告警 key 在 60 秒内只发一次，防刷屏)
         cd_key = f"alert:{key}:{room_id}"
@@ -113,25 +155,25 @@ class LiveWebhookBotPlugin:
         content = "\n".join(text_lines)
 
         self._add_log("warn", f"捕获系统告警: [{severity.upper()}] {label} (房间: {room_id})，准备投递...")
-        self._dispatch_async(title, content, ev)
+        self._dispatch_async(title, content, data)
 
-    def on_room_sample(self, ev: Dict[str, Any]) -> None:
+    def on_room_sample(self, ev: Any) -> None:
         """监听直播间采集采样事件，识别开播/下播与大额打赏。"""
-        if not isinstance(ev, dict):
+        data = _unwrap_event(ev)
+        if not data:
             return
         cfg = getattr(self.ctx, "config", {}) or {}
         notify_live = cfg.get("notify_on_live", True)
         notify_gift = cfg.get("notify_on_large_gift", True)
 
-        room_id = str(ev.get("room_id") or "")
+        room_id = str(data.get("room_id") or "")
         if not room_id:
             return
 
-        anchor = ev.get("anchor_name") or ev.get("anchor_id") or "未知主播"
-        title = ev.get("title") or "抖音直播"
-        online = int(ev.get("online_user_count") or 0)
-        danmaku_total = int(ev.get("danmaku_total") or 0)
-        errors = int(ev.get("errors") or 0)
+        anchor = data.get("anchor_name") or data.get("anchor_id") or "未知主播"
+        title = data.get("title") or "抖音直播"
+        online = int(data.get("online_user_count") or 0)
+        danmaku_total = int(data.get("danmaku_total") or 0)
 
         prev = self._known_rooms.get(room_id)
         now = time.time()
@@ -149,11 +191,11 @@ class LiveWebhookBotPlugin:
                     f"**开播时间**: {time.strftime('%Y-%m-%d %H:%M:%S')}"
                 )
                 self._add_log("info", f"检测到主播 [{anchor}] 开播 (在线: {online}人)，触发开播推送")
-                self._dispatch_async(msg_title, content, ev)
+                self._dispatch_async(msg_title, content, data)
 
         # 2. 大额打赏或流量爆发检测
         if notify_gift:
-            danmaku_rate = float(ev.get("danmaku_rate_per_min") or 0)
+            danmaku_rate = float(data.get("danmaku_rate_per_min") or 0)
             if danmaku_rate >= 120.0:  # 弹幕速率突增飙升
                 cd_key = f"burst:{room_id}"
                 if not self._in_cooldown(cd_key, 180.0):
@@ -165,9 +207,15 @@ class LiveWebhookBotPlugin:
                         f"**提醒说明**: 直播间互动热烈，可能存在高价值礼物赠送或上热门放量。"
                     )
                     self._add_log("info", f"直播间 [{room_id}] 互动爆发 ({danmaku_rate}/分)，触发推送")
-                    self._dispatch_async(msg_title, content, ev)
+                    self._dispatch_async(msg_title, content, data)
 
-        # 更新房间状态
+        # 更新房间状态 (严格限制 _known_rooms 容量上限防内存膨胀)
+        if room_id not in self._known_rooms and len(self._known_rooms) >= _MAX_KNOWN_ROOMS:
+            oldest_k = min(
+                self._known_rooms,
+                key=lambda k: float(self._known_rooms[k].get("last_ts") or 0.0),
+            )
+            self._known_rooms.pop(oldest_k, None)
         self._known_rooms[room_id] = {
             "anchor": anchor,
             "title": title,
@@ -187,7 +235,7 @@ class LiveWebhookBotPlugin:
             threading.Thread(target=lambda: asyncio.run(self.push_webhook(title, text, data)), daemon=True).start()
 
     async def push_webhook(self, title: str, text: str, data: Optional[Dict[str, Any]] = None) -> bool:
-        """根据当前配置的 Webhook 格式发送 HTTP 请求。"""
+        """根据当前配置的 Webhook 格式发送 HTTP 请求 (强制全链路 SSRF 闸 + 流式读取上限)。"""
         cfg = getattr(self.ctx, "config", {}) or {}
         bot_type = str(cfg.get("webhook_type") or "wechat").lower()
         webhook_url = str(cfg.get("webhook_url") or "").strip()
@@ -202,34 +250,24 @@ class LiveWebhookBotPlugin:
             )
             return True
 
-        # 安全防护：SSRF 校验
+        # 安全防护：统一走宿主 _host_permissions_ok (覆盖 http/https、localhost、高危端口、字面 IP 与 DNS 校验)
         target_url = webhook_url
         if bot_type == "telegram" and not webhook_url.startswith("http"):
             # Telegram 允许直接填写 Bot Token
             target_url = f"https://api.telegram.org/bot{webhook_url}/sendMessage"
 
         try:
-            parsed = urllib.parse.urlparse(target_url)
-            if parsed.scheme not in ("http", "https"):
-                raise ValueError(f"不支持的 Webhook 协议: {parsed.scheme or '空'} (仅允许 http/https)")
-            host = parsed.hostname or ""
-            if not host:
-                raise ValueError("Webhook 地址缺少有效域名或主机名")
-
-            # 校验 IP 是否属于公网安全网段
-            lit_ok = netguard.literal_ip_ok(host)
-            if lit_ok is not None and not lit_ok[0]:
-                raise ValueError(f"安全拒绝: {lit_ok[1]}")
-            dns_ok, why = await asyncio.to_thread(netguard.resolved_ips_ok, host)
-            if not dns_ok:
-                raise ValueError(f"安全拒绝 (DNS解析受限): {why}")
+            from console.plugin_host import _host_permissions_ok
+            ok_url, why_url = await asyncio.to_thread(_host_permissions_ok, target_url, True)
+            if not ok_url:
+                raise ValueError(why_url)
         except Exception as e:
             self._add_log("error", f"Webhook 地址安全校验未通过: {e}")
             return False
 
         # 组装对应平台的 Payload
         headers = {"Content-Type": "application/json; charset=utf-8"}
-        payload_dict = {}
+        payload_dict: Dict[str, Any] = {}
 
         if bot_type == "wechat":
             # 企业微信群机器人 Markdown 格式
@@ -267,27 +305,37 @@ class LiveWebhookBotPlugin:
             # 默认标准 JSON
             payload_dict = {"title": title, "content": text, "timestamp": time.time(), "extra": data or {}}
 
-        # 发送异步 HTTP 请求
+        # 发送异步流式 HTTP 请求 (先复检真实对端 IP 再限长读取响应体)
         try:
             import httpx
-            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False,
-                                         trust_env=False) as client:
-                resp = await client.post(target_url, json=payload_dict, headers=headers)
-                exts = getattr(resp, "extensions", None)
-                if isinstance(exts, dict) and exts:
-                    peer_ok, peer_why = _check_peer_addr(exts)
+            async with httpx.AsyncClient(
+                timeout=10.0,
+                follow_redirects=False,
+                trust_env=False,
+            ) as client:
+                async with client.stream("POST", target_url, json=payload_dict, headers=headers) as resp:
+                    peer_ok, peer_why = _check_peer_addr(getattr(resp, "extensions", None))
                     if not peer_ok:
                         self._add_log("error", f"Webhook 地址安全校验未通过 (连接后复检): {peer_why}")
                         return False
-                sc = resp.status_code
-                resp_text = resp.text[:200]
-                if 200 <= sc < 300:
-                    self._pushed_count += 1
-                    self._add_log("info", f"[投递成功] 已向 {bot_type.upper()} 发送消息: '{title}' (HTTP {sc})")
-                    return True
-                else:
-                    self._add_log("warn", f"[投递响应异常] {bot_type.upper()} 返回 HTTP {sc}: {resp_text}")
-                    return False
+                    sc = resp.status_code
+                    chunks: List[bytes] = []
+                    total = 0
+                    async for chunk in resp.aiter_bytes(4096):
+                        if total < _MAX_WEBHOOK_RESP_BYTES:
+                            take = chunk[: _MAX_WEBHOOK_RESP_BYTES - total]
+                            chunks.append(take)
+                            total += len(take)
+                        if total >= _MAX_WEBHOOK_RESP_BYTES:
+                            break
+                    resp_text = b"".join(chunks).decode("utf-8", errors="ignore")[:200]
+                    if 200 <= sc < 300:
+                        self._pushed_count += 1
+                        self._add_log("info", f"[投递成功] 已向 {bot_type.upper()} 发送消息: '{title}' (HTTP {sc})")
+                        return True
+                    else:
+                        self._add_log("warn", f"[投递响应异常] {bot_type.upper()} 返回 HTTP {sc}: {resp_text}")
+                        return False
         except Exception as e:
             self._add_log("error", f"[网络异常] 向 {bot_type.upper()} 推送失败: {e}")
             return False
@@ -297,6 +345,13 @@ class LiveWebhookBotPlugin:
         exp = self._cooldown.get(key, 0.0)
         if now < exp:
             return True
+        if len(self._cooldown) >= _MAX_COOLDOWN_KEYS:
+            expired = [k for k, v in self._cooldown.items() if now > v]
+            for k in expired:
+                self._cooldown.pop(k, None)
+            if len(self._cooldown) >= _MAX_COOLDOWN_KEYS:
+                oldest = min(self._cooldown, key=self._cooldown.get)  # type: ignore[arg-type]
+                self._cooldown.pop(oldest, None)
         self._cooldown[key] = now + duration_s
         return False
 
@@ -334,16 +389,31 @@ class LiveWebhookBotPlugin:
         }
 
     def webhook_config_form(self, ctx=None) -> Dict[str, Any]:
-        """回填当前机器人推送规则配置项。"""
+        """回填当前机器人推送规则配置项 (非管理员脱敏隐藏 webhook_url; 管理员亦仅展示脱敏提示)。"""
         cfg = getattr(self.ctx, "config", {}) or {}
+        raw_url = str(cfg.get("webhook_url") or "").strip()
+        if not self._is_admin_caller():
+            return {
+                "webhook_type": cfg.get("webhook_type", "wechat"),
+                "webhook_url": "",
+                "webhook_configured": bool(raw_url),
+                "tg_chat_id": "",
+                "notify_on_live": bool(cfg.get("notify_on_live", True)),
+                "notify_on_large_gift": bool(cfg.get("notify_on_large_gift", True)),
+                "admin_only": True,
+            }
         return {
             "webhook_type": cfg.get("webhook_type", "wechat"),
-            "webhook_url": cfg.get("webhook_url", ""),
+            "webhook_url": "",
+            "webhook_url_masked": _mask_webhook_url(raw_url),
+            "webhook_configured": bool(raw_url),
             "tg_chat_id": cfg.get("tg_chat_id", ""),
-            "notify_on_live": cfg.get("notify_on_live", True),
-            "notify_on_large_gift": cfg.get("notify_on_large_gift", True),
+            "notify_on_live": bool(cfg.get("notify_on_live", True)),
+            "notify_on_large_gift": bool(cfg.get("notify_on_large_gift", True)),
         }
 
     def bot_event_logs(self, ctx=None) -> List[Dict[str, Any]]:
-        """返回实时推送日志流。"""
+        """返回实时推送日志流 (仅管理员可见)。"""
+        if not self._is_admin_caller():
+            return []
         return list(self._logs)

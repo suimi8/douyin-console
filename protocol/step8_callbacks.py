@@ -2,7 +2,7 @@
 """Step8: dump do_sign callback functions, resolve LEA/E8, recursive call-graph exploration."""
 import pefile, struct, os
 
-OUT = r"D:\Downloads\抖音逆向\out"
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out")
 os.makedirs(OUT, exist_ok=True)
 
 def to_log(*a):

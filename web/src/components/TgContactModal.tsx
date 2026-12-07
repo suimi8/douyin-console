@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { safeExternalUrl } from '../lib/safeUrl'
 
 interface TgContactModalProps {
   isOpen: boolean
@@ -19,8 +20,8 @@ export default function TgContactModal({
 
   if (!isOpen) return null
 
-  const cleanHandle = contactTg.replace(/^@/, '')
-  const directLink = `https://t.me/${cleanHandle}`
+  const cleanHandle = contactTg.replace(/^@/, '').trim()
+  const directLink = safeExternalUrl(`https://t.me/${encodeURIComponent(cleanHandle)}`)
 
   const handleCopy = () => {
     navigator.clipboard.writeText(contactTg)

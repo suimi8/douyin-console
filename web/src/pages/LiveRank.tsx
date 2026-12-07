@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { api, useAction } from '../api'
 import { t, useLang } from '../i18n'
+import { safeExternalUrl } from '../lib/safeUrl'
 import {
   Badge,
   Button,
@@ -62,6 +63,13 @@ type TopResp = {
   candidates: RoomRow[]
   status?: {
     running?: boolean
+    fetching?: boolean
+    warming_up?: boolean
+    initial_ready?: boolean
+    account_missing?: boolean
+    cycles?: number
+    requests?: number
+    pool_size?: number
     last_error?: string | null
     next_poll_in?: number
   }
@@ -165,8 +173,9 @@ function relativeTime(ts: number | null | undefined, nowMs: number): string {
 }
 
 function openRoom(url: string): void {
-  if (!url) return
-  window.open(url, '_blank', 'noopener,noreferrer')
+  const safe = safeExternalUrl(url)
+  if (!safe) return
+  window.open(safe, '_blank', 'noopener,noreferrer')
 }
 
 function AnimatedNumber({ value }: { value: number }) {
@@ -269,6 +278,7 @@ function LeaderRow({
   const showGrowth = room.viewers_rate_ready === true || room.viewers_per_min > 0
   // 分类 id 是内部数字（如 416），对用户没有可读意义；只在有 tags 时展示标签。
   const tags = Array.isArray(room.tags) ? room.tags.slice(0, 2) : []
+  const safeRoomUrl = safeExternalUrl(room.url)
   return (
     <div
       id={`lr-row-${room.room_id}`}
@@ -295,7 +305,9 @@ function LeaderRow({
             <span className="lr-name">{room.anchor_name || t('liveRank.anonymous')}</span>
             <span className="lr-live-tag"><i className="lr-live-dot" aria-hidden />{t('liveRank.live')}</span>
             {onPlay ? <span className="btn btn-primary" style={{ padding: "0 6px", fontSize: 10, lineHeight: "18px", height: 18, marginLeft: 6, display: "inline-flex", alignItems: "center", gap: 3 }} onClick={(e) => { e.stopPropagation(); onPlay(room); }}>▶ 嵌入播放</span> : null}
-            <a href={room.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} style={{ fontSize: 11, color: "var(--fg2)", textDecoration: "none", marginLeft: 4 }} title="在抖音官网新窗口打开">官网 ↗</a>
+            {safeRoomUrl ? (
+              <a href={safeRoomUrl} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} style={{ fontSize: 11, color: "var(--fg2)", textDecoration: "none", marginLeft: 4 }} title="在抖音官网新窗口打开">官网 ↗</a>
+            ) : null}
             {preview ? <span className="lr-preview-tag">{t('liveRank.previewBadge')}</span> : null}
             {room.stale ? (
               <span className="lr-stale" title={t('liveRank.staleTitle', { n: age })}>
@@ -303,16 +315,22 @@ function LeaderRow({
               </span>
             ) : null}
           </div>
-          <a
-            className="lr-title"
-            href={room.url}
-            target="_blank"
-            rel="noreferrer"
-            title={room.title || room.room_id}
-            onClick={(event) => event.stopPropagation()}
-          >
-            {room.title || t('liveRank.untitled')}
-          </a>
+          {safeRoomUrl ? (
+            <a
+              className="lr-title"
+              href={safeRoomUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={room.title || room.room_id}
+              onClick={(event) => event.stopPropagation()}
+            >
+              {room.title || t('liveRank.untitled')}
+            </a>
+          ) : (
+            <span className="lr-title" title={room.title || room.room_id}>
+              {room.title || t('liveRank.untitled')}
+            </span>
+          )}
           <div className="lr-tags">
             {tags.map((tag, index) => <Badge key={`${tag}-${index}`}>{tag}</Badge>)}
           </div>
@@ -504,11 +522,15 @@ function SkeletonRows() {
   )
 }
 
-export default function LiveRank() {
+export default function LiveRank(props?: { embedded?: boolean }) {
   useLang()
   const navigate = useNavigate()
   const location = useLocation()
-  const active = location.pathname === '/live-rank'
+  // 修复：合并进「直播全能运维套件」(/plugins/live.ops.suite?tab=rank) 后 pathname 不再是 /live-rank，
+  // 过去硬编码 === '/live-rank' 导致 active 恒为 false、永远不发起首轮请求并误显「自动刷新关闭」。
+  const active = Boolean(props?.embedded)
+    || location.pathname === '/live-rank'
+    || location.pathname.startsWith('/plugins/live.ops.suite')
   // 直播间 → 人气榜联动：?room_id=xxx 自动切到全量榜并高亮该房间。
   const focusRid = (new URLSearchParams(location.search).get('room_id') || '').trim()
   const focusScrolledRef = useRef('')
@@ -756,7 +778,12 @@ export default function LiveRank() {
   }
 
   const error = manualError ?? pollError ?? data?.status?.last_error ?? null
-  const lastUpdated = data ? relativeTime(data.updated_at, clock) : t('liveRank.updated.never')
+  const accountMissing = Boolean(
+    data?.status?.account_missing ||
+    (typeof error === 'string' && error.includes('没有可用账号')) ||
+    (error instanceof Error && error.message.includes('没有可用账号')),
+  )
+  const lastUpdated = data ? relativeTime(data.updated_at, clock) : (polling ? '首轮拉取中…' : t('liveRank.updated.never'))
   const candidateCount = data ? Math.max(0, data.pool_size - data.qualified_count) : 0
   const nextIn = nextAt > 0 ? Math.max(0, Math.ceil((nextAt - clock) / 1000)) : 0
   const progress = auto && nextAt > 0
@@ -768,7 +795,12 @@ export default function LiveRank() {
   const boardSubtitle = threshold > 0
     ? t('liveRank.board.subtitle', { threshold: exactNumber(threshold) })
     : t('liveRank.board.all')
-  const warmingUp = !data || (!data.updated_at && data.pool_size === 0)
+  const warmingUp = !data || (
+    !data.updated_at &&
+    data.pool_size === 0 &&
+    !data.status?.last_error &&
+    (polling || data.status?.warming_up || data.status?.fetching || !data.status?.initial_ready)
+  )
   const showingCandidates = data !== null && data.qualified_count === 0
   const fullCount = data
     ? (typeof data.full_count === 'number'
@@ -923,15 +955,22 @@ export default function LiveRank() {
         {!!error && (
           <div className="errbox lr-errorbar" role="alert">
             <div className="errbox-hd">
-              <strong>{t('liveRank.error')}</strong>
-              <Button
-                size="sm"
-                kind="ghost"
-                onClick={() => { void refreshAction.run() }}
-                busy={refreshAction.busy}
-              >
-                {t('liveRank.retry')}
-              </Button>
+              <strong>{accountMissing ? '尚未绑定抖音账号，无法拉取实时人气榜' : t('liveRank.error')}</strong>
+              <div style={{ display: 'flex', gap: 8 }}>
+                {accountMissing && (
+                  <Button size="sm" kind="primary" onClick={() => navigate('/user/accounts')}>
+                    前往托管抖音账号绑定 Cookie
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  kind="ghost"
+                  onClick={() => { void refreshAction.run() }}
+                  busy={refreshAction.busy}
+                >
+                  {t('liveRank.retry')}
+                </Button>
+              </div>
             </div>
             <div className="lr-error-msg">{error instanceof Error ? error.message : String(error)}</div>
           </div>
@@ -942,11 +981,18 @@ export default function LiveRank() {
           title={mainTitle}
           subtitle={mainSubtitle}
           actions={
-            showingCandidates && candidateMax > 0 ? (
-              <Button size="sm" kind="ghost" onClick={() => chooseThreshold(candidateMax)}>
-                {t('liveRank.candidates.lower', { n: exactNumber(candidateMax) })}
-              </Button>
-            ) : undefined
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              {showingCandidates && threshold > 0 && (
+                <Button size="sm" kind="ghost" onClick={() => chooseThreshold(0)}>
+                  切换阈值=0 查看全部
+                </Button>
+              )}
+              {showingCandidates && candidateMax > 0 && (
+                <Button size="sm" kind="ghost" onClick={() => chooseThreshold(candidateMax)}>
+                  {t('liveRank.candidates.lower', { n: exactNumber(candidateMax) })}
+                </Button>
+              )}
+            </div>
           }
         >
           {showingCandidates && mainRows.length > 0 && (
@@ -961,11 +1007,50 @@ export default function LiveRank() {
             </div>
           )}
           {warmingUp && !error ? (
-            <SkeletonRows />
+            <div>
+              <div
+                role="status"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  padding: '10px 14px',
+                  marginBottom: 12,
+                  borderRadius: 8,
+                  background: 'rgba(59, 130, 246, 0.08)',
+                  border: '1px solid rgba(59, 130, 246, 0.25)',
+                  fontSize: 13,
+                  color: 'var(--fg)',
+                }}
+              >
+                <span>
+                  🚀 正在并发拉取抖音热门直播流首轮数据（6 分区并发加速中
+                  {data?.status?.requests ? ` · 已请求 ${data.status.requests} 页` : ''}
+                  {data?.pool_size ? ` · 候选池 ${data.pool_size} 间` : ''}）…
+                </span>
+                <Button
+                  size="sm"
+                  kind="primary"
+                  busy={refreshAction.busy}
+                  onClick={() => { void refreshAction.run() }}
+                >
+                  立即刷新
+                </Button>
+              </div>
+              <SkeletonRows />
+            </div>
           ) : !data ? (
             <Empty label={t('liveRank.board.empty')} hint={t('liveRank.board.emptyHint')} />
           ) : mainRows.length === 0 ? (
-            <Empty label={t('liveRank.board.empty')} hint={t('liveRank.board.emptyHint')} />
+            <Empty
+              label={t('liveRank.board.empty')}
+              hint={
+                threshold > 0
+                  ? `当前筛选阈值 ${exactNumber(threshold)} 人，暂未捕获达标房间，可点右上角「切换阈值=0 查看全部」或稍后自动刷新。`
+                  : t('liveRank.board.emptyHint')
+              }
+            />
           ) : (
             <div className="lr-list">
               {mainRows.map((room) => (

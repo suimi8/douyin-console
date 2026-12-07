@@ -1,9 +1,9 @@
 import os, re, json, sys
 
 ROOTS = [
-    r"C:\Users\suimi\AppData\Roaming\douyin\Code Cache\js",
-    r"C:\Users\suimi\AppData\Roaming\douyin\Cache\Cache_Data",
-    r"C:\Users\suimi\AppData\Roaming\douyin\Code Cache\wasm",
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Code Cache\js"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Cache\Cache_Data"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Code Cache\wasm"),
 ]
 
 TARGETS = [
@@ -40,7 +40,7 @@ for root in ROOTS:
         for fn in fns:
             files.append(os.path.join(dp, fn))
 
-OUT = open(r"D:\Downloads\抖音逆向\tools\out\support_context.txt", "w", encoding="utf-8")
+OUT = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"tools\out\support_context.txt"), "w", encoding="utf-8")
 
 def dump(path, off, radius, needle):
     try:

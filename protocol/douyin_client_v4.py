@@ -18,7 +18,7 @@ OUT = os.path.join(HERE, "..", "out")
 BASE = "https://www.douyin.com"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36")
-SEC_UID = "MS4wLjABAAAAGuWZCPfCWiYLUsCYB5o4rpYeYXr4XaxgcrRn71oPq_A"
+SEC_UID = "MS4wLjABAAAA_REDACTED_SEC_UID"
 
 COMMON = {
     "aid": "6383", "channel": "channel_pc_web", "pc_client_type": "2",

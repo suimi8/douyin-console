@@ -249,6 +249,110 @@ _SQL_FORBIDDEN_FUNCS = frozenset({
     "load_extension", "writefile", "readfile", "fts3_tokenizer",
 })
 
+# CRIT-03: 非管理员租户插件 read:store 允许查询的业务表显式白名单
+# (全部经核验均包含 owner_id 或 account_id 列, 并受 _rewrite_tenant_sql 强隔离;
+#  排除 users/settings/audit_logs/accounts/llm_*/ds_web_sessions/im_messages/
+#  event_log/user_plugins/plugins/plugin_policies/ai_chat_*/driver_leads/
+#  outbound_*/ad_slots/self_products/sqlite_* 等系统与敏感表)
+_PLUGIN_SAFE_TABLES = frozenset({
+    "danmaku",
+    "gift_events",
+    "live_gifts",
+    "room_samples",
+    "room_1m",
+    "rank_snapshots",
+    "lottery_snapshots",
+    "live_moderators",
+    "live_lottery_log",
+    "live_autodm_log",
+    "recording_library",
+    "followed_anchors",
+    "anchor_live_sessions",
+    "my_content",
+    "aweme_stats",
+    "user_profiles",
+    "library_items",
+    "user_batch_tasks",
+    "user_batch_results",
+    "lead_campaigns",
+    "lead_captures",
+    "ai_reports",
+    "comment_ai_targets",
+    "comment_ai_jobs",
+    "im_conversations",
+    "im_auto_replies",
+    "im_reply_log",
+    "collection_tasks",
+    "cursors",
+})
+
+# CRIT-06: read_setting 禁止插件读取的敏感键片段
+_SENSITIVE_SETTING_FRAGMENTS = (
+    "secret", "token", "password", "passwd", "api_key", "apikey",
+    "private_key", "cookie", "credential",
+)
+
+# 官方插件通过安全门面读 IM 发信闸门设置时仅允许的键白名单
+_IM_GATE_ALLOWED_SETTINGS = frozenset({
+    "security.allow_write",
+    "security.allow_order",
+    "im.kill_switch",
+    "im.mode",
+    "im.allow_protocol_send",
+    "im.rate_limit_per_min",
+    "im.daily_limit",
+    "im.require_human_confirm",
+    "im.inject_guard",
+})
+
+
+def _unquote_sql_ident(text: str) -> str:
+    if len(text) >= 2:
+        if text[0] == '"' and text[-1] == '"':
+            return text[1:-1].replace('""', '"')
+        if text[0] == "`" and text[-1] == "`":
+            return text[1:-1].replace("``", "`")
+        if text[0] == "[" and text[-1] == "]":
+            return text[1:-1]
+    return text
+
+
+def _make_store_authorizer(
+    allowed_tables: Optional[frozenset],
+    denied_reasons: List[str],
+):
+    """构造 SQLite 连接级只读 Authorizer (CRIT-03 纵深防御)。"""
+    import sqlite3
+
+    def _auth(action: int, arg1: Optional[str], arg2: Optional[str],
+              arg3: Optional[str], _arg4: Optional[str]) -> int:
+        if action == sqlite3.SQLITE_SELECT:
+            return sqlite3.SQLITE_OK
+        if action == sqlite3.SQLITE_READ:
+            if arg3 not in (None, "", "main"):
+                denied_reasons.append(f"禁止访问非主数据库 '{arg3}'")
+                return sqlite3.SQLITE_DENY
+            if not arg1:
+                return sqlite3.SQLITE_OK
+            tbl = str(arg1).lower()
+            if tbl.startswith("pragma_"):
+                denied_reasons.append(f"禁止访问 PRAGMA 虚表 '{tbl}'")
+                return sqlite3.SQLITE_DENY
+            if allowed_tables is not None and tbl not in allowed_tables:
+                denied_reasons.append(f"禁止非管理员租户查询非白名单表 '{tbl}'")
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+        if action == sqlite3.SQLITE_FUNCTION:
+            fn = str(arg2 or "").lower()
+            if fn in _SQL_FORBIDDEN_FUNCS or fn.startswith("pragma_"):
+                denied_reasons.append(f"禁止调用高危 SQL 函数 '{fn}'")
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+        denied_reasons.append(f"read:store 拒绝非只读 SQL 操作 (code={action})")
+        return sqlite3.SQLITE_DENY
+
+    return _auth
+
 
 def _sql_tokens(sql: str) -> List[Tuple[str, str]]:
     """按 SQLite 自己的词法把 SQL 切成 (kind, text) 序列。
@@ -339,13 +443,24 @@ def _read_only_sql(sql: str) -> Tuple[bool, str]:
     if len(semis) > 1 or (semis and semis[0] != len(toks) - 1):
         return False, "不允许多语句"
     for i, (kind, text) in enumerate(toks):
-        if kind != "word" or not _SQL_WRITE_RE.fullmatch(text):
+        if kind == "lit" and text and text[0] in ('"', "`", "["):
+            ident_l = _unquote_sql_ident(text).lower()
+            if ident_l.startswith("pragma_"):
+                return False, "read:store 拒绝 PRAGMA 虚表/函数 %r" % ident_l
+            if ident_l in _SQL_FORBIDDEN_FUNCS:
+                return False, "read:store 拒绝危险函数 %r" % ident_l
+            continue
+        if kind != "word":
             continue
         word_l = text.lower()
+        if word_l.startswith("pragma_"):
+            return False, "read:store 拒绝 PRAGMA 虚表/函数 %r" % word_l
         if word_l in _SQL_FORBIDDEN_FUNCS:
             # P1-5: 危险函数即使以调用形态 (后跟 "(") 出现也拒 —— 函数豁免
             # 分支只该救 replace(x,y,z) 这类无害函数, 不该救 load_extension。
             return False, "read:store 拒绝危险函数 %r" % word_l
+        if not _SQL_WRITE_RE.fullmatch(text):
+            continue
         # 后面紧跟 "(" 的是函数调用 (如 replace(x,y,z)), 不是写语句关键字
         nxt = toks[i + 1][1] if i + 1 < len(toks) else ""
         if nxt == "(":
@@ -455,9 +570,32 @@ class PluginContext:
                       {"level": level, "message": str(message)[:500]})
 
     # ------------------------------------------------------------ 设置
+    def _is_sensitive_setting_read(self, path: str) -> Tuple[bool, str]:
+        p = str(path or "").strip()
+        if not p:
+            return True, "不允许读取空设置路径"
+        pl = p.lower()
+        p_norm = p[4:] if pl.startswith("cfg.") else p
+        p_norm_l = p_norm.lower()
+        if p_norm_l in ("alerts", "alerts.webhook_url") or p_norm_l.startswith("alerts.webhook_url."):
+            return True, "禁止读取敏感告警 Webhook 配置"
+        if p_norm_l == "plugin_config":
+            return True, "禁止读取全局 plugin_config 根节点"
+        if p_norm_l.startswith("plugin_config."):
+            rest = p_norm[len("plugin_config."):]
+            if rest != self.plugin_id and not rest.startswith(self.plugin_id + "."):
+                return True, "禁止跨插件读取其他插件配置 (%s)" % p_norm
+        for frag in _SENSITIVE_SETTING_FRAGMENTS:
+            if frag in p_norm_l:
+                return True, "禁止读取包含敏感字段 (%s) 的设置项" % frag
+        return False, ""
+
     def read_setting(self, path: str, default: Any = None) -> Any:
-        """读设置项 (``security.*`` 可读但不可写)。"""
+        """读设置项 (``security.*`` 非敏感键可读但不可写; 敏感/跨插件键硬拒绝)。"""
         self.require("settings:read", "read_setting:%s" % path)
+        blocked, why = self._is_sensitive_setting_read(path)
+        if blocked:
+            self._deny("settings:read", "read_setting:%s" % path, why)
         self._note("read_setting")
         # HD-01: 记录插件读取敏感设置项的持久化审计流水
         self.audit_extra("plugin.setting.read", {"path": path})
@@ -543,28 +681,89 @@ class PluginContext:
         return await self._b.http_getter()(url, params=params, headers=headers,
                                           timeout=timeout)
 
+    # ------------------------------------------------------------ 租户上下文辅助
+    def _active_http_context(self) -> Tuple[Optional[Any], Optional[Dict[str, Any]], bool]:
+        store = self._b.store
+        prev = getattr(store, "tenant_scope", None)
+        cur_user = None
+        in_http = False
+        try:
+            from .auth import current_user_var, in_http_request_var
+            cur_user = current_user_var.get()
+            in_http = bool(in_http_request_var.get())
+        except Exception:
+            pass
+        return prev, cur_user, in_http
+
+    def _effective_tenant_scope(self) -> Any:
+        """计算有效租户作用域 (CRIT-06 防 Confused-Deputy 提权)。
+
+        1. 若当前已处于非管理员 HTTP TenantScope (`prev is not None and not prev.is_admin`),
+           始终保持 `prev`, 绝不提权到 `installer_owner="admin"`!
+        2. 若 `current_user_var` 指示非管理员请求, 构造该用户的非管理员 TenantScope。
+        3. 若处于匿名 HTTP 请求 (`in_http` 且无用户), fail-closed 返回空非管理员作用域。
+        4. 后台任务 / 子进程 / 管理员 HTTP 请求: 强制校验 `self.installer_owner`,
+           无归属时 fail-closed 拒绝。
+        """
+        prev, cur_user, in_http = self._active_http_context()
+        if prev is not None and not prev.is_admin:
+            return prev
+        if isinstance(cur_user, dict):
+            role = str(cur_user.get("role") or "")
+            uid = str(cur_user.get("id") or "").strip()
+            if role != "admin":
+                return _tenant_scope_for_user(uid)
+        elif in_http:
+            from .store import TenantScope
+            return TenantScope(account_ids=(), owner_id="", is_admin=False)
+        owner = self.installer_owner
+        if not owner:
+            # 没有归属租户就拒绝: 宁可让这个插件查不了库, 也不能退回
+            # 全量放行 —— "插件无 scope 读全库"正是 P1-4 的原始漏洞形态。
+            raise PluginError("插件无归属租户，拒绝全库查询")
+        return _tenant_scope_for(owner)
+
+    def current_actor(self) -> Dict[str, Any]:
+        """返回当前调用者身份摘要 (安全门面, 不暴露凭据, 供官方套件做租户隔离/权限校验)。"""
+        return current_actor_info()
+
+    def check_feature(self, feature: str, **kwargs: Any) -> Tuple[bool, str, Dict[str, Any]]:
+        """校验当前 HTTP 调用者的 VIP 功能权限 (安全门面)。"""
+        return check_current_user_feature(feature, **kwargs)
+
+    def im_settings_getter(self) -> Callable[..., Any]:
+        """返回受限的 IM 发送闸门只读设置访问器 (仅白名单键, 供 IMSender 使用)。"""
+        def _get(path: str, default: Any = None) -> Any:
+            if str(path or "") not in _IM_GATE_ALLOWED_SETTINGS:
+                return default
+            v = self._b.settings_getter(path)
+            return default if v is None else v
+        return _get
+
     # ------------------------------------------------------------ 账号
     def read_accounts(self) -> List[Dict[str, Any]]:
         """列出账号的**公开信息** (account_id/label/可用性); 绝不含 cookie。"""
         self.require("read:accounts", "read_accounts")
         self._note("read_accounts")
+        prev, cur_user, in_http = self._active_http_context()
+        if prev is not None and not prev.is_admin:
+            eff_owner: Optional[str] = prev.owner_id or ""
+        elif isinstance(cur_user, dict) and str(cur_user.get("role") or "") != "admin":
+            eff_owner = str(cur_user.get("id") or "").strip()
+        elif in_http and not cur_user:
+            eff_owner = ""
+        else:
+            eff_owner = self.installer_owner
         # HD-01: 记录插件读取账号列表的持久化审计流水
-        self.audit_extra("plugin.accounts.read", {"owner": self.installer_owner})
-        # SEC-36: 按插件归属租户过滤，防止跨租户泄漏
-        return self._b.read_accounts(owner=self.installer_owner)
+        self.audit_extra("plugin.accounts.read", {"owner": eff_owner})
+        # CRIT-06 / SEC-36: 按有效租户过滤, 无归属一律 fail-closed 返回空列表
+        if not eff_owner:
+            return []
+        return self._b.read_accounts(owner=eff_owner)
 
     # ------------------------------------------------------------ 数据
     def store_query(self, sql: str, args: Sequence[Any] = ()) -> List[Dict[str, Any]]:
-        """只读查询 (仅 SELECT/WITH 单语句)。
-
-        P1-4 (2026-11-06): 查询执行前按 ``installer_owner`` 临时注入租户
-        scope。插件长驻任务跑在事件循环上、没有 HTTP 请求身份, 直接 query
-        时租户 ContextVar 是哨兵 → 改写器按"后台任务"语义全量放行 —— 等于
-        插件可以读全平台数据。现在: set → query → finally 恢复, 三步都是
-        同步代码 (无 await 点), 在当前 task 的 context 里原子完成, 不会与
-        并发请求互踩 (store 的 scope 本身是模块级 ContextVar, 按任务隔离)。
-        恢复时回哨兵, 与进入前的"后台任务语义"完全一致。
-        """
+        """只读查询 (仅 SELECT/WITH 单语句 + 租户改写 + SQLite authorizer 纵深防御)。"""
         self.require("read:store", "store_query")
         ok, why = _read_only_sql(sql)
         if not ok:
@@ -574,29 +773,56 @@ class PluginContext:
         self._note("store_query")
         # HD-01: 记录插件执行只读查询的持久化审计流水
         self.audit_extra("plugin.store.query", {"sql": str(sql)[:200]})
-        owner = self.installer_owner
-        if not owner:
-            # 没有归属租户就拒绝: 宁可让这个插件查不了库, 也不能退回
-            # 全量放行 —— "插件无 scope 读全库"正是 P1-4 的原始漏洞形态。
-            raise PluginError("插件无归属租户，拒绝全库查询")
-        if owner != "admin":
-            # SEC-09: 严格禁止非管理员租户插件直接查询系统敏感表 (如 users, settings, audit_logs 等)
-            blocked_tables = {
-                "users", "settings", "audit_logs", "accounts",
-                "llm_credentials", "llm_providers", "ds_web_sessions",
-                "im_messages", "event_log",
-                "driver_leads", "outbound_campaigns", "outbound_calls",
-                "sqlite_master", "sqlite_schema", "sqlite_temp_master",
-            }
-            sql_lower = sql.lower()
-            for tbl in blocked_tables:
-                if re.search(r'\b' + tbl + r'\b', sql_lower):
-                    raise PluginError(f"权限不足：禁止非管理员租户插件查询系统表 '{tbl}'")
+        effective_scope = self._effective_tenant_scope()
+        allowed_tables = None if effective_scope.is_admin else _PLUGIN_SAFE_TABLES
+        if not effective_scope.is_admin:
+            # CRIT-03 第一层: 静态表名白名单校验 (同时覆盖无真实 SQLite 连接的测试桩)
+            from .store import _extract_referenced_tables
+            ref_tables, cte_names = _extract_referenced_tables(sql)
+            for tbl in sorted(ref_tables - cte_names):
+                if tbl not in _PLUGIN_SAFE_TABLES:
+                    raise PluginError(
+                        f"权限不足：禁止非管理员租户插件查询非白名单表 '{tbl}'"
+                    )
         store = self._b.store
-        prev = store.tenant_scope
-        store.set_tenant_scope(_tenant_scope_for(owner))
+        prev = getattr(store, "tenant_scope", None)
+        denied_reasons: List[str] = []
+        auth_cb = _make_store_authorizer(allowed_tables, denied_reasons)
+        store.set_tenant_scope(effective_scope)
         try:
-            return store.query(sql, args)
+            import sqlite3
+            try:
+                query_auth = getattr(store, "query_authorized", None)
+                if callable(query_auth):
+                    return query_auth(sql, args, authorizer=auth_cb)
+                conn = getattr(store, "_conn", None)
+                if conn is not None and hasattr(conn, "set_authorizer"):
+                    lock = getattr(store, "_lock", None)
+                    if lock is not None:
+                        with lock:
+                            # 先完成改写 (预热表列缓存), 再安装 authorizer
+                            apply_fn = getattr(store, "_apply_tenant", None)
+                            if callable(apply_fn):
+                                sql2, args2 = apply_fn(sql, args)
+                            else:
+                                sql2, args2 = sql, tuple(args)
+                            conn.set_authorizer(auth_cb)
+                            try:
+                                return [dict(r) for r in conn.execute(sql2, tuple(args2)).fetchall()]
+                            finally:
+                                conn.set_authorizer(None)
+                    else:
+                        conn.set_authorizer(auth_cb)
+                        try:
+                            return store.query(sql, args)
+                        finally:
+                            conn.set_authorizer(None)
+                return store.query(sql, args)
+            except sqlite3.DatabaseError as exc:
+                if denied_reasons or "not authorized" in str(exc).lower():
+                    reason = denied_reasons[0] if denied_reasons else str(exc)
+                    raise PluginError(f"权限不足：{reason}") from exc
+                raise
         finally:
             store.set_tenant_scope(prev)
 
@@ -625,24 +851,40 @@ class PluginContext:
         await self._b.store.flush()
 
     # ------------------------------------------------------------ 分析
+    def _run_scoped_analytics(self, fn: Callable[[], Any]) -> Any:
+        effective_scope = self._effective_tenant_scope()
+        store = self._b.store
+        prev = getattr(store, "tenant_scope", None)
+        store.set_tenant_scope(effective_scope)
+        try:
+            return fn()
+        finally:
+            store.set_tenant_scope(prev)
+
     def analytics_series(self, room_id: str, minutes: int = 30,
                          bucket_s: int = 60) -> Dict[str, Any]:
         self.require("analytics:read", "analytics_series")
         self._note("analytics_series")
-        return self._b.analytics().series(room_id, minutes=minutes,
-                                         bucket_s=bucket_s)
+        return self._run_scoped_analytics(
+            lambda: self._b.analytics().series(room_id, minutes=minutes,
+                                               bucket_s=bucket_s)
+        )
 
     def analytics_summary(self, room_id: str, minutes: int = 60) -> Dict[str, Any]:
         self.require("analytics:read", "analytics_summary")
         self._note("analytics_summary")
-        return self._b.analytics().summary(room_id, minutes=minutes)
+        return self._run_scoped_analytics(
+            lambda: self._b.analytics().summary(room_id, minutes=minutes)
+        )
 
     def analytics_top_speakers(self, room_id: str, minutes: int = 30,
                                limit: int = 20) -> List[Dict[str, Any]]:
         self.require("analytics:read", "analytics_top_speakers")
         self._note("analytics_top_speakers")
-        return self._b.analytics().top_speakers(room_id, minutes=minutes,
-                                                limit=limit)
+        return self._run_scoped_analytics(
+            lambda: self._b.analytics().top_speakers(room_id, minutes=minutes,
+                                                     limit=limit)
+        )
 
     # ------------------------------------------------------------ 杂项
     def audit_extra(self, topic: str, payload: Any) -> None:
@@ -728,7 +970,9 @@ class PluginRecord:
     def __init__(self, plugin_id: str, manifest: Dict[str, Any], kind: str,
                  source: str, root: Optional[Path] = None):
         self.plugin_id = plugin_id
-        self.manifest = manifest
+        clean_manifest = dict(manifest or {})
+        clean_manifest.pop("installer_owner", None)
+        self.manifest = clean_manifest
         self.kind = kind
         self.source = source
         self.root = root
@@ -847,6 +1091,7 @@ class PluginManager:
         # set_installer_owner(pid, owner) 预登记归属 —— record 建好后自动
         # 落到 rec.installer_owner。dict 兜住"先声明归属、后装插件"的时序。
         self._pending_owners: Dict[str, str] = {}
+        self._record_owners: Dict[str, str] = {}
         self.stats: Dict[str, Any] = {"discovered": 0, "loaded": 0, "failed": 0,
                                       "enabled": 0, "disabled": 0, "uninstalled": 0,
                                       "crashes": 0, "denied": 0}
@@ -900,54 +1145,83 @@ class PluginManager:
 
     # ------------------------------------------------------------ 归属租户
     def installer_owner_of(self, plugin_id: str) -> Optional[str]:
-        """P1-4: 读插件归属租户 (record 未建时看 pending 预登记)。"""
-        rec = self.records.get(str(plugin_id))
-        if rec is not None:
-            return rec.installer_owner
-        return self._pending_owners.get(str(plugin_id))
-
-    def set_installer_owner(self, plugin_id: str, owner: Optional[str]) -> None:
-        """P1-4 契约入口: 安装链路 (api.py, 波 2 接线) 调用, 写入归属租户。
-
-        两种时序都支持:
-          * install 前调用 → 记入 _pending_owners, load() 建 record 时落位;
-          * install 后调用 → 直接改 rec.installer_owner (ctx 动态读, 即刻生效)。
-        owner 传 None/空串 = 撤销归属 → store_query 随即拒绝该插件。
-        """
+        """P1-4: 读插件归属租户 (优先 record, 其次宿主记录表与 pending 预登记)。"""
         pid = str(plugin_id)
         rec = self.records.get(pid)
         if rec is not None:
-            rec.installer_owner = owner
+            return rec.installer_owner
+        if pid in self._record_owners:
+            return self._record_owners[pid]
+        return self._pending_owners.get(pid)
+
+    def set_pending_owner(self, plugin_id: str, owner_id: Optional[str]) -> None:
+        """CRIT-06 契约入口: 宿主 API 在 install()/load() 前预登记归属租户。"""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return
+        owner = str(owner_id).strip() if owner_id else ""
         if owner:
-            self._pending_owners[pid] = str(owner)
+            self._pending_owners[pid] = owner
         else:
             self._pending_owners.pop(pid, None)
 
+    def set_installer_owner(self, plugin_id: str, owner: Optional[str]) -> None:
+        """P1-4 / CRIT-06 契约入口: 宿主写入归属租户 (绝不信赖 manifest.json)。"""
+        pid = str(plugin_id)
+        owner_clean = str(owner).strip() if owner else None
+        rec = self.records.get(pid)
+        if rec is not None:
+            rec.installer_owner = owner_clean
+            if owner_clean:
+                rec.review["installer_owner"] = owner_clean
+            else:
+                rec.review.pop("installer_owner", None)
+        if owner_clean:
+            self._pending_owners[pid] = owner_clean
+            self._record_owners[pid] = owner_clean
+        else:
+            self._pending_owners.pop(pid, None)
+            self._record_owners.pop(pid, None)
+
     def _resolve_installer_owner(self, plugin_id: str,
                                  manifest: Dict[str, Any]) -> Optional[str]:
-        """归属租户三级来源 (按优先级): manifest 显式字段 > pending 预登记
-        > 安装时落库的 manifest JSON (进程重启后磁盘 manifest 不带该字段,
-        从 plugins 表的 manifest 列读回 —— _persist 存的是写入时的完整 dict)。
+        """归属租户可信来源 (CRIT-06): 严禁信任 manifest.get('installer_owner')!
+
+        始终先从 manifest 剥除 'installer_owner', 仅从宿主维护的来源解析:
+          1. self._pending_owners (install/load 前由宿主 API 写入);
+          2. self._record_owners (进程内宿主缓存);
+          3. plugins 表的 review 元数据列 (宿主持久化, 非插件作者控制的 manifest)。
         """
-        owner = manifest.get("installer_owner")
+        if isinstance(manifest, dict):
+            manifest.pop("installer_owner", None)
+        pid = str(plugin_id)
+        owner = self._pending_owners.pop(pid, None)
         if owner:
-            return str(owner)
-        owner = self._pending_owners.pop(str(plugin_id), None)
-        if owner:
-            return str(owner)
+            owner_s = str(owner).strip()
+            if owner_s:
+                self._record_owners[pid] = owner_s
+                return owner_s
+        cached = self._record_owners.get(pid)
+        if cached:
+            return cached
         try:
             row = self.store.query_one(
-                "SELECT manifest FROM plugins WHERE plugin_id=?", (plugin_id,))
+                "SELECT review FROM plugins WHERE plugin_id=?", (pid,))
         except Exception:                        # 表结构异常时按无归属处理
             return None
         if not row:
             return None
         try:
-            m = json.loads(row["manifest"])
+            rv = json.loads(row["review"] or "{}")
         except Exception:
             return None
-        owner = (m or {}).get("installer_owner")
-        return str(owner) if owner else None
+        owner = (rv or {}).get("installer_owner")
+        if owner:
+            owner_s = str(owner).strip()
+            if owner_s:
+                self._record_owners[pid] = owner_s
+                return owner_s
+        return None
 
     # ------------------------------------------------------------ 连接加固
     def _harden_store_conn(self) -> None:
@@ -1025,8 +1299,16 @@ class PluginManager:
         IM 真发面 / 评论 AI 发布面 / 插件安装面的**具体键** —— 不用整段
         前缀, 否则插件连无害键 (im.rate_limit_per_min) 也改不了。
         """
+        p_norm = str(path or "").strip()
+        if p_norm.startswith("cfg."):
+            p_norm = p_norm[4:]
         for p in PROTECTED_SETTINGS:
-            if path == p or path.startswith(p):
+            hit = (
+                p_norm == p
+                or p_norm.startswith(p)
+                or (p.endswith(".") and p_norm == p[:-1])
+            )
+            if hit:
                 self.audit(plugin_id, "plugin.setting_blocked", {"path": path},
                            blocking=False)
                 raise PluginPermissionError(plugin_id, "settings:write",
@@ -1043,12 +1325,16 @@ class PluginManager:
                                         "security.allow_write=false, 写操作总开关关闭")
 
     def read_accounts(self, owner: Optional[str] = None) -> List[Dict[str, Any]]:
+        owner_clean = str(owner or "").strip()
+        # CRIT-06: fail-closed —— 缺失归属租户时返回空列表，绝不回退全量账号
+        if not owner_clean:
+            return []
         from .accounts import store as acc_store
         out: List[Dict[str, Any]] = []
         for a in acc_store().list():
             # SEC-36: 非 admin 插件仅允许读取归属于自身的账号公开元数据
-            if owner and owner != "admin":
-                if getattr(a, "owner_id", "admin") != owner:
+            if owner_clean != "admin":
+                if getattr(a, "owner_id", "admin") != owner_clean:
                     continue
             pub = a.public() if hasattr(a, "public") else {"account_id": a.account_id}
             pub.pop("cookies", None)
@@ -1152,7 +1438,10 @@ class PluginManager:
                 "plugin_id 不合法: %r (须匹配 ^[a-z0-9][a-z0-9._-]{1,63}$, "
                 "拒绝盘符/绝对路径/'..')" % pid)
         root = self.install_dir().resolve()
-        dest = (root / pid).resolve()
+        raw_dest = root / pid
+        if raw_dest.is_symlink():
+            raise PluginLoadError("拒绝解包至符号链接目标: %s" % raw_dest)
+        dest = raw_dest.resolve()
         if dest.parent != root:
             # 双保险: 即使白名单未来放宽, 也能兜住任何"拼接结果不在根目录
             # 下一级"的情况 (含符号链接解析后逃逸)。
@@ -1176,6 +1465,7 @@ class PluginManager:
                                               % info.filename)
                 prefix = _single_prefix([i.filename.replace("\\", "/")
                                          for i in infos])
+                total_written = 0
                 for info in infos:
                     norm = info.filename.replace("\\", "/")
                     if prefix and norm.startswith(prefix + "/"):
@@ -1187,8 +1477,24 @@ class PluginManager:
                         raise PluginLoadError("拒绝 zip 条目越界: %s"
                                               % info.filename)
                     target.parent.mkdir(parents=True, exist_ok=True)
+                    # CRIT-06: 流式按实际解压字节严格计数，防御伪造 header file_size 的 zip 炸弹
+                    file_written = 0
                     with zf.open(info) as src, open(target, "wb") as dst:
-                        shutil.copyfileobj(src, dst)
+                        while True:
+                            chunk = src.read(65536)
+                            if not chunk:
+                                break
+                            file_written += len(chunk)
+                            if file_written > _ZIP_MAX_FILE_BYTES:
+                                raise PluginLoadError(
+                                    "zip 单文件实际解压体积超过上限 %dMB: %s"
+                                    % (_ZIP_MAX_FILE_BYTES >> 20, info.filename))
+                            total_written += len(chunk)
+                            if total_written > _ZIP_MAX_TOTAL_BYTES:
+                                raise PluginLoadError(
+                                    "zip 实际解压总量超过上限 %dMB"
+                                    % (_ZIP_MAX_TOTAL_BYTES >> 20))
+                            dst.write(chunk)
             if not (dest / MANIFEST_NAME).is_file():
                 raise PluginLoadError("解包后找不到 %s: %s"
                                       % (MANIFEST_NAME, dest))
@@ -1777,6 +2083,8 @@ class PluginManager:
         pid = str(plugin_id)
         await self.unload(pid)
         rec = self.records.pop(pid, None)
+        self._record_owners.pop(pid, None)
+        self._pending_owners.pop(pid, None)
         self.bus.unsubscribe_plugin(pid)
         await self.store.submit(
             "DELETE FROM plugins WHERE plugin_id=?", (pid,))
@@ -1793,14 +2101,24 @@ class PluginManager:
             desc = self._find(pid)
             if desc:
                 p = Path(desc["source"])
+                install_root = self.install_dir().resolve()
                 try:
-                    if p.is_dir():
-                        shutil.rmtree(p, ignore_errors=True)
-                        removed.append(str(p))
-                    elif p.is_file():
+                    if p.is_symlink():
+                        if p.parent.resolve() != install_root:
+                            raise PluginLoadError("卸载符号链接目标越界: %s" % p)
                         p.unlink()
                         removed.append(str(p))
-                except OSError as exc:
+                    else:
+                        resolved = p.resolve()
+                        if resolved.parent != install_root:
+                            raise PluginLoadError("卸载目标越界: %s" % p)
+                        if resolved.is_dir():
+                            shutil.rmtree(resolved, ignore_errors=True)
+                            removed.append(str(resolved))
+                        elif resolved.is_file():
+                            resolved.unlink()
+                            removed.append(str(resolved))
+                except (OSError, PluginLoadError) as exc:
                     removed.append("删除失败 %s: %s" % (p, exc))
         self.stats["uninstalled"] += 1
         self.bus.publish("plugin.state",
@@ -2055,10 +2373,13 @@ class PluginManager:
         return {r["plugin_id"]: r["state"] for r in rows}
 
     async def _persist(self, rec: PluginRecord, state: str) -> None:
-        m = rec.manifest
+        m = dict(rec.manifest)
+        m.pop("installer_owner", None)
         review = dict(rec.review)
         review["state"] = state
         review["crashes"] = rec.crashes
+        if rec.installer_owner:
+            review["installer_owner"] = rec.installer_owner
         if rec.last_error:
             review["last_error"] = rec.last_error
         await self.store.submit(
@@ -2210,6 +2531,100 @@ def _tenant_scope_for(owner: str) -> Any:
     from .store import TenantScope        # 函数内 import: 避免模块级环
     owner = str(owner)
     return TenantScope(account_ids=(), owner_id=owner, is_admin=(owner == "admin"))
+
+
+def _tenant_scope_for_user(uid: str) -> Any:
+    """为当前 HTTP 非管理员用户构造只读 TenantScope (含其名下账号)。"""
+    from .store import TenantScope
+    uid_s = str(uid or "").strip()
+    if not uid_s:
+        return TenantScope(account_ids=(), owner_id="", is_admin=False)
+    aids: Tuple[str, ...] = ()
+    try:
+        from .accounts import store as acc_store
+        aids = tuple(
+            a.account_id for a in acc_store().list(owner_id=uid_s, is_admin=False)
+        )
+    except Exception:
+        aids = ()
+    return TenantScope(account_ids=aids, owner_id=uid_s, is_admin=False)
+
+
+def current_actor_info() -> Dict[str, Any]:
+    """安全门面: 读取当前调用者身份摘要 (供官方套件做多租户隔离与管理员门禁, 无需直引 console.auth)。"""
+    try:
+        from .auth import current_user_var, in_http_request_var
+        raw = current_user_var.get()
+        in_http = bool(in_http_request_var.get())
+    except Exception:
+        raw = None
+        in_http = False
+    if isinstance(raw, dict):
+        uid = str(raw.get("id") or "").strip()
+        role = str(raw.get("role") or "")
+        is_admin = (role == "admin")
+        return {
+            "id": uid,
+            "role": role,
+            "is_admin": is_admin,
+            "authenticated": bool(uid),
+            "in_http": in_http,
+        }
+    return {
+        "id": "",
+        "role": "",
+        "is_admin": False,
+        "authenticated": False,
+        "in_http": in_http,
+    }
+
+
+def check_current_user_feature(feature: str, **kwargs: Any) -> Tuple[bool, str, Dict[str, Any]]:
+    """安全门面: 校验当前调用者的 VIP 功能权限 (供官方套件复用, 无需直引 console.user_auth)。"""
+    actor = current_actor_info()
+    if actor["is_admin"]:
+        return True, "", {}
+    uid = actor["id"]
+    if not uid:
+        if actor["in_http"]:
+            return False, "未登录，无权调用该功能", {}
+        return False, "缺少有效用户身份，拒绝调用受限功能", {}
+    try:
+        from .user_auth import check_user_feature
+        return check_user_feature(uid, feature, **kwargs)
+    except Exception as exc:
+        return False, "功能权限校验异常: %s" % exc, {}
+
+
+def im_settings_getter() -> Callable[..., Any]:
+    """安全门面: 为官方套件 IMSender 提供真实宿主设置访问器 (仅白名单键, 不可用时 fail-closed)。"""
+    _safe_defaults: Dict[str, Any] = {
+        "security.allow_write": False,
+        "security.allow_order": False,
+        "im.kill_switch": True,
+        "im.mode": "draft",
+        "im.allow_protocol_send": False,
+        "im.rate_limit_per_min": 3,
+        "im.daily_limit": 50,
+        "im.require_human_confirm": True,
+        "im.inject_guard": True,
+    }
+
+    def _get(path: str, default: Any = None) -> Any:
+        key = str(path or "")
+        if key not in _IM_GATE_ALLOWED_SETTINGS:
+            return default
+        try:
+            from . import api as apimod
+            sg = apimod._state.get("settings")
+            if sg is not None:
+                v = sg.get(key)
+                return default if v is None else v
+        except Exception:
+            pass
+        return _safe_defaults.get(key, default)
+
+    return _get
 
 
 def re_sub(s: str) -> str:

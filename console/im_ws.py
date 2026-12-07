@@ -140,10 +140,13 @@ _SCHEMAS = {
     },
 }
 
-_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like "
-    "Gecko) Chrome/155.0.0.0 Safari/537.36"
-)
+try:
+    from .session_guard import CANONICAL_WEB_UA as _UA
+except Exception:
+    _UA = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like "
+        "Gecko) Chrome/136.0.7103.59 Safari/537.36"
+    )
 
 
 def device_id_for(channel, cookie_dict=None):
@@ -1804,7 +1807,7 @@ def stop_all_clients(timeout=8.0):
 
 async def _connect_ws(url, headers, proxy=None):
     """Open one websocket; support websockets 17 (additional_headers) and old."""
-    common = dict(subprotocols=["pbbp2"], max_size=None, ping_interval=None,
+    common = dict(subprotocols=["pbbp2"], max_size=8 * 1024 * 1024, ping_interval=None,
                   open_timeout=20, close_timeout=3)
     if proxy:
         common["proxy"] = proxy

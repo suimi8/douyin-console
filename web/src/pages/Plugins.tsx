@@ -620,7 +620,13 @@ function ImportCard(props: { onInstalled: () => void }) {
         {t('plugin.imp.warn')}
       </div>
       {(local.error || gh.error) ? (
-        <ErrorBox error={local.error ?? gh.error} onRetry={() => (local.clear(), gh.clear())} />
+        <ErrorBox
+          error={local.error ?? gh.error}
+          onClose={() => {
+            local.clear()
+            gh.clear()
+          }}
+        />
       ) : null}
       {msg ? <div className="muted hint">{msg}</div> : null}
     </Card>
@@ -972,7 +978,10 @@ function InstalledTab(props: {
                           size="sm"
                           kind="danger"
                           disabled={act.busy}
-                          onClick={() => setUninstallId(id)}
+                          onClick={() => {
+                            act.clear()
+                            setUninstallId(id)
+                          }}
                         >
                           {props.isAdmin ? t('plugin.btn.uninstall') : '删除'}
                         </Button>
@@ -986,7 +995,7 @@ function InstalledTab(props: {
 
           {act.error && (
             <div style={{ marginTop: 8 }}>
-              <ErrorBox error={act.error} onRetry={act.clear} />
+              <ErrorBox error={act.error} onClose={act.clear} />
             </div>
           )}
         </Card>
@@ -1056,7 +1065,7 @@ function InstalledTab(props: {
             )}
             {act.error && (
               <div style={{ marginTop: 8 }}>
-                <ErrorBox error={act.error} />
+                <ErrorBox error={act.error} onClose={act.clear} />
               </div>
             )}
           </>
@@ -1781,7 +1790,7 @@ function PanelForm(props: { pluginId: string; data: unknown }) {
       </Row>
       {save.error && (
         <div style={{ marginTop: 6 }}>
-          <ErrorBox error={save.error} />
+          <ErrorBox error={save.error} onClose={save.clear} />
         </div>
       )}
       {save.result && !save.error && (
@@ -1882,7 +1891,12 @@ function MarketTab(props: {
   )
   const aiA = useAction(async (id: string) => {
     try {
-      const r = await api.post<AiReviewResp>(`/api/plugins/market/${encodeURIComponent(id)}/ai_review`)
+      const r = await api.post<AiReviewResp>(
+        `/api/plugins/market/${encodeURIComponent(id)}/ai_review`,
+        undefined,
+        undefined,
+        120000,
+      )
       setReviews((cur) => ({ ...cur, [id]: r }))
       setAiErrors((cur) => {
         const next = { ...cur }
@@ -2107,7 +2121,10 @@ function MarketTab(props: {
                                 size="sm"
                                 kind="danger"
                                 disabled={lifecycleA.busy}
-                                onClick={() => setDeleteTarget(e)}
+                                onClick={() => {
+                                  lifecycleA.clear()
+                                  setDeleteTarget(e)
+                                }}
                               >
                                 {props.isAdmin ? '全局卸载' : '删除插件'}
                               </Button>
@@ -2184,13 +2201,13 @@ function MarketTab(props: {
 
         {lifecycleA.error && (
           <div style={{ marginTop: 8 }}>
-            <ErrorBox error={lifecycleA.error} onRetry={lifecycleA.clear} />
+            <ErrorBox error={lifecycleA.error} onClose={lifecycleA.clear} />
           </div>
         )}
 
         {checkA.error && (
           <div style={{ marginTop: 8 }}>
-            <ErrorBox error={checkA.error} onRetry={checkA.clear} />
+            <ErrorBox error={checkA.error} onClose={checkA.clear} />
             <div className="muted hint">
               {t('plugin.market.static_req_failed')}
             </div>
@@ -2229,6 +2246,7 @@ function MarketTab(props: {
               catalog={props.catalog}
               check={checks[installTarget.plugin_id]}
               error={installA.error}
+              onCloseError={installA.clear}
             />
           ) : null
         }
@@ -2249,11 +2267,18 @@ function MarketTab(props: {
           void lifecycleA.run({ cid: canonicalIdOf(deleteTarget), kind: 'uninstall' })
         }}
         body={
-          <p>
-            {props.isAdmin
-              ? '将从宿主机 installed 目录卸载并停止该插件，它仍保留在插件市场中，随时可一键重新安装。'
-              : '仅从您个人工作区移除该插件（不影响管理员和其他用户），您随时可以在插件市场一键重新安装。'}
-          </p>
+          <>
+            <p>
+              {props.isAdmin
+                ? '将从宿主机 installed 目录卸载并停止该插件，它仍保留在插件市场中，随时可一键重新安装。'
+                : '仅从您个人工作区移除该插件（不影响管理员和其他用户），您随时可以在插件市场一键重新安装。'}
+            </p>
+            {lifecycleA.error && (
+              <div style={{ marginTop: 8 }}>
+                <ErrorBox error={lifecycleA.error} onClose={lifecycleA.clear} />
+              </div>
+            )}
+          </>
         }
       />
     </>
@@ -2271,6 +2296,7 @@ function InstallConfirmBody(props: {
   catalog?: Catalog
   check?: StaticCheck
   error: unknown
+  onCloseError?: () => void
 }) {
   const perms = props.entry.permissions ?? []
   const danger = perms.filter((n) => isDangerous(props.catalog, n))
@@ -2334,7 +2360,7 @@ function InstallConfirmBody(props: {
 
       {props.error ? (
         <div>
-          <ErrorBox error={props.error} />
+          <ErrorBox error={props.error} onClose={props.onCloseError} />
           <div className="muted hint">
             HTTP 428 = 请求缺 confirm (本页只在二次确认后才发 confirm:true, 出现说明请求被中间层改过);
             HTTP 400 = 后端跑了静态校验或 sha256 比对并失败, 文件没有被复制。

@@ -21,21 +21,50 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import os
 import re
 import time
 import urllib.parse
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from protocol import douyin_client_v5 as V
 from protocol.douyin_client_v5 import CLIENT_PARAMS, ENDPOINTS, SECSDK_PATHS
 
 from . import play_candidates, stat_meta
-from .http import DouyinHttp, build_url, get_http, sign_params
+from .http import DouyinHttp, Resp, build_url, get_http, sign_params
+
+logger = logging.getLogger("console.aweme_async")
 
 _MS_CACHE: Dict[str, Any] = {"ts": 0.0, "v": ""}
+_ASCII_CA_BUNDLE: Optional[str] = None
+
+
+def _get_ascii_ca_bundle() -> Optional[str]:
+    """将 certifi CA 证书复制到纯 ASCII 临时目录，避免 libcurl 在含中文工作目录路径下加载失败。"""
+    global _ASCII_CA_BUNDLE
+    if _ASCII_CA_BUNDLE and os.path.isfile(_ASCII_CA_BUNDLE):
+        return _ASCII_CA_BUNDLE
+    try:
+        import shutil
+        import tempfile
+        import certifi
+        src = certifi.where()
+        if src and src.isascii() and os.path.isfile(src):
+            _ASCII_CA_BUNDLE = src
+            return src
+        dst = os.path.join(tempfile.gettempdir(), "dy_cacert_ascii.pem")
+        if src and os.path.isfile(src):
+            if not os.path.isfile(dst) or os.path.getsize(dst) != os.path.getsize(src):
+                shutil.copyfile(src, dst)
+            _ASCII_CA_BUNDLE = dst
+            return dst
+    except Exception:
+        pass
+    return None
 
 # ==================================================================== W3: detail 兜底链
-# 2026-10-21 全样本取证 (D:\Downloads\抖音逆向 console 解析链):
+# 2026-10-21 全样本取证 (console 解析链):
 #   * multi/aweme/detail (HOST_MAIN/HJ、request_source 600/3/0、origin_type
 #     quick_player/General/general/chat、msToken 有/无、a_bogus 有/无、POST)
 #     服务端一律 200 + 0 字节 —— 判定为 Janus 风控空壳 (X-Janus-Info 响应头)。
@@ -92,17 +121,36 @@ def _ensure_detail_endpoints() -> None:
 
 
 def classify_detail_headers(headers: Any) -> Optional[str]:
-    """有 X-Vc-Bdturing-Parameters 人机验证头时归类滑块挑战。"""
+    """有 X-Vc-Bdturing-Parameters 人机验证头（明文或 Base64 JSON）时归类滑块挑战。"""
+    import base64
+    raw = ""
     try:
-        raw = headers.get("X-Vc-Bdturing-Parameters") \
-              or headers.get("x-vc-bdturing-parameters") or ""
+        if hasattr(headers, "get"):
+            raw = headers.get("X-Vc-Bdturing-Parameters") \
+                  or headers.get("x-vc-bdturing-parameters") or ""
+        if not raw and isinstance(headers, dict):
+            for k, v in headers.items():
+                if str(k).lower() == "x-vc-bdturing-parameters" and v:
+                    raw = str(v)
+                    break
     except Exception:
         raw = ""
     if not raw:
         return None
-    low = str(raw).lower()
-    if '"type":"verify"' in low and '"code":"10000"' in low:
-        return _REASON_BDTURING
+    candidates = [str(raw)]
+    try:
+        b = str(raw).strip()
+        pad = (-len(b)) % 4
+        if pad < 3:
+            decoded = base64.b64decode(b + "=" * pad).decode("utf-8", "ignore")
+            if decoded:
+                candidates.append(decoded)
+    except Exception:
+        pass
+    for txt in candidates:
+        low = txt.lower().replace(" ", "")
+        if '"type":"verify"' in low and ('"code":"10000"' in low or '"subtype":"slide"' in low):
+            return _REASON_BDTURING
     return None
 
 
@@ -364,48 +412,251 @@ class AwemeClient:
         self.store = store
         self.calls = 0
         self.errors = 0
+        self._csrf_cache: Dict[str, Tuple[str, str, float]] = {}
+
+    async def _fetch_comment_protocol(
+        self,
+        url: str,
+        *,
+        method: str = "POST",
+        headers: Optional[Dict[str, str]] = None,
+        body: Optional[bytes] = None,
+        timeout: float = 30.0,
+    ) -> Any:
+        """评论纯协议请求传输层：优先用 curl_cffi (Chrome 136 TLS/HTTP2) 对齐真实浏览器握手。
+
+        测试 mock 或未安装 curl_cffi 时自动回退到 ``self.http.fetch``。
+        """
+        use_cffi = (
+            isinstance(self.http, DouyinHttp)
+            and (os.environ.get("DY_COMMENT_NO_CURL_CFFI") or "").strip() != "1"
+        )
+        if use_cffi:
+            try:
+                from curl_cffi.requests import AsyncSession
+                ca_path = _get_ascii_ca_bundle()
+                proxy_url = None
+                try:
+                    proxy_url = self.acct.get_proxy_url()
+                except Exception:
+                    proxy_url = None
+                if self.limiter is not None:
+                    await self.limiter.acquire()
+                t0 = time.monotonic()
+                session_kwargs: Dict[str, Any] = {
+                    "impersonate": "chrome136",
+                    "verify": ca_path if ca_path else True,
+                }
+                if proxy_url:
+                    session_kwargs["proxy"] = proxy_url
+                async with AsyncSession(**session_kwargs) as sess:
+                    r = await sess.request(
+                        method,
+                        url,
+                        headers=dict(headers or {}),
+                        data=body,
+                        timeout=timeout,
+                    )
+                el = time.monotonic() - t0
+                # 保留多条 Set-Cookie 头以便 _capture_cookies 安全解析
+                raw_hdrs: Dict[str, Any] = {}
+                try:
+                    if hasattr(r.headers, "multi_items"):
+                        sc_list = []
+                        for k, v in r.headers.multi_items():
+                            lk = str(k).lower()
+                            if lk == "set-cookie":
+                                sc_list.append(str(v))
+                            else:
+                                raw_hdrs[lk] = str(v)
+                        if sc_list:
+                            raw_hdrs["set-cookie"] = sc_list
+                    else:
+                        raw_hdrs = {str(k).lower(): str(v) for k, v in dict(r.headers).items()}
+                except Exception:
+                    raw_hdrs = {str(k).lower(): str(v) for k, v in dict(r.headers).items()}
+                return Resp(int(r.status_code), bytes(r.content or b""), raw_hdrs, el, url)
+            except Exception as exc:
+                logger.debug("[comment_protocol] curl_cffi 回退至 httpx: %s", exc)
+        return await self.http.fetch(
+            url, method=method, headers=headers, body=body,
+            timeout=timeout, limiter=self.limiter,
+        )
 
     # ------------------------------------------------------------ 底层
-    async def _capture_cookies(self, resp: Any) -> None:
-        """从响应 Set-Cookie 捕获 UIFID / msToken 并回写账号物料。
+    async def _fetch_csrf_token(
+        self,
+        host: str,
+        path: str,
+        referer: str,
+        *,
+        force_refresh: bool = False,
+    ) -> Tuple[str, str]:
+        """向主站发起真实 HEAD 握手获取 x-secsdk-csrf-token 与 csrf_session_id。
 
-        扫码后浏览器常常只先种 ``UIFID_TEMP``；正式 ``UIFID`` 会在后续
-        受保护请求的响应头里下发。这里捕获并持久化，避免账号一直显示
-        “物料缺失 / Sign Invalid”。
+        实测结论：
+        - www-hj.douyin.com 对 comment/publish 返回 403 (api domain not register)；
+        - www.douyin.com 返回 200 + x-ware-csrf-token: 0,<token>,<ttl>,success,<csrf_session_id>
+          以及 Set-Cookie: csrf_session_id=<id>。
+        """
+        cache_key = "%s%s" % (host, path)
+        now = time.time()
+        if not force_refresh:
+            hit = self._csrf_cache.get(cache_key)
+            if hit and hit[0] and now < hit[2]:
+                return hit[0], hit[1]
+        if not isinstance(self.http, DouyinHttp):
+            return "DOWNGRADE", ""
+        ck = "; ".join("%s=%s" % (k, v) for k, v in self.acct.cookies.items())
+        hdrs = {
+            "User-Agent": V.UA,
+            "Origin": "https://www.douyin.com",
+            "Referer": referer,
+            "Cookie": ck,
+            "x-secsdk-csrf-request": "1",
+            "x-secsdk-csrf-version": "1.2.22",
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Dest": "empty",
+        }
+        url = "https://%s%s" % (host, path)
+        try:
+            resp = await self._fetch_comment_protocol(
+                url, method="HEAD", headers=hdrs, timeout=10.0,
+            )
+            headers = getattr(resp, "headers", None) or {}
+            raw_csrf = ""
+            if hasattr(headers, "get"):
+                raw_csrf = str(headers.get("x-ware-csrf-token") or headers.get("X-Ware-Csrf-Token") or "")
+            parts = raw_csrf.split(",")
+            token = ""
+            csrf_sid = ""
+            if len(parts) >= 2 and parts[0].strip() == "0" and parts[1].strip():
+                token = parts[1].strip()
+            if len(parts) >= 5 and parts[4].strip():
+                csrf_sid = parts[4].strip()
+            # 也从 Set-Cookie 提取 csrf_session_id
+            sc_items: List[str] = []
+            if hasattr(headers, "get_list"):
+                sc_items.extend(headers.get_list("set-cookie"))
+            elif isinstance(headers, dict):
+                raw_sc = headers.get("set-cookie") or headers.get("Set-Cookie")
+                if isinstance(raw_sc, (list, tuple)):
+                    sc_items.extend(str(x) for x in raw_sc)
+                elif raw_sc:
+                    sc_items.append(str(raw_sc))
+            for sc_line in sc_items:
+                if sc_line.startswith("csrf_session_id="):
+                    csrf_sid = sc_line.split(";", 1)[0].split("=", 1)[1].strip()
+            if csrf_sid:
+                self.acct.cookies["csrf_session_id"] = csrf_sid
+            if token:
+                self._csrf_cache[cache_key] = (token, csrf_sid, now + 600.0)
+                return token, csrf_sid
+        except Exception as exc:
+            logger.debug("[csrf_handshake] %s 失败: %s", url, exc)
+        return "DOWNGRADE", str(self.acct.cookies.get("csrf_session_id") or "")
+
+    def _build_ticket_guard_headers(self, path: str) -> Dict[str, str]:
+        """纯 Python 生成完整的 bd-ticket-guard-* 签名头（0 浏览器启动，~0.5ms）。
+
+        安全硬约束（防 KICK 踢线）：
+        - 只有当账号持有匹配的 EC 私钥 + ticket + ts_sign 时，才生成并附带完整
+          ``bd-ticket-guard-client-data`` 签名头；
+        - 绝不再发送“只有 ``bd-ticket-guard-ree-public-key`` 却缺少 ``client-data``”的半残头，
+          否则会被抖音 Token-Binding 网关判为窃取 Cookie 并立刻踢线（status_code=8）。
+        """
+        sm = getattr(self.acct, "sign_material", {}) or {}
+        cks = getattr(self.acct, "cookies", {}) or {}
+        try:
+            from cryptography.hazmat.primitives import serialization
+            from .ticket_guard import (
+                TicketGuard,
+                assess_account_ticket_guard,
+                parse_page_guard_cookie,
+                sign_path,
+                unwrap_ticket_cookie,
+            )
+        except Exception as exc:
+            logger.debug("[ticket_guard] 依赖不可用: %s", exc)
+            return {}
+
+        info = assess_account_ticket_guard(cks, sm)
+        if not (info.get("has_priv_key") and info.get("key_matched")
+                and info.get("has_ticket") and info.get("has_ts_sign")):
+            return {}
+
+        pg = parse_page_guard_cookie(cks)
+        priv_pem = str(sm.get("tg_priv_key") or "").strip()
+        ticket = (
+            str(sm.get("tg_ticket") or "").strip()
+            or unwrap_ticket_cookie(cks.get("bd_ticket_guard_ticket", ""))
+            or unwrap_ticket_cookie(cks.get("_bd_ticket_crypt_cookie", ""))
+        )
+        ts_sign = (
+            str(sm.get("tg_ts_sign") or "").strip()
+            or unwrap_ticket_cookie(cks.get("bd_ticket_guard_tssign", ""))
+            or str(pg.get("ts_sign") or "").strip()
+        )
+        aes_sign_safari = (
+            str(sm.get("tg_aes_sign_safari") or "").strip()
+            or str(pg.get("aes_sign_safari") or "").strip()
+        )
+        server_cert = str(sm.get("tg_server_cert") or "").strip()
+
+        try:
+            key = serialization.load_pem_private_key(priv_pem.encode("utf-8"), password=None)
+            tg = TicketGuard.__new__(TicketGuard)
+            tg.key_file = None
+            tg._key = key
+            hmac_key = None
+            try:
+                hmac_key = tg.derive_hmac_key(server_cert_pem=server_cert, allow_live_page=False)
+            except Exception:
+                hmac_key = None
+            _, hdrs = tg.build_client_data(
+                ticket,
+                sign_path(path),
+                ts_sign,
+                timestamp=int(time.time()),
+                hmac_key=hmac_key,
+                host="web",
+                aes_sign_safari=aes_sign_safari,
+                t_trust=True,
+            )
+            hdrs["bd-ticket-guard-iteration-version"] = "1"
+            return hdrs
+        except Exception as exc:
+            logger.debug("[ticket_guard] 纯 Python 签名失败: %s", exc)
+            return {}
+    async def _capture_cookies(self, resp: Any) -> None:
+        """从响应 Set-Cookie 安全捕获并增量回写抖音自动续签的会话与签名 Cookie。
+
+        覆盖 UIFID / msToken / sid_guard / sessionid / sessionid_ss / sid_tt /
+        ttwid / passport_csrf_token / bd_ticket_guard_* 等关键票据；严格过滤空值
+        与 Max-Age=0 删除指令，避免误清有效登录态。
         """
         try:
-            raw = (resp.headers.get("set-cookie")
-                   or resp.headers.get("Set-Cookie") or "")
-        except Exception:
-            raw = ""
-        if not raw:
-            return
-        found: Dict[str, str] = {}
-        for name in ("UIFID", "msToken"):
-            m = re.search(r"(?:^|[,\s])%s=([^;,\s]+)" % name, raw)
-            if m:
-                found[name] = m.group(1)
-        if not found:
-            return
-        changed = False
-        for k, v in found.items():
-            if not v:
-                continue
-            if self.acct.cookies.get(k) != v:
-                self.acct.cookies[k] = v
-                changed = True
-            sig_key = "uifid" if k == "UIFID" else "msToken"
-            if self.acct.sign_material.get(sig_key) != v:
-                self.acct.sign_material[sig_key] = v
-                changed = True
-        if not changed:
-            return
-        try:
-            from .accounts import store as account_store
-            await asyncio.to_thread(
-                account_store().update, self.acct.account_id,
-                cookies=dict(self.acct.cookies),
-                uid=self.acct.sign_material.get("uid"))
+            from . import session_guard as _sg
+            headers = getattr(resp, "headers", None)
+            found = _sg.parse_set_cookie_headers(headers)
+            if not found:
+                return
+            merged, changed = _sg.merge_refreshed_cookies(
+                self.acct.cookies, found, sign_material=self.acct.sign_material
+            )
+            if not changed:
+                return
+            self.acct.cookies.update({k: merged[k] for k in changed})
+            aid = str(getattr(self.acct, "account_id", "") or "")
+            if aid:
+                await asyncio.to_thread(
+                    _sg.persist_refreshed_cookies_sync,
+                    aid,
+                    {k: merged[k] for k in changed},
+                    uid=self.acct.sign_material.get("uid"),
+                    acct_obj=self.acct,
+                )
         except Exception:
             pass
 
@@ -440,6 +691,7 @@ class AwemeClient:
             except Exception:
                 bridge = None
         url = ""
+        used_abogus = False
         if bridge is not None:
             try:
                 r = bridge.sign("https://%s%s?%s" % (host, path, qs),
@@ -448,6 +700,7 @@ class AwemeClient:
                 if ab:
                     url = "https://%s%s?%s&a_bogus=%s" % (
                         host, path, qs, urllib.parse.quote(ab, safe=""))
+                    used_abogus = True
             except Exception:
                 url = ""
         if not url:
@@ -455,9 +708,10 @@ class AwemeClient:
             url = build_url(host, path, qs, sig["X-Bogus"])
 
         ck = "; ".join("%s=%s" % (k, v) for k, v in self.acct.cookies.items())
+        referer = "https://www.douyin.com/user/self?showTab=like" if name == "aweme_favorite" else ("https://%s/" % host)
         h = {
             "User-Agent": V.UA,
-            "Referer": "https://%s/" % host,
+            "Referer": referer,
             "Origin": "https://www.douyin.com",
             "Cookie": ck,
             "Accept": "application/json, text/plain, */*",
@@ -465,6 +719,13 @@ class AwemeClient:
             "x-tt-passport-csrf-token": self.acct.cookies.get("passport_csrf_token", ""),
         }
         h.update(sig_headers)
+        if name == "aweme_favorite":
+            tg_hdrs = self._build_ticket_guard_headers(path)
+            if tg_hdrs:
+                h.update(tg_hdrs)
+            dtrait_val = str(sm.get("dtrait") or "").strip()
+            if dtrait_val:
+                h["x-tt-session-dtrait"] = dtrait_val
         if path in SECSDK_PATHS:
             try:
                 from protocol.douyin_client_v5 import web_sign
@@ -486,8 +747,52 @@ class AwemeClient:
             raise
         await self._capture_cookies(resp)
         try:
-            return resp.json()
+            data = resp.json()
+            if name == "profile_self" and isinstance(data, dict):
+                _aid = str(getattr(self.acct, "account_id", "") or "")
+                if _aid:
+                    try:
+                        from . import session_guard as _sg
+                        _sc = data.get("status_code")
+                        _u = data.get("user") or {}
+                        if _sc == 8 or "未登录" in str(data.get("status_msg") or "") or (_sc == 0 and not _u.get("uid")):
+                            _sg.mark_session_invalid(
+                                _aid,
+                                "抖音网页登录态已失效（profile/self 返回用户未登录），已自动熔断保护，请重新扫码或导入 Cookie",
+                                code="session_expired",
+                            )
+                        elif _sc == 0 and _u.get("uid"):
+                            _sg.mark_session_healthy(_aid)
+                    except Exception:
+                        pass
+            return data
         except Exception:
+            slide = classify_detail_headers(getattr(resp, "headers", None))
+            # 命中人机验证（X-Vc-Bdturing-Parameters 滑块挑战）时立刻停手，不再重复撞接口
+            if not slide and used_abogus and sig.get("X-Bogus"):
+                try:
+                    fb_h = dict(h)
+                    fb_h["X-Bogus"] = sig["X-Bogus"]
+                    fb_url = build_url(host, path, qs, sig["X-Bogus"])
+                    if path in SECSDK_PATHS:
+                        try:
+                            from protocol.douyin_client_v5 import web_sign
+                            fb_url, s2_fb, eh_fb = web_sign(fb_url, ck)
+                            if s2_fb:
+                                fb_h["x-secsdk-web-signature"] = s2_fb
+                                fb_h["x-secsdk-web-expire"] = eh_fb.get("x-secsdk-web-expire", "")
+                                if eh_fb.get("uifid"):
+                                    fb_h["uifid"] = eh_fb.get("uifid")
+                        except Exception:
+                            pass
+                    self.calls += 1
+                    resp_fb = await self.http.fetch(
+                        fb_url, headers=fb_h, timeout=timeout, limiter=self.limiter
+                    )
+                    await self._capture_cookies(resp_fb)
+                    return resp_fb.json()
+                except Exception:
+                    pass
             self.errors += 1
             # 非静默失败：把非 JSON 响应的证据落事件审计（此前这里是裸 return {}）
             head = ""
@@ -498,21 +803,22 @@ class AwemeClient:
                 head = ""
             reason = classify_detail_nonjson(
                 getattr(resp, "status", None), head)
-            slide = classify_detail_headers(resp.headers)
+            final_reason = slide or reason or _REASON_NON_JSON
             try:
-                from .store import store as _store_factory
-                await _store_factory().log_event(
-                    "aweme.non_json",
-                    {"name": name, "host": host,
-                     "http_status": getattr(resp, "status", None),
-                     "reason_code": slide or reason,
-                     "head": head},
-                )
+                if self.store is not None and hasattr(self.store, "log_event"):
+                    await self.store.log_event(
+                        "aweme.non_json",
+                        {"name": name, "host": host,
+                         "http_status": getattr(resp, "status", None),
+                         "reason_code": final_reason,
+                         "head": head},
+                    )
             except Exception:
                 pass
             # 非 JSON ≠ 解析失败：回传结构化上游证据，身份仍由调用方保留。
             return {"upstream_status": "non_json",
-                    "reason_code": slide or reason or _REASON_NON_JSON,
+                    "reason_code": final_reason,
+                    "hint": reason_hint(final_reason),
                     "http_status": getattr(resp, "status", None),
                     "name": name}
 
@@ -530,7 +836,9 @@ class AwemeClient:
         if name not in ENDPOINTS:
             raise KeyError("未知接口: %s" % name)
         path, vcode = ENDPOINTS[name]
-        host = host or V.HOST_HJ
+        is_comment_pub = (name == "comment_publish")
+        # comment_publish 必须打主站 www.douyin.com（www-hj 未注册该接口的 CSRF 域，必 403）
+        host = host or (V.HOST_MAIN if is_comment_pub else V.HOST_HJ)
         sm = self.acct.sign_material
         try:
             from .accounts import _sign_material_with_cache_fallback
@@ -545,74 +853,121 @@ class AwemeClient:
                 q[k] = sm[k]
         if extra:
             q.update(extra)
-        q.setdefault("timestamp", int(time.time()))
+        # 实测 comment_publish 真实抓包不含 timestamp（且不走 web_sign，避免签完 a_bogus 后篡改 URL）
+        if not is_comment_pub:
+            q.setdefault("timestamp", int(time.time()))
         qs = urllib.parse.urlencode(q, safe="|")
         body_str = urllib.parse.urlencode(body or {}, safe="|")
+
+        import hashlib as _hl
+        referer = "https://www.douyin.com/"
+        if name == "listcollection":
+            referer = "https://www.douyin.com/user/self?showTab=favorite_collection"
+        elif is_comment_pub:
+            _aweme_ref = str((body or {}).get("aweme_id") or "").strip()
+            if _aweme_ref:
+                referer = "https://www.douyin.com/video/%s" % _aweme_ref
+
+        csrf_token = "DOWNGRADE"
+        if is_comment_pub:
+            csrf_token, _ = await self._fetch_csrf_token(host, path, referer)
 
         ck = "; ".join("%s=%s" % (k, v) for k, v in self.acct.cookies.items())
         h = {
             "User-Agent": V.UA,
-            # 写接口由 www.douyin.com 页面发起；参考页固定用主站，
+            # 写接口由 www.douyin.com 页面发起；参考页固定用主站或对应视频页，
             # 不要用 www-hj 的 API host 作为 Referer（平台 WAF 会 403）。
-            "Referer": "https://www.douyin.com/",
+            "Referer": referer,
             "Origin": "https://www.douyin.com",
             "Cookie": ck,
             "Accept": "application/json, text/plain, */*",
             "Accept-Language": "zh-CN,zh;q=0.9",
             "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
             "x-tt-passport-csrf-token": self.acct.cookies.get("passport_csrf_token", ""),
-            "x-secsdk-csrf-token": "DOWNGRADE",
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Dest": "empty",
+            "sec-ch-ua": '"Chromium";v="136", "Not.A/Brand";v="24", "Google Chrome";v="136"',
+            "sec-ch-ua-mobile": "?0",
+            "sec-ch-ua-platform": '"Windows"',
         }
-        if name == "comment_publish":
-            import hashlib as _hl
-            _uid = str((self.acct.sign_material or {}).get("uid") or "")
-            if _uid:
-                q["uid"] = _hl.md5(_uid.encode()).hexdigest()
-            for _k, _v in self.acct.cookies.items():
-                if _k.startswith("bd_ticket_guard_") and _v:
-                    h[_k] = _v
-        url = "https://%s%s?%s" % (host, path, qs)
-        # 先补 secsdk 签名（会往 query 追加 timestamp/uifid/x-secsdk-web-signature），
-        # 再算 a_bogus —— 顺序反了 a_bogus 覆盖不到最终 query，写接口会 sc=8。
-        if path in SECSDK_PATHS:
-            try:
-                from protocol.douyin_client_v5 import web_sign
-                url, s2, eh = web_sign(url, ck)
-                if s2:
-                    h["x-secsdk-web-signature"] = s2
-                    h["x-secsdk-web-expire"] = eh.get("x-secsdk-web-expire", "")
-                    if eh.get("uifid"):
-                        h["uifid"] = eh.get("uifid")
-            except Exception:
-                pass
+        if not is_comment_pub:
+            body_stub = _hl.md5(body_str.encode("utf-8")).hexdigest().upper()
+            h["X-MS-STUB"] = body_stub
+        else:
+            h["x-secsdk-csrf-token"] = csrf_token
+            tg_hdrs = self._build_ticket_guard_headers(path)
+            if tg_hdrs:
+                h.update(tg_hdrs)
+            dtrait_val = str(sm.get("dtrait") or "").strip()
+            if dtrait_val:
+                h["x-tt-session-dtrait"] = dtrait_val
+
+        base_url = "https://%s%s?%s" % (host, path, qs)
         bridge = getattr(self.client, "abogus", None)
         if bridge is None:
             try:
                 bridge = V._get_abogus_bridge()
             except Exception:
                 bridge = None
-        signed = False
-        if bridge is not None:
+
+        def _apply_websign(target_url: str, hdrs: Dict[str, str]) -> str:
+            # 抓包与 douyin_sign.WEB_SIGN_PATHS 均证实 comment_publish 不使用 x-secsdk-web-signature；
+            # 若在 a_bogus 之后追加 &x-secsdk-web-signature=... 反而破坏 a_bogus 导致 403。
+            if is_comment_pub or path not in SECSDK_PATHS:
+                return target_url
             try:
-                r = bridge.sign(url, method="POST", body=body_str)
-                ab = r.get("a_bogus") or ""
-                if ab:
-                    url = url + "&a_bogus=" + urllib.parse.quote(ab, safe="")
-                    signed = True
+                from protocol.douyin_client_v5 import web_sign
+                next_url, s2, eh = web_sign(target_url, ck)
+                if s2:
+                    hdrs["x-secsdk-web-signature"] = s2
+                    hdrs["x-secsdk-web-expire"] = eh.get("x-secsdk-web-expire", "")
+                    if eh.get("uifid"):
+                        hdrs["uifid"] = eh.get("uifid")
+                return next_url
             except Exception:
-                signed = False
-        if not signed and getattr(self.client, "signer", None) is not None:
-            final_q = urllib.parse.urlsplit(url).query
-            sig = self.client.signer.sign(final_q)
-            h["X-Bogus"] = sig["X-Bogus"]
-            h["X-MS-STUB"] = sig["msStub"]
-            url = url + "&a_bogus=" + urllib.parse.quote(sig["X-Bogus"], safe="")
+                return target_url
+
+        def _apply_abogus(target_url: str, hdrs: Dict[str, str]) -> Tuple[str, bool]:
+            ok_signed = False
+            if bridge is not None:
+                try:
+                    # 传 UTF-8 字符串 body_str，由 bdms VM 完整对 POST 表单体加签
+                    r = bridge.sign(target_url, method="POST", body=body_str)
+                    ab = r.get("a_bogus") or ""
+                    if ab:
+                        target_url = target_url + "&a_bogus=" + urllib.parse.quote(ab, safe="")
+                        ok_signed = True
+                except Exception:
+                    ok_signed = False
+            if not ok_signed and getattr(self.client, "signer", None) is not None:
+                final_q = urllib.parse.urlsplit(target_url).query
+                sig = self.client.signer.sign(final_q)
+                hdrs["X-Bogus"] = sig["X-Bogus"]
+                hdrs["X-MS-STUB"] = sig["msStub"]
+                target_url = target_url + "&a_bogus=" + urllib.parse.quote(sig["X-Bogus"], safe="")
+            return target_url, ok_signed
+
+        url, signed = _apply_abogus(base_url, h)
+        if is_comment_pub:
+            # 真实浏览器抓包顺序：&a_bogus=... 之后再拼 &uid=md5(uid)
+            _uid = str((self.acct.sign_material or {}).get("uid") or "").strip()
+            if _uid:
+                url = url + "&uid=" + _hl.md5(_uid.encode("utf-8")).hexdigest()
+        else:
+            url = _apply_websign(url, h)
 
         self.calls += 1
         try:
-            resp = await self.http.fetch(
-                url, method="POST", headers=h, body=body_str.encode("utf-8"),
-                timeout=timeout, limiter=self.limiter)
+            if is_comment_pub:
+                resp = await self._fetch_comment_protocol(
+                    url, method="POST", headers=h, body=body_str.encode("utf-8"),
+                    timeout=timeout,
+                )
+            else:
+                resp = await self.http.fetch(
+                    url, method="POST", headers=h, body=body_str.encode("utf-8"),
+                    timeout=timeout, limiter=self.limiter)
         except Exception:
             self.errors += 1
             raise
@@ -622,6 +977,7 @@ class AwemeClient:
         except Exception:
             self.errors += 1
             return {"status_code": -1, "status_msg": "non-json",
+                    "_post_signed": signed,
                     "_http_status": getattr(resp, "status", None),
                     "raw": (resp.body or b"")[:500].decode("utf-8", "replace")}
         j["_post_signed"] = signed
@@ -819,10 +1175,37 @@ class AwemeClient:
             last_exc = None
             for attempt in range(3):
                 try:
-                    j = await self.get(ep, extra)
-                    if j and isinstance(j, dict) and (j.get("aweme_list") is not None or not j.get("has_more")):
-                        last_exc = None
-                        break
+                    if attempt == 2:
+                        try:
+                            j = await self.get(ep, extra, host=V.HOST_MAIN)
+                        except TypeError:
+                            j = await self.get(ep, extra)
+                    else:
+                        j = await self.get(ep, extra)
+                    if isinstance(j, dict):
+                        if j.get("upstream_status") == "non_json":
+                            rc = j.get("reason_code") or "non_json"
+                            if rc == _REASON_BDTURING:
+                                last_exc = RuntimeError(
+                                    j.get("hint") or reason_hint(_REASON_BDTURING)
+                                )
+                                break
+                            last_exc = RuntimeError(
+                                "上游返回非 JSON (%s, http=%s)"
+                                % (rc, j.get("http_status"))
+                            )
+                            await asyncio.sleep(0.5 * (attempt + 1))
+                            continue
+                        sc = j.get("status_code")
+                        if sc not in (None, 0):
+                            last_exc = RuntimeError(
+                                "status_code=%s %s" % (sc, j.get("status_msg") or "")
+                            )
+                            await asyncio.sleep(0.5 * (attempt + 1))
+                            continue
+                        if j.get("aweme_list") is not None or not j.get("has_more"):
+                            last_exc = None
+                            break
                 except Exception as e:
                     last_exc = e
                     await asyncio.sleep(0.6 * (attempt + 1))
@@ -894,10 +1277,11 @@ class AwemeClient:
     async def favorites_batch(self, sec_uid: str, max_items: int = 200,
                               page_size: int = 18, resume: bool = True,
                               progress=None) -> Dict[str, Any]:
-        """喜欢/收藏 (私密号可能为空)。"""
+        """喜欢列表 (私密号可能为空)。"""
         return await self._paged(
             "aweme_favorite", "favorites", sec_uid, max_items, page_size,
-            extra_base={"min_cursor": 0}, resume=resume, progress=progress)
+            extra_base={"min_cursor": 0, "publish_video_strategy_type": 2},
+            resume=resume, progress=progress)
 
     async def profile_batch(self, target: str) -> Dict[str, Any]:
         """主页档案 + 可选一次性作品采样。
@@ -987,6 +1371,54 @@ class AwemeClient:
                   "collected_at": time.time()} for a in out])
         return {"items": out, "new": len(out), "rounds": rounds}
 
+    async def search_page(self, keyword: str, offset: int = 0,
+                          count: int = 12) -> Dict[str, Any]:
+        """单页搜索（支持真实游标翻页与持续动态加载）。"""
+        off = max(0, int(offset or 0))
+        cnt = max(1, min(int(count or 12), 30))
+        j = await self.get(
+            "search",
+            {
+                "keyword": keyword,
+                "offset": off,
+                "count": cnt,
+                "search_source": "normal_search",
+                "search_channel": "aweme_general",
+                "query_correct_type": 1,
+                "is_filter_search": 0,
+            },
+        )
+        last_sc = j.get("status_code")
+        nil_info = (j.get("search_nil_info") or {}).get("search_nil_type")
+        out, seen = [], set()
+        if last_sc in (0, None):
+            for it in (j.get("data") or []):
+                a = it.get("aweme_info") or it
+                aid = a.get("aweme_id") if isinstance(a, dict) else None
+                if aid and aid not in seen:
+                    seen.add(aid)
+                    out.append(a)
+        has_more = bool(j.get("has_more")) and (last_sc in (0, None))
+        raw_cursor = j.get("cursor")
+        try:
+            cur_int = int(raw_cursor) if raw_cursor is not None else 0
+        except (TypeError, ValueError):
+            cur_int = 0
+        next_offset = cur_int if cur_int > off else (off + max(len(out), cnt))
+        if not out and cur_int <= off:
+            has_more = False
+        return {
+            "keyword": keyword,
+            "items": out,
+            "new": len(out),
+            "count": len(out),
+            "offset": off,
+            "next_offset": next_offset,
+            "has_more": has_more,
+            "status_code": last_sc,
+            "nil_info": nil_info,
+        }
+
     async def search_batch(self, keyword: str, n: int = 30,
                            rounds: int = 3) -> Dict[str, Any]:
         """搜索。"""
@@ -1021,8 +1453,10 @@ class AwemeClient:
         return {"items": words, "total": len(words)}
 
     async def comments_batch(self, aweme_id: str, max_items: int = 100,
-                             page_size: int = 20) -> Dict[str, Any]:
-        out, cursor, seen, pages, has_more = [], 0, set(), 0, False
+                             page_size: int = 20,
+                             start_cursor: int = 0) -> Dict[str, Any]:
+        cursor = max(0, int(start_cursor or 0))
+        out, seen, pages, has_more = [], set(), 0, False
         while len(out) < max_items:
             j = await self.get("comment_list",
                                {"aweme_id": aweme_id, "cursor": cursor,
@@ -1036,11 +1470,15 @@ class AwemeClient:
                 seen.add(x.get("cid"))
             out.extend(new)
             has_more = bool(j.get("has_more"))
+            nc = j.get("cursor")
             if not has_more or not new:
+                if nc:
+                    cursor = nc
                 break
-            cursor = j.get("cursor") or cursor
-            if not cursor:
+            if not nc or nc == cursor:
+                has_more = False
                 break
+            cursor = nc
             await asyncio.sleep(1.5)
         return {"aweme_id": aweme_id, "items": out, "new": len(out),
                 "pages": pages, "has_more": has_more, "next_cursor": cursor}
@@ -1079,59 +1517,92 @@ class AwemeClient:
 
     async def daily_batch(self, sec_uid: str, max_items: int = 100,
                           page_size: int = 18) -> Dict[str, Any]:
-        """日常（best-effort）。
+        """日常（从作品流筛查公开/可见的日常与 24 小时动态）。
 
-        PC Web 没有独立的「日常」Tab/端点；这里复用作品流并按
-        ``is_story`` / ``is_moment_history`` 过滤。若账号的日常不在作品流里，
-        返回空并带 ``unsupported`` 说明，前端不要当成错误。
+        抖音 PC Web 端未暴露独立的私密「日常」接口，此处从作品流中按
+        ``is_story`` / ``is_moment_history`` / ``story_type`` / ``is_24_story`` /
+        ``aweme_type in (122, 128)`` 筛选；作品流请求正常但当前账号无日常时，
+        诚实返回空列表与说明提示，不误报为故障。
         """
         r = await self.posts_batch(sec_uid, max_items=max_items,
                                    page_size=page_size, resume=False)
-        items = [a for a in (r.get("items") or [])
+        all_posts = r.get("items") or []
+        items = [a for a in all_posts
                  if int(a.get("is_story") or 0) == 1
                  or int(a.get("is_moment_history") or 0) == 1
-                 or int(a.get("story_type") or 0) > 0]
+                 or int(a.get("story_type") or 0) > 0
+                 or int(a.get("is_24_story") or 0) == 1
+                 or int(a.get("story_ttl") or 0) > 0
+                 or int(a.get("aweme_type") or 0) in (122, 128)]
         return {"target": sec_uid, "kind": "daily", "items": items,
                 "new": len(items), "pages": r.get("pages"),
                 "done": r.get("done"), "error": r.get("error"),
-                "unsupported": not items,
-                "hint": ("PC Web 未暴露独立「日常」端点；已按作品流中的 "
-                         "is_story/is_moment_history 过滤，当前账号为空。"
+                "unsupported": False,
+                "hint": ("已从作品流筛查全部日常/动态（共扫描 %d 条作品），当前账号暂无公开日常内容"
+                         "（注：抖音 PC Web 端未开放独立私密日常端点）。" % len(all_posts)
                          if not items else None)}
 
     async def collections_batch(self, max_items: int = 100,
                                 page_size: int = 18) -> Dict[str, Any]:
-        """收藏（平铺作品）。优先 GET，失败降级 POST 表单。"""
+        """收藏（平铺作品）。实测抖音 PC Web 必须走 POST listcollection（先 a_bogus 再 web_sign + X-MS-STUB）。"""
         out, cursor, seen, pages = [], 0, set(), 0
         last: Dict[str, Any] = {}
+        err: Optional[str] = None
         while len(out) < max_items:
-            j = await self.get("listcollection",
-                               {"cursor": cursor, "count": page_size},
-                               host=V.HOST_MAIN)
-            if (j.get("status_code") not in (0, None)
-                    or not (j.get("aweme_list") or [])):
-                j = await self.post("listcollection", {"cursor": cursor,
-                                                       "count": page_size},
-                                    host=V.HOST_MAIN)
+            j = await self.post("listcollection", {"cursor": cursor,
+                                                   "count": page_size},
+                                host=V.HOST_MAIN)
+            if not isinstance(j, dict) or j.get("status_code") not in (0, None):
+                j2 = await self.post("listcollection", {"cursor": cursor,
+                                                        "count": page_size},
+                                     host=V.HOST_HJ)
+                if isinstance(j2, dict) and j2.get("status_code") in (0, None):
+                    j = j2
             last = j or {}
-            lst = j.get("aweme_list") or []
+            sc = last.get("status_code")
+            if sc not in (0, None):
+                err = "收藏接口返回异常 (status_code=%s, %s)" % (
+                    sc, last.get("status_msg") or ""
+                )
+                break
+            lst = last.get("aweme_list") or []
             new = [a for a in lst if a.get("aweme_id") not in seen]
             for a in new:
                 seen.add(a.get("aweme_id"))
             out.extend(new)
             pages += 1
-            if not j.get("has_more") or not new:
+            if not last.get("has_more") or not new:
                 break
-            nc = j.get("cursor") or j.get("max_cursor") or 0
+            nc = last.get("cursor") or last.get("max_cursor") or 0
             if not nc or nc == cursor:
                 break
             cursor = nc
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(1.0)
+        # 若默认收藏夹为空，补充尝试自定义收藏夹列表 (collects_list + collects_video)
+        if not out:
+            try:
+                fl = await self.get("collects_list", {"cursor": 0, "count": 20},
+                                    host=V.HOST_MAIN)
+                for folder in (fl.get("collects_list") or [])[:5]:
+                    cid = folder.get("collects_id_str") or folder.get("collects_id")
+                    if not cid or len(out) >= max_items:
+                        continue
+                    fv = await self.get("collects_video",
+                                        {"collects_id": cid, "cursor": 0, "count": page_size},
+                                        host=V.HOST_MAIN)
+                    for a in (fv.get("aweme_list") or []):
+                        aid = a.get("aweme_id")
+                        if aid and aid not in seen:
+                            seen.add(aid)
+                            out.append(a)
+            except Exception:
+                pass
         return {"items": out[:max_items], "new": len(out[:max_items]),
                 "pages": pages, "has_more": bool(last.get("has_more")),
                 "status_code": last.get("status_code"),
                 "status_msg": last.get("status_msg"),
-                "signed": last.get("_post_signed")}
+                "signed": last.get("_post_signed"),
+                "error": err}
 
     async def history_batch(self, max_items: int = 100,
                             page_size: int = 20) -> Dict[str, Any]:
@@ -1226,20 +1697,185 @@ class AwemeClient:
             body["reply_id"] = rid
         if rrid and rrid != "0":
             body["reply_to_reply_id"] = rrid
+
+        # 【防掉线硬闸门】纯协议发评前离线校验 TicketGuard / DBSC EC 私钥完备性：
+        # 抖音 /aweme/v1/web/comment/publish 属于 web_protect consumerPathList，
+        # 对已绑定 TicketGuard（bd_ticket_guard_ticket / is_dbsc=true）的会话，
+        # 若缺少匹配本地 EC 私钥（如纯 Cookie 导入），发出无 client-data 的写请求会立刻触发服务端 KICK（sc=8）。
+        # 这里在发任何网络请求前直接拦截，保护用户账号绝不掉线！
+        if isinstance(self.http, DouyinHttp):
+            try:
+                from .ticket_guard import assess_account_ticket_guard
+                tg_ready = assess_account_ticket_guard(
+                    getattr(self.acct, "cookies", None),
+                    getattr(self.acct, "sign_material", None),
+                )
+            except Exception:
+                tg_ready = {"ready": True}
+            if not tg_ready.get("ready", True):
+                rc = str(tg_ready.get("reason_code") or "missing_ticket_guard_key")
+                msg = str(tg_ready.get("message") or "缺少 TicketGuard 协议签名私钥，已拦截以防掉线")
+                logger.warning(
+                    "[comment_publish] anti-kick guard blocked aweme=%s account=%s reason=%s",
+                    aweme_id, getattr(self.acct, "account_id", ""), rc,
+                )
+                # 【2026-12-07】拦截后先尝试官方浏览器通道（真页面自动补 bd-ticket-guard-* 签名），
+                # 避免「物料缺失 → 任务整体失败」；浏览器通道不可用才返回拦截提示。
+                _no_gbf = (os.environ.get("DY_COMMENT_NO_BROWSER_FALLBACK") or "").strip() == "1"
+                if (not _no_gbf) and bool(str(text or "").strip()) and isinstance(self.http, DouyinHttp):
+                    try:
+                        from . import douyin_browser_channel as _bc
+                        if _bc.is_available():
+                            _proxy_url = None
+                            try:
+                                _proxy_url = self.acct.get_proxy_url()
+                            except Exception:
+                                _proxy_url = None
+                            _gb = await _bc.publish_comment_via_browser(
+                                account_id=str(getattr(self.acct, "account_id", "") or "default"),
+                                cookies=dict(self.acct.cookies or {}),
+                                aweme_id=str(aweme_id),
+                                text=str(text or ""),
+                                reply_id=rid or "0",
+                                reply_to_reply_id=rrid or "0",
+                                text_extra=text_extra or [],
+                                proxy=_proxy_url,
+                            )
+                            if _gb.get("ok"):
+                                return _gb
+                            if _gb.get("status_code") not in (None, -1) or _gb.get("status_msg"):
+                                _gb.setdefault("reason_code", rc)
+                                _gb.setdefault("transport", "browser_fallback_after_guard")
+                                return _gb
+                    except Exception as _gbe:
+                        logger.warning(
+                            "[comment_publish] guard browser fallback failed aweme=%s err=%s",
+                            aweme_id, _gbe,
+                        )
+                return {
+                    "ok": False,
+                    "status_code": -2,
+                    "status_msg": msg,
+                    "reason_code": rc,
+                    "cid": None,
+                    "comment": {},
+                    "signed": False,
+                    "transport": "protocol_guard",
+                    "raw": {"error_code": rc, "readiness": tg_ready},
+                }
+
+        # 纯协议优先发评（直连主站 www.douyin.com + Chrome 136 HTTP/2 TLS + 真实 HEAD CSRF 握手
+        # + 真字符串 POST body a_bogus + 完整 Web TicketGuard EC 签名，0 浏览器启动，~200ms 完成）。
+        extra_params = {
+            "app_name": "aweme",
+            "enter_from": "video_detail",
+            "previous_page": "video_detail",
+        }
         j = await self.post("comment_publish", body,
-                            extra={"app_name": "aweme",
-                                   "enter_from": "personal_homepage",
-                                   "previous_page": "personal_homepage"},
-                            host=V.HOST_HJ, timeout=40.0)
+                            extra=extra_params,
+                            host=V.HOST_MAIN, timeout=40.0)
+        # 若首次返回 HTTP 403 / non-json，刷新一次 HEAD CSRF token 后在主站重试一次
+        if (j or {}).get("_http_status") == 403 or (j or {}).get("status_code") == -1:
+            self._csrf_cache.pop("%s%s" % (V.HOST_MAIN, ENDPOINTS["comment_publish"][0]), None)
+            j_retry = await self.post("comment_publish", body,
+                                      extra=extra_params,
+                                      host=V.HOST_MAIN, timeout=40.0)
+            if (j_retry or {}).get("status_code") == 0 or (
+                (j_retry or {}).get("_http_status") == 200 and (j_retry or {}).get("status_code") != -1
+            ):
+                j = j_retry
+
+        sc = (j or {}).get("status_code")
+        http_st = (j or {}).get("_http_status")
+        # 账号未登录 (sc=8) 时立即标记会话失效并直接返回，绝不重复撞接口或拉起浏览器
+        if sc == 8:
+            _aid = str(getattr(self.acct, "account_id", "") or "")
+            _exp_msg = (
+                "当前抖音账号登录态已失效（status_code=8 用户未登录），"
+                "请前往「个人中心 → 托管抖音号」重新扫码或导入 Cookie 后重试。"
+            )
+            if _aid:
+                try:
+                    from . import session_guard as _sg
+                    _sg.mark_session_invalid(_aid, _exp_msg, code="session_expired")
+                except Exception:
+                    pass
+            return {
+                "ok": False,
+                "status_code": 8,
+                "status_msg": _exp_msg,
+                "cid": None,
+                "comment": {},
+                "signed": (j or {}).get("_post_signed"),
+                "transport": "protocol",
+                "raw": j,
+            }
+
+        # 仅当纯协议两次主站请求仍被 WAF 403 / non-json / 2154 拦截，且未禁用兜底时，
+        # 才按需回退本机官方浏览器通道（并可同步刷回最新的 TicketGuard 私钥供后续纯协议使用）。
+        no_browser_fb = (os.environ.get("DY_COMMENT_NO_BROWSER_FALLBACK") or "").strip() == "1"
+        need_browser_fb = (
+            (not no_browser_fb)
+            and bool(str(text or "").strip())
+            and (http_st == 403 or sc in (-1, 2154))
+            and isinstance(self.http, DouyinHttp)
+        )
+        if need_browser_fb:
+            try:
+                from . import douyin_browser_channel as _bc
+                if _bc.is_available():
+                    proxy_url = None
+                    try:
+                        proxy_url = self.acct.get_proxy_url()
+                    except Exception:
+                        proxy_url = None
+                    b_res = await _bc.publish_comment_via_browser(
+                        account_id=str(getattr(self.acct, "account_id", "") or "default"),
+                        cookies=dict(self.acct.cookies or {}),
+                        aweme_id=str(aweme_id),
+                        text=str(text or ""),
+                        reply_id=rid or "0",
+                        reply_to_reply_id=rrid or "0",
+                        text_extra=text_extra or [],
+                        proxy=proxy_url,
+                    )
+                    if b_res.get("ok"):
+                        return b_res
+                    if b_res.get("status_code") not in (None, -1) or b_res.get("status_msg"):
+                        return b_res
+            except Exception as _be:
+                _bcode = getattr(_be, "code", "")
+                logger.warning(
+                    "[comment_publish] browser fallback failed aweme=%s code=%s err=%s",
+                    aweme_id, _bcode or type(_be).__name__, _be,
+                )
+                if _bcode:
+                    return {
+                        "ok": False,
+                        "status_code": -1,
+                        "status_msg": str(_be),
+                        "cid": None,
+                        "comment": {},
+                        "signed": (j or {}).get("_post_signed"),
+                        "transport": "browser_fallback",
+                        "raw": {"error_code": _bcode, "detail": str(_be), "protocol_raw": j},
+                    }
+
         c = (j or {}).get("comment") or {}
+        status_msg = (j or {}).get("status_msg")
+        if sc == 8 and str(text or "").strip() and not status_msg:
+            status_msg = "评论被拒绝 (status_code=8)：当前账号登录态可能已失效或评论参数受限，请先检查账号登录状态"
+        elif http_st == 403 and sc == -1:
+            status_msg = "抖音评论接口返回 HTTP 403 风控拦截（请确认账号 Cookie 有效且未被踢线）"
         return {
-            "ok": (j or {}).get("status_code") == 0 and bool(c.get("cid")),
-            "status_code": (j or {}).get("status_code"),
-            "status_msg": (j or {}).get("status_msg"),
+            "ok": sc == 0 and bool(c.get("cid")),
+            "status_code": sc,
+            "status_msg": status_msg,
             "cid": c.get("cid"),
             "comment": c,
             "signed": (j or {}).get("_post_signed"),
-            "raw": None if (j or {}).get("status_code") == 0 else j,
+            "transport": "protocol",
+            "raw": None if sc == 0 else j,
         }
 
 

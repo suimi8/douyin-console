@@ -1,12 +1,13 @@
+import os
 import json, ssl, time, urllib.parse, urllib.request, urllib.error
 
-C = json.load(open(r"D:\Downloads\抖音逆向\out\cookie_parsed.json", encoding="utf-8"))
+C = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\cookie_parsed.json"), encoding="utf-8"))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36")
 CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
 COOKIE = "; ".join("%s=%s" % (k, v) for k, v in C.items())
 
-U = json.load(open(r"D:\Downloads\抖音逆向\out\real_urls.json", encoding="utf-8"))
+U = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\real_urls.json"), encoding="utf-8"))
 uifid = ""
 for p, r in U.items():
     for v in r["query"].get("uifid", []):

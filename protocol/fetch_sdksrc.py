@@ -1,6 +1,6 @@
 import os, ssl, urllib.request, gzip, hashlib
 
-OUT = r"D:\Downloads\抖音逆向\out\sdksrc"
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\sdksrc")
 os.makedirs(OUT, exist_ok=True)
 CTX = ssl.create_default_context()
 CTX.check_hostname = False

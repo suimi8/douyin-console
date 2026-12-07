@@ -6,8 +6,8 @@ import json
 import os
 
 TARGET = r"E:\douyin\douyin.exe"
-HOOK = r"D:\Downloads\抖音逆向\protocol\hook_sign.js"
-OUT = r"D:\Downloads\抖音逆向\out\frida_sign.jsonl"
+HOOK = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"protocol\hook_sign.js")
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\frida_sign.jsonl")
 
 os.makedirs(os.path.dirname(OUT), exist_ok=True)
 fout = open(OUT, "w", encoding="utf-8", buffering=1)

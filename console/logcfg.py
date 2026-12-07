@@ -27,8 +27,10 @@ ENV_LEVEL = "DY_CONSOLE_LOG_LEVEL"
 MASK = "***"
 REDACTED_FMT = "<redacted len=%d>"
 
-_SENSITIVE_KEYS = ("cookie", "sessionid", "session_id", "ticket",
-                   "authorization", "验证码")
+_SENSITIVE_KEYS = (
+    "cookie", "sessionid", "session_id", "ticket", "authorization",
+    "secret", "password", "token", "api_key", "webhook_url", "验证码",
+)
 # 验证码在请求体/query 里通常叫 code（单独成词，不误伤 status_code 等）
 _ALIAS_KEYS = ("code",)
 _KEY_PATTERN = "|".join(
@@ -62,8 +64,10 @@ def is_sensitive_key(key: Any) -> bool:
         return False
     if "验证码" in str(key) or name in _ALIAS_KEYS:
         return True
-    return any(k in name for k in ("cookie", "sessionid", "session_id",
-                                   "ticket", "authorization"))
+    return any(k in name for k in (
+        "cookie", "sessionid", "session_id", "ticket", "authorization",
+        "secret", "password", "token", "api_key", "webhook_url",
+    ))
 
 
 def redact_text(text: Any) -> str:
@@ -164,11 +168,21 @@ def setup(level: Any = None) -> int:
             logging.basicConfig(level=resolved, format=LOG_FORMAT,
                                 datefmt=LOG_DATEFMT)
         root.setLevel(resolved)
-        for handler in list(root.handlers):
-            if not any(isinstance(f, RedactFilter) for f in handler.filters):
-                handler.addFilter(RedactFilter())
+        for logger_name in ("", "uvicorn", "uvicorn.error", "uvicorn.access"):
+            lg = logging.getLogger(logger_name) if logger_name else root
+            for handler in list(lg.handlers):
+                if not any(isinstance(f, RedactFilter) for f in handler.filters):
+                    handler.addFilter(RedactFilter())
         _configured = True
     return resolved
+
+
+def install_redact_filter(level: Any = None) -> int:
+    """安装凭据脱敏过滤器（setup 的显式语义别名，幂等）。"""
+    return setup(level)
+
+
+configure_logging = setup
 
 
 def summarize_mapping(data: Any, preview: int = 48) -> Dict[str, str]:

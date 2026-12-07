@@ -16,9 +16,12 @@ router = APIRouter(prefix="/api/live_rank", tags=["live_rank"])
 
 @router.get("/top")
 async def live_rank_top(threshold: int = 100_000, limit: int = 20):
-    """返回当前在线人数榜；默认 10 万人，0 表示全部。"""
+    """返回当前在线人数榜；默认 10 万人，0 表示全部。冷启动首轮有界等待以尽快返回数据。"""
     hub = get_hub()
     await hub.ensure_started()
+    st = hub.status()
+    if st.get("warming_up") and not st.get("last_error"):
+        await hub.wait_initial(timeout=3.5)
     return hub.top(threshold, limit)
 
 
@@ -43,8 +46,10 @@ async def live_rank_status():
 
 @router.post("/refresh")
 async def live_rank_refresh(threshold: int = 100_000, limit: int = 20):
-    """强制立即刷新一轮，然后返回同一套榜单结果。"""
+    """强制立即刷新一轮（冷启动时并发 6 页加速），然后返回同一套榜单结果。"""
+    from .live_rank import INITIAL_BURST_PAGES
     hub = get_hub()
     await hub.ensure_started()
-    await hub.refresh()
+    st = hub.status()
+    await hub.refresh(pages=INITIAL_BURST_PAGES if st.get("pool_size", 0) == 0 else None)
     return hub.top(threshold, limit)

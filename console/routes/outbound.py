@@ -34,6 +34,59 @@ def _bool_parser_optional(field: str):
     return _parse
 
 
+_GROWTH_PLUGIN_ID = "growth.outbound.suite"
+
+
+def _enforce_growth_plugin(owner_id: str, is_admin: bool) -> None:
+    """校验 growth.outbound.suite 插件治理策略与用户装启状态（非 admin 生效）。"""
+    if is_admin:
+        return
+    h = _h()
+    st = None
+    try:
+        svc = h._outbound_bot()
+        st = getattr(svc, "store", None)
+    except Exception:
+        st = None
+    if st is None:
+        try:
+            st = h._store()
+        except Exception:
+            st = None
+    if st is not None and callable(getattr(st, "get_plugin_policy", None)):
+        pol = st.get_plugin_policy(_GROWTH_PLUGIN_ID) or {}
+        if not bool(pol.get("allow_users", True)):
+            raise HTTPException(
+                status_code=403,
+                detail="管理员已禁止普通用户使用「%s」插件能力" % _GROWTH_PLUGIN_ID,
+            )
+    state = getattr(h, "_state", None)
+    pm = state.get("plugin_manager") if isinstance(state, dict) else None
+    if pm is not None:
+        rec = (
+            pm.get_record(_GROWTH_PLUGIN_ID)
+            if callable(getattr(pm, "get_record", None))
+            else None
+        )
+        if rec is not None and not getattr(rec, "enabled", False):
+            raise HTTPException(
+                status_code=403,
+                detail="插件「%s」当前未启用，请联系管理员开启" % _GROWTH_PLUGIN_ID,
+            )
+        if (
+            rec is not None
+            and st is not None
+            and callable(getattr(st, "get_user_plugins", None))
+        ):
+            up_map = st.get_user_plugins(owner_id) or {}
+            up = up_map.get(_GROWTH_PLUGIN_ID) or {}
+            if not (bool(up.get("installed")) and bool(up.get("enabled"))):
+                raise HTTPException(
+                    status_code=403,
+                    detail="请先在插件市场安装并启用「%s」插件后再使用该功能" % _GROWTH_PLUGIN_ID,
+                )
+
+
 def _actor(request: Request) -> tuple[str, bool]:
     """提取当前请求租户 owner_id 与管理员标识（无身份 fail-closed 401）。"""
     u = _h()._current_user(request)
@@ -43,6 +96,7 @@ def _actor(request: Request) -> tuple[str, bool]:
         raise HTTPException(status_code=401, detail="需要登录")
     if not owner_id and is_admin:
         owner_id = "admin"
+    _enforce_growth_plugin(owner_id, is_admin)
     return owner_id, is_admin
 
 

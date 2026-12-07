@@ -278,29 +278,63 @@ class WebSearcher:
             self._last_at = time.time()
 
     async def search(self, query: str, n: int = 5,
-                     *, region: str = "cn-zh", safe: bool = True) -> List[SearchResult]:
-        """搜索并返回结果（失败返回空列表，不抛异常）。"""
+                     *, region: str = "cn-zh", safe: bool = True,
+                     max_results: Optional[int] = None) -> List[SearchResult]:
+        """并发竞速搜索并返回结果（失败返回空列表，不抛异常）。"""
         q = (query or "").strip()
         if not q:
             return []
-        n = max(1, min(int(n or 5), _MAX_RESULTS))
+        limit = max_results if max_results is not None else n
+        n = max(1, min(int(limit or 5), _MAX_RESULTS))
         key = "%s|%d|%s" % (q, n, region)
         hit = self._cache_get(key)
         if hit is not None:
             return hit[:n]
 
         self.stats["queries"] += 1
+        per_endpoint_timeout = max(0.5, min(float(self.timeout), 6.0))
+
+        async def _run_one(fn) -> List[SearchResult]:
+            return await asyncio.wait_for(
+                fn(q, n, region, safe),
+                timeout=per_endpoint_timeout,
+            )
+
         async with self._sem:
             await self._throttle()
             results: List[SearchResult] = []
-            for fn in (self._search_html, self._search_lite, self._search_api):
-                try:
-                    results = await fn(q, n, region, safe)
-                except Exception:
-                    results = []
-                if results:
-                    break
+            had_error = False
+            tasks = [
+                asyncio.create_task(_run_one(fn))
+                for fn in (self._search_html, self._search_lite, self._search_api)
+            ]
+            pending = set(tasks)
+            try:
+                while pending:
+                    done, pending = await asyncio.wait(
+                        pending, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    for t in tasks:
+                        if t not in done:
+                            continue
+                        try:
+                            res = t.result()
+                        except Exception:
+                            had_error = True
+                            continue
+                        if res and not results:
+                            results = res
+                    if results:
+                        break
+            finally:
+                for p in pending:
+                    p.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
+
             if not results:
+                if had_error:
+                    self.stats["errors"] += 1
                 self.stats["empty"] += 1
             else:
                 self._cache_put(key, results)

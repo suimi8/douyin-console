@@ -3,24 +3,21 @@
 
 权限边界（严格双层校验：TokenAuthMiddleware + 本路由 handler）：
 1. 所有已登录用户 (VIP0–VIP3 / admin) 均可访问：
-   - Claude / Mistral 反代进程启停与状态检查
-   - 模型列表、在线对话 / 多模态 / Responses / Messages / count_tokens / 联网工具
-   - 账号池增删改查、批量导入、连通测试、额度与 KYC 查询、冷却清理、调度策略
-   - API Key 管理（非管理员不可新建/修改/删除 admin 角色 Key）、客户端形态、用量与操作日志
+   - 脱敏后的反代状态检查（普通用户自动剔除宿主机路径/PID/日志/内部错误明细）
+   - 统一出口及各通道的模型列表、在线对话 / 多模态 / Responses / Messages / count_tokens / 联网工具
+   - DeepSeek 个人凭据的绑定、探活与解绑（按 ``[u:{uid}]`` 多租户严格隔离）
 2. 仅系统管理员 (``role == "admin"``) 可访问（非管理员返回 403 ``ADMIN_REQUIRED``）：
-   - Claude: GitHub 自动检查与安装热更新 (``/claude/admin/version/*``)、浏览器过 CF 验证辅助
-     (``/claude/admin/cfverify/*``, ``/claude/admin/accounts/*/cf-verify``, ``/claude/admin/accounts/*/open-web``)、
-     写入控制台大模型底座、从本机旧目录迁移数据
-   - Mistral: 批量自动注册与流水线 (``/mistral/admin/run``, ``/mistral/admin/register*``,
-     ``/mistral/admin/tasks*``, ``/mistral/admin/configs*``, ``/mistral/admin/results``, ``/mistral/admin/logs*``)、
-     临时邮箱接码 Token 池 (``/mistral/admin/mail/tokens*``)、银行卡池 (``/mistral/admin/cards``)、
-     本地文件系统 MCP (``/mistral/admin/mcp``)、写入控制台大模型底座、从本机旧目录迁移数据
+   - 宿主机 Sidecar 进程启停与重启 (``/unified/start-all``, ``/claude/start|stop|restart``, ``/mistral/start|stop|restart``)
+   - 全局共享账号池、调度配置、API Key 管理、用量统计、请求日志与操作日志、KYC、体检报告
+   - Claude: GitHub 自动检查与安装热更新、浏览器过 CF 验证辅助、写入控制台大模型底座、本机目录迁移
+   - Mistral: 批量自动注册与流水线、临时邮箱接码 Token 池、银行卡池、本地文件系统 MCP、写入控制台大模型底座、本机目录迁移
 """
 from __future__ import annotations
 
 import ipaddress
 import json
 import logging
+import re
 import socket
 import time
 import uuid
@@ -40,6 +37,15 @@ router = APIRouter(prefix="/api/ai_proxies", tags=["ai_proxies"])
 _log = logging.getLogger("console.api")
 
 _CLAUDE_ADMIN_ACTIONS = {"cfverify", "cf-verify", "open-web"}
+_SAFE_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
+
+
+def _validate_id(val: str, field: str = "id") -> str:
+    """严格校验路径参数，防止 %3F / # / .. / 斜杠等路径与查询串走私。"""
+    s = str(val or "")
+    if not _SAFE_ID_RE.fullmatch(s) or ".." in s or s == ".":
+        raise HTTPException(status_code=400, detail=f"非法 {field}")
+    return s
 
 
 def _h():
@@ -74,6 +80,14 @@ def _actor(request: Request) -> Tuple[str, str, bool]:
                 raise HTTPException(
                     status_code=403,
                     detail="管理员已在全站停用 AI 反代网关中心",
+                )
+        if st is not None and hasattr(st, "get_user_plugins") and uid:
+            user_map = st.get_user_plugins(uid) or {}
+            up = user_map.get("ai.proxy.hub")
+            if not (up and up.get("installed") and up.get("enabled")):
+                raise HTTPException(
+                    status_code=403,
+                    detail="请先在「插件市场」安装并启用「AI 反代网关中心」后再使用该功能",
                 )
     return uid, uname, is_admin
 
@@ -126,6 +140,182 @@ def _build_response(status: int, headers: Dict[str, str], body: bytes) -> Respon
     return resp
 
 
+def _format_reset_ts(ts_val: Any) -> str:
+    """将上游秒/毫秒级 resetsAt 时间戳转为人类可读的本地时间串。"""
+    try:
+        num = float(ts_val)
+        if num > 1e12:
+            num = num / 1000.0
+        if num <= 0:
+            return ""
+        lt = time.localtime(num)
+        now_lt = time.localtime()
+        if (lt.tm_year, lt.tm_mon, lt.tm_mday) == (now_lt.tm_year, now_lt.tm_mon, now_lt.tm_mday):
+            return time.strftime("%H:%M", lt)
+        return time.strftime("%m-%d %H:%M", lt)
+    except Exception:
+        return ""
+
+
+def _summarize_account_error(raw: Any) -> str:
+    """将上游 Claude/Mistral 账号原始 JSON/HTTP 报错提炼为简明中文故障事项。
+
+    普通用户仅能看到本摘要，不暴露原始 JSON；管理员可同时查看摘要与原始 JSON。
+    """
+    if raw is None:
+        return ""
+    if isinstance(raw, dict):
+        text = json.dumps(raw, ensure_ascii=False)
+    else:
+        text = str(raw).strip()
+    if not text:
+        return ""
+
+    lower = text.lower()
+    http_m = re.search(r"\b(400|401|402|403|404|408|429|500|502|503|504)\b", text)
+    http_code = int(http_m.group(1)) if http_m else None
+
+    # 解析内嵌 JSON（支持两层转义 JSON，例如 error.message 内再包一层 exceeded_limit）
+    resets_at: Any = None
+    err_type = ""
+    inner_type = ""
+    json_idx = text.find("{")
+    if json_idx >= 0:
+        try:
+            obj = json.loads(text[json_idx:])
+            if isinstance(obj, dict):
+                eobj = obj.get("error") if isinstance(obj.get("error"), dict) else obj
+                err_type = str(eobj.get("type") or obj.get("type") or "").lower()
+                if eobj.get("resetsAt") or eobj.get("resets_at"):
+                    resets_at = eobj.get("resetsAt") or eobj.get("resets_at")
+                msg_val = eobj.get("message")
+                if isinstance(msg_val, str) and msg_val.strip().startswith("{"):
+                    try:
+                        inner = json.loads(msg_val)
+                        if isinstance(inner, dict):
+                            inner_type = str(inner.get("type") or "").lower()
+                            if inner.get("resetsAt") or inner.get("resets_at"):
+                                resets_at = inner.get("resetsAt") or inner.get("resets_at")
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+    if resets_at is None:
+        rm = re.search(r'resets_?[Aa]t\\?"?\s*:\s*(\d{10,13})', text)
+        if rm:
+            resets_at = rm.group(1)
+
+    reset_hint = _format_reset_ts(resets_at)
+    reset_suffix = f"（预计 {reset_hint} 恢复）" if reset_hint else "（正在冷却恢复中）"
+
+    if (
+        http_code == 429
+        or "rate_limit" in lower
+        or "exceeded_limit" in lower
+        or "too many requests" in lower
+        or err_type == "rate_limit_error"
+        or inner_type == "exceeded_limit"
+    ):
+        return f"账号额度触发限流{reset_suffix}"
+    if (
+        "cf_clearance" in lower
+        or "cloudflare" in lower
+        or "just a moment" in lower
+        or "challenge" in lower
+    ):
+        return "触发 Cloudflare 安全验证，需管理员过 CF 验证"
+    if (
+        http_code == 401
+        or "invalid_session" in lower
+        or "session_invalid" in lower
+        or "authentication_error" in lower
+        or "unauthorized" in lower
+        or "invalid api key" in lower
+        or "invalid_api_key" in lower
+    ):
+        return "账号登录凭证已失效，需重新登录或更换账号"
+    if (
+        http_code == 402
+        or "insufficient" in lower
+        or "exhausted" in lower
+        or "quota" in lower
+        or "credit" in lower
+        or "budget" in lower
+    ):
+        return f"账号配额已耗尽{reset_suffix if reset_hint else ''}"
+    if http_code == 403 or "forbidden" in lower or "permission" in lower or "disabled" in lower or "banned" in lower:
+        return "账号权限受限或组织不可用，请检查账号状态"
+    if (
+        http_code in (408, 502, 503, 504)
+        or "timeout" in lower
+        or "timed out" in lower
+        or "econnrefused" in lower
+        or "econnreset" in lower
+        or "fetch failed" in lower
+        or "overloaded" in lower
+    ):
+        return "上游服务连接超时或暂时繁忙，请稍后重试"
+    if http_code == 500 or "internal_server_error" in lower:
+        return "上游接口返回内部错误，系统将自动切换其它可用账号"
+    if "{" in text or "}" in text:
+        return f"账号请求异常（HTTP {http_code}），请联系管理员查看详情" if http_code else "账号请求异常，请联系管理员查看详情"
+    return text[:96] + ("…" if len(text) > 96 else "")
+
+
+def _sanitize_account_record(rec: Dict[str, Any], *, is_admin: bool) -> None:
+    """对单条反代账号记录应用角色分级的报错展示策略。"""
+    raw_err = rec.get("last_error") or rec.get("lastError") or ""
+    stats = rec.get("stats")
+    if not raw_err and isinstance(stats, dict):
+        raw_err = stats.get("lastError") or stats.get("last_error") or ""
+    summary = _summarize_account_error(raw_err)
+    if summary:
+        rec["last_error_summary"] = summary
+    if is_admin:
+        if raw_err:
+            rec["last_error_raw"] = raw_err if isinstance(raw_err, str) else json.dumps(raw_err, ensure_ascii=False)
+    else:
+        rec.pop("last_error_raw", None)
+        if "last_error" in rec and rec["last_error"]:
+            rec["last_error"] = summary
+        if "lastError" in rec and rec["lastError"]:
+            rec["lastError"] = summary
+        if isinstance(stats, dict):
+            if stats.get("lastError"):
+                stats["lastError"] = summary
+            if stats.get("last_error"):
+                stats["last_error"] = summary
+
+
+def _sanitize_accounts_response(code: int, headers: Dict[str, str], content: bytes, *, is_admin: bool) -> Response:
+    """解析并按角色脱敏反代账号列表/详情 JSON 响应。"""
+    if code >= 400 or not content:
+        return _build_response(code, headers, content)
+    try:
+        data = json.loads(content.decode("utf-8"))
+    except Exception:
+        return _build_response(code, headers, content)
+
+    if isinstance(data, list):
+        for item in data:
+            if isinstance(item, dict):
+                _sanitize_account_record(item, is_admin=is_admin)
+    elif isinstance(data, dict):
+        for key in ("accounts", "items", "data"):
+            arr = data.get(key)
+            if isinstance(arr, list):
+                for item in arr:
+                    if isinstance(item, dict):
+                        _sanitize_account_record(item, is_admin=is_admin)
+        if any(k in data for k in ("last_error", "lastError", "stats")):
+            _sanitize_account_record(data, is_admin=is_admin)
+        if not is_admin and data.get("error"):
+            data["error"] = _summarize_account_error(data["error"])
+
+    encoded = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    return _build_response(code, headers, encoded)
+
+
 def _validate_public_fetch_url(url_str: str) -> str:
     """对 /v1/tools/fetch 目标 URL 做严格 SSRF 校验，阻断内网/回环/元数据地址；
     兼容本机 Clash/Mihomo TUN 对公网域名返回的 RFC 2544 Fake-IP (198.18.0.0/15)，
@@ -134,7 +324,11 @@ def _validate_public_fetch_url(url_str: str) -> str:
     u = str(url_str or "").strip()
     if not u:
         raise HTTPException(status_code=400, detail="url 不能为空")
-    p = urlparse(u)
+    try:
+        p = urlparse(u)
+        _ = p.port
+    except ValueError:
+        raise HTTPException(status_code=400, detail="URL 格式非法") from None
     if p.scheme not in ("http", "https") or not p.hostname:
         raise HTTPException(status_code=400, detail="仅允许 http/https 公网 URL")
     if p.username or p.password:
@@ -177,8 +371,74 @@ def _safe_proxy_err(exc: Exception) -> HTTPException:
     return HTTPException(status_code=502, detail=f"反代服务通信失败: {exc}")
 
 
+async def _tools_search_with_fallback(body: Dict[str, Any]) -> Response:
+    """优先走 Claude sidecar /v1/tools/search；异常或 HTTP>=500 时降级至 Python DuckDuckGo 搜索器。"""
+    try:
+        code, headers, content = await get_ai_proxy_manager().claude.request(
+            "POST", "/v1/tools/search", json_body=body, use_admin=True, timeout=60.0
+        )
+        if code < 500:
+            return _build_response(code, headers, content)
+        _log.warning("[ai_proxies] claude /v1/tools/search 返回 HTTP %d，降级至 Python websearch", code)
+    except Exception as exc:
+        _log.warning("[ai_proxies] claude /v1/tools/search 不可用，降级至 Python websearch: %s", exc)
+
+    query = str(body.get("query") or body.get("q") or "").strip()
+    if not query:
+        return JSONResponse(status_code=400, content={"error": "query 不能为空"})
+    raw_limit = body.get("max_results") or body.get("count") or body.get("limit") or 5
+    try:
+        max_results = max(1, min(int(raw_limit), 10))
+    except (TypeError, ValueError):
+        max_results = 5
+    try:
+        from ..websearch import get_searcher
+        rows = await get_searcher().search(query, max_results=max_results)
+        results = [
+            {
+                **r.to_dict(),
+                "summary": r.snippet or r.title,
+            }
+            for r in rows
+        ]
+    except Exception as fb_exc:
+        _log.warning("[ai_proxies] Python websearch fallback 失败: %s", fb_exc)
+        results = []
+    return JSONResponse(
+        status_code=200,
+        content={
+            "results": results,
+            "provider": "duckduckgo_py_fallback",
+        },
+    )
+
+
+_SIDECAR_ADMIN_ONLY_STATUS_FIELDS = (
+    "logs_tail",
+    "proxy_logs_tail",
+    "gui_logs_tail",
+    "data_dir",
+    "runtime_dir",
+    "pid",
+    "proxy_pid",
+    "gui_pid",
+    "last_error",
+    "proxy_last_error",
+    "gui_last_error",
+)
+
+
+def _sanitize_sidecar_status(st: Dict[str, Any], *, is_admin: bool) -> Dict[str, Any]:
+    """对 Sidecar 状态字典按角色脱敏：非管理员隐藏宿主机目录、PID、运行日志与内部错误详情。"""
+    out = dict(st)
+    if not is_admin:
+        for k in _SIDECAR_ADMIN_ONLY_STATUS_FIELDS:
+            out.pop(k, None)
+    return out
+
+
 # ==============================================================================
-# 统一总览
+# 统一总览 & 统一聚合出口 (Claude + Mistral + DeepSeek -> 单一免 Key 出口)
 # ==============================================================================
 @router.get("/status")
 async def proxies_overview_status(request: Request) -> Dict[str, Any]:
@@ -187,9 +447,135 @@ async def proxies_overview_status(request: Request) -> Dict[str, Any]:
     return {
         "ok": True,
         "is_admin": is_admin,
-        "claude": mgr.claude.status(),
-        "mistral": mgr.mistral.status(),
+        "claude": _sanitize_sidecar_status(mgr.claude.status(), is_admin=is_admin),
+        "mistral": _sanitize_sidecar_status(mgr.mistral.status(), is_admin=is_admin),
     }
+
+
+@router.get("/unified/status")
+async def unified_outlet_status(request: Request) -> Dict[str, Any]:
+    uid, _, is_admin = _actor(request)
+    h = _h()
+    from ..ai_proxy_unified import unified_status
+
+    return await unified_status(
+        uid=uid,
+        is_admin=is_admin,
+        reg=h._state.get("llm_reg"),
+        ds_web=h._state.get("ds_web"),
+    )
+
+
+@router.post("/unified/start-all")
+async def unified_outlet_start_all(request: Request) -> Dict[str, Any]:
+    uid, uname = _require_admin(request)
+    from ..ai_proxy_unified import unified_start_all
+
+    try:
+        res = await unified_start_all()
+        _audit(uid, uname, "admin", "UNIFIED_START_ALL", "unified", {
+            "claude_ok": (res.get("claude") or {}).get("ok"),
+            "mistral_ok": (res.get("mistral") or {}).get("ok"),
+        })
+        return res
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.get("/unified/v1/models")
+async def unified_outlet_models(request: Request, live: bool = True) -> Dict[str, Any]:
+    uid, _, is_admin = _actor(request)
+    h = _h()
+    from ..ai_proxy_unified import unified_list_models
+
+    return await unified_list_models(
+        uid=uid,
+        is_admin=is_admin,
+        reg=h._state.get("llm_reg"),
+        ds_web=h._state.get("ds_web"),
+        live_probe=live,
+    )
+
+
+@router.post("/unified/v1/tools/search")
+async def unified_outlet_tools_search(request: Request) -> Response:
+    _actor(request)
+    body = await _read_json_optional(request)
+    return await _tools_search_with_fallback(body)
+
+
+@router.post("/unified/v1/chat/completions")
+async def unified_outlet_chat_completions(request: Request) -> Response:
+    uid, _, is_admin = _actor(request)
+    body = await _read_json_optional(request)
+    h = _h()
+    reg = h._state.get("llm_reg")
+    ds_web = h._state.get("ds_web")
+    from ..ai_proxy_unified import (
+        unified_chat_non_stream,
+        unified_prepare_stream,
+    )
+
+    if body.get("stream") is True:
+        try:
+            provider, concrete_model, gen = await unified_prepare_stream(
+                body, uid=uid, is_admin=is_admin, reg=reg, ds_web=ds_web
+            )
+            return StreamingResponse(
+                gen,
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "X-Accel-Buffering": "no",
+                    "X-Unified-Provider": provider,
+                    "X-Unified-Model": concrete_model,
+                },
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
+        except Exception as exc:
+            raise _safe_proxy_err(exc) from None
+
+    res = await unified_chat_non_stream(body, uid=uid, is_admin=is_admin, reg=reg, ds_web=ds_web)
+    if not res.get("ok"):
+        status_code = int(res.get("status_code") or 502)
+        raise HTTPException(status_code=status_code, detail=res.get("error") or "统一出口调用失败")
+    return JSONResponse(
+        status_code=200,
+        content=res["data"],
+        headers={
+            "X-Unified-Provider": str(res.get("provider") or ""),
+            "X-Unified-Model": str(res.get("model") or ""),
+        },
+    )
+
+
+@router.post("/unified/admin/activate")
+async def unified_outlet_admin_activate(request: Request) -> Dict[str, Any]:
+    """仅管理员：一键将统一聚合出口注册为全站 LLMRouter 默认优先出口（免 Key / 免 Base URL）。"""
+    uid, uname = _require_admin(request)
+    body = await _read_json_optional(request)
+    sync_all = bool(body.get("sync_all_models", True))
+    h = _h()
+    reg = h._state.get("llm_reg")
+    ds_web = h._state.get("ds_web")
+    if reg is None:
+        raise HTTPException(status_code=503, detail="LLMRegistry 未初始化")
+    from ..ai_proxy_unified import activate_unified_outlet
+
+    try:
+        res = await activate_unified_outlet(
+            reg, uid=uid, is_admin=True, ds_web=ds_web, sync_all_models=sync_all
+        )
+        _audit(uid, uname, "admin", "UNIFIED_OUTLET_ACTIVATE", "unified_ai_proxy", {
+            "total_enabled_models": res.get("total_enabled_models"),
+            "added_models": len(res.get("added_models") or []),
+        })
+        return res
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
 
 
 # ==============================================================================
@@ -199,18 +585,19 @@ async def proxies_overview_status(request: Request) -> Dict[str, Any]:
 async def claude_status(request: Request) -> Dict[str, Any]:
     _, _, is_admin = _actor(request)
     mgr = get_ai_proxy_manager()
-    st = mgr.claude.status()
+    st = _sanitize_sidecar_status(mgr.claude.status(), is_admin=is_admin)
     st["is_admin"] = is_admin
     return {"ok": True, **st}
 
 
 @router.post("/claude/start")
 async def claude_start(request: Request) -> Dict[str, Any]:
-    _actor(request)
+    uid, uname = _require_admin(request)
     body = await _read_json_optional(request)
     port = body.get("port")
     try:
         st = await get_ai_proxy_manager().claude.start(port=int(port) if port else None)
+        _audit(uid, uname, "admin", "CLAUDE_SIDECAR_START", "claude", {"port": st.get("port")})
         return {"ok": True, **st}
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -218,18 +605,20 @@ async def claude_start(request: Request) -> Dict[str, Any]:
 
 @router.post("/claude/stop")
 async def claude_stop(request: Request) -> Dict[str, Any]:
-    _actor(request)
+    uid, uname = _require_admin(request)
     st = await get_ai_proxy_manager().claude.stop()
+    _audit(uid, uname, "admin", "CLAUDE_SIDECAR_STOP", "claude", {"running": st.get("running")})
     return {"ok": True, **st}
 
 
 @router.post("/claude/restart")
 async def claude_restart(request: Request) -> Dict[str, Any]:
-    _actor(request)
+    uid, uname = _require_admin(request)
     body = await _read_json_optional(request)
     port = body.get("port")
     try:
         st = await get_ai_proxy_manager().claude.restart(port=int(port) if port else None)
+        _audit(uid, uname, "admin", "CLAUDE_SIDECAR_RESTART", "claude", {"port": st.get("port")})
         return {"ok": True, **st}
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -247,7 +636,7 @@ async def claude_readyz(request: Request) -> Response:
 
 @router.get("/claude/healthz")
 async def claude_healthz(request: Request) -> Response:
-    _actor(request)
+    _require_admin(request)
     try:
         code, headers, body = await get_ai_proxy_manager().claude.request("GET", "/healthz", use_admin=True, auto_start=False)
         return _build_response(code, headers, body)
@@ -355,20 +744,21 @@ async def claude_tools_fetch(request: Request) -> Response:
 
 @router.get("/claude/v1/accounts")
 async def claude_list_accounts(request: Request) -> Response:
-    _actor(request)
+    _require_admin(request)
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("GET", "/v1/accounts", use_admin=True)
-        return _build_response(code, headers, content)
+        return _sanitize_accounts_response(code, headers, content, is_admin=True)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
 
 
 @router.post("/claude/v1/accounts")
 async def claude_add_account(request: Request) -> Response:
-    _actor(request)
+    uid, uname = _require_admin(request)
     body = await _read_json_optional(request)
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("POST", "/v1/accounts", json_body=body, use_admin=True)
+        _audit(uid, uname, "admin", "CLAUDE_ADD_ACCOUNT", "claude.accounts", {"status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -376,10 +766,11 @@ async def claude_add_account(request: Request) -> Response:
 
 @router.post("/claude/v1/accounts/batch-import")
 async def claude_batch_import_accounts(request: Request) -> Response:
-    _actor(request)
+    uid, uname = _require_admin(request)
     body = await _read_json_optional(request)
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("POST", "/v1/accounts/batch-import", json_body=body, use_admin=True, timeout=180.0)
+        _audit(uid, uname, "admin", "CLAUDE_BATCH_IMPORT_ACCOUNTS", "claude.accounts", {"status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -387,10 +778,11 @@ async def claude_batch_import_accounts(request: Request) -> Response:
 
 @router.post("/claude/v1/accounts/lookup")
 async def claude_lookup_account(request: Request) -> Response:
-    _actor(request)
+    uid, uname = _require_admin(request)
     body = await _read_json_optional(request)
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("POST", "/v1/accounts/lookup", json_body=body, use_admin=True)
+        _audit(uid, uname, "admin", "CLAUDE_LOOKUP_ACCOUNT", "claude.accounts", {"status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -398,10 +790,11 @@ async def claude_lookup_account(request: Request) -> Response:
 
 @router.post("/claude/v1/accounts/clear-cooldowns")
 async def claude_clear_cooldowns(request: Request) -> Response:
-    _actor(request)
+    uid, uname = _require_admin(request)
     body = await _read_json_optional(request)
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("POST", "/v1/accounts/clear-cooldowns", json_body=body, use_admin=True)
+        _audit(uid, uname, "admin", "CLAUDE_CLEAR_COOLDOWNS", "claude.accounts", {"status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -409,10 +802,12 @@ async def claude_clear_cooldowns(request: Request) -> Response:
 
 @router.patch("/claude/v1/accounts/{account_id}")
 async def claude_patch_account(account_id: str, request: Request) -> Response:
-    _actor(request)
+    uid, uname = _require_admin(request)
+    account_id = _validate_id(account_id, "account_id")
     body = await _read_json_optional(request)
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("PATCH", f"/v1/accounts/{account_id}", json_body=body, use_admin=True)
+        _audit(uid, uname, "admin", "CLAUDE_PATCH_ACCOUNT", account_id, {"status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -420,9 +815,11 @@ async def claude_patch_account(account_id: str, request: Request) -> Response:
 
 @router.delete("/claude/v1/accounts/{account_id}")
 async def claude_delete_account(account_id: str, request: Request) -> Response:
-    _actor(request)
+    uid, uname = _require_admin(request)
+    account_id = _validate_id(account_id, "account_id")
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("DELETE", f"/v1/accounts/{account_id}", use_admin=True)
+        _audit(uid, uname, "admin", "CLAUDE_DELETE_ACCOUNT", account_id, {"status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -430,20 +827,22 @@ async def claude_delete_account(account_id: str, request: Request) -> Response:
 
 @router.get("/claude/v1/accounts/{account_id}/test")
 async def claude_test_account(account_id: str, request: Request) -> Response:
-    _actor(request)
+    _require_admin(request)
+    account_id = _validate_id(account_id, "account_id")
     params = dict(request.query_params)
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request(
             "GET", f"/v1/accounts/{account_id}/test", params=params, use_admin=True, timeout=90.0
         )
-        return _build_response(code, headers, content)
+        return _sanitize_accounts_response(code, headers, content, is_admin=True)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
 
 
 @router.post("/claude/v1/accounts/{account_id}/{action}")
 async def claude_account_action(account_id: str, action: str, request: Request) -> Response:
-    _actor(request)
+    _require_admin(request)
+    account_id = _validate_id(account_id, "account_id")
     act = action.strip().lower()
     if act in _CLAUDE_ADMIN_ACTIONS:
         raise HTTPException(
@@ -465,7 +864,7 @@ async def claude_account_action(account_id: str, action: str, request: Request) 
 
 @router.get("/claude/v1/kyc")
 async def claude_kyc(request: Request) -> Response:
-    _actor(request)
+    _require_admin(request)
     params = dict(request.query_params)
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("GET", "/v1/kyc", params=params, use_admin=True, timeout=90.0)
@@ -476,7 +875,7 @@ async def claude_kyc(request: Request) -> Response:
 
 @router.get("/claude/v1/pool")
 async def claude_get_pool(request: Request) -> Response:
-    _actor(request)
+    _require_admin(request)
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("GET", "/v1/pool", use_admin=True)
         return _build_response(code, headers, content)
@@ -486,10 +885,11 @@ async def claude_get_pool(request: Request) -> Response:
 
 @router.api_route("/claude/v1/pool", methods=["POST", "PATCH"])
 async def claude_update_pool(request: Request) -> Response:
-    _actor(request)
+    uid, uname = _require_admin(request)
     body = await _read_json_optional(request)
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("POST", "/v1/pool", json_body=body, use_admin=True)
+        _audit(uid, uname, "admin", "CLAUDE_UPDATE_POOL", "claude.pool", {"status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -497,17 +897,9 @@ async def claude_update_pool(request: Request) -> Response:
 
 @router.get("/claude/v1/keys")
 async def claude_list_keys(request: Request) -> Response:
-    _, _, is_admin = _actor(request)
+    _require_admin(request)
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("GET", "/v1/keys", use_admin=True)
-        if code == 200 and not is_admin:
-            try:
-                data = json.loads(content.decode("utf-8"))
-                if isinstance(data, dict) and isinstance(data.get("keys"), list):
-                    data["keys"] = [k for k in data["keys"] if isinstance(k, dict) and k.get("role") != "admin"]
-                    return JSONResponse(status_code=200, content=data)
-            except Exception:
-                pass
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -515,13 +907,11 @@ async def claude_list_keys(request: Request) -> Response:
 
 @router.post("/claude/v1/keys")
 async def claude_create_key(request: Request) -> Response:
-    _, _, is_admin = _actor(request)
+    uid, uname = _require_admin(request)
     body = await _read_json_optional(request)
-    if not is_admin:
-        # 普通用户只能创建 inference 调用 Key，禁止越权签发 Sidecar admin Key
-        body["role"] = "inference"
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("POST", "/v1/keys", json_body=body, use_admin=True)
+        _audit(uid, uname, "admin", "CLAUDE_CREATE_KEY", str(body.get("name") or "claude.keys"), {"role": body.get("role"), "status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -529,15 +919,13 @@ async def claude_create_key(request: Request) -> Response:
 
 @router.patch("/claude/v1/keys/{key_id}")
 async def claude_update_key(key_id: str, request: Request) -> Response:
-    _, _, is_admin = _actor(request)
+    uid, uname = _require_admin(request)
+    key_id = _validate_id(key_id, "key_id")
     mgr = get_ai_proxy_manager().claude
-    if not is_admin and mgr.is_admin_key_id(key_id):
-        raise HTTPException(status_code=403, detail="无权修改管理员级 API Key (ADMIN_REQUIRED)")
     body = await _read_json_optional(request)
-    if not is_admin and body.get("role") == "admin":
-        body["role"] = "inference"
     try:
         code, headers, content = await mgr.request("PATCH", f"/v1/keys/{key_id}", json_body=body, use_admin=True)
+        _audit(uid, uname, "admin", "CLAUDE_UPDATE_KEY", key_id, {"status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -545,12 +933,12 @@ async def claude_update_key(key_id: str, request: Request) -> Response:
 
 @router.delete("/claude/v1/keys/{key_id}")
 async def claude_delete_key(key_id: str, request: Request) -> Response:
-    _, _, is_admin = _actor(request)
+    uid, uname = _require_admin(request)
+    key_id = _validate_id(key_id, "key_id")
     mgr = get_ai_proxy_manager().claude
-    if not is_admin and mgr.is_admin_key_id(key_id):
-        raise HTTPException(status_code=403, detail="无权删除管理员级 API Key (ADMIN_REQUIRED)")
     try:
         code, headers, content = await mgr.request("DELETE", f"/v1/keys/{key_id}", use_admin=True)
+        _audit(uid, uname, "admin", "CLAUDE_DELETE_KEY", key_id, {"status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -558,12 +946,12 @@ async def claude_delete_key(key_id: str, request: Request) -> Response:
 
 @router.post("/claude/v1/keys/{key_id}/reset")
 async def claude_reset_key_usage(key_id: str, request: Request) -> Response:
-    _, _, is_admin = _actor(request)
+    uid, uname = _require_admin(request)
+    key_id = _validate_id(key_id, "key_id")
     mgr = get_ai_proxy_manager().claude
-    if not is_admin and mgr.is_admin_key_id(key_id):
-        raise HTTPException(status_code=403, detail="无权重置管理员级 API Key (ADMIN_REQUIRED)")
     try:
         code, headers, content = await mgr.request("POST", f"/v1/keys/{key_id}/reset", use_admin=True)
+        _audit(uid, uname, "admin", "CLAUDE_RESET_KEY_USAGE", key_id, {"status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -571,7 +959,7 @@ async def claude_reset_key_usage(key_id: str, request: Request) -> Response:
 
 @router.get("/claude/v1/usage")
 async def claude_usage(request: Request) -> Response:
-    _actor(request)
+    _require_admin(request)
     params = dict(request.query_params)
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("GET", "/v1/usage", params=params, use_admin=True)
@@ -582,7 +970,7 @@ async def claude_usage(request: Request) -> Response:
 
 @router.get("/claude/v1/usage/logs")
 async def claude_usage_logs(request: Request) -> Response:
-    _actor(request)
+    _require_admin(request)
     params = dict(request.query_params)
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("GET", "/v1/usage/logs", params=params, use_admin=True)
@@ -593,7 +981,7 @@ async def claude_usage_logs(request: Request) -> Response:
 
 @router.get("/claude/v1/operations")
 async def claude_operations(request: Request) -> Response:
-    _actor(request)
+    _require_admin(request)
     params = dict(request.query_params)
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("GET", "/v1/operations", params=params, use_admin=True)
@@ -604,9 +992,10 @@ async def claude_operations(request: Request) -> Response:
 
 @router.post("/claude/v1/operations/clear")
 async def claude_operations_clear(request: Request) -> Response:
-    _actor(request)
+    uid, uname = _require_admin(request)
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("POST", "/v1/operations/clear", use_admin=True)
+        _audit(uid, uname, "admin", "CLAUDE_OPERATIONS_CLEAR", "claude.operations", {"status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -663,6 +1052,7 @@ async def claude_admin_cfverify_batch(request: Request) -> Response:
 @router.get("/claude/admin/cfverify/{flow_id}/state")
 async def claude_admin_cfverify_state(flow_id: str, request: Request) -> Response:
     _require_admin(request)
+    flow_id = _validate_id(flow_id, "flow_id")
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("GET", f"/v1/cfverify/{flow_id}/state", use_admin=True)
         return _build_response(code, headers, content)
@@ -673,6 +1063,7 @@ async def claude_admin_cfverify_state(flow_id: str, request: Request) -> Respons
 @router.post("/claude/admin/cfverify/{flow_id}/cancel")
 async def claude_admin_cfverify_cancel(flow_id: str, request: Request) -> Response:
     uid, uname = _require_admin(request)
+    flow_id = _validate_id(flow_id, "flow_id")
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("POST", f"/v1/cfverify/{flow_id}/cancel", use_admin=True)
         _audit(uid, uname, "admin", "CLAUDE_CF_VERIFY_CANCEL", flow_id)
@@ -685,6 +1076,7 @@ async def claude_admin_cfverify_cancel(flow_id: str, request: Request) -> Respon
 @router.post("/claude/admin/accounts/{account_id}/cfverify")
 async def claude_admin_account_cfverify(account_id: str, request: Request) -> Response:
     uid, uname = _require_admin(request)
+    account_id = _validate_id(account_id, "account_id")
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("POST", f"/v1/accounts/{account_id}/cfverify", use_admin=True)
         _audit(uid, uname, "admin", "CLAUDE_CF_VERIFY", account_id)
@@ -696,6 +1088,7 @@ async def claude_admin_account_cfverify(account_id: str, request: Request) -> Re
 @router.post("/claude/admin/accounts/{account_id}/open-web")
 async def claude_admin_account_open_web(account_id: str, request: Request) -> Response:
     uid, uname = _require_admin(request)
+    account_id = _validate_id(account_id, "account_id")
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("POST", f"/v1/accounts/{account_id}/open-web", use_admin=True)
         _audit(uid, uname, "admin", "CLAUDE_OPEN_WEB", account_id)
@@ -720,7 +1113,9 @@ async def claude_admin_sync_llm(request: Request) -> Dict[str, Any]:
 async def claude_admin_import_local(request: Request) -> Dict[str, Any]:
     uid, uname = _require_admin(request)
     body = await _read_json_optional(request)
-    source_dir = str(body.get("source_dir") or r"D:\Downloads\claude-free-proxy-main").strip()
+    source_dir = str(body.get("source_dir") or "").strip()
+    if not source_dir:
+        raise HTTPException(status_code=400, detail="source_dir 不能为空，请显式传入待迁移的本地目录路径")
     try:
         res = await get_ai_proxy_manager().claude.import_from_local_dir(source_dir)
         _audit(uid, uname, "admin", "CLAUDE_IMPORT_LOCAL", source_dir, {"copied": res.get("copied")})
@@ -735,14 +1130,14 @@ async def claude_admin_import_local(request: Request) -> Dict[str, Any]:
 @router.get("/mistral/status")
 async def mistral_status(request: Request) -> Dict[str, Any]:
     _, _, is_admin = _actor(request)
-    st = get_ai_proxy_manager().mistral.status()
+    st = _sanitize_sidecar_status(get_ai_proxy_manager().mistral.status(), is_admin=is_admin)
     st["is_admin"] = is_admin
     return {"ok": True, **st}
 
 
 @router.post("/mistral/start")
 async def mistral_start(request: Request) -> Dict[str, Any]:
-    _actor(request)
+    uid, uname = _require_admin(request)
     body = await _read_json_optional(request)
     pp = body.get("proxy_port")
     gp = body.get("gui_port")
@@ -751,6 +1146,7 @@ async def mistral_start(request: Request) -> Dict[str, Any]:
             proxy_port=int(pp) if pp else None,
             gui_port=int(gp) if gp else None,
         )
+        _audit(uid, uname, "admin", "MISTRAL_SIDECAR_START", "mistral", {"proxy_port": st.get("proxy_port")})
         return {"ok": True, **st}
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -758,14 +1154,15 @@ async def mistral_start(request: Request) -> Dict[str, Any]:
 
 @router.post("/mistral/stop")
 async def mistral_stop(request: Request) -> Dict[str, Any]:
-    _actor(request)
+    uid, uname = _require_admin(request)
     st = await get_ai_proxy_manager().mistral.stop()
+    _audit(uid, uname, "admin", "MISTRAL_SIDECAR_STOP", "mistral", {"proxy_running": st.get("proxy_running")})
     return {"ok": True, **st}
 
 
 @router.post("/mistral/restart")
 async def mistral_restart(request: Request) -> Dict[str, Any]:
-    _actor(request)
+    uid, uname = _require_admin(request)
     body = await _read_json_optional(request)
     pp = body.get("proxy_port")
     gp = body.get("gui_port")
@@ -774,6 +1171,7 @@ async def mistral_restart(request: Request) -> Dict[str, Any]:
             proxy_port=int(pp) if pp else None,
             gui_port=int(gp) if gp else None,
         )
+        _audit(uid, uname, "admin", "MISTRAL_SIDECAR_RESTART", "mistral", {"proxy_port": st.get("proxy_port")})
         return {"ok": True, **st}
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -812,18 +1210,12 @@ async def mistral_tools_search(request: Request) -> Response:
     """为 Mistral 反代工作台提供 DuckDuckGo（含自动降级）联网搜索能力。"""
     _actor(request)
     body = await _read_json_optional(request)
-    try:
-        code, headers, content = await get_ai_proxy_manager().claude.request(
-            "POST", "/v1/tools/search", json_body=body, use_admin=True, timeout=60.0
-        )
-        return _build_response(code, headers, content)
-    except Exception as exc:
-        raise _safe_proxy_err(exc) from None
+    return await _tools_search_with_fallback(body)
 
 
 @router.get("/mistral/pool")
 async def mistral_get_pool(request: Request) -> Response:
-    _actor(request)
+    _require_admin(request)
     try:
         code, headers, content = await get_ai_proxy_manager().mistral.proxy_request("GET", "/admin/pool")
         return _build_response(code, headers, content)
@@ -833,9 +1225,10 @@ async def mistral_get_pool(request: Request) -> Response:
 
 @router.post("/mistral/pool/reload")
 async def mistral_reload_pool(request: Request) -> Response:
-    _actor(request)
+    uid, uname = _require_admin(request)
     try:
         code, headers, content = await get_ai_proxy_manager().mistral.proxy_request("POST", "/admin/reload")
+        _audit(uid, uname, "admin", "MISTRAL_RELOAD_POOL", "mistral.pool", {"status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -843,7 +1236,7 @@ async def mistral_reload_pool(request: Request) -> Response:
 
 @router.get("/mistral/pool/strategy")
 async def mistral_get_strategy(request: Request) -> Response:
-    _actor(request)
+    _require_admin(request)
     try:
         code, headers, content = await get_ai_proxy_manager().mistral.proxy_request("GET", "/admin/strategy")
         return _build_response(code, headers, content)
@@ -853,10 +1246,11 @@ async def mistral_get_strategy(request: Request) -> Response:
 
 @router.post("/mistral/pool/strategy")
 async def mistral_set_strategy(request: Request) -> Response:
-    _actor(request)
+    uid, uname = _require_admin(request)
     body = await _read_json_optional(request)
     try:
         code, headers, content = await get_ai_proxy_manager().mistral.proxy_request("POST", "/admin/strategy", json_body=body)
+        _audit(uid, uname, "admin", "MISTRAL_SET_STRATEGY", "mistral.pool", {"status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -864,7 +1258,7 @@ async def mistral_set_strategy(request: Request) -> Response:
 
 @router.get("/mistral/proxy/key")
 async def mistral_get_proxy_key(request: Request) -> Response:
-    _actor(request)
+    _require_admin(request)
     try:
         code, headers, content = await get_ai_proxy_manager().mistral.gui_request("GET", "/api/proxy/key")
         return _build_response(code, headers, content)
@@ -874,13 +1268,14 @@ async def mistral_get_proxy_key(request: Request) -> Response:
 
 @router.post("/mistral/proxy/key")
 async def mistral_save_proxy_key(request: Request) -> Response:
-    _actor(request)
+    uid, uname = _require_admin(request)
     body = await _read_json_optional(request)
     mgr = get_ai_proxy_manager().mistral
     try:
         code, headers, content = await mgr.gui_request("POST", "/api/proxy/key", json_body=body)
         if code == 200:
             await mgr.trigger_proxy_reload()
+        _audit(uid, uname, "admin", "MISTRAL_SAVE_PROXY_KEY", "mistral", {"status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -888,7 +1283,7 @@ async def mistral_save_proxy_key(request: Request) -> Response:
 
 @router.get("/mistral/proxy/profile")
 async def mistral_get_profile(request: Request) -> Response:
-    _actor(request)
+    _require_admin(request)
     try:
         code, headers, content = await get_ai_proxy_manager().mistral.gui_request("GET", "/api/proxy/profile")
         return _build_response(code, headers, content)
@@ -898,13 +1293,14 @@ async def mistral_get_profile(request: Request) -> Response:
 
 @router.post("/mistral/proxy/profile")
 async def mistral_save_profile(request: Request) -> Response:
-    _actor(request)
+    uid, uname = _require_admin(request)
     body = await _read_json_optional(request)
     mgr = get_ai_proxy_manager().mistral
     try:
         code, headers, content = await mgr.gui_request("POST", "/api/proxy/profile", json_body=body)
         if code == 200:
             await mgr.trigger_proxy_reload()
+        _audit(uid, uname, "admin", "MISTRAL_SAVE_PROFILE", "mistral.proxy", {"status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -912,23 +1308,24 @@ async def mistral_save_profile(request: Request) -> Response:
 
 @router.get("/mistral/accounts")
 async def mistral_list_accounts(request: Request) -> Response:
-    _actor(request)
+    _require_admin(request)
     try:
         code, headers, content = await get_ai_proxy_manager().mistral.gui_request("GET", "/api/accounts")
-        return _build_response(code, headers, content)
+        return _sanitize_accounts_response(code, headers, content, is_admin=True)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
 
 
 @router.post("/mistral/accounts/import")
 async def mistral_import_accounts(request: Request) -> Response:
-    _actor(request)
+    uid, uname = _require_admin(request)
     body = await _read_json_optional(request)
     mgr = get_ai_proxy_manager().mistral
     try:
         code, headers, content = await mgr.gui_request("POST", "/api/accounts/import", json_body=body)
         if code == 200:
             await mgr.trigger_proxy_reload()
+        _audit(uid, uname, "admin", "MISTRAL_IMPORT_ACCOUNTS", "mistral.accounts", {"status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -936,7 +1333,7 @@ async def mistral_import_accounts(request: Request) -> Response:
 
 @router.get("/mistral/vibe")
 async def mistral_vibe_status(request: Request) -> Response:
-    _actor(request)
+    _require_admin(request)
     try:
         code, headers, content = await get_ai_proxy_manager().mistral.gui_request("GET", "/api/vibe")
         return _build_response(code, headers, content)
@@ -946,7 +1343,7 @@ async def mistral_vibe_status(request: Request) -> Response:
 
 @router.get("/mistral/inspect/report")
 async def mistral_inspect_report(request: Request) -> Response:
-    _actor(request)
+    _require_admin(request)
     try:
         code, headers, content = await get_ai_proxy_manager().mistral.gui_request("GET", "/api/inspect/report")
         return _build_response(code, headers, content)
@@ -956,7 +1353,7 @@ async def mistral_inspect_report(request: Request) -> Response:
 
 @router.get("/mistral/usage")
 async def mistral_usage(request: Request) -> JSONResponse:
-    _actor(request)
+    _require_admin(request)
     mgr = get_ai_proxy_manager().mistral
     try:
         code, _, content = await mgr.gui_request("GET", "/api/usage")
@@ -986,6 +1383,7 @@ async def mistral_overview(request: Request) -> Response:
                     data.pop("cards", None)
                     data.pop("batch", None)
                     data.pop("lastResults", None)
+                    data.pop("env", None)
                     data["running"] = [
                         r for r in (data.get("running") or [])
                         if isinstance(r, dict) and r.get("action") == "proxy"
@@ -1082,6 +1480,7 @@ async def mistral_admin_start_register(request: Request) -> Response:
 @router.get("/mistral/admin/register/{job_id}")
 async def mistral_admin_get_register(job_id: str, request: Request) -> Response:
     _require_admin(request)
+    job_id = _validate_id(job_id, "job_id")
     try:
         code, headers, content = await get_ai_proxy_manager().mistral.proxy_request("GET", f"/admin/register/{job_id}")
         return _build_response(code, headers, content)
@@ -1092,6 +1491,7 @@ async def mistral_admin_get_register(job_id: str, request: Request) -> Response:
 @router.post("/mistral/admin/register/{job_id}/stop")
 async def mistral_admin_stop_register(job_id: str, request: Request) -> Response:
     uid, uname = _require_admin(request)
+    job_id = _validate_id(job_id, "job_id")
     try:
         code, headers, content = await get_ai_proxy_manager().mistral.proxy_request("POST", f"/admin/register/{job_id}/stop")
         _audit(uid, uname, "admin", "MISTRAL_AUTO_REGISTER_STOP", job_id)
@@ -1125,6 +1525,7 @@ async def mistral_admin_tasks(request: Request) -> Response:
 @router.get("/mistral/admin/tasks/{task_id}/stream")
 async def mistral_admin_task_stream(task_id: str, request: Request) -> StreamingResponse:
     _require_admin(request)
+    task_id = _validate_id(task_id, "task_id")
     mgr = get_ai_proxy_manager().mistral
     return StreamingResponse(
         mgr.gui_sse_stream(f"/api/tasks/{task_id}/stream"),
@@ -1136,6 +1537,7 @@ async def mistral_admin_task_stream(task_id: str, request: Request) -> Streaming
 @router.post("/mistral/admin/tasks/{task_id}/stop")
 async def mistral_admin_task_stop(task_id: str, request: Request) -> Response:
     uid, uname = _require_admin(request)
+    task_id = _validate_id(task_id, "task_id")
     try:
         code, headers, content = await get_ai_proxy_manager().mistral.gui_request("POST", f"/api/tasks/{task_id}/stop")
         _audit(uid, uname, "admin", "MISTRAL_TASK_STOP", task_id)
@@ -1167,8 +1569,7 @@ async def mistral_admin_logs(request: Request) -> Response:
 @router.get("/mistral/admin/logs/{name}")
 async def mistral_admin_log_detail(name: str, request: Request) -> Response:
     _require_admin(request)
-    if "/" in name or "\\" in name or ".." in name:
-        raise HTTPException(status_code=400, detail="非法日志文件名")
+    name = _validate_id(name, "日志文件名")
     try:
         code, headers, content = await get_ai_proxy_manager().mistral.gui_request("GET", f"/api/logs/{name}")
         return _build_response(code, headers, content)
@@ -1253,7 +1654,9 @@ async def mistral_admin_sync_llm(request: Request) -> Dict[str, Any]:
 async def mistral_admin_import_local(request: Request) -> Dict[str, Any]:
     uid, uname = _require_admin(request)
     body = await _read_json_optional(request)
-    source_dir = str(body.get("source_dir") or r"D:\Desktop\Mistral").strip()
+    source_dir = str(body.get("source_dir") or "").strip()
+    if not source_dir:
+        raise HTTPException(status_code=400, detail="source_dir 不能为空，请显式传入待迁移的本地目录路径")
     try:
         res = await get_ai_proxy_manager().mistral.import_from_local_dir(source_dir)
         _audit(uid, uname, "admin", "MISTRAL_IMPORT_LOCAL", source_dir, {"copied": res.get("copied")})
@@ -1371,13 +1774,7 @@ async def deepseek_plugin_tools_search(request: Request) -> Response:
     """为 DeepSeek 反代工作台提供 DuckDuckGo（含自动降级）联网搜索能力。"""
     _actor(request)
     body = await _read_json_optional(request)
-    try:
-        code, headers, content = await get_ai_proxy_manager().claude.request(
-            "POST", "/v1/tools/search", json_body=body, use_admin=True, timeout=60.0
-        )
-        return _build_response(code, headers, content)
-    except Exception as exc:
-        raise _safe_proxy_err(exc) from None
+    return await _tools_search_with_fallback(body)
 
 
 @router.post("/deepseek/v1/chat/completions")
@@ -1553,6 +1950,7 @@ async def deepseek_plugin_chat_completions(request: Request) -> Response:
 async def deepseek_plugin_delete_credential(cid: str, request: Request) -> Dict[str, Any]:
     """多租户安全解绑 DeepSeek 网页端凭据：普通用户仅可解绑本人凭据，管理员可解绑任意。"""
     uid, _, is_admin = _actor(request)
+    cid = _validate_id(cid, "cid")
     reg = _h()._state.get("llm_reg")
     if reg is None:
         raise HTTPException(status_code=503, detail="LLMRegistry 未初始化")
@@ -1571,6 +1969,7 @@ async def deepseek_plugin_delete_credential(cid: str, request: Request) -> Dict[
 async def deepseek_plugin_probe_credential(cid: str, request: Request) -> Dict[str, Any]:
     """多租户安全探活 DeepSeek 网页端凭据。"""
     uid, _, is_admin = _actor(request)
+    cid = _validate_id(cid, "cid")
     h = _h()
     reg = h._state.get("llm_reg")
     ds = h._state.get("ds_web")

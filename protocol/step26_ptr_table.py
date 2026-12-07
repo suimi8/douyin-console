@@ -3,7 +3,7 @@ import pefile, os, struct, re
 
 BASE = r"E:\douyin\8.7.0"
 DLL = os.path.join(BASE, "sscronet.dll")
-OUT = r"D:\Downloads\抖音逆向\out\step26_result.log"
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\step26_result.log")
 
 # known string / table VAs (sscronet, ImageBase 0x180000000)
 TARGETS = {

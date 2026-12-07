@@ -23,6 +23,7 @@ the static defaults below.
 """
 
 from __future__ import annotations
+import os
 
 import hashlib
 import json
@@ -499,7 +500,7 @@ def _demo() -> None:
     out_lines.append(f"user last         : zzz_last@{keys.index('zzz_last')}")
     out_lines.append("")
 
-    path = r"D:\Downloads\抖音逆向\protocol\request_builder_demo.txt"
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"protocol\request_builder_demo.txt")
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(out_lines))
     print(f"wrote {path}")

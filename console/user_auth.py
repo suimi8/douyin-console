@@ -276,13 +276,29 @@ def init_user_db() -> None:
                 row = cur.fetchone()
                 if not row or row["cnt"] == 0:
                     now = time.time()
+                    env_pwd = os.environ.get("DY_ADMIN_PASSWORD", "").strip()
+                    if len(env_pwd) >= 8:
+                        init_pwd = env_pwd
+                        pwd_source = "DY_ADMIN_PASSWORD"
+                    else:
+                        if env_pwd:
+                            logger.warning(
+                                "[user_auth] DY_ADMIN_PASSWORD 长度不足 8 位 (%d)，已忽略并回退默认口令！",
+                                len(env_pwd),
+                            )
+                        init_pwd = "admin123456"
+                        pwd_source = "default"
+                        logger.warning(
+                            "[user_auth] !! 安全警告: 系统管理员 admin 使用了默认初始密码 "
+                            "(未设置 >=8 位 DY_ADMIN_PASSWORD 环境变量)，请立即登录并修改密码 !!"
+                        )
                     conn.execute("""
                         INSERT OR IGNORE INTO users (
                             id, username, password_hash, role, status, note, created_at,
                             vip_level, vip_expire_at, quota_daily_limit, quota_daily_used, max_accounts
                         ) VALUES ('admin', 'admin', ?, 'admin', 'active', '系统管理员 (默认)', ?, 99, NULL, -1, 0, 999)
-                    """, (hash_password("admin123456"), now))
-                    logger.info("[user_auth] 已初始化系统管理员: admin")
+                    """, (hash_password(init_pwd), now))
+                    logger.info("[user_auth] 已初始化系统管理员: admin (口令来源: %s)", pwd_source)
                 else:
                     # 确保 admin 用户始终拥有最高管理员等级 vip_level=99
                     conn.execute("""
@@ -953,6 +969,7 @@ def update_user_profile(
     (校验里的 status 检查依赖每次查库, 但降级场景下 epoch 兜底更稳)。
     """
     disabled_now = False
+    demoted_now = False
     with _DB_LOCK:
         conn = _get_conn()
         try:
@@ -971,6 +988,16 @@ def update_user_profile(
                     params.append(role)
                     if role == "admin":
                         updates.extend(["vip_level = 99", "quota_daily_limit = -1", "max_accounts = 999"])
+                    elif role == "user" and (user.get("role") == "admin" or int(user.get("vip_level") or 0) == 99):
+                        demoted_now = True
+                        tier0 = VIP_TIERS[0]
+                        updates.extend([
+                            "vip_level = 0",
+                            "vip_expire_at = NULL",
+                            "quota_daily_limit = ?",
+                            "max_accounts = ?",
+                        ])
+                        params.extend([tier0["daily_quota"], tier0["max_accounts"]])
                 if status in ("active", "disabled"):
                     updates.append("status = ?")
                     params.append(status)
@@ -984,7 +1011,7 @@ def update_user_profile(
                     conn.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = ?", tuple(params))
         finally:
             conn.close()
-    if disabled_now:
+    if disabled_now or demoted_now:
         _bump_token_epoch(user_id)
     return get_user_by_id(user_id)
 
@@ -1049,6 +1076,22 @@ def admin_update_user_vip(
         finally:
             conn.close()
     return get_user_by_id(user_id)
+
+
+def reset_user_today_quota(user_id: str) -> bool:
+    """仅重置指定用户今日已用配额为 0, 不改动 VIP 等级、有效期或自定义配额上限。"""
+    today = _today_str()
+    with _DB_LOCK:
+        conn = _get_conn()
+        try:
+            with conn:
+                cur = conn.execute(
+                    "UPDATE users SET quota_daily_used = 0, quota_reset_date = ? WHERE id = ?",
+                    (today, user_id),
+                )
+                return cur.rowcount > 0
+        finally:
+            conn.close()
 
 
 def delete_user(user_id: str) -> bool:

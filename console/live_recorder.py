@@ -335,15 +335,17 @@ class LiveRecorder:
     def _tenant_scope() -> Tuple[str, bool]:
         """当前请求的租户作用域 ``(owner_id, is_admin)``。
 
-        取不到上下文时按管理员处理 —— 后台 tick（自动清理）本来就没有
-        请求上下文，它对全盘生效是合理的。
+        仅当不处于 HTTP 请求链且无用户上下文时（后台守护 tick 自动清理）
+        按管理员处理；HTTP 链内匿名/空上下文一律 fail-closed。
         """
         try:
-            from .auth import get_current_user
+            from .auth import get_current_user, current_user_var, in_http_request_var
+            if current_user_var.get() is None and not in_http_request_var.get():
+                return ("admin", True)
             u = get_current_user() or {}
         except Exception:                                # noqa: BLE001
-            return ("admin", True)
-        return (str(u.get("id") or "admin"),
+            return ("", False)
+        return (str(u.get("id") or ""),
                 str(u.get("role") or "") == "admin")
 
     def _account_dir_map(self) -> Dict[str, Tuple[str, str]]:
@@ -464,18 +466,18 @@ class LiveRecorder:
 
         * 管理员：全部可见。
         * 归属唯一的账号目录：只有目录主人可见。
-        * 跨租户重名的历史目录（无后缀）：视为共享目录，普通租户
-          不可见 —— 里面混着别人的录像，宁可少看不可看错。
-        * 完全对不上任何账号的目录（多租户上线前的历史文件、单层
-          旧布局）：保持历史可见性，不做过滤。
+        * 跨租户重名的历史目录（无后缀）：视为共享目录，普通租户不可见。
+        * 未知/未归属目录（不在 owners 中）：对普通租户 fail-closed 不可见 (MED-01)。
         """
         owner_id, is_admin = self._tenant_scope()
         if is_admin:
             return True
+        if not owner_id:
+            return False
         name = str(top_dir or "")
         owners = self._owners_cached()
         if name not in owners:
-            return True
+            return False
         ows = owners.get(name) or set()
         if len(ows) > 1:
             return False
@@ -1591,8 +1593,26 @@ class LiveRecorder:
 
     # ------------------------------------------------------------- 状态
     def status(self, account_id: Optional[str] = None) -> Dict[str, Any]:
-        sessions = [s.public() for s in self.sessions.values()
-                    if not account_id or s.account_id == account_id]
+        owner_id, is_admin = self._tenant_scope()
+        allowed_aids: Optional[Set[str]] = None
+        if not is_admin:
+            if not owner_id:
+                allowed_aids = set()
+            else:
+                try:
+                    from .accounts import store as account_store
+                    allowed_aids = {
+                        a.account_id
+                        for a in account_store().list(owner_id=owner_id, is_admin=False)
+                    }
+                except Exception:                        # noqa: BLE001
+                    allowed_aids = set()
+        visible = [
+            s for s in self.sessions.values()
+            if (not account_id or s.account_id == account_id)
+            and (allowed_aids is None or s.account_id in allowed_aids)
+        ]
+        sessions = [s.public() for s in visible]
         root = self.out_root()
         return {
             "ok": True,
@@ -1616,7 +1636,7 @@ class LiveRecorder:
             "last_reclaim": self._last_reclaim,
             "ffmpeg": self.ffmpeg,
             "ffmpeg_ok": bool(self.ffmpeg),
-            "running": self._running_count(),
+            "running": self._running_count() if is_admin else sum(1 for s in visible if s.running()),
             "library_count": self._library_count(account_id),
             "sessions": sorted(sessions, key=lambda s: s["started_at"],
                                reverse=True),

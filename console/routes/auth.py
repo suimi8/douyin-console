@@ -101,6 +101,40 @@ __all__ = [
 
 
 # ==========================================================================
+# 多租户登录会话归属与参数校验辅助
+# ==========================================================================
+
+def _actor_of(request: Optional[Request] = None) -> Tuple[str, bool]:
+    """提取当前请求的 (uid, is_admin)。"""
+    u = _h()._current_user(request) if request is not None else _h().get_current_user()
+    if not isinstance(u, dict):
+        return "", False
+    uid = str(u.get("id") or "").strip()
+    is_admin = (u.get("role") == "admin")
+    return uid, is_admin
+
+
+def _check_session_owner(session_owner: Any, uid: str, is_admin: bool) -> None:
+    """校验登录会话归属：非管理员不可操作其他租户的会话。"""
+    so = str(session_owner or "").strip()
+    if not is_admin and so and so != uid:
+        raise HTTPException(status_code=403, detail="无权操作其他用户的登录会话")
+
+
+def _parse_cdp_port(raw_port: Any) -> int:
+    """严格解析 cdp_port：留空/0 分配空闲端口，非整数直接 400。"""
+    if raw_port is None or raw_port == "":
+        return _free_cdp_port()
+    if isinstance(raw_port, bool):
+        raise HTTPException(status_code=400, detail="cdp_port 必须为整数")
+    try:
+        port = int(raw_port)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="cdp_port 必须为整数")
+    return port if port != 0 else _free_cdp_port()
+
+
+# ==========================================================================
 # 扫码登录
 # --------------------------------------------------------------------------
 # 协议只有两步: get_qrcode (出码) -> check_qrconnect (轮询 new/scanned/confirmed)。
@@ -115,7 +149,8 @@ __all__ = [
 # ==========================================================================
 
 @router.post("/api/auth/qr/start")
-async def auth_qr_start(body: Dict[str, Any] = None) -> Dict[str, Any]:
+async def auth_qr_start(body: Dict[str, Any] = None,
+                        request: Request = None) -> Dict[str, Any]:
     """发起扫码登录, 返回二维码 (data URL) 与会话 key。
 
     body: ``{"mode":"browser"|"backend", "headless":bool, "label":str}``
@@ -125,6 +160,7 @@ async def auth_qr_start(body: Dict[str, Any] = None) -> Dict[str, Any]:
       ``/api/auth/qr/status?key=...`` 查进度。
     """
     body = body or {}
+    uid, is_admin = _actor_of(request)
     mode = str(body.get("mode") or "browser").lower()
     login_source = str(body.get("login_source") or "web").lower()
     headless = _h()._as_bool_or_400(body.get("headless"), "headless", False)
@@ -145,9 +181,13 @@ async def auth_qr_start(body: Dict[str, Any] = None) -> Dict[str, Any]:
         except QRError as e:
             raise HTTPException(status_code=502, detail={"error": str(e)})
         key = uuid.uuid4().hex
+        try:
+            setattr(s, "owner_id", uid)
+        except Exception:                                   # noqa: BLE001
+            pass
         _h().put_session(key, s)
         snaps = _h()._state.setdefault("_qr_snaps", {})
-        snaps[key] = {"key": key, **s.public()}
+        snaps[key] = {"key": key, "owner_id": uid, **s.public()}
 
         # ⚠ 旧实现**只出码不轮询** —— 前端拿到 key 后每 2s 查 status,
         #   拿到的永远是初始的 ``new``, 于是界面一直停在「等待扫码」。
@@ -157,7 +197,7 @@ async def auth_qr_start(body: Dict[str, Any] = None) -> Dict[str, Any]:
         #   所以这里把 4031 当**可容忍**的中间态继续重试, 让「间歇性放行」也能过。
         async def _backend_worker() -> None:
             def _refresh(s: Dict[str, Any]) -> None:
-                snaps[key] = {"key": key, **s}
+                snaps[key] = {"key": key, "owner_id": uid, **s}
             try:
                 async with QRClient(fp=fp, verify_fp=verify_fp,
                                     source=login_source) as c:
@@ -170,7 +210,9 @@ async def auth_qr_start(body: Dict[str, Any] = None) -> Dict[str, Any]:
                         snaps[key].update(
                             _import_qr_account({"cookies": s2.cookies,
                                                  "user": s2.user}, label,
-                                                fingerprint=(fp, verify_fp)))
+                                                fingerprint=(fp, verify_fp),
+                                                owner_id=uid,
+                                                is_admin=is_admin))
                     else:
                         # confirmed 但 cookie 里没有 session —— backend 通道
                         # 只拿到 get_qrcode 的次级响应 cookie。这种"账号"
@@ -182,14 +224,14 @@ async def auth_qr_start(body: Dict[str, Any] = None) -> Dict[str, Any]:
                                        "请改用「浏览器通道」或「交互式登录」拿取完整登录态",
                             "cookie_count": len(s2.cookies)})
             except RiskBlocked as e:
-                snaps[key] = {"key": key, **s.public(), "status": "error",
-                              "error_code": 4031, "ok": False,
+                snaps[key] = {"key": key, "owner_id": uid, **s.public(),
+                              "status": "error", "error_code": 4031, "ok": False,
                               "message": "被风控拦截 (4031)",
                               "description": str(e)}
             except Exception as e:                      # pragma: no cover
-                snaps[key] = {"key": key, **s.public(), "status": "error",
-                              "ok": False, "message": "异常: %s" % e,
-                              "error": str(e)}
+                snaps[key] = {"key": key, "owner_id": uid, **s.public(),
+                              "status": "error", "ok": False,
+                              "message": "异常: %s" % e, "error": str(e)}
 
         task = asyncio.create_task(_backend_worker())
         _h()._state.setdefault("_qr_tasks", {})[key] = task
@@ -200,13 +242,16 @@ async def auth_qr_start(body: Dict[str, Any] = None) -> Dict[str, Any]:
     # ---- browser 模式: 后台跑, 前端轮询状态 ----
     from ..auth_qr_browser import run_browser_login
 
+    cdp_port = _parse_cdp_port(body.get("cdp_port"))
     key = uuid.uuid4().hex
     snaps = _h()._state.setdefault("_qr_snaps", {})
-    snaps[key] = {"status": "starting", "message": "正在启动浏览器", "key": key}
+    snaps[key] = {"status": "starting", "message": "正在启动浏览器",
+                  "key": key, "owner_id": uid}
 
     def _on_update(s: Dict[str, Any]) -> None:
         snaps[key] = dict(s)
         snaps[key]["key"] = key
+        snaps[key]["owner_id"] = uid
 
     async def _worker() -> None:
         try:
@@ -218,15 +263,19 @@ async def auth_qr_start(body: Dict[str, Any] = None) -> Dict[str, Any]:
                 source=login_source,
                 # 未显式指定就用当次空闲端口: 多场并发登录各用各的
                 # profile (端口→profile 隔离), 不再共用 9333 互踩。
-                port=int(body.get("cdp_port") or _free_cdp_port()),
+                port=cdp_port,
                 on_update=_on_update)
             _on_update(res)
             if res.get("ok") and res.get("cookies"):
                 if _has_login_cookie(res["cookies"]):
                     imported = _import_qr_account(res, label,
-                                                  fingerprint=(fp, verify_fp))
+                                                  fingerprint=(fp, verify_fp),
+                                                  owner_id=uid,
+                                                  is_admin=is_admin)
                     snaps[key] = dict(res)
                     snaps[key].update(imported)
+                    snaps[key]["key"] = key
+                    snaps[key]["owner_id"] = uid
                 else:
                     _on_update({"ok": False, "status": "error",
                                 "message": "浏览器登录已确认但未导出 session cookie, "
@@ -244,36 +293,53 @@ async def auth_qr_start(body: Dict[str, Any] = None) -> Dict[str, Any]:
 # ---------------- 纯协议扫码登录（WebUI） ----------------
 
 @router.post("/api/auth/protocol/start")
-async def auth_protocol_start(body: Optional[Dict[str, Any]] = None
-                              ) -> Dict[str, Any]:
+async def auth_protocol_start(body: Optional[Dict[str, Any]] = None,
+                              request: Request = None) -> Dict[str, Any]:
     from .. import protocol_login as pl
     body = body or {}
+    uid, _is_admin = _actor_of(request)
     key = uuid.uuid4().hex
     try:
-        s = await pl.start(key)
+        s = await pl.start(key, owner_id=uid)
     except Exception as e:                                  # noqa: BLE001
         raise HTTPException(status_code=502, detail=str(e))
     return {"mode": "protocol", **s.public()}
 
 
 @router.get("/api/auth/protocol/status")
-async def auth_protocol_status(key: str = "") -> Dict[str, Any]:
+async def auth_protocol_status(key: str = "",
+                               request: Request = None) -> Dict[str, Any]:
     from .. import protocol_login as pl
+    uid, is_admin = _actor_of(request)
     s = pl.get_session(key)
     if s is None:
         raise HTTPException(status_code=404, detail="协议登录会话不存在")
+    _check_session_owner(getattr(s, "owner_id", ""), uid, is_admin)
     return s.public()
 
 
 @router.get("/api/auth/protocol/sessions")
-async def auth_protocol_sessions() -> Dict[str, Any]:
+async def auth_protocol_sessions(request: Request = None) -> Dict[str, Any]:
     from .. import protocol_login as pl
-    return {"sessions": [s.public() for s in pl._SESSIONS.values()]}
+    uid, is_admin = _actor_of(request)
+    if is_admin:
+        sessions = [s.public() for s in pl._SESSIONS.values()]
+    else:
+        sessions = [
+            s.public() for s in pl._SESSIONS.values()
+            if str(getattr(s, "owner_id", "") or "").strip() == uid
+        ]
+    return {"sessions": sessions}
 
 
 @router.post("/api/auth/protocol/mfa/send")
-async def auth_protocol_mfa_send(key: str = "") -> Dict[str, Any]:
+async def auth_protocol_mfa_send(key: str = "",
+                                 request: Request = None) -> Dict[str, Any]:
     from .. import protocol_login as pl
+    uid, is_admin = _actor_of(request)
+    s = pl.get_session(key)
+    if s is not None:
+        _check_session_owner(getattr(s, "owner_id", ""), uid, is_admin)
     r = await pl.mfa_send(key)
     if not r.get("ok"):
         raise HTTPException(status_code=400, detail=r)
@@ -282,9 +348,13 @@ async def auth_protocol_mfa_send(key: str = "") -> Dict[str, Any]:
 
 @router.post("/api/auth/protocol/mfa/verify")
 async def auth_protocol_mfa_verify(key: str = "",
-                                   body: Optional[Dict[str, Any]] = None
-                                   ) -> Dict[str, Any]:
+                                   body: Optional[Dict[str, Any]] = None,
+                                   request: Request = None) -> Dict[str, Any]:
     from .. import protocol_login as pl
+    uid, is_admin = _actor_of(request)
+    s = pl.get_session(key)
+    if s is not None:
+        _check_session_owner(getattr(s, "owner_id", ""), uid, is_admin)
     code = str((body or {}).get("code") or "")
     r = await pl.mfa_verify(key, code)
     if not r.get("ok"):
@@ -294,12 +364,20 @@ async def auth_protocol_mfa_verify(key: str = "",
 
 @router.post("/api/auth/protocol/import")
 async def auth_protocol_import(key: str = "",
-                               body: Optional[Dict[str, Any]] = None
-                               ) -> Dict[str, Any]:
+                               body: Optional[Dict[str, Any]] = None,
+                               request: Request = None) -> Dict[str, Any]:
     from .. import protocol_login as pl
+    uid, is_admin = _actor_of(request)
+    s = pl.get_session(key)
+    if s is not None:
+        _check_session_owner(getattr(s, "owner_id", ""), uid, is_admin)
     body = body or {}
     try:
-        r = await pl.import_session(key, str(body.get("label") or ""))
+        r = await pl.import_session(
+            key, str(body.get("label") or ""),
+            owner_id=uid, is_admin=is_admin)
+    except HTTPException:
+        raise
     except Exception as exc:                                # noqa: BLE001
         err = "%s: %s" % (type(exc).__name__, exc)
         try:
@@ -313,7 +391,7 @@ async def auth_protocol_import(key: str = "",
             "hint": "账号库文件可能不可写或无法解密，请检查账号页 store_error 提示",
         })
     if not r.get("ok"):
-        raise HTTPException(status_code=400, detail=r)
+        raise HTTPException(status_code=int(r.get("status_code") or 400), detail=r)
     return r
 
 
@@ -397,8 +475,8 @@ def _enforce_desktop_session_cap() -> None:
 
 
 @router.post("/api/auth/protocol/sms/start")
-async def auth_protocol_sms_start(body: Optional[Dict[str, Any]] = None
-                                  ) -> Dict[str, Any]:
+async def auth_protocol_sms_start(body: Optional[Dict[str, Any]] = None,
+                                  request: Request = None) -> Dict[str, Any]:
     """开一个短信登录会话（桌面身份链：设备注册 + passport 上下文）。
 
     2026-10-23 起走 imdesktop.douyin.com（aid=339757）——
@@ -407,6 +485,7 @@ async def auth_protocol_sms_start(body: Optional[Dict[str, Any]] = None
     """
     from .. import im_desktop as idd
     import uuid as _uuid
+    uid, _is_admin = _actor_of(request)
     key = _uuid.uuid4().hex
     try:
         sess = idd.DesktopIMSession()
@@ -417,7 +496,8 @@ async def auth_protocol_sms_start(body: Optional[Dict[str, Any]] = None
         _DESKTOP_SESSIONS[key] = {"sess": sess, "passport": pp,
                                   "mobile": "", "mfa": None,
                                   "last_active": time.time(),
-                                  "official": None}
+                                  "official": None,
+                                  "owner_id": uid}
     except Exception as e:                                  # noqa: BLE001
         raise HTTPException(status_code=500,
                             detail="桌面设备准备失败: %s" % str(e)[:200])
@@ -425,12 +505,16 @@ async def auth_protocol_sms_start(body: Optional[Dict[str, Any]] = None
             "device_id": sess.device_id}
 
 
-def _desktop_session(key: str) -> Dict[str, Any]:
+def _desktop_session(key: str,
+                     request: Optional[Request] = None) -> Dict[str, Any]:
     _sweep_desktop_sessions()
     ent = _DESKTOP_SESSIONS.get(key)
     if not ent:
         raise HTTPException(status_code=404,
                             detail="登录会话不存在或已过期, 请重新开始")
+    if request is not None or ent.get("owner_id"):
+        uid, is_admin = _actor_of(request)
+        _check_session_owner(ent.get("owner_id"), uid, is_admin)
     ent["last_active"] = time.time()
     return ent
 
@@ -445,7 +529,10 @@ def _expire_mfa(ent: Dict[str, Any]) -> Dict[str, Any]:
     return {"error_code": 1066, "error": "验证已过期，请重新开始登录"}
 
 
-async def _import_desktop_session(sess, mobile: str = "") -> Dict[str, Any]:
+async def _import_desktop_session(sess,
+                                  mobile: str = "",
+                                  owner_id: str = "",
+                                  is_admin: Optional[bool] = None) -> Dict[str, Any]:
     """把桌面身份会话导入账号库（im_sessionid 供 IM 信封通道使用）。
 
     返回 ``{account_id, error}``。**不再吞异常**：以前这里静默返回空串，
@@ -466,9 +553,28 @@ async def _import_desktop_session(sess, mobile: str = "") -> Dict[str, Any]:
                      and jar.get("webid"))
     uid = str(sess.uid or "")
     label = "桌面IM-" + (uid or (mobile or "账号"))
+    eff_owner = str(owner_id or "").strip()
+    if is_admin is None:
+        u = _h().get_current_user()
+        if not eff_owner:
+            eff_owner = str((u or {}).get("id") or "").strip()
+        eff_is_admin = bool(
+            (u or {}).get("role") == "admin" or (not eff_owner) or eff_owner == "admin"
+        )
+    else:
+        eff_is_admin = bool(is_admin)
+    store_owner = eff_owner or "admin"
     try:
+        candidates = (
+            _st.list()
+            if eff_is_admin
+            else [
+                a for a in _st.list()
+                if (getattr(a, "owner_id", "admin") or "admin") == eff_owner
+            ]
+        )
         existing = None
-        for a in _st.list():
+        for a in candidates:
             sm = a.sign_material or {}
             if uid and str(sm.get("uid") or "") == uid:
                 existing = a
@@ -478,8 +584,13 @@ async def _import_desktop_session(sess, mobile: str = "") -> Dict[str, Any]:
                                source="imdesktop-sms")
             return {"account_id": existing.account_id, "error": "",
                     "web_ready": web_ready}
+        if not eff_is_admin and eff_owner:
+            from ..user_auth import check_account_binding_limit
+            ok_lim, lim_msg = check_account_binding_limit(eff_owner, len(candidates))
+            if not ok_lim:
+                return {"account_id": "", "error": lim_msg, "status_code": 403}
         a = _st.add(label, dict(jar) or {"sessionid": sid}, uid=uid or None,
-                    note="桌面聊天身份登录(imdesktop)")
+                    note="桌面聊天身份登录(imdesktop)", owner_id=store_owner)
         _st.set_im_session(a.account_id, sid, uid=uid,
                            source="imdesktop-sms")
         return {"account_id": a.account_id, "error": "", "web_ready": web_ready}
@@ -495,14 +606,14 @@ async def _import_desktop_session(sess, mobile: str = "") -> Dict[str, Any]:
 
 
 @router.post("/api/auth/protocol/sms/send")
-async def auth_protocol_sms_send(body: Optional[Dict[str, Any]] = None
-                                 ) -> Dict[str, Any]:
+async def auth_protocol_sms_send(body: Optional[Dict[str, Any]] = None,
+                                 request: Request = None) -> Dict[str, Any]:
     body = body or {}
     key = str(body.get("key") or "")
     mobile = str(body.get("mobile") or "")
     if not key or not mobile:
         raise HTTPException(status_code=400, detail="key/mobile 必填")
-    ent = _desktop_session(key)
+    ent = _desktop_session(key, request)
     pp = ent["passport"]
     try:
         r = await pp.send_code(mobile)
@@ -520,8 +631,8 @@ async def auth_protocol_sms_send(body: Optional[Dict[str, Any]] = None
 
 
 @router.post("/api/auth/protocol/sms/login")
-async def auth_protocol_sms_login(body: Optional[Dict[str, Any]] = None
-                                  ) -> Dict[str, Any]:
+async def auth_protocol_sms_login(body: Optional[Dict[str, Any]] = None,
+                                  request: Request = None) -> Dict[str, Any]:
     from .. import im_desktop as idd
     body = body or {}
     key = str(body.get("key") or "")
@@ -529,7 +640,8 @@ async def auth_protocol_sms_login(body: Optional[Dict[str, Any]] = None
     code = str(body.get("code") or "")
     if not (key and mobile and code):
         raise HTTPException(status_code=400, detail="key/mobile/code 必填")
-    ent = _desktop_session(key)
+    ent = _desktop_session(key, request)
+    uid, is_admin = _actor_of(request)
     pp = ent["passport"]
     try:
         r = await pp.sms_login(mobile, code)
@@ -569,9 +681,11 @@ async def auth_protocol_sms_login(body: Optional[Dict[str, Any]] = None
     except Exception:                                       # noqa: BLE001
         info, sess.uid = {}, ""
     sess.save()
-    imp = await _import_desktop_session(sess, mobile)
+    imp = await _import_desktop_session(sess, mobile, owner_id=uid, is_admin=is_admin)
     acct = str(imp.get("account_id") or "")
     if not acct:
+        if int(imp.get("status_code") or 500) == 403:
+            raise HTTPException(status_code=403, detail=str(imp.get("error") or "已达账号绑定上限"))
         raise HTTPException(status_code=500, detail={
             "error": "登录成功，但账号未写入账号库，WebUI 不会出现该账号",
             "reason": str(imp.get("error") or "未知原因"),
@@ -593,12 +707,12 @@ async def auth_protocol_sms_login(body: Optional[Dict[str, Any]] = None
 
 
 @router.post("/api/auth/protocol/sms/mfa/send")
-async def auth_protocol_sms_mfa_send(body: Optional[Dict[str, Any]] = None
-                                     ) -> Dict[str, Any]:
+async def auth_protocol_sms_mfa_send(body: Optional[Dict[str, Any]] = None,
+                                     request: Request = None) -> Dict[str, Any]:
     """2046 二次验证：发送安全验证短信（桌面通道）。"""
     body = body or {}
     key = str(body.get("key") or "")
-    ent = _desktop_session(key)
+    ent = _desktop_session(key, request)
     challenge = ent.get("mfa")
     if not challenge:
         raise HTTPException(status_code=400,
@@ -618,8 +732,8 @@ async def auth_protocol_sms_mfa_send(body: Optional[Dict[str, Any]] = None
 
 
 @router.post("/api/auth/protocol/sms/mfa/verify")
-async def auth_protocol_sms_mfa_verify(body: Optional[Dict[str, Any]] = None
-                                       ) -> Dict[str, Any]:
+async def auth_protocol_sms_mfa_verify(body: Optional[Dict[str, Any]] = None,
+                                       request: Request = None) -> Dict[str, Any]:
     """2046 二次验证：校验安全验证码 → 带 ticket 重试登录。"""
     from .. import im_desktop as idd
     body = body or {}
@@ -627,7 +741,8 @@ async def auth_protocol_sms_mfa_verify(body: Optional[Dict[str, Any]] = None
     code = str(body.get("code") or "")
     if not (key and code):
         raise HTTPException(status_code=400, detail="key/code 必填")
-    ent = _desktop_session(key)
+    ent = _desktop_session(key, request)
+    uid, is_admin = _actor_of(request)
     challenge = ent.get("mfa")
     if not challenge:
         raise HTTPException(status_code=400,
@@ -661,9 +776,11 @@ async def auth_protocol_sms_mfa_verify(body: Optional[Dict[str, Any]] = None
     except Exception:                                       # noqa: BLE001
         info, sess.uid = {}, ""
     sess.save()
-    imp = await _import_desktop_session(sess, mobile)
+    imp = await _import_desktop_session(sess, mobile, owner_id=uid, is_admin=is_admin)
     acct = str(imp.get("account_id") or "")
     if not acct:
+        if int(imp.get("status_code") or 500) == 403:
+            raise HTTPException(status_code=403, detail=str(imp.get("error") or "已达账号绑定上限"))
         raise HTTPException(status_code=500, detail={
             "error": "登录成功，但账号未写入账号库，WebUI 不会出现该账号",
             "reason": str(imp.get("error") or "未知原因"),
@@ -685,12 +802,12 @@ async def auth_protocol_sms_mfa_verify(body: Optional[Dict[str, Any]] = None
 
 
 @router.post("/api/auth/protocol/sms/verify/qr/start")
-async def auth_protocol_sms_verify_qr_start(body: Optional[Dict[str, Any]] = None
-                                            ) -> Dict[str, Any]:
+async def auth_protocol_sms_verify_qr_start(body: Optional[Dict[str, Any]] = None,
+                                            request: Request = None) -> Dict[str, Any]:
     """2046 强验证：出「用已登录设备扫码」的二维码（桌面通道）。"""
     body = body or {}
     key = str(body.get("key") or "")
-    ent = _desktop_session(key)
+    ent = _desktop_session(key, request)
     challenge = ent.get("mfa")
     if not challenge:
         raise HTTPException(status_code=400,
@@ -706,11 +823,11 @@ async def auth_protocol_sms_verify_qr_start(body: Optional[Dict[str, Any]] = Non
 
 
 @router.post("/api/auth/protocol/sms/verify/qr/poll")
-async def auth_protocol_sms_verify_qr_poll(body: Optional[Dict[str, Any]] = None
-                                           ) -> Dict[str, Any]:
+async def auth_protocol_sms_verify_qr_poll(body: Optional[Dict[str, Any]] = None,
+                                           request: Request = None) -> Dict[str, Any]:
     body = body or {}
     key = str(body.get("key") or "")
-    ent = _desktop_session(key)
+    ent = _desktop_session(key, request)
     challenge = ent.get("mfa")
     if not challenge:
         raise HTTPException(status_code=400,
@@ -762,7 +879,7 @@ async def auth_official_start(request: Request,
     if not _official_enabled():
         raise HTTPException(status_code=400,
                             detail="官方验证通道未启用，请使用短信或扫码验证")
-    ent = _desktop_session(key)
+    ent = _desktop_session(key, request)
     challenge = ent.get("mfa")
     if not challenge:
         raise HTTPException(status_code=400,
@@ -800,11 +917,11 @@ async def auth_official_start(request: Request,
 
 
 @router.post("/api/auth/protocol/sms/mfa/official/poll")
-async def auth_official_poll(body: Optional[Dict[str, Any]] = None
-                             ) -> Dict[str, Any]:
+async def auth_official_poll(body: Optional[Dict[str, Any]] = None,
+                             request: Request = None) -> Dict[str, Any]:
     """只读轮询官方验证状态；重放由 start 时的后台任务完成且只做一次。"""
     body = body or {}
-    ent = _desktop_session(str(body.get("key") or ""))
+    ent = _desktop_session(str(body.get("key") or ""), request)
     ov = _official_of(ent)
     if ov is None:
         raise HTTPException(status_code=400, detail="当前没有进行中的官方验证")
@@ -818,11 +935,11 @@ async def auth_official_poll(body: Optional[Dict[str, Any]] = None
 
 
 @router.post("/api/auth/protocol/sms/mfa/official/cancel")
-async def auth_official_cancel(body: Optional[Dict[str, Any]] = None
-                               ) -> Dict[str, Any]:
+async def auth_official_cancel(body: Optional[Dict[str, Any]] = None,
+                               request: Request = None) -> Dict[str, Any]:
     """取消官方验证：停宿主但保留挑战（TTL 内可再次 start）。"""
     body = body or {}
-    ent = _desktop_session(str(body.get("key") or ""))
+    ent = _desktop_session(str(body.get("key") or ""), request)
     ov = _official_of(ent)
     if ov is None:
         return {"ok": True, "cancelled": True}
@@ -831,13 +948,14 @@ async def auth_official_cancel(body: Optional[Dict[str, Any]] = None
 
 
 @router.post("/api/auth/protocol/sms/retry")
-async def auth_protocol_sms_retry(body: Optional[Dict[str, Any]] = None
-                                  ) -> Dict[str, Any]:
+async def auth_protocol_sms_retry(body: Optional[Dict[str, Any]] = None,
+                                  request: Request = None) -> Dict[str, Any]:
     """二维码验证通过后重试 sms_login（桌面通道）。"""
     from .. import im_desktop as idd
     body = body or {}
     key = str(body.get("key") or "")
-    ent = _desktop_session(key)
+    ent = _desktop_session(key, request)
+    uid, is_admin = _actor_of(request)
     challenge = ent.get("mfa")
     if not challenge:
         raise HTTPException(status_code=400,
@@ -878,9 +996,11 @@ async def auth_protocol_sms_retry(body: Optional[Dict[str, Any]] = None
     except Exception:                                       # noqa: BLE001
         info, sess.uid = {}, ""
     sess.save()
-    imp = await _import_desktop_session(sess, mobile)
+    imp = await _import_desktop_session(sess, mobile, owner_id=uid, is_admin=is_admin)
     acct = str(imp.get("account_id") or "")
     if not acct:
+        if int(imp.get("status_code") or 500) == 403:
+            raise HTTPException(status_code=403, detail=str(imp.get("error") or "已达账号绑定上限"))
         raise HTTPException(status_code=500, detail={
             "error": "登录成功，但账号未写入账号库，WebUI 不会出现该账号",
             "reason": str(imp.get("error") or "未知原因"),
@@ -903,24 +1023,30 @@ async def auth_protocol_sms_retry(body: Optional[Dict[str, Any]] = None
 
 @router.post("/api/auth/protocol/nudge")
 async def auth_protocol_nudge(key: str = "",
-                              body: Optional[Dict[str, Any]] = None
-                              ) -> Dict[str, Any]:
+                              body: Optional[Dict[str, Any]] = None,
+                              request: Request = None) -> Dict[str, Any]:
     """UI 上「我已扫码，立即查询」：打断等待，马上发起一次 check_qrconnect。"""
     from .. import protocol_login as pl
+    uid, is_admin = _actor_of(request)
     key = key or str((body or {}).get("key") or "")
     s = pl.get_session(key)
     if not s:
         raise HTTPException(status_code=404, detail="session not found")
+    _check_session_owner(getattr(s, "owner_id", ""), uid, is_admin)
     s.nudge = True
     return {"ok": True, "status": s.status}
 
 
 @router.post("/api/auth/protocol/cancel")
 async def auth_protocol_cancel(key: str = "",
-                               body: Optional[Dict[str, Any]] = None
-                               ) -> Dict[str, Any]:
+                               body: Optional[Dict[str, Any]] = None,
+                               request: Request = None) -> Dict[str, Any]:
     from .. import protocol_login as pl
+    uid, is_admin = _actor_of(request)
     key = key or str((body or {}).get("key") or "")
+    s = pl.get_session(key)
+    if s is not None:
+        _check_session_owner(getattr(s, "owner_id", ""), uid, is_admin)
     pl.drop_session(key)
     return {"ok": True}
 
@@ -1004,8 +1130,10 @@ def _bind_qr_fingerprint(aid: str, fingerprint: Any) -> None:
 
 def _import_qr_account(res: Dict[str, Any],
                        label: str = "",
-                       fingerprint: Any = None) -> Dict[str, Any]:
-    """把扫码导出的 cookie 落进账号库。同 webid 视为同一账号, 覆盖更新。
+                       fingerprint: Any = None,
+                       owner_id: str = "",
+                       is_admin: Optional[bool] = None) -> Dict[str, Any]:
+    """把扫码导出的 cookie 落进账号库。同 webid/uid 仅在当前租户名下覆盖更新。
 
     fingerprint (F1): 本次扫码会话使用的 (fp, verify_fp), 仅在该账号尚无
     指纹绑定时写进绑定 —— 保证"后续同一账号再登录使用同一指纹"。
@@ -1020,30 +1148,61 @@ def _import_qr_account(res: Dict[str, Any],
                      ) if (uid or ud.get("screen_name")) else "扫码账号"
     lbl = (label or default_label)[:60]
     st = _h().store()
-    # 已存在同 webid 的账号就更新, 避免每次扫码都新增一条
+    eff_owner = str(owner_id or "").strip()
+    if is_admin is None:
+        u = _h().get_current_user()
+        if not eff_owner:
+            eff_owner = str((u or {}).get("id") or "").strip()
+        eff_is_admin = bool(
+            (u or {}).get("role") == "admin" or (not eff_owner) or eff_owner == "admin"
+        )
+    else:
+        eff_is_admin = bool(is_admin)
+    store_owner = eff_owner or "admin"
+    candidates = (
+        st.list()
+        if eff_is_admin
+        else [
+            x for x in st.list()
+            if (getattr(x, "owner_id", "admin") or "admin") == eff_owner
+        ]
+    )
+    # 仅在当前租户名下账号中按 webid / uid 匹配更新（管理员匹配全量），绝不覆盖他人账号
     webid = cookies.get("webid") or ""
+    matched = None
     if webid:
-        for a in st.list():
+        for a in candidates:
             if (a.cookies or {}).get("webid") == webid:
-                st.update(a.account_id, cookies=cookies, label=lbl or a.label,
-                          uid=uid or None,
-                          note="扫码登录更新 %s" % time.strftime("%Y-%m-%d %H:%M"))
-                st.touch(a.account_id)
-                _bind_qr_fingerprint(a.account_id, fingerprint)
-                _h()._rebind_account_runtime(a.account_id)
-                # 任务 11: 登录后先拉一轮私信, 聊天页立刻有内容
-                _kick_im_sync_after_login(a.account_id, lbl or a.label)
-                return {"account_id": a.account_id, "label": lbl,
-                        "updated": True, "cookie_count": len(cookies),
-                        "uid": uid or a.sign_material.get("uid")}
-    u = _h().get_current_user()
-    user_accts = [x for x in st.list() if getattr(x, "owner_id", "admin") == u["id"]]
-    from ..user_auth import check_account_binding_limit
-    ok, limit_msg = check_account_binding_limit(u["id"], len(user_accts))
-    if not ok:
-        raise HTTPException(status_code=403, detail=limit_msg)
+                matched = a
+                break
+    if matched is None and uid:
+        for a in candidates:
+            if str((a.sign_material or {}).get("uid") or "") == uid:
+                matched = a
+                break
+    sec_mat = res.get("security_material") if isinstance(res.get("security_material"), dict) else None
+    if matched is not None:
+        st.update(matched.account_id, cookies=cookies, label=lbl or matched.label,
+                  uid=uid or None,
+                  security_material=sec_mat,
+                  note="扫码登录更新 %s" % time.strftime("%Y-%m-%d %H:%M"))
+        st.touch(matched.account_id)
+        _bind_qr_fingerprint(matched.account_id, fingerprint)
+        _h()._rebind_account_runtime(matched.account_id)
+        # 任务 11: 登录后先拉一轮私信, 聊天页立刻有内容
+        _kick_im_sync_after_login(matched.account_id, lbl or matched.label)
+        return {"account_id": matched.account_id, "label": lbl,
+                "updated": True, "cookie_count": len(cookies),
+                "uid": uid or matched.sign_material.get("uid")}
+    if not eff_is_admin and eff_owner:
+        from ..user_auth import check_account_binding_limit
+        ok, limit_msg = check_account_binding_limit(eff_owner, len(candidates))
+        if not ok:
+            raise HTTPException(status_code=403, detail=limit_msg)
     a = st.add(lbl, cookies, uid=uid or None,
-               note="扫码登录 %s" % time.strftime("%Y-%m-%d %H:%M"), owner_id=u["id"])
+               note="扫码登录 %s" % time.strftime("%Y-%m-%d %H:%M"),
+               owner_id=store_owner,
+               security_material=sec_mat)
     st.touch(a.account_id)
     _bind_qr_fingerprint(a.account_id, fingerprint)
     _h()._rebind_account_runtime(a.account_id)
@@ -1086,27 +1245,32 @@ def _kick_im_sync_after_login(account_id: str, label: str = "") -> None:
 
 
 @router.get("/api/auth/qr/status")
-def auth_qr_status(key: str = "") -> Dict[str, Any]:
+def auth_qr_status(key: str = "", request: Request = None) -> Dict[str, Any]:
     """查扫码进度 (浏览器模式)。
 
     登录成功时后端已自动把 cookie 导入账号库, 返回里的 ``account_id`` 可直接用。
     """
+    uid, is_admin = _actor_of(request)
+    raw_snap = _h()._state.get("_qr_snaps", {}).get(key)
+    if raw_snap:
+        _check_session_owner(raw_snap.get("owner_id"), uid, is_admin)
     task = _h()._state.get("_qr_tasks", {}).get(key)
-    snap: Dict[str, Any] = dict(_h()._state.get("_qr_snaps", {}).get(key) or {})
+    snap: Dict[str, Any] = dict(raw_snap or {})
     snap["key"] = key
     snap["running"] = bool(task is not None and not task.done())
     # backend 模式的会话是同步取到的, 直接查注册表
     if not snap or (snap.get("status") in (None, "starting") and not snap["running"]):
         sess = _h().get_session(key)
         if sess is not None:
+            _check_session_owner(getattr(sess, "owner_id", ""), uid, is_admin)
             snap = {"key": key, **sess.public()}
             snap["running"] = sess.status in ("new", "scanned")
     return snap
 
 
 @router.post("/api/auth/qr/cancel")
-def auth_qr_cancel(key: str = "", body: Optional[Dict[str, Any]] = None
-                   ) -> Dict[str, Any]:
+def auth_qr_cancel(key: str = "", body: Optional[Dict[str, Any]] = None,
+                   request: Request = None) -> Dict[str, Any]:
     """取消一次扫码会话 (关掉后台浏览器)。
 
     ⚠ ``key`` **同时**接受 query 与 JSON body 两种传法。
@@ -1114,7 +1278,15 @@ def auth_qr_cancel(key: str = "", body: Optional[Dict[str, Any]] = None
     前端 ``api.post(path, {key})`` 发的 JSON body 就收不到 → key 为空 →
     取消静默失效 (返回 ``cancelled: false``)。已踩过。
     """
+    uid, is_admin = _actor_of(request)
     key = str((body or {}).get("key") or key or "")
+    raw_snap = _h()._state.get("_qr_snaps", {}).get(key)
+    if raw_snap:
+        _check_session_owner(raw_snap.get("owner_id"), uid, is_admin)
+    else:
+        sess = _h().get_session(key)
+        if sess is not None:
+            _check_session_owner(getattr(sess, "owner_id", ""), uid, is_admin)
     task = _h()._state.get("_qr_tasks", {}).pop(key, None)
     if task is not None and not task.done():
         task.cancel()
@@ -1123,23 +1295,61 @@ def auth_qr_cancel(key: str = "", body: Optional[Dict[str, Any]] = None
 
 
 @router.post("/api/auth/qr/import")
-def auth_qr_import(body: Dict[str, Any]) -> Dict[str, Any]:
+def auth_qr_import(body: Dict[str, Any],
+                   request: Request = None) -> Dict[str, Any]:
     """把扫码得到的 cookie 手动导入账号库 (浏览器模式已自动做, 这里给手工兜底)。
 
     ⚠ 与 :func:`add_account` 用**同一套**空值判定 (全为空白也算空) ——
     两处口径不一致时, 前端某个入口能塞进空账号、另一个不能, 很难查。
     """
-    cookies = {k: v for k, v in dict(body.get("cookies") or {}).items()
+    raw_cookies = body.get("cookies")
+    if not isinstance(raw_cookies, dict):
+        raise HTTPException(status_code=400, detail="cookies 必须为 JSON 对象")
+    cookies = {k: v for k, v in raw_cookies.items()
                if str(k).strip() and str(v).strip()}
     if not cookies:
         raise HTTPException(
             status_code=400,
             detail="cookies 不能为空 (全为空白也算空) —— 扫码成功后后端会自动入库, "
                    "这个接口只是手工兜底")
+    uid_actor, is_admin = _actor_of(request)
+    store_owner = uid_actor or "admin"
+    st = _h().store()
     label = str(body.get("label") or "").strip() or ("扫码账号-%s" % time.strftime("%m%d"))
-    a = _h().store().add(label, cookies,
-                     note=str(body.get("note") or "扫码登录导入"))
-    _h().store().touch(a.account_id)
+    note = str(body.get("note") or "扫码登录导入")
+    req_uid = str(body.get("uid") or "").strip()
+    webid = str(cookies.get("webid") or "").strip()
+    candidates = (
+        st.list()
+        if is_admin
+        else [
+            x for x in st.list()
+            if (getattr(x, "owner_id", "admin") or "admin") == uid_actor
+        ]
+    )
+    matched = None
+    if webid:
+        for acct in candidates:
+            if (acct.cookies or {}).get("webid") == webid:
+                matched = acct
+                break
+    if matched is None and req_uid:
+        for acct in candidates:
+            if str((acct.sign_material or {}).get("uid") or "") == req_uid:
+                matched = acct
+                break
+    if matched is not None:
+        a = st.update(matched.account_id, cookies=cookies, label=label,
+                      uid=req_uid or None, note=note)
+    else:
+        if not is_admin and uid_actor:
+            from ..user_auth import check_account_binding_limit
+            ok_lim, limit_msg = check_account_binding_limit(uid_actor, len(candidates))
+            if not ok_lim:
+                raise HTTPException(status_code=403, detail=limit_msg)
+        a = st.add(label, cookies, uid=req_uid or None,
+                   note=note, owner_id=store_owner)
+    st.touch(a.account_id)
     _h()._rebind_account_runtime(a.account_id)
     return {"account_id": a.account_id, "label": a.label,
             "cookie_count": len(a.cookies), "public": a.public()}
@@ -1155,7 +1365,8 @@ def auth_qr_import(body: Dict[str, Any]) -> Dict[str, Any]:
 # 也就是弹 rc-verifycenter 的验证 UI (短信/滑块), 通过后把 sms_code_key 拼回
 # 原请求重发。逆向它性价比极低 —— **直接让官方页面自己跑这套逻辑**最稳。
 @router.post("/api/auth/live/start")
-async def auth_live_start(body: Dict[str, Any]) -> Dict[str, Any]:
+async def auth_live_start(body: Dict[str, Any],
+                          request: Request = None) -> Dict[str, Any]:
     """启动交互式登录 (可见浏览器 + 官方登录页)。
 
     后台跑, 前端用 ``GET /api/auth/live/status?key=`` 轮询。
@@ -1167,9 +1378,8 @@ async def auth_live_start(body: Dict[str, Any]) -> Dict[str, Any]:
     # profile 目录按端口派生 → 每场登录一个独立浏览器会话/独立设备物料,
     # 多账号并发/先后登录不再共用 9444 的同一个 profile (旧 profile 里的
     # 上一个账号登录态会被误判成"这次登录成功"而写错账号)。
-    port = int(body.get("cdp_port") or _free_cdp_port())
-    cur_user = _h().get_current_user()
-    owner_id = cur_user.get("id") or ""
+    port = _parse_cdp_port(body.get("cdp_port"))
+    owner_id, is_admin = _actor_of(request)
     snap: Dict[str, Any] = {"status": "starting", "message": "正在启动浏览器",
                             "key": key, "cdp_port": port, "owner_id": owner_id}
     _h()._state.setdefault("_live_snaps", {})[key] = snap
@@ -1178,6 +1388,8 @@ async def auth_live_start(body: Dict[str, Any]) -> Dict[str, Any]:
         def on(s: Dict[str, Any]) -> None:
             snap.clear()
             snap.update(s)
+            snap["key"] = key
+            snap["owner_id"] = owner_id
         try:
             res = await run_live_login(
                 port=port,
@@ -1191,7 +1403,9 @@ async def auth_live_start(body: Dict[str, Any]) -> Dict[str, Any]:
             snap["owner_id"] = owner_id
             if res.get("ok") and res.get("cookies"):
                 if _has_login_cookie(res["cookies"]):
-                    imported = _import_qr_account(res, str(body.get("label") or "") or None)
+                    imported = _import_qr_account(
+                        res, str(body.get("label") or "") or None,
+                        owner_id=owner_id, is_admin=is_admin)
                     if isinstance(imported, dict) and imported.get("account_id"):
                         snap["account_id"] = imported["account_id"]
                 else:
@@ -1210,6 +1424,7 @@ async def auth_live_start(body: Dict[str, Any]) -> Dict[str, Any]:
         except Exception as e:                          # pragma: no cover
             snap.clear()
             snap.update({"status": "error", "ok": False,
+                         "key": key, "owner_id": owner_id,
                          "message": "异常: %s" % e, "error": str(e)})
 
     task = asyncio.create_task(_worker())
@@ -1219,19 +1434,15 @@ async def auth_live_start(body: Dict[str, Any]) -> Dict[str, Any]:
 
 
 @router.get("/api/auth/live/status")
-def auth_live_status(key: str = "") -> Dict[str, Any]:
+def auth_live_status(key: str = "", request: Request = None) -> Dict[str, Any]:
     """查交互式登录进度。含 ``screenshot_b64`` (页面实时截图, jpeg)。"""
     raw_snap = _h()._state.get("_live_snaps", {}).get(key)
     if not raw_snap:
         return {"key": key, "status": "unknown"}
     snap = dict(raw_snap)
 
-    u = _h().get_current_user()
-    user_id = u.get("id") or ""
-    is_admin = (u.get("role") == "admin")
-    snap_owner = snap.get("owner_id")
-    if snap_owner and snap_owner != user_id and not is_admin:
-        raise HTTPException(status_code=403, detail="无权查看此登录会话进度")
+    user_id, is_admin = _actor_of(request)
+    _check_session_owner(snap.get("owner_id"), user_id, is_admin)
 
     task = _h()._state.get("_live_tasks", {}).get(key)
     if task is not None and task.done():
@@ -1249,7 +1460,8 @@ def auth_live_status(key: str = "") -> Dict[str, Any]:
 
 @router.post("/api/auth/live/cancel")
 def auth_live_cancel(key: str = "",
-                     body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                     body: Optional[Dict[str, Any]] = None,
+                     request: Request = None) -> Dict[str, Any]:
     """取消交互式登录 (关掉浏览器)。**保留 profile** —— 里面存着设备指纹。
 
     ⚠ ``key`` 同时接受 query 与 JSON body (同 :func:`auth_qr_cancel` 的坑)。
@@ -1257,12 +1469,8 @@ def auth_live_cancel(key: str = "",
     key = str((body or {}).get("key") or key or "")
     raw_snap = _h()._state.get("_live_snaps", {}).get(key)
     if raw_snap:
-        snap_owner = raw_snap.get("owner_id")
-        u = _h().get_current_user()
-        user_id = u.get("id") or ""
-        is_admin = (u.get("role") == "admin")
-        if snap_owner and snap_owner != user_id and not is_admin:
-            raise HTTPException(status_code=403, detail="无权取消此登录会话")
+        user_id, is_admin = _actor_of(request)
+        _check_session_owner(raw_snap.get("owner_id"), user_id, is_admin)
 
     task = _h()._state.get("_live_tasks", {}).pop(key, None)
     if task is not None and not task.done():
@@ -1303,6 +1511,7 @@ class AdminUpdateUserVipIn(BaseModel):
     expire_at: Optional[float] = None
     custom_quota: Optional[int] = None
     custom_max_accounts: Optional[int] = None
+    reset_today_quota: bool = False
 
 
 @router.post("/api/auth/login")
@@ -1447,9 +1656,27 @@ def auth_change_password(b: ChangePasswordIn, request: Request) -> Dict[str, Any
     """当前用户修改自身密码。"""
     from ..user_auth import authenticate_user, update_user_password
     from ..audit_log import record_audit
+    from ..login_guard import check_locked, record_fail, record_success
     u = _h()._current_user(request)
+    ip = getattr(getattr(request, "client", None), "host", None) or "unknown"
+    guard_key = f"chpwd:{u['id']}"
+    remain = check_locked(ip, guard_key)
+    if remain is not None:
+        record_audit(
+            user_id=u["id"],
+            username=u["username"],
+            role=u.get("role", "user"),
+            action_group="AUTH",
+            action_name="PASSWORD_CHANGE_LOCKED",
+            target_res=u["id"],
+            status="REJECTED",
+            details={"reason": "原密码错误次数过多，处于锁定期", "remain_s": remain},
+            request=request,
+        )
+        raise HTTPException(status_code=429, detail="原密码尝试次数过多，已临时锁定，请 %d 秒后重试" % remain)
     auth_check = authenticate_user(u["username"], b.old_password)
     if not auth_check:
+        record_fail(ip, guard_key)
         record_audit(
             user_id=u["id"],
             username=u["username"],
@@ -1462,6 +1689,7 @@ def auth_change_password(b: ChangePasswordIn, request: Request) -> Dict[str, Any
             request=request,
         )
         raise HTTPException(status_code=400, detail="原密码不正确")
+    record_success(ip, guard_key)
     try:
         update_user_password(u["id"], b.new_password)
     except ValueError as e:
@@ -1729,16 +1957,22 @@ def admin_batch_set_user_vip_api(b: AdminBatchUserVipIn, request: Request) -> Di
 def admin_batch_set_user_status_api(b: AdminBatchUserStatusIn, request: Request) -> Dict[str, Any]:
     """管理员批量启用/禁用租户"""
     _h()._require_admin(request)
-    from ..user_auth import update_user, get_user_by_id
+    if b.status not in ("active", "disabled"):
+        raise HTTPException(status_code=400, detail="status 必须为 active 或 disabled")
+    from ..user_auth import update_user_profile, get_user_by_id
     from ..audit_log import record_audit
     admin_u = _h()._current_user(request)
     success_count = 0
 
     for uid in b.user_ids:
         u = get_user_by_id(uid)
-        if u and u.get("username") not in ("admin", "suimi") and u.get("id") != "admin":
-            update_user(uid, status=b.status)
-            success_count += 1
+        if u and u.get("username") != "admin" and u.get("id") != "admin":
+            try:
+                updated = update_user_profile(uid, status=b.status)
+                if updated:
+                    success_count += 1
+            except ValueError:
+                pass
 
     record_audit(
         user_id=admin_u["id"],
@@ -1758,15 +1992,14 @@ def admin_batch_set_user_status_api(b: AdminBatchUserStatusIn, request: Request)
 def admin_batch_reset_quota_api(b: AdminBatchResetQuotaIn, request: Request) -> Dict[str, Any]:
     """管理员批量重置租户今日已用配额"""
     _h()._require_admin(request)
-    from ..user_auth import admin_update_user_vip
+    from ..user_auth import reset_user_today_quota
     from ..audit_log import record_audit
     admin_u = _h()._current_user(request)
     success_count = 0
 
     for uid in b.user_ids:
         try:
-            updated = admin_update_user_vip(user_id=uid, reset_today_quota=True)
-            if updated:
+            if reset_user_today_quota(uid):
                 success_count += 1
         except Exception:
             pass
@@ -1794,12 +2027,14 @@ class PcSessionIn(BaseModel):
 
 
 @router.post("/api/auth/pc/probe")
-async def auth_pc_probe(b: Optional[PcSessionIn] = None) -> Dict[str, Any]:
+async def auth_pc_probe(request: Request,
+                        b: Optional[PcSessionIn] = None) -> Dict[str, Any]:
     """读取本机抖音 PC 客户端 Cookie 并做只读校验（不导入）。
 
     W4b: 客户端运行时 Cookies 库被独占锁定, 读不到活库时自动
     回退最新可读快照 ( Cookies.bak_* ), 并在结果里告知来源与可能的滞后。
     """
+    _h()._require_admin(request)
     from ..pc_session import (PCSessionError, read_pc_cookies_any,
                               uid_from_cookies, validate)
     b = b or PcSessionIn()
@@ -1828,11 +2063,13 @@ async def auth_pc_probe(b: Optional[PcSessionIn] = None) -> Dict[str, Any]:
 
 
 @router.post("/api/auth/pc/import")
-async def auth_pc_import(b: Optional[PcSessionIn] = None) -> Dict[str, Any]:
+async def auth_pc_import(request: Request,
+                         b: Optional[PcSessionIn] = None) -> Dict[str, Any]:
     """读取 PC Cookie → 只读校验 → 按 uid 合并进账号库。
 
     W4b: 活库被客户端锁住时自动回退最新快照 (结果带 pc_source 与提示)。
     """
+    _h()._require_admin(request)
     from ..pc_session import (PCSessionError, import_session, read_pc_cookies_any,
                               uid_from_cookies, validate)
     b = b or PcSessionIn()

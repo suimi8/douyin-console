@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, useAction, useQuery } from '../api'
+import { ApiError, api, useAction, useQuery } from '../api'
 import type { ImConvRow } from './ConversationList'
+import { toast } from './Toast'
 import {
   Async,
   Badge,
@@ -46,12 +47,20 @@ import { t } from '../i18n'
 interface ImGatesResp {
   gates?: Record<string, unknown>
   blocked_reasons?: string[]
+  real_dm_send_enabled?: boolean
+  transport_status?: {
+    active_transport?: string
+    active_label?: string
+    browser_channel?: { available?: boolean; executable_path?: string; reason?: string }
+    desktop_im?: { has_state?: boolean; matched_uid?: boolean }
+  }
 }
 
 interface ImSendResult {
   ok?: boolean
   sent?: boolean
   dry_run?: boolean
+  transport?: string
   conversation_id?: string
   conversation_short_id?: number
   message_preview?: {
@@ -94,12 +103,15 @@ function asStr(v: unknown): string {
 /** 一条闸门的展示定义。src 说明"这个值从哪来", 避免把回显当成真值。 */
 interface GateDef {
   key: string
-  /** i18n key，展示时翻译。 */
-  labelKey: string
-  /** i18n key，展示时翻译。 */
-  srcKey: string
-  /** true=该值为 true 时拦截; false=该值为 false 时拦截; null=非闸门, 仅展示。 */
+  /** i18n key 或直接文本。 */
+  labelKey?: string
+  label?: string
+  srcKey?: string
+  src?: string
+  /** true=该值为 true 时拦截; false=该值为 false 时拦截; null=非布尔闸门/仅展示。 */
   blockOnTrue: boolean | null
+  /** 仅展示类指标（限频/日限额），不参与放行/拦截判定。 */
+  displayOnly?: boolean
 }
 const GATE_DEFS: GateDef[] = [
   {
@@ -121,16 +133,10 @@ const GATE_DEFS: GateDef[] = [
     blockOnTrue: null,
   },
   {
-    key: 'im.rate_limit_per_min',
-    labelKey: 'im.gate.rateLimit.label',
-    srcKey: 'im.gate.rateLimit.src',
-    blockOnTrue: null,
-  },
-  {
-    key: 'im.daily_limit',
-    labelKey: 'im.gate.dailyLimit.label',
-    srcKey: 'im.gate.dailyLimit.src',
-    blockOnTrue: null,
+    key: 'im.allow_protocol_send',
+    label: 'im.allow_protocol_send（纯协议发信授权）',
+    src: '设置项 im.allow_protocol_send（必须显式开启，部分账号可能触发会话 KICK）',
+    blockOnTrue: false,
   },
   {
     key: 'im.require_human_confirm',
@@ -138,11 +144,26 @@ const GATE_DEFS: GateDef[] = [
     srcKey: 'im.gate.humanConfirm.src',
     blockOnTrue: true,
   },
+  {
+    key: 'im.rate_limit_per_min',
+    labelKey: 'im.gate.rateLimit.label',
+    srcKey: 'im.gate.rateLimit.src',
+    blockOnTrue: null,
+    displayOnly: true,
+  },
+  {
+    key: 'im.daily_limit',
+    labelKey: 'im.gate.dailyLimit.label',
+    srcKey: 'im.gate.dailyLimit.src',
+    blockOnTrue: null,
+    displayOnly: true,
+  },
 ]
 
 export default function SendGatePanel(props: {
   accountId: string
   conversation: ImConvRow | null
+  onGatesChanged?: () => void
 }) {
   const [text, setText] = useState('')
   const [armed, setArmed] = useState(false)
@@ -152,38 +173,92 @@ export default function SendGatePanel(props: {
     intervalMs: 15000,
   })
 
-  // 一键切换闸门：open = 允许真实发送（仍需在下方勾选确认），close = 恢复安全默认。
-  // 走 PATCH /api/settings 且带 confirm=true（后端对高危开关要求显式确认）。
-  const gatePatch = useAction((open: boolean) =>
-    api.patch('/api/settings', {
-      confirm: true,
-      patch: open
-        ? {
-            'security.allow_write': true,
-            'im.kill_switch': false,
-            'im.mode': 'auto_whitelist',
-            'im.require_human_confirm': false,
-          }
-        : {
-            'im.kill_switch': true,
-            'im.mode': 'draft',
-            'im.require_human_confirm': true,
-          },
-    }),
-  )
+  // 一键切换闸门：open = 同步放行全部 5 道真发闸门（仍需在下方勾选确认），close = 恢复安全默认。
+  // 走 PATCH /api/settings 且开启时带 confirm=true（后端对高危开关要求显式确认）。
+  const gatePatch = useAction(async (open: boolean) => {
+    try {
+      const r = await api.patch<{
+        ok?: boolean
+        results?: { path?: string; key?: string; ok?: boolean; error?: string }[]
+      }>('/api/settings', {
+        confirm: open,
+        patch: open
+          ? {
+              'security.allow_write': true,
+              'im.kill_switch': false,
+              'im.mode': 'auto_whitelist',
+              'im.allow_protocol_send': true,
+              'im.require_human_confirm': false,
+            }
+          : {
+              'im.allow_protocol_send': false,
+              'im.kill_switch': true,
+              'im.mode': 'draft',
+              'im.require_human_confirm': true,
+            },
+      })
+      const bad = (r.results ?? []).filter((it) => it.ok === false)
+      if (bad.length > 0) {
+        const detail = bad
+          .map((b) => [b.path || b.key, b.error || '更新失败'].filter(Boolean).join(': '))
+          .join('；')
+        throw new Error(detail || '更新发送闸门失败')
+      }
+      toast.success(
+        open
+          ? '已开启私信真实发送五道闸门（含 im.allow_protocol_send）'
+          : '已恢复安全默认（关闭协议外发授权并开启急停保护）',
+        { title: '发送闸门已更新' },
+      )
+      return r
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e || '更新发送闸门失败')
+      toast.error(msg, { title: '发送闸门更新失败' })
+      throw e
+    }
+  })
 
   const run = useAction(
-    (args: { cid: string; peer: string; text: string; dryRun: boolean }) =>
-      api.post<ImSendResult>('/api/im/send', {
-        account_id: props.accountId || undefined,
-        peer_uid: args.peer || undefined,
-        conversation_id: args.cid,
-        text: args.text,
-        dry_run: args.dryRun,
-        // confirm 只在真发时出现; 演练绝不带, 保证后端第一道闸门就能拦。
-        ...(args.dryRun ? {} : { confirm: true }),
-        auto_ticket: true,
-      }),
+    async (args: { cid: string; peer: string; text: string; dryRun: boolean }) => {
+      try {
+        const r = await api.post<ImSendResult>('/api/im/send', {
+          account_id: props.accountId || undefined,
+          peer_uid: args.peer || undefined,
+          peer_sec_uid: props.conversation?.peer_sec_uid || undefined,
+          peer_nickname: props.conversation?.nickname || undefined,
+          conversation_id: args.cid,
+          text: args.text,
+          dry_run: args.dryRun,
+          // confirm 只在真发时出现; 演练绝不带, 保证后端第一道闸门就能拦。
+          ...(args.dryRun ? {} : { confirm: true }),
+          auto_ticket: true,
+        })
+        if (!args.dryRun && r?.sent) {
+          const viaMap: Record<string, string> = {
+            browser_web_ui: '官方浏览器通道',
+            desktop: '桌面 IM 通道',
+            cdp: 'CDP 通道',
+            http: '协议通道',
+          }
+          const via = r.transport ? viaMap[r.transport] || r.transport : ''
+          toast.success(via ? `私信已通过${via}真实发出` : '私信已真实发出')
+        }
+        return r
+      } catch (e: unknown) {
+        if (!args.dryRun) {
+          const clean = (s: string) => s.replace(/^error:\s*/i, '').trim()
+          const d = e instanceof ApiError && e.detail && typeof e.detail === 'object'
+            ? (e.detail as Record<string, unknown>)
+            : null
+          const reason = (typeof d?.reason === 'string' && d.reason.trim() ? clean(d.reason) : '')
+            || (typeof d?.error === 'string' && d.error.trim() ? clean(d.error) : '')
+            || (e instanceof ApiError && e.errors.length ? e.errors.map((s) => clean(String(s ?? ''))).filter(Boolean).join(' · ') : '')
+            || (e instanceof Error ? clean(e.message) : '发送失败')
+          toast.error(reason, { title: '私信发送未成功' })
+        }
+        throw e
+      }
+    },
   )
 
   const blocked = gatesQ.data?.blocked_reasons ?? []
@@ -192,13 +267,19 @@ export default function SendGatePanel(props: {
   const trimmed = text.trim()
   const ready = !!cid && !!trimmed && !run.busy
 
-  // 后端闸门是否满足 —— 仅用于禁用按钮, 不替代后端校验
+  // 后端 5 道真实闸门是否全部满足 —— 仅用于禁用按钮与状态展示, 不替代后端校验
   const g = gatesQ.data?.gates
-  const gatesOpen =
+  const allFiveOpen =
     asBool(gate(g, 'security.allow_write')) === true &&
     asBool(gate(g, 'im.kill_switch')) === false &&
     asStr(gate(g, 'im.mode')) !== 'draft' &&
+    asStr(gate(g, 'im.mode')) !== '' &&
+    asBool(gate(g, 'im.allow_protocol_send')) === true &&
     asBool(gate(g, 'im.require_human_confirm')) === false
+  const gatesOpen =
+    typeof gatesQ.data?.real_dm_send_enabled === 'boolean'
+      ? gatesQ.data.real_dm_send_enabled && allFiveOpen
+      : allFiveOpen
 
   const canSendReal = ready && armed && gatesOpen && !run.busy
   const denied = run.error?.status === 403 || run.error?.status === 409
@@ -218,23 +299,56 @@ export default function SendGatePanel(props: {
       <Async loading={gatesQ.loading} error={gatesQ.error} data={gatesQ.data} onRetry={gatesQ.reload}>
         {(d) => (
           <>
+            {d.transport_status?.active_label && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  padding: '8px 12px',
+                  marginBottom: 10,
+                  borderRadius: 8,
+                  border: '1px solid var(--line)',
+                  background: 'var(--bg2)',
+                  fontSize: 12.5,
+                }}
+              >
+                <div>
+                  <strong>当前真实发信通道：</strong>
+                  <span>{d.transport_status.active_label}</span>
+                </div>
+                <Badge tone={d.transport_status.active_transport === 'protocol_only' ? 'warn' : 'ok'}>
+                  {d.transport_status.active_transport === 'browser_web_ui'
+                    ? '防 KICK 浏览器通道已就绪'
+                    : d.transport_status.active_transport === 'desktop'
+                      ? '零 KICK 桌面通道已就绪'
+                      : '纯协议兜底'}
+                </Badge>
+              </div>
+            )}
             <div>
               {GATE_DEFS.map((def) => {
                 const v = gate(d.gates, def.key)
                 const b = asBool(v)
                 const n = asNum(v)
                 const s = asStr(v)
-                const blocking =
-                  def.blockOnTrue === null
-                    ? def.key === 'im.mode'
-                      ? s === 'draft'
-                      : false
-                    : b !== null && b === def.blockOnTrue
-                const tone = blocking
-                  ? 'bad'
-                  : b === null && def.blockOnTrue === null
-                    ? 'neutral'
+                const isModeGate = def.key === 'im.mode'
+                const blocking = def.displayOnly
+                  ? false
+                  : isModeGate
+                    ? (!s || s === 'draft')
+                    : def.blockOnTrue === false
+                      ? b !== true
+                      : b === true
+                const tone = def.displayOnly
+                  ? 'neutral'
+                  : blocking
+                    ? 'bad'
                     : 'ok'
+                const labelText = def.labelKey ? t(def.labelKey) : (def.label ?? def.key)
+                const srcText = def.srcKey ? t(def.srcKey) : (def.src ?? '')
                 return (
                   <div
                     key={def.key}
@@ -243,13 +357,13 @@ export default function SendGatePanel(props: {
                       gap: 8,
                       alignItems: 'center',
                       flexWrap: 'wrap',
-                      padding: '4px 0',
+                      padding: '5px 0',
                       borderBottom: '1px solid var(--line)',
                     }}
                   >
                     <div style={{ minWidth: 210, flex: 1 }}>
-                      <div>{t(def.labelKey)}</div>
-                      <div className="muted hint">{t(def.srcKey)}</div>
+                      <div>{labelText}</div>
+                      {srcText && <div className="muted hint">{srcText}</div>}
                     </div>
                     {b !== null ? (
                       <Toggle
@@ -257,16 +371,16 @@ export default function SendGatePanel(props: {
                         disabled
                         onChange={() => undefined}
                         label={String(b)}
-                        hint={def.blockOnTrue === null ? t('im.gate.displayOnly') : undefined}
+                        hint={def.displayOnly ? t('im.gate.displayOnly') : undefined}
                       />
                     ) : (
                       <Badge tone="neutral">{n !== null ? String(n) : s || '—'}</Badge>
                     )}
                     <Badge tone={tone}>
-                      {blocking
-                        ? t('im.gate.block')
-                        : def.blockOnTrue === null
-                          ? t('im.gate.displayOnly')
+                      {def.displayOnly
+                        ? t('im.gate.displayOnly')
+                        : blocking
+                          ? t('im.gate.block')
                           : t('im.gate.pass')}
                     </Badge>
                   </div>
@@ -293,7 +407,7 @@ export default function SendGatePanel(props: {
                     {t('im.send.gotoSettings')}
                   </Link>
                   <span className="muted hint">
-                    {t('im.send.needText')}
+                    需要五道闸门同时放行：security.allow_write=true · im.kill_switch=false · im.mode≠draft · im.allow_protocol_send=true · im.require_human_confirm=false
                   </span>
                 </div>
                 {gatePatch.error && <ErrorBox error={gatePatch.error} />}
@@ -539,14 +653,23 @@ export default function SendGatePanel(props: {
         busy={gatePatch.busy}
         body={
           <div className="stack-sm">
-            <div>{t('im.send.confirmBody')}</div>
+            <div>
+              将同步设置 <code>security.allow_write=true</code>、<code>im.kill_switch=false</code>、
+              <code>im.mode=auto_whitelist</code>、<code>im.allow_protocol_send=true</code> 与{' '}
+              <code>im.require_human_confirm=false</code>。
+            </div>
             <div className="muted">{t('im.send.confirmNote')}</div>
+            <div className="im-confirm-risk">
+              ⚠️ 风险提示：抖音 Web 纯协议发信在部分账号/会话上可能触发风控 KICK 掉线，建议先小量测试；可随时点击「恢复安全默认」一键重新锁定。
+            </div>
           </div>
         }
         onConfirm={() => {
-          void gatePatch.run(true).then(() => {
+          void gatePatch.run(true).then((r) => {
+            if (!r) return
             setGateConfirm(null)
             gatesQ.reload()
+            props.onGatesChanged?.()
           })
         }}
         onCancel={() => setGateConfirm(null)}
@@ -556,11 +679,18 @@ export default function SendGatePanel(props: {
         title={t('im.send.restoreTitle')}
         confirmLabel={t('im.send.restoreBtn')}
         busy={gatePatch.busy}
-        body={<div>{t('im.send.restoreBody')}</div>}
+        body={
+          <div>
+            将关闭 <code>im.allow_protocol_send</code>、重新开启 <code>im.kill_switch</code>、把{' '}
+            <code>im.mode</code> 设回 <code>draft</code> 并开启人工确认 —— 之后只能演练预览，不会真实发出。
+          </div>
+        }
         onConfirm={() => {
-          void gatePatch.run(false).then(() => {
+          void gatePatch.run(false).then((r) => {
+            if (!r) return
             setGateConfirm(null)
             gatesQ.reload()
+            props.onGatesChanged?.()
           })
         }}
         onCancel={() => setGateConfirm(null)}

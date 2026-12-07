@@ -777,8 +777,16 @@ body.in-iframe .verify-card{margin:0 auto !important;box-shadow:none !important;
 
 def render_page(boot: Dict[str, Any], session_token: str) -> str:
     boot = {**boot, "sessionToken": session_token}
+    boot_json = (
+        json.dumps(boot, ensure_ascii=False)
+        .replace("</", "<\\/")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
     return (_PAGE_TMPL
-            .replace("__BOOT__", json.dumps(boot, ensure_ascii=False))
+            .replace("__BOOT__", boot_json)
             .replace("__BRIDGE__", _BRIDGE_JS))
 
 

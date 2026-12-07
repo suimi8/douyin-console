@@ -15,7 +15,7 @@ OUT = os.path.abspath(os.path.join(HERE, "..", "out"))
 sys.path.insert(0, HERE)
 from bogus_bridge import BogusSigner
 
-SEC = "MS4wLjABAAAAGuWZCPfCWiYLUsCYB5o4rpYeYXr4XaxgcrRn71oPq_A"
+SEC = "MS4wLjABAAAA_REDACTED_SEC_UID"
 BASE = "https://www.douyin.com"
 CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "

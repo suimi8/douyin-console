@@ -1,6 +1,6 @@
 import json, urllib.request, urllib.parse, time, ssl, sys, os, re
 
-TTWID = "1|uFepjA_Pf0x3U7G1JKSVz3GyrvD0_FLIvnbovY_vJFA|1791478316|865af9a2efaeceed1ba9a8cede61fba56a4f515c2dd13a84baf6690888b4fb94"
+TTWID = "<REDACTED_TTWID>"
 WEBID = "7630150606146504226"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/138.0.0.0 Safari/537.36")
@@ -71,16 +71,16 @@ TARGETS = [
     ("/aweme/v1/web/aweme/second/", "POST", {"aweme_list": [], "cursor": 0, "count": 10}, None),
     ("/aweme/v1/web/general/search/single/", "GET", {"keyword": "\u4e4c\u59ac\u4e00", "offset": 0, "count": 10}, None),
     ("/aweme/v1/web/general/search/sug/", "GET", {"keyword": "\u4e4c\u59ac\u4e00"}, None),
-    ("/aweme/v1/web/user/profile/other/", "GET", {"sec_user_id": "MS4wLjABAAAAGuWZCPfCWiYLUsCYB5o4rpYeYXr4XaxgcrRn71oPq_A"}, None),
+    ("/aweme/v1/web/user/profile/other/", "GET", {"sec_user_id": "MS4wLjABAAAA_REDACTED_SEC_UID"}, None),
     ("/aweme/v1/web/aweme/detail/", "GET", {"aweme_id": "7466446546190276900"}, None),
     ("/aweme/v1/web/notice/count/", "GET", None, None),
     ("/aweme/v1/web/notice/", "GET", None, None),
     ("/aweme/v1/web/hot/search/list/", "GET", {"detail_list": "1"}, None),
     ("/aweme/v1/web/module/feed/", "GET", {"count": 10}, None),
     ("/aweme/v1/web/tab/feed/", "GET", {"count": 10}, None),
-    ("/aweme/v1/web/aweme/post/", "GET", {"sec_user_id": "MS4wLjABAAAAGuWZCPfCWiYLUsCYB5o4rpYeYXr4XaxgcrRn71oPq_A", "count": 10}, None),
+    ("/aweme/v1/web/aweme/post/", "GET", {"sec_user_id": "MS4wLjABAAAA_REDACTED_SEC_UID", "count": 10}, None),
     ("/aweme/v1/web/aweme/like/", "GET", None, None),
-    ("/aweme/v1/web/user/followings/", "GET", {"sec_user_id": "MS4wLjABAAAAGuWZCPfCWiYLUsCYB5o4rpYeYXr4XaxgcrRn71oPq_A", "count": 10}, None),
+    ("/aweme/v1/web/user/followings/", "GET", {"sec_user_id": "MS4wLjABAAAA_REDACTED_SEC_UID", "count": 10}, None),
     ("/aweme/v1/web/aweme/comment/list/", "GET", {"aweme_id": "7466446546190276900", "count": 10}, None),
     ("/aweme/v1/web/favorite/aweme/list/", "GET", {"max_cursor": 0, "count": 10}, None),
     ("/aweme/v1/web/ttregion/get_store_idc/", "GET", None, None),
@@ -104,7 +104,7 @@ if __name__ == "__main__":
         time.sleep(0.7)
     ok = [r for r in res if r.get("ok")]
     print("\n%d/%d endpoints returned status_code=0 without signature" % (len(ok), len(res)))
-    out = r"D:\Downloads\抖音逆向\out\probe_results.json"
+    out = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\probe_results.json")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     json.dump(res, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print("saved %s" % out)

@@ -8,8 +8,17 @@ import { useAuth, triggerQuotaRefresh } from '../AuthContext'
 import { downloadFileToLocal } from '../utils/download'
 import AiAnalyzeButton from '../components/AiAnalyzeButton'
 import ImageGallery from '../components/ImageGallery'
+import {
+  StepStageBanner,
+  StepWizardBar,
+  StepWizardFooter,
+  type WizardStepDef,
+} from '../components/StepWizard'
 import { fmtStat, statMetaDictOf, statTitle } from '../lib/statFormat'
+import { csvEscapeCell } from '../lib/csv'
+import { safeExternalUrl } from '../lib/safeUrl'
 import { t , useLang } from '../i18n'
+import { useViewMode, SimpleGuideBox } from '../hooks/useViewMode'
 import {
   Async,
   Badge,
@@ -236,6 +245,8 @@ function normalizePlayReason(raw: unknown): PlayErrorReason {
   return 'unknown'
 }
 
+type ParseStep = 'parse' | 'detail' | 'comment'
+
 /** 识别结果: id=aweme_id, url=短链, user=主页链接, unknown=认不出来。 */
 type ParseKind = 'id' | 'url' | 'user' | 'unknown' | ''
 
@@ -336,6 +347,7 @@ function fmtBytes(v?: number): string {
 export default function Parse() {
   // 订阅语言切换：让 t() 的文案随中/EN 切换重渲染
   const [lang] = useLang()
+  const { showDetails } = useViewMode()
   const { activeAccountId: accountId } = useAccount()
   const { user, isAuthenticated } = useAuth()
   const [guestStatus, setGuestStatus] = useState<{ limit: number; remaining: number } | null>(null)
@@ -363,8 +375,8 @@ export default function Parse() {
   const quotaLimit = user?.quota_daily_limit ?? 20
   const quotaUsed = user?.quota_daily_used ?? 0
   const [raw, setRaw] = useState('')
-  // 页面内子分类导航（纯布局分区）。
-  const [sec, setSec] = useState<'parse' | 'detail' | 'comment'>('parse')
+  // 3 步顺序解析向导：提交链接并解析 → 媒体预览与下载 → 评论提取与归档。
+  const [sec, setSec] = useState<ParseStep>('parse')
   const [mode, setMode] = useState<'single' | 'batch'>('single')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<ApiError | null>(null)
@@ -844,6 +856,7 @@ export default function Parse() {
     setDl(null)
     setDlError(null)
     setDlBusy(null)
+    setSec('parse')
   }, [resetComments, resetPlay, resetRowDownloads])
 
   useEffect(() => {
@@ -1065,33 +1078,157 @@ export default function Parse() {
     setPlayNonce((n) => n + 1)
   }, [resetPlay])
 
+  /** 导出当前作品已提取评论为 UTF-8 BOM CSV，方便本地归档。 */
+  const exportCommentsCsv = useCallback(() => {
+    if (!cmt || cmt.id !== currentId || !cmt.items.length) return
+    const head = ['cid', '用户昵称', '评论内容', '发布时间', '点赞数', '回复数']
+    const lines = [head.map(csvEscapeCell).join(',')]
+    for (const item of cmt.items) {
+      lines.push(
+        [
+          item.cid || '',
+          item.user || '',
+          item.text || '',
+          item.create_time ? new Date(item.create_time * 1000).toISOString() : '',
+          item.digg ?? 0,
+          item.reply_count ?? 0,
+        ]
+          .map(csvEscapeCell)
+          .join(','),
+      )
+    }
+    const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `douyin_comments_${currentId || 'aweme'}_${Date.now()}.csv`
+    a.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }, [cmt, currentId])
+
+  /** 步骤切换：若刚完成批量解析且尚未点选单条作品，进入第 2/3 步时自动选中首条成功作品。 */
+  const handleStepChange = useCallback(
+    (next: ParseStep) => {
+      if ((next === 'detail' || next === 'comment') && !result && batch?.results?.length) {
+        const firstOk = batch.results.find((it) => it.ok && it.aweme?.aweme_id)
+        if (firstOk) {
+          selectBatch(firstOk)
+          if (next === 'comment') setSec('comment')
+          return
+        }
+      }
+      setSec(next)
+    },
+    [result, batch, selectBatch],
+  )
+
+  const wizardSteps = useMemo<WizardStepDef<ParseStep>[]>(() => {
+    const cmtMatched = Boolean(cmt && cmt.id === currentId)
+    if (!showDetails) {
+      return [
+        {
+          id: 'parse',
+          title: '粘贴链接',
+          desc: '复制抖音视频或图文分享链接，点击一键解析',
+          done: Boolean(result || batch),
+          badge: result ? '已解析' : batch ? '已完成' : '待粘贴',
+        },
+        {
+          id: 'detail',
+          title: '预览内容与保存',
+          desc: '在线观看无水印视频或图文，一键保存到电脑',
+          done: Boolean(aw || batch),
+          lockReason: '请先在第 1 步粘贴抖音链接并点击解析',
+          badge: aw
+            ? isImage
+              ? `图文 ${aw.images?.length || 0} 张`
+              : '可保存'
+            : batch
+              ? `${batch.ok ?? 0} 条成功`
+              : undefined,
+        },
+        {
+          id: 'comment',
+          title: '查看评论',
+          desc: '查看热门评论，一键导出为表格保存',
+          unlocked: Boolean(result || batch),
+          done: Boolean(cmt),
+          lockReason: '请先在第 1 步完成解析后再查看评论',
+          badge: cmtMatched ? `${cmt?.items.length ?? 0} 条` : cmtBusy ? '加载中…' : undefined,
+        },
+      ]
+    }
+    return [
+      {
+        id: 'parse',
+        title: '提交链接并解析',
+        desc: '粘贴单条或多条抖音视频/图文分享链接，提取源数据',
+        done: Boolean(result || batch),
+        badge: result ? '已解析' : batch ? '批量完成' : '待输入',
+      },
+      {
+        id: 'detail',
+        title: '媒体预览与下载',
+        desc: '无水印视频播放或图文画廊、复制文案与本地落盘下载',
+        done: Boolean(aw || batch),
+        lockReason: '请先在第 1 步提交抖音视频或图文链接并完成解析',
+        badge: aw
+          ? isImage
+            ? `图文 ${aw.images?.length || 0} 张`
+            : '视频就绪'
+          : batch
+            ? `${batch.ok ?? 0} 条成功`
+            : undefined,
+      },
+      {
+        id: 'comment',
+        title: '评论提取与归档',
+        desc: '查看热评、每 30 秒自动增量补拉与一键归档导出',
+        unlocked: Boolean(result || batch),
+        done: Boolean(cmt),
+        lockReason: '请先在第 1 步完成视频解析后再提取评论',
+        badge: cmtMatched ? `${cmt?.items.length ?? 0} 条` : cmtBusy ? '拉取中…' : undefined,
+      },
+    ]
+  }, [showDetails, result, batch, aw, isImage, cmt, currentId, cmtBusy])
+
   return (
     <Page
         title={t('parse.title')}
         desc={t('parse.desc')}
       >
       <Stack>
-        <div className="subnav" role="tablist">
-          {(
-            [
-              ['parse', t('parse.tab.parse')],
-              ['detail', t('parse.tab.detail')],
-              ['comment', t('parse.tab.comment')],
-            ] as const
-          ).map(([k, label]) => (
-            <button
-              key={k}
-              role="tab"
-              aria-selected={sec === k}
-              className={sec === k ? 'on' : ''}
-              onClick={() => setSec(k)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <StepWizardBar
+          title="视频 / 图文解析流程"
+          steps={wizardSteps}
+          activeId={sec}
+          onChange={handleStepChange}
+        />
 
-      {sec === 'parse' && (<>
+      {sec === 'parse' && (
+      <div className="wiz-panel-stage">
+      <StepStageBanner
+        stepNumber={1}
+        title={showDetails ? '提交链接并解析' : '粘贴抖音链接'}
+        subtitle={
+          showDetails
+            ? '支持抖音分享文案、短链、网页链接或纯数字作品 ID；单条解析成功后将自动进入媒体预览'
+            : '直接粘贴抖音分享链接或分享文案，点击解析即可提取无水印视频或图文'
+        }
+        actions={
+          result || batch ? (
+            <Button size="sm" kind="ghost" onClick={clearAll}>
+              清空并重新输入
+            </Button>
+          ) : undefined
+        }
+      />
+      {!showDetails && (
+        <SimpleGuideBox
+          title="第 1 步怎么用"
+          tip="在抖音点击「分享 → 复制链接」，粘贴到下方输入框，点击「解析」即可自动获取无水印视频或图片（每行一条还支持批量解析）。"
+        />
+      )}
       <Card
         title={t('parse.card.title')}
         subtitle={
@@ -1101,7 +1238,7 @@ export default function Parse() {
                 ? t('parse.card.sub.batch', { n: BATCH_LIMIT })
                 : t('parse.card.sub.single')}
             </span>
-            !isAuthenticated ? (
+            {!isAuthenticated ? (
               <span style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -1128,7 +1265,7 @@ export default function Parse() {
               fontWeight: 700
             }}>
               ⚡ 今日解析配额: {isUnlimitedQuota ? '无限制' : `${quotaUsed} / ${quotaLimit} 次`}
-            </span>)
+            </span>)}
           </div>
         }
       >
@@ -1324,25 +1461,84 @@ export default function Parse() {
           </Card>
         </>
       ) : null}
-      </>)}
 
-      {sec === 'detail' && !aw ? (
+      {showDetails && !aw && !batch && !busy && !error ? (
+        <Card title={t('parse.howto')}>
+          <ol className="muted hint" style={{ margin: 0, paddingLeft: 20, lineHeight: 1.9 }}>
+            <li>{t('parse.howto.1')}</li>
+            <li>
+              {lang === 'en'
+                ? 'Comments load automatically after parsing, 20 by default; while the Comments tab is open, brand-new comments are merged in every 30s — use "Load More" up to 100'
+                : '评论随解析自动加载，默认取 20 条；评论页打开时每 30 秒自动增量补拉新评论（不与已有内容重复），可「加载更多」到 100 条'}
+            </li>
+            <li>{t('parse.howto.3')}</li>
+            <li>{t('parse.howto.4')}</li>
+          </ol>
+        </Card>
+      ) : null}
+
+      <StepWizardFooter
+        steps={wizardSteps}
+        activeId={sec}
+        onChange={handleStepChange}
+        pendingHint="在上方输入抖音视频或图文链接后点击「解析」，解析完成自动解锁下一步"
+        readyHint={
+          result
+            ? '单条作品解析完成，可进入第 2 步预览媒体与下载'
+            : `批量解析完成（成功 ${batch?.ok ?? 0} 条），点击列表行或进入第 2 步预览`
+        }
+      />
+      </div>
+      )}
+
+      {sec === 'detail' && (
+      <div className="wiz-panel-stage">
+      <StepStageBanner
+        stepNumber={2}
+        title={showDetails ? '媒体预览与下载' : '预览内容与保存到本地'}
+        subtitle={
+          showDetails
+            ? (aw
+                ? `当前作品：${aw.author?.nickname || '未知作者'} · aweme_id ${aw.aweme_id}`
+                : '查看解析后的无水印视频或图文画廊，复制文案/直链并一键下载到本地')
+            : (aw
+                ? `当前作品：${aw.author?.nickname || '抖音创作者'}`
+                : '预览无水印视频或图文内容，点击按钮一键保存到电脑')
+        }
+        actions={
+          <Row gap={6}>
+            {aw?.desc ? <CopyButton text={aw.desc} label="复制文案" /> : null}
+            {batch && (batch.results?.filter((r) => r.ok).length || 0) > 1 ? (
+              <Button size="sm" kind="ghost" onClick={() => setSec('parse')}>
+                切换批量作品
+              </Button>
+            ) : null}
+          </Row>
+        }
+      />
+      {!showDetails && (
+        <SimpleGuideBox
+          title="第 2 步怎么保存"
+          tip="点击右上角「下载媒体」即可把无水印视频或图片直接保存到电脑；想要连同封面、背景音乐一起打包保存，点击「下载全部」。"
+        />
+      )}
+      {!aw ? (
         <Card title={t('parse.detail.emptyTitle')}>
           <Empty label={t('parse.detail.emptyLabel')} hint={t('parse.detail.emptyHint')} />
         </Card>
       ) : null}
 
-      {sec === 'detail' && aw ? (
+      {aw ? (
         <>
           <Card
             title={isImage ? t('parse.detail.image') : t('parse.detail.video')}
-            subtitle={`aweme_id ${aw.aweme_id}`}
+            subtitle={showDetails ? `aweme_id ${aw.aweme_id}` : (aw.author?.nickname ? `作者：${aw.author.nickname}` : undefined)}
             actions={
               <Row gap={8}>
-                {!isImage && aw.play_url ? (
+                {showDetails && !isImage && aw.play_url ? (
                   <CopyButton text={aw.play_url} label={t('parse.btn.copyPlay')} />
                 ) : null}
-                {isImage && aw.music?.play_url ? (
+                {showDetails && isImage && aw.music?.play_url ? (
                   <CopyButton
                     text={aw.music.play_url}
                     label={t('parse.btn.copyBackgroundMusic')}
@@ -1586,7 +1782,7 @@ export default function Parse() {
                     {isImage ? t('parse.badge.image') : t('parse.badge.video')}
                   </Badge>
                   {aw.duration ? <Badge tone="neutral">{fmtDuration(aw.duration)}</Badge> : null}
-                  {aw.type !== undefined ? <Badge tone="neutral">type {aw.type}</Badge> : null}
+                  {showDetails && aw.type !== undefined ? <Badge tone="neutral">type {aw.type}</Badge> : null}
                 </div>
 
                 <div className="clamp-3" style={{ fontWeight: 600, marginBottom: 6, whiteSpace: 'pre-wrap' }}>
@@ -1595,7 +1791,7 @@ export default function Parse() {
 
                 <div className="muted hint" style={{ marginBottom: 10 }}>
                   {t('parse.label.author')} <strong>{aw.author?.nickname || '—'}</strong>
-                  {aw.author?.uid ? (
+                  {showDetails && aw.author?.uid ? (
                     <>
                       {' · '}
                       uid <Mono>{String(aw.author.uid)}</Mono>
@@ -1606,24 +1802,26 @@ export default function Parse() {
                 <StatRow min={110}>
                   <StatTile
                     label={t('parse.stat.like')}
-                    value={<span title={statTitle(statLike)}>{fmtStat(aw.statistics?.digg_count, statLike, fmt)}</span>}
+                    value={<span title={showDetails ? statTitle(statLike) : undefined}>{fmtStat(aw.statistics?.digg_count, statLike, fmt)}</span>}
                   />
                   <StatTile
                     label={t('parse.stat.comment')}
-                    value={<span title={statTitle(statComment)}>{fmtStat(aw.statistics?.comment_count, statComment, fmt)}</span>}
+                    value={<span title={showDetails ? statTitle(statComment) : undefined}>{fmtStat(aw.statistics?.comment_count, statComment, fmt)}</span>}
                   />
                   <StatTile
                     label={t('parse.stat.collect')}
-                    value={<span title={statTitle(statCollect)}>{fmtStat(aw.statistics?.collect_count, statCollect, fmt)}</span>}
+                    value={<span title={showDetails ? statTitle(statCollect) : undefined}>{fmtStat(aw.statistics?.collect_count, statCollect, fmt)}</span>}
                   />
                   <StatTile
                     label={t('parse.stat.share')}
-                    value={<span title={statTitle(statShare)}>{fmtStat(aw.statistics?.share_count, statShare, fmt)}</span>}
+                    value={<span title={showDetails ? statTitle(statShare) : undefined}>{fmtStat(aw.statistics?.share_count, statShare, fmt)}</span>}
                   />
-                  <StatTile
-                    label={t('parse.stat.play')}
-                    value={<span title={statTitle(statPlay)}>{fmtStat(aw.statistics?.play_count, statPlay, fmt)}</span>}
-                  />
+                  {showDetails ? (
+                    <StatTile
+                      label={t('parse.stat.play')}
+                      value={<span title={statTitle(statPlay)}>{fmtStat(aw.statistics?.play_count, statPlay, fmt)}</span>}
+                    />
+                  ) : null}
                 </StatRow>
 
                 {aw.music?.title || aw.music?.play_url ? (
@@ -1631,8 +1829,8 @@ export default function Parse() {
                     {isImage ? t('parse.label.backgroundMusic') : t('parse.label.music')}
                     {aw.music.title ? ` ${aw.music.title}` : ''}
                     {aw.music.author ? ` · ${aw.music.author}` : ''}
-                    {aw.music.play_url ? ' ' : ''}
-                    {aw.music.play_url ? (
+                    {showDetails && aw.music.play_url ? ' ' : ''}
+                    {showDetails && aw.music.play_url ? (
                       <CopyButton
                         text={aw.music.play_url}
                         label={isImage
@@ -1645,7 +1843,8 @@ export default function Parse() {
               </div>
             </div>
 
-            {/* 直链表格 —— 「解析」的实际产出 */}
+            {/* 直链表格 —— 管理员保留完整直链与调试列，普通用户展示极简单项保存按钮 */}
+            {showDetails ? (
             <div style={{ marginTop: 14 }}>
               <div className="muted hint" style={{ marginBottom: 6 }}>
                 {t('parse.dl.title')}
@@ -1674,17 +1873,20 @@ export default function Parse() {
                     shrink: true,
                     render: (r) => {
                       const st = rowDl[r.key]
+                      const safeRowUrl = safeExternalUrl(r.url)
                       return (
                         <Row gap={6}>
                           <CopyButton text={r.url} label={t('parse.btn.copy')} />
-                          <a
-                            className="btn btn-ghost btn-sm"
-                            href={r.url}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            {t('parse.btn.open')}
-                          </a>
+                          {safeRowUrl && (
+                            <a
+                              className="btn btn-ghost btn-sm"
+                              href={safeRowUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              {t('parse.btn.open')}
+                            </a>
+                          )}
                           <Button
                             size="sm"
                             kind="primary"
@@ -1740,9 +1942,44 @@ export default function Parse() {
                 ]}
               />
             </div>
+            ) : dlRows.length > 0 ? (
+            <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--line)' }}>
+              <div className="muted hint" style={{ marginBottom: 8 }}>
+                按需单独保存素材：
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                {dlRows.map((r) => {
+                  const st = rowDl[r.key]
+                  return (
+                    <div key={r.key} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <Button
+                        size="sm"
+                        kind={st?.file ? 'ghost' : 'default'}
+                        busy={!!st?.busy}
+                        disabled={!currentId || !!st?.busy}
+                        onClick={() => void runRowDownload(r, currentId)}
+                      >
+                        ⬇ 保存{r.name}
+                      </Button>
+                      {st?.file ? (
+                        <span style={{ fontSize: 11.5, color: 'var(--ok)', fontWeight: 600 }}>
+                          ✓ {fmtBytes(st.bytes)}
+                        </span>
+                      ) : st?.error ? (
+                        <span style={{ fontSize: 11.5, color: 'var(--bad)' }} title={st.error}>
+                          保存失败
+                        </span>
+                      ) : null}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+            ) : null}
           </Card>
 
           {dl ? (
+            showDetails ? (
             <Card title={t('parse.dled.title')} subtitle={dl.dir}>
               {/* 下载引导（P1-10）：只给落盘目录 + 复制路径 + 系统播放器提示，
                   不做页面内本地 <video>。 */}
@@ -1777,6 +2014,39 @@ export default function Parse() {
                 ))}
               </div>
             </Card>
+            ) : (
+            <Card
+              title="已保存到本地"
+              subtitle={`共 ${dl.files?.length || 0} 个文件 · ${fmtBytes(dl.total_bytes)}`}
+            >
+              <div className="muted hint" style={{ marginBottom: 8 }}>
+                文件已自动触发浏览器下载，可在电脑的「下载」文件夹查看。
+              </div>
+              <div style={{ display: 'grid', gap: 6 }}>
+                {(dl.files || []).map((f, i) => (
+                  <div
+                    key={i}
+                    className="row"
+                    style={{ gap: 8, justifyContent: 'space-between', alignItems: 'center' }}
+                  >
+                    <span style={{ fontSize: 13 }}>{f.file}</span>
+                    <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                      <span className="muted hint">{fmtBytes(f.bytes)}</span>
+                      {f.file ? (
+                        <Button
+                          size="sm"
+                          kind="ghost"
+                          onClick={() => downloadFileToLocal('parse', f.file || '')}
+                        >
+                          再次下载
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+            )
           ) : null}
 
           {dlError ? (
@@ -1794,13 +2064,51 @@ export default function Parse() {
         </>
       ) : null}
 
-      {sec === 'comment' && !aw ? (
+      <StepWizardFooter
+        steps={wizardSteps}
+        activeId={sec}
+        onChange={handleStepChange}
+        pendingHint="请先在第 1 步完成视频或图文解析以解锁媒体预览与下载"
+        readyHint="媒体预览与下载已就绪，可继续进入第 3 步查看评论与归档"
+      />
+      </div>
+      )}
+
+      {sec === 'comment' && (
+      <div className="wiz-panel-stage">
+      <StepStageBanner
+        stepNumber={3}
+        title={showDetails ? '评论提取与归档' : '查看热门评论'}
+        subtitle={
+          showDetails
+            ? (cmt && cmt.id === currentId
+                ? `已提取 ${cmt.items.length} 条评论（抓取总量 ${cmt.total} 条），停留本页每 30 秒自动增量补拉`
+                : '解析完成后自动拉取作品热评，支持加载更多与 CSV 归档导出')
+            : (cmt && cmt.id === currentId
+                ? `已加载 ${cmt.items.length} 条热门评论，可随时导出表格保存`
+                : '自动整理作品热门评论，支持加载更多与导出保存')
+        }
+        actions={
+          cmt && cmt.id === currentId && cmt.items.length > 0 ? (
+            <Button size="sm" kind="ghost" onClick={exportCommentsCsv}>
+              导出评论 CSV
+            </Button>
+          ) : undefined
+        }
+      />
+      {!showDetails && (
+        <SimpleGuideBox
+          title="第 3 步怎么用"
+          tip="下方展示该作品的热门评论；点「加载更多」可查看更多条数，点右上角「导出评论 CSV」即可用 Excel 打开保存。"
+        />
+      )}
+      {!aw ? (
         <Card title={t('parse.cmt.emptyTitle')}>
           <Empty label={t('parse.cmt.emptyLabel')} hint={t('parse.cmt.emptyHint')} />
         </Card>
       ) : null}
 
-      {sec === 'comment' && aw ? (
+      {aw ? (
         <>
           {/* 评论 —— 解析成功即自动加载，切换作品会清空重拉 */}
           <Card
@@ -1904,20 +2212,20 @@ export default function Parse() {
         </>
       ) : null}
 
-      {sec === 'parse' && !aw && !batch && !busy && !error ? (
-        <Card title={t('parse.howto')}>
-          <ol className="muted hint" style={{ margin: 0, paddingLeft: 20, lineHeight: 1.9 }}>
-            <li>{t('parse.howto.1')}</li>
-            <li>
-              {lang === 'en'
-                ? 'Comments load automatically after parsing, 20 by default; while the Comments tab is open, brand-new comments are merged in every 30s — use "Load More" up to 100'
-                : '评论随解析自动加载，默认取 20 条；评论页打开时每 30 秒自动增量补拉新评论（不与已有内容重复），可「加载更多」到 100 条'}
-            </li>
-            <li>{t('parse.howto.3')}</li>
-            <li>{t('parse.howto.4')}</li>
-          </ol>
-        </Card>
-      ) : null}
+      <StepWizardFooter
+        steps={wizardSteps}
+        activeId={sec}
+        onChange={handleStepChange}
+        pendingHint={cmtBusy ? '正在自动提取评论数据，请稍候…' : '点击上方「重新加载」提取该作品评论'}
+        readyHint={`评论已就绪（共 ${cmt?.items.length ?? 0} 条），可导出归档或开始下一条解析`}
+        finishAction={
+          <Button size="sm" kind="primary" onClick={() => setSec('parse')}>
+            解析新链接 →
+          </Button>
+        }
+      />
+      </div>
+      )}
       </Stack>
           <SliderVerifyModal
         open={sliderOpen}

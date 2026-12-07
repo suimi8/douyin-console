@@ -114,11 +114,12 @@ def headers_for(path_or_url: str, page=None) -> Dict[str, str]:
         tg = TicketGuard.__new__(TicketGuard)
         tg.key_file = None
         tg._key = key
-        hmac_key = tg.derive_hmac_key()
+        hmac_key = tg.derive_hmac_key(allow_live_page=True)
         path = sign_path(path_or_url)
         ts = int(time.time())
         cd, hdrs = tg.build_client_data(ticket, path, ts_sign,
-                                        timestamp=ts, hmac_key=hmac_key)
+                                        timestamp=ts, hmac_key=hmac_key,
+                                        host="pc")
         return hdrs
     except Exception:
         return {}

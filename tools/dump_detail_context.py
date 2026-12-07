@@ -1,12 +1,12 @@
 import os, re, json, collections, sys
 
-OUT = open(r"D:\Downloads\抖音逆向\tools\out\detail_context.txt", "w", encoding="utf-8")
+OUT = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"tools\out\detail_context.txt"), "w", encoding="utf-8")
 _real_print = print
 def print(*a, **k):
     k["file"] = OUT
     _real_print(*a, **k)
 
-hits = json.load(open(r"D:\Downloads\抖音逆向\tools\out\hits.json", encoding="utf-8"))
+hits = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"tools\out\hits.json"), encoding="utf-8"))
 
 def readable(b, lo, hi):
     """Extract readable ASCII/UTF-8 text runs from byte window, keeping offsets."""

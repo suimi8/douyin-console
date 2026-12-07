@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { api } from '../api'
 import { usePermissions } from '../hooks/usePermissions'
+import { safeExternalUrl, safeHashRoute } from '../lib/safeUrl'
 
 export interface AdSlot {
   slot_id: string
@@ -58,17 +59,20 @@ export default function AdBanner({
 
   const handleClick = () => {
     if (!slot?.link_url) return
-    const url = slot.link_url.trim()
-    if (url.startsWith('#') || url.startsWith('/')) {
-      // 站内跳转
-      if (url.startsWith('#')) {
-        window.location.hash = url
-      } else {
-        window.location.hash = `#${url}`
-      }
+    const hashTarget = safeHashRoute(slot.link_url)
+    if (hashTarget) {
+      // 站内 Hash 路由跳转
+      window.location.hash = hashTarget
+      return
+    }
+    const safeUrl = safeExternalUrl(slot.link_url)
+    if (!safeUrl) return
+    if (safeUrl.startsWith('/')) {
+      // 站内相对路径跳转
+      window.location.hash = `#${safeUrl}`
     } else {
-      // 站外新窗口打开
-      window.open(url, '_blank', 'noopener,noreferrer')
+      // 站外新窗口打开（已校验仅限 http/https）
+      window.open(safeUrl, '_blank', 'noopener,noreferrer')
     }
   }
 
@@ -123,7 +127,8 @@ export default function AdBanner({
 
   if (!slot) return null
 
-  const hasBg = Boolean(slot.image_url)
+  const safeBgUrl = safeExternalUrl(slot.image_url)
+  const hasSafeLink = Boolean(safeHashRoute(slot.link_url) || safeExternalUrl(slot.link_url))
 
   return (
     <div
@@ -134,8 +139,8 @@ export default function AdBanner({
         overflow: 'hidden',
         boxShadow: '0 4px 20px -2px rgba(0, 0, 0, 0.08)',
         border: '1px solid var(--line)',
-        background: hasBg
-          ? `linear-gradient(135deg, rgba(15, 23, 42, 0.88) 0%, rgba(30, 41, 59, 0.72) 100%), url(${slot.image_url}) center/cover no-repeat`
+        background: safeBgUrl
+          ? `linear-gradient(135deg, rgba(15, 23, 42, 0.88) 0%, rgba(30, 41, 59, 0.72) 100%), url(${JSON.stringify(safeBgUrl)}) center/cover no-repeat`
           : 'linear-gradient(135deg, #1e293b 0%, #0f172a 100%)',
         color: '#fff',
         padding: compact ? '14px 20px' : '24px 32px',
@@ -196,7 +201,7 @@ export default function AdBanner({
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
-        {slot.link_url && (
+        {hasSafeLink && (
           <button
             type="button"
             onClick={handleClick}

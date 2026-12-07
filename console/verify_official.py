@@ -39,6 +39,106 @@ _REGISTRY_LOCK = threading.Lock()
 # 消费一次后 token 立即失效。OfficialVerify 自身的 600s 等待超时 +
 # 结束时从 _BY_TOKEN 摘除是第一道闸, 这里是线程卡死不摘除时的兜底。
 _VERIFY_TTL_S = 600.0
+_MAX_VERIFY_SESSIONS = 500
+
+# CRIT-02: SliderVerifySession 代理收口 —— 仅放行验证/风控/护照接口，
+# 严禁借验证代理通道代发抖音业务 API (/aweme/, /im/, /webcast/ 等)。
+_SLIDER_ALLOWED_METHODS = ("GET", "POST")
+_SLIDER_VERIFY_HOSTS = frozenset({
+    "verify.snssdk.com",
+    "verify-rc.snssdk.com",
+    "vcs.snssdk.com",
+    "verify.zijieapi.com",
+    "vcs.zijieapi.com",
+    "rc-verification.zijieapi.com",
+    "verification.zijieapi.com",
+    "rmc.bytedance.com",
+})
+_SLIDER_PASSPORT_HOSTS = frozenset({
+    "passport.douyin.com",
+    "imdesktop.douyin.com",
+    "sso.douyin.com",
+    "www.douyin.com",
+})
+_SLIDER_ALLOWED_PATH_PREFIXES = (
+    "/captcha/",
+    "/verify/",
+    "/passport/",
+    "/vc/",
+    "/get_captcha",
+    "/web/",
+    "/service/settings/",
+)
+_SLIDER_STRICT_VERIFY_PREFIXES = (
+    "/captcha/",
+    "/verify/",
+    "/vc/",
+    "/get_captcha",
+)
+_SLIDER_BLOCKED_PATH_PREFIXES = (
+    "/aweme/",
+    "/im/",
+    "/webcast/",
+)
+
+
+def _prune_registry_locked(now: Optional[float] = None) -> None:
+    """在持有 _REGISTRY_LOCK 时清理过期/已消费会话并按上限淘汰最旧会话。"""
+    ts = time.time() if now is None else now
+    expired_tokens = []
+    for tok, ov in list(_BY_TOKEN.items()):
+        created = getattr(ov, "created_at", None)
+        if getattr(ov, "_consumed", False) or (
+            created is not None and (ts - created) > _VERIFY_TTL_S
+        ):
+            expired_tokens.append((tok, ov))
+    for tok, ov in expired_tokens:
+        _BY_TOKEN.pop(tok, None)
+        _REGISTRY.pop(id(ov), None)
+    for oid, ov in list(_REGISTRY.items()):
+        created = getattr(ov, "created_at", None)
+        if getattr(ov, "_consumed", False) or (
+            created is not None and (ts - created) > _VERIFY_TTL_S
+        ):
+            _REGISTRY.pop(oid, None)
+            tok = getattr(ov, "session_token", None)
+            if tok:
+                _BY_TOKEN.pop(tok, None)
+    while len(_BY_TOKEN) >= _MAX_VERIFY_SESSIONS:
+        oldest_tok = min(
+            _BY_TOKEN.keys(),
+            key=lambda k: getattr(_BY_TOKEN[k], "created_at", 0.0) or 0.0,
+        )
+        old_ov = _BY_TOKEN.pop(oldest_tok, None)
+        if old_ov is not None:
+            _REGISTRY.pop(id(old_ov), None)
+    while len(_REGISTRY) >= _MAX_VERIFY_SESSIONS:
+        oldest_id = min(
+            _REGISTRY.keys(),
+            key=lambda k: getattr(_REGISTRY[k], "created_at", 0.0) or 0.0,
+        )
+        old_ov = _REGISTRY.pop(oldest_id, None)
+        if old_ov is not None:
+            tok = getattr(old_ov, "session_token", None)
+            if tok:
+                _BY_TOKEN.pop(tok, None)
+
+
+def _slider_target_allowed(hostname: Optional[str], path: str) -> bool:
+    """校验 SliderVerifySession 代理目标是否属于允许的验证/护照路径。"""
+    host = (hostname or "").lower().split(":")[0]
+    if not host or not is_allowed_host(host):
+        return False
+    norm_path = (path or "/").lower()
+    if ".." in norm_path or "\x00" in norm_path or "\\" in norm_path:
+        return False
+    if any(norm_path.startswith(b) for b in _SLIDER_BLOCKED_PATH_PREFIXES):
+        return False
+    if host in _SLIDER_VERIFY_HOSTS:
+        return True
+    if host in _SLIDER_PASSPORT_HOSTS:
+        return any(norm_path.startswith(p) for p in _SLIDER_ALLOWED_PATH_PREFIXES)
+    return any(norm_path.startswith(p) for p in _SLIDER_STRICT_VERIFY_PREFIXES)
 
 
 def get_by_token(token: str) -> Optional["OfficialVerify"]:
@@ -306,6 +406,7 @@ class OfficialVerify:
         self.status = "pending"
         port = host.start()
         with _REGISTRY_LOCK:
+            _prune_registry_locked()
             _REGISTRY[id(self)] = self
             _BY_TOKEN[self.session_token] = self
         self._thread = threading.Thread(target=self._wait_and_replay,
@@ -437,9 +538,13 @@ class SliderVerifySession:
     """
 
     def __init__(self, account_id: Optional[str] = None, scene: str = "search",
-                 challenge: Optional[Dict[str, Any]] = None) -> None:
+                 challenge: Optional[Dict[str, Any]] = None,
+                 owner_id: str = "",
+                 is_admin: Optional[bool] = None) -> None:
         import time as _t
-        self.account_id = account_id or ""
+        self.account_id = str(account_id or "").strip()
+        self.owner_id = str(owner_id or "").strip()
+        self.is_admin = (self.owner_id == "admin") if is_admin is None else bool(is_admin)
         self.scene = scene or "search"
         self.challenge = challenge or {"code": 10000, "message": "error", "data": {"type": "captcha"}}
         self.status = "idle"
@@ -453,11 +558,27 @@ class SliderVerifySession:
         self._consumed = False
         self.host = self
 
-    @property
-    def boot(self) -> Dict[str, Any]:
+    def _resolve_account(self) -> Optional[Any]:
+        """按已绑定且验权后的租户范围解析目标账号，永不回退 unscoped 全局默认。"""
         from . import accounts as acct_mod
         st = acct_mod.store()
-        acct = st.get(self.account_id) if self.account_id else st.default()
+        if self.account_id:
+            try:
+                acct = st.get(self.account_id)
+            except KeyError:
+                return None
+            if not self.is_admin:
+                acct_owner = str(getattr(acct, "owner_id", "admin") or "admin").strip()
+                if not self.owner_id or acct_owner != self.owner_id:
+                    return None
+            return acct
+        if not self.owner_id:
+            return None
+        return st.default(owner_id=self.owner_id, is_admin=self.is_admin)
+
+    @property
+    def boot(self) -> Dict[str, Any]:
+        acct = self._resolve_account()
         device_id = ""
         if acct:
             device_id = str(acct.sign_material.get("device_id") or acct.sign_material.get("did") or "")
@@ -490,6 +611,7 @@ class SliderVerifySession:
     def start(self) -> Dict[str, Any]:
         self.status = "pending"
         with _REGISTRY_LOCK:
+            _prune_registry_locked()
             _REGISTRY[id(self)] = self  # type: ignore[assignment]
             _BY_TOKEN[self.session_token] = self  # type: ignore[assignment]
         return {
@@ -500,13 +622,15 @@ class SliderVerifySession:
 
     def proxy(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         import httpx
-        from . import accounts as acct_mod
         url = str(payload.get("url") or "")
         method = str(payload.get("method") or "GET").upper()
+        if method not in _SLIDER_ALLOWED_METHODS:
+            _audit("slider.proxy.reject", {"method": method, "url": url[:200], "reason": "method_not_allowed"})
+            raise RuntimeError(f"拒绝不支持的代理方法: {method}")
         target = urlparse(url)
-        if target.scheme != "https" or not is_allowed_host(target.hostname):
-            _audit("slider.proxy.reject", {"method": method, "url": url[:200], "host": target.hostname or ""})
-            raise RuntimeError(f"拒绝代理未知主机: {target.scheme}://{target.hostname}")
+        if target.scheme != "https" or not _slider_target_allowed(target.hostname, target.path or "/"):
+            _audit("slider.proxy.reject", {"method": method, "url": url[:200], "host": target.hostname or "", "path": (target.path or "")[:120]})
+            raise RuntimeError(f"拒绝代理非验证接口: {target.scheme}://{target.hostname}{target.path}")
 
         headers = {k: v for k, v in (payload.get("headers") or {}).items()
                    if k.lower() not in _BLOCKED_REQ_HEADERS}
@@ -544,8 +668,7 @@ class SliderVerifySession:
         headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
         headers.setdefault("Referer", "https://www.douyin.com")
 
-        st = acct_mod.store()
-        acct = st.get(self.account_id) if self.account_id else st.default()
+        acct = self._resolve_account()
         if acct and acct.cookies:
             cookie_str = "; ".join(f"{k}={v}" for k, v in acct.cookies.items())
             headers["Cookie"] = cookie_str
@@ -574,13 +697,14 @@ class SliderVerifySession:
         self.fp = new_fp
         self.status = "success"
 
-        try:
-            apimod._state["verify_fp"] = new_fp
-        except Exception:
-            pass
+        if self.is_admin:
+            try:
+                apimod._state["verify_fp"] = new_fp
+            except Exception:
+                pass
 
         st = acct_mod.store()
-        acct = st.get(self.account_id) if self.account_id else st.default()
+        acct = self._resolve_account()
         if acct:
             if new_fp:
                 try:

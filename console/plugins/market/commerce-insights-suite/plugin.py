@@ -49,17 +49,17 @@ class CommerceInsightsSuitePlugin:
         return None
 
     # ---------------------------------------------------------------- 16688 声明式面板数据源
-    def kpi_status(self, ctx: Any = None) -> Dict[str, Any]:
-        return self._merchant.kpi_status(ctx)
+    async def kpi_status(self, ctx: Any = None) -> Dict[str, Any]:
+        return await self._merchant.kpi_status(ctx)
 
-    def kpi_balance(self, ctx: Any = None) -> Dict[str, Any]:
-        return self._merchant.kpi_balance(ctx)
+    async def kpi_balance(self, ctx: Any = None) -> Dict[str, Any]:
+        return await self._merchant.kpi_balance(ctx)
 
     def form_values(self, ctx: Any = None) -> Dict[str, Any]:
         return self._merchant.form_values(ctx)
 
-    def goods_rows(self, ctx: Any = None) -> Dict[str, Any]:
-        return self._merchant.goods_rows(ctx)
+    async def goods_rows(self, ctx: Any = None) -> Any:
+        return await self._merchant.goods_rows(ctx)
 
     def __getattr__(self, name: str) -> Any:
         if hasattr(self._merchant, name):

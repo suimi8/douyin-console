@@ -10,7 +10,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 MSSDK = r"E:\douyin\8.7.0\mssdk\metasecml.dll"
 SSCRONET = r"E:\douyin\8.7.0\sscronet.dll"
-OUTDIR = r"D:\Downloads\抖音逆向\out"
+OUTDIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out")
 
 KEYWORDS = [
     b"sign", b"token", b"gorgon", b"argus", b"khronos", b"md5", b"aes", b"hmac",

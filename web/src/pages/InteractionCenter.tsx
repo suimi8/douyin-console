@@ -1,14 +1,10 @@
 import { useState, useEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { t } from '../i18n'
 import IM from './IM'
 import AIAssistant from './AIAssistant'
 import { usePermissions } from '../hooks/usePermissions'
-import { Button } from '../components/ui'
-import {
-  IMIcon,
-  AIAssistantIcon,
-} from '../components/Icons'
+import PageSettings from '../components/settings/PageSettings'
+import '../styles/im.css'
 
 type TabKey = 'im' | 'assistant'
 
@@ -27,18 +23,6 @@ export default function InteractionCenter(props: { defaultTab?: TabKey }) {
     return initial
   })
 
-  useEffect(() => {
-    if (qTab && ['im', 'assistant'].includes(qTab)) {
-      if (qTab === 'im' && !canIM) {
-        switchTab('assistant')
-      } else if (qTab === 'assistant' && !canAI) {
-        switchTab('im')
-      } else {
-        setActiveTab(qTab)
-      }
-    }
-  }, [qTab, canIM, canAI])
-
   const switchTab = (k: TabKey) => {
     if (k === 'im' && !canIM) return
     if (k === 'assistant' && !canAI) return
@@ -50,60 +34,81 @@ export default function InteractionCenter(props: { defaultTab?: TabKey }) {
     }, { replace: true })
   }
 
+  useEffect(() => {
+    if (qTab && (qTab === 'im' || qTab === 'assistant')) {
+      if (qTab === 'im' && !canIM) {
+        switchTab('assistant')
+      } else if (qTab === 'assistant' && !canAI) {
+        switchTab('im')
+      } else {
+        setActiveTab(qTab)
+      }
+    }
+  }, [qTab, canIM, canAI])
+
   return (
-    <div className="studio-container">
-      <div className="studio-tabs-bar" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 14px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+    <div className="studio-container shell-fluid ic-shell">
+      <div className="ic-topbar">
+        <div className="ic-seg" role="tablist" aria-label="互动中心模块切换">
           {canIM && (
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'im'}
               className={'studio-tab' + (activeTab === 'im' ? ' on' : '')}
               onClick={() => switchTab('im')}
             >
-              <IMIcon size={16} />
-              <span>{t('nav.im')}</span>
+              <span>💬 私信互动</span>
             </button>
           )}
           {canAI && (
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'assistant'}
               className={'studio-tab' + (activeTab === 'assistant' ? ' on' : '')}
               onClick={() => switchTab('assistant')}
             >
-              <AIAssistantIcon size={16} />
-              <span>{t('nav.assistant')}</span>
+              <span>🤖 AI 助手</span>
             </button>
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginLeft: 'auto' }}>
-          <span style={{ fontSize: 12, color: 'var(--text-muted, #888)' }}>
-            💡 提示：已接入全链路引流闭环，可直达线索挖掘与 AI 外呼工作台：
-          </span>
+        <div className="ic-quick">
+          {activeTab === 'assistant' && canAI && (
+            <PageSettings
+              prefixes={['ai.', 'websearch.']}
+              buttonLabel="⚙️ AI 参数"
+              title="AI 助手与联网参数设置"
+            />
+          )}
           {canAI && (
             <>
-              <Button size="sm" onClick={() => navigate('/plugins/growth.outbound.suite?tab=radar')}>
-                🎯 线索获客雷达
-              </Button>
-              <Button size="sm" onClick={() => navigate('/plugins/growth.outbound.suite?tab=outbound')}>
-                📞 AI 外呼机器人
-              </Button>
+              <button
+                type="button"
+                className="ic-pill-link"
+                onClick={() => navigate('/plugins/growth.outbound.suite?tab=radar')}
+              >
+                📡 线索雷达
+              </button>
+              <button
+                type="button"
+                className="ic-pill-link"
+                onClick={() => navigate('/plugins/growth.outbound.suite?tab=outbound')}
+              >
+                📞 AI 外呼
+              </button>
             </>
           )}
         </div>
       </div>
 
-      <div className="studio-content">
-        {canIM && (
-          <div style={{ display: activeTab === 'im' ? 'block' : 'none' }}>
-            <IM />
-          </div>
-        )}
-        {canAI && (
-          <div style={{ display: activeTab === 'assistant' ? 'block' : 'none' }}>
-            <AIAssistant />
-          </div>
-        )}
+      <div className="studio-content ic-body">
+        {activeTab === 'im' && canIM ? (
+          <IM embedded />
+        ) : activeTab === 'assistant' && canAI ? (
+          <AIAssistant />
+        ) : null}
       </div>
     </div>
   )

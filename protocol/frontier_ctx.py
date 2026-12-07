@@ -1,8 +1,8 @@
 import os, re, sys
 
 OUT = r"D:\Users"  # placeholder
-D = r"D:\Downloads\抖音逆向\out\acrawler"
-OUTTXT = r"D:\Downloads\抖音逆向\out\frontier_ctx.txt"
+D = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\acrawler")
+OUTTXT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"out\frontier_ctx.txt")
 
 lines = []
 def W(s):

@@ -101,6 +101,8 @@ function withAccountScope(
   params?: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
   if (ACCOUNT_SCOPE_EXCLUDE.some((p) => path.startsWith(p))) return params
+  // 绝对租户隔离: 未登录状态下绝不向任何请求注入 account_id
+  if (!getConsoleToken()) return params
   if (!currentAccountId) return params
   if (params && Object.prototype.hasOwnProperty.call(params, 'account_id')) {
     return params
@@ -175,7 +177,47 @@ export function getConsoleToken(): string {
   }
 }
 
+export function clearStoredActiveAccounts(): void {
+  setActiveAccountId('')
+  try {
+    localStorage.removeItem('console.activeAccountId')
+    const toRemove: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k && k.startsWith('console.activeAccountId:')) toRemove.push(k)
+    }
+    for (const k of toRemove) localStorage.removeItem(k)
+  } catch {}
+}
+
+const TENANT_CACHE_KEYS = [
+  'im.conv.cache.v1',
+  'console.ai.user',
+  'live.room.history.v1',
+  'live_cart.monitored_rooms',
+  'ui.adminPreviewSimple',
+]
+const TENANT_CACHE_PREFIXES = ['im.fullHistory.']
+
+export function clearTenantCaches(): void {
+  try {
+    for (const k of TENANT_CACHE_KEYS) {
+      localStorage.removeItem(k)
+    }
+    const toRemove: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k && TENANT_CACHE_PREFIXES.some((p) => k.startsWith(p))) {
+        toRemove.push(k)
+      }
+    }
+    for (const k of toRemove) localStorage.removeItem(k)
+  } catch {}
+}
+
 export function clearAllAuthTokens(): void {
+  clearStoredActiveAccounts()
+  clearTenantCaches()
   try {
     localStorage.removeItem(TOKEN_KEY)
     localStorage.removeItem('console.token')
@@ -188,6 +230,12 @@ export function clearAllAuthTokens(): void {
 }
 
 export function setConsoleToken(token: string): void {
+  const prev = getConsoleToken()
+  if (token !== prev) {
+    // 切换用户或登录态变更时立刻清空内存中的 activeAccountId 与租户缓存，防止跨租户串用旧数据
+    setActiveAccountId('')
+    if (prev) clearTenantCaches()
+  }
   try {
     if (token) {
       localStorage.setItem(TOKEN_KEY, token)
@@ -201,6 +249,18 @@ export function setConsoleToken(token: string): void {
   window.dispatchEvent(new CustomEvent(TOKEN_CHANGED_EVENT, { detail: token }))
 }
 
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+
+function isTrustedFragmentOrigin(): boolean {
+  try {
+    if ('pywebview' in window) return true
+    const host = (window.location.hostname || '').toLowerCase()
+    return LOOPBACK_HOSTNAMES.has(host)
+  } catch {
+    return false
+  }
+}
+
 /**
  * 桌面启动器 (console/desktop.py) 用 URL fragment 把 token 带进来。
  *
@@ -208,8 +268,10 @@ export function setConsoleToken(token: string): void {
  * 所有 API 会 401。启动器因此拼 `http://127.0.0.1:<port>/#token=<token>`
  * 打开窗口, 由本函数在 React 挂载前把它取走。
  *
- * 用 fragment 而不是 query 的原因: fragment 不会随请求发到服务端,
- * 也不会进 Referer / 服务端访问日志。
+ * 安全限制 (MED-05):
+ * 仅当运行在本机回环源 (`127.0.0.1` / `localhost` / `::1`) 或 `pywebview` 桌面容器中时，
+ * 才允许消费 `#token=`；公网 Web 源一律立即剥离 fragment 且**不写入** localStorage，
+ * 防止通过构造链接触发 Session Fixation。
  *
  * ⚠ 必须在 HashRouter 初始化**之前**调用, 否则 fragment 会被当成路由路径
  *   (`#token=xxx` 会被解析成名为 `token=xxx` 的路由)。
@@ -227,11 +289,16 @@ export function bootstrapTokenFromUrl(): boolean {
   if (!hash || hash.length < 7 || hash.slice(1, 7) !== 'token=') return false
   const kv = new URLSearchParams(hash.slice(1))
   const token = kv.get('token') || ''
-  const path = kv.get('path') || '/'
-  if (token) setConsoleToken(token)
-  // 立即清掉引导片段: token 不留在地址栏 / 历史记录里
+  const rawPath = kv.get('path') || '/'
+  const safePath =
+    rawPath.startsWith('/') && !rawPath.startsWith('//') && !rawPath.startsWith('/\\')
+      ? rawPath
+      : '/'
+  // 立即清掉引导片段: 无论来源是否可信，token 均不留在地址栏 / 历史记录里
   window.history.replaceState(
-    null, '', `${window.location.pathname}${window.location.search}#${path}`)
+    null, '', `${window.location.pathname}${window.location.search}#${safePath}`)
+  if (!isTrustedFragmentOrigin()) return false
+  if (token) setConsoleToken(token)
   return !!token
 }
 
@@ -286,7 +353,10 @@ async function request<T>(
         activeSession = session
 
         if (opts.body !== undefined) {
-          const encEnvelope = await encryptPayload(session, opts.body)
+          const encEnvelope = await encryptPayload(session, opts.body, {
+            method,
+            path: url,
+          })
           init.headers = {
             ...init.headers,
             'Content-Type': 'application/json',
@@ -329,18 +399,28 @@ async function request<T>(
   } catch (e) {
     const err = e as Error
     if (err?.name === 'AbortError') {
-      throw new ApiError(0, `后端 ${timeoutMs / 1000} 秒无响应`, [
-        '后端进程可能已卡死（端口还在监听，但不处理请求）',
-        '关掉所有控制台窗口，只留一个再重启',
-        '仍不行就用 --debug 重开，终端里会直接打印后端日志',
-        '后端日志也在 %TEMP%\\douyin-console-backend-<端口>.log',
-      ])
+      throw new ApiError(
+        0,
+        `后端 ${timeoutMs / 1000} 秒无响应`,
+        [
+          '后端进程可能已卡死（端口还在监听，但不处理请求）',
+          '关掉所有控制台窗口，只留一个再重启',
+          '仍不行就用 --debug 重开，终端里会直接打印后端日志',
+          '后端日志也在 %TEMP%\\douyin-console-backend-<端口>.log',
+        ],
+        'network',
+      )
     }
-    throw new ApiError(0, `连不上后端：${err.message}`, [
-      '后端进程可能已经退出（不是卡死）',
-      '确认控制台窗口还开着；关了就得重新启动',
-      '不要同时开两个控制台窗口 —— 会互相抢端口和账号文件',
-    ])
+    throw new ApiError(
+      0,
+      `连不上后端：${err.message}`,
+      [
+        '后端进程可能已经退出（不是卡死）',
+        '确认控制台窗口还开着；关了就得重新启动',
+        '不要同时开两个控制台窗口 —— 会互相抢端口和账号文件',
+      ],
+      'network',
+    )
   }
   const text = await res.text()
   let parsed: unknown
@@ -381,7 +461,8 @@ async function request<T>(
     }
   }
   if (res.status === 401) {
-    // 统一 401 处理: 广播给 App 顶层弹横幅引导配置, 再抛结构化错误。
+    // 统一 401 处理: 立刻清空当前账号作用域并广播给 App 顶层
+    setActiveAccountId('')
     if (getConsoleToken()) {
       window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
     }
@@ -482,7 +563,10 @@ export function useMany<T extends Record<string, unknown>>(
         }
       })
       .catch((e: unknown) => {
-        if (!cancelled) setError(e instanceof ApiError ? e : new ApiError(0, String(e)))
+        if (!cancelled) {
+          const msg = e instanceof Error ? e.message : String(e)
+          setError(e instanceof ApiError ? e : new ApiError(0, msg, undefined, 'validation'))
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -562,7 +646,10 @@ export function useQuery<T>(
       })
       .catch((e: unknown) => {
         if (isStale(seq, seqRef.current)) return
-        if (alive.current) setError(e instanceof ApiError ? e : new ApiError(0, String(e)))
+        if (alive.current) {
+          const msg = e instanceof Error ? e.message : String(e)
+          setError(e instanceof ApiError ? e : new ApiError(0, msg, undefined, 'validation'))
+        }
       })
       .finally(() => {
         if (isStale(seq, seqRef.current)) return
@@ -611,7 +698,8 @@ export function useAction<TArgs extends unknown[], TResult>(
       setResult(r)
       return r
     } catch (e) {
-      setError(e instanceof ApiError ? e : new ApiError(0, String(e)))
+      const msg = e instanceof Error ? e.message : String(e)
+      setError(e instanceof ApiError ? e : new ApiError(0, msg, undefined, 'validation'))
       return undefined
     } finally {
       setBusy(false)

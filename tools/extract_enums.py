@@ -1,8 +1,8 @@
 import os, re, sys
 
 ROOTS = [
-    r"C:\Users\suimi\AppData\Roaming\douyin\Cache\Cache_Data",
-    r"C:\Users\suimi\AppData\Roaming\douyin\Code Cache\js",
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Cache\Cache_Data"),
+    os.path.expanduser(r"~\AppData\Roaming\douyin\Code Cache\js"),
 ]
 
 QUERIES = [
@@ -14,7 +14,7 @@ QUERIES = [
     ("ORIGIN_TYPE_USAGE",     rb"origin_type"),
 ]
 
-OUT = open(r"D:\Downloads\抖音逆向\tools\out\enums.txt", "w", encoding="utf-8")
+OUT = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"tools\out\enums.txt"), "w", encoding="utf-8")
 counts = {t: 0 for t, _ in QUERIES}
 MAXP = 6
 

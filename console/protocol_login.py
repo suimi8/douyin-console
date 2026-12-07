@@ -79,6 +79,7 @@ class ProtocolSession:
     last_poll_at: float = 0.0
     fallback_sms: bool = False
     risk_reason: str = ""
+    owner_id: str = ""
 
     def public(self) -> Dict[str, Any]:
         return {
@@ -741,25 +742,31 @@ async def mfa_verify(key: str, code: str) -> Dict[str, Any]:
     return {"ok": True, "ticket": bool(s.mfa_ticket)}
 
 
-async def start(key: str) -> ProtocolSession:
+async def start(key: str, owner_id: str = "") -> ProtocolSession:
     profile = load_profile()
     s = await _get_qr(profile, key)
+    s.owner_id = str(owner_id or "").strip()
     put_session(s)
     _TASKS[key] = asyncio.create_task(_poll(s, profile))
     return s
 
 
-def _import(s: ProtocolSession, label: str = "") -> Dict[str, Any]:
+def _import(s: ProtocolSession, label: str = "",
+            owner_id: str = "", is_admin: bool = False) -> Dict[str, Any]:
     from .accounts import store
     from .pc_session import probe_im, probe_passport
     uid = str(s.user.get("user_id") or s.user.get("user_id_str") or "")
     if not s.cookies.get("sessionid"):
         return {"ok": False, "error": "confirmed 但没有拿到 sessionid"}
     st = store()
-    # 同 webid 优先，否则同 uid
+    eff_owner = str(owner_id or getattr(s, "owner_id", "") or "").strip()
+    eff_is_admin = bool(is_admin or (not eff_owner) or eff_owner == "admin")
+    store_owner = eff_owner or "admin"
+    candidates = st.list() if eff_is_admin else st.list(owner_id=store_owner, is_admin=False)
+    # 仅在当前租户名下账号内按 webid / uid 匹配更新（管理员匹配全量），绝不覆盖他人或管理员账号
     target = None
     webid = s.cookies.get("webid")
-    for a in st.list():
+    for a in candidates:
         if webid and a.cookies.get("webid") == webid:
             target = a
             break
@@ -771,7 +778,13 @@ def _import(s: ProtocolSession, label: str = "") -> Dict[str, Any]:
         a = st.update(target.account_id, cookies=s.cookies, label=lbl,
                       uid=uid or None, note="纯协议扫码登录")
     else:
-        a = st.add(lbl, s.cookies, uid=uid or None, note="纯协议扫码登录")
+        if not eff_is_admin:
+            from .user_auth import check_account_binding_limit
+            ok_lim, lim_msg = check_account_binding_limit(store_owner, len(candidates))
+            if not ok_lim:
+                return {"ok": False, "error": lim_msg, "status_code": 403}
+        a = st.add(lbl, s.cookies, uid=uid or None, note="纯协议扫码登录",
+                   owner_id=store_owner)
     # 登录后校验（只读）
     import asyncio as _a
     try:
@@ -806,11 +819,12 @@ def _import(s: ProtocolSession, label: str = "") -> Dict[str, Any]:
             "validate": s.validate}
 
 
-async def import_session(key: str, label: str = "") -> Dict[str, Any]:
+async def import_session(key: str, label: str = "",
+                         owner_id: str = "", is_admin: bool = False) -> Dict[str, Any]:
     s = get_session(key)
     if not s:
         return {"ok": False, "error": "会话不存在"}
     if s.status != "confirmed" or not s.cookies:
         return {"ok": False, "error": "尚未确认/没有 cookie", "status": s.status}
     # _import 里有同步 run，放到线程里避免嵌套事件循环
-    return await asyncio.to_thread(_import, s, label)
+    return await asyncio.to_thread(_import, s, label, owner_id, is_admin)

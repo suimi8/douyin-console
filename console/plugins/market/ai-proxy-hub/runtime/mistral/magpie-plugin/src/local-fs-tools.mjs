@@ -14,9 +14,12 @@
 import {
   appendFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -55,16 +58,64 @@ export function isWithinRoot(targetPath, rootPath) {
   return t.startsWith(prefix);
 }
 
+function resolveCanonicalTarget(absPath, depth = 0) {
+  if (depth > 16) throw new Error('符号链接层级过深');
+  try {
+    return realpathSync(absPath);
+  } catch {
+    try {
+      const lst = lstatSync(absPath);
+      if (lst.isSymbolicLink()) {
+        const linkTarget = readlinkSync(absPath);
+        const resolvedLink = isAbsolute(linkTarget)
+          ? resolve(linkTarget)
+          : resolve(dirname(absPath), linkTarget);
+        return resolveCanonicalTarget(resolvedLink, depth + 1);
+      }
+    } catch { /* target does not exist */ }
+  }
+  const tail = [];
+  let cur = absPath;
+  while (true) {
+    const parent = dirname(cur);
+    if (parent === cur) return absPath;
+    tail.unshift(relative(parent, cur));
+    cur = parent;
+    try {
+      const realAncestor = realpathSync(cur);
+      return resolve(realAncestor, ...tail);
+    } catch {
+      try {
+        const lst = lstatSync(cur);
+        if (lst.isSymbolicLink()) {
+          const linkTarget = readlinkSync(cur);
+          const resolvedLink = isAbsolute(linkTarget)
+            ? resolve(linkTarget)
+            : resolve(dirname(cur), linkTarget);
+          return resolve(resolveCanonicalTarget(resolvedLink, depth + 1), ...tail);
+        }
+      } catch { /* ancestor does not exist yet */ }
+    }
+  }
+}
+
 export function resolveCheckedPath(rawPath, opts = {}) {
   const s = typeof rawPath === 'string' ? rawPath.trim() : '';
   if (!s) throw new Error('参数 path 不能为空');
   if (s.includes('\0')) throw new Error('路径包含非法空字节');
   const roots = parseAllowedRoots(opts.roots);
-  const abs = isAbsolute(s) || !roots.length ? resolve(s) : resolve(roots[0], s);
-  if (roots.length && !roots.some((r) => isWithinRoot(abs, r))) {
-    throw new Error(`路径越界：${abs} 不在允许目录（${roots.join('; ')}）内`);
+  if (!roots.length) {
+    throw new Error('未配置允许访问的本地目录白名单 (MISTRAL_FS_ROOTS)，已拒绝文件访问');
   }
-  return abs;
+  const canonicalRoots = roots.map((r) => {
+    try { return realpathSync(r); } catch { return resolve(r); }
+  });
+  const abs = isAbsolute(s) ? resolve(s) : resolve(roots[0], s);
+  const realTarget = resolveCanonicalTarget(abs);
+  if (!canonicalRoots.some((r) => isWithinRoot(realTarget, r))) {
+    throw new Error(`路径越界：${realTarget} 不在允许目录（${canonicalRoots.join('; ')}）内`);
+  }
+  return realTarget;
 }
 
 export function isFilesystemRoot(absPath) {
