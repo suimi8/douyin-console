@@ -143,16 +143,7 @@ _work/
 #   scripts/remote_ssh.py / run_remote_code.py / probe_server.py / check_remote_*.py
 #   scripts/reset_suimi_pwd.py
 scripts/*
-!scripts/live_autopush.py
-# 部署链: 凭据全部从 DY_DEPLOY_* 环境变量读取 (2026-11 改造)
-!scripts/_deploy_env.py
-!scripts/deploy_to_server.py
 !scripts/reset_admin_pwd.py
-# 历史清理脚本 (docs 与 .gitignore 注释里引用它)
-!scripts/purge_secrets_history.sh
-# 一次性前端代码修补脚本 (纯文本替换, 无凭据)
-!scripts/patch_remove_unused_isadmin.py
-!scripts/patch_remove_unused_useauth.py
 # CI / PR 插件市场合规静态校验脚本（无凭据）
 !scripts/verify_plugin_market.py
 # 客户端提取物新增目录与二进制工具
@@ -180,3 +171,16 @@ dist/
 .security/
 .codeartsdoer/
 .screenshots/
+
+# ---------------------------------------------------------- 精简仓库：历史审计报告/逆向工具/本地脚本不入库
+/SECURITY_AUDIT_REPORT.md
+/SECURITY_REMEDIATION_REPORT.md
+/抖音风控情报_*.md
+/tools/
+/requirements-research.txt
+/start_gui.cmd
+/run_web.cmd
+/一键直推.cmd
+/conftest.py
+/pytest.ini
+/.agents/
