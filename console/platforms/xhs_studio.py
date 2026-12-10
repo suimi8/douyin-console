@@ -1277,6 +1277,6 @@ async def generate_comment_reply(
             pass
 
     if not reply:
-        reply = f"谢谢姐妹/朋友认真看！关于你提到的这点我回头也整理更细的分享，欢迎继续交流呀～"
+        reply = "谢谢姐妹/朋友认真看！关于你提到的这点我回头也整理更细的分享，欢迎继续交流呀～"
 
     return {"ok": True, "reply": reply, "used_llm": used_llm}
