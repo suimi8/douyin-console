@@ -30,6 +30,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from ..ai_proxy_manager import get_ai_proxy_manager
 from .. import netguard
+from .. import proxy_tasks as ptasks
 
 _FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
 
@@ -371,6 +372,196 @@ def _safe_proxy_err(exc: Exception) -> HTTPException:
     return HTTPException(status_code=502, detail=f"反代服务通信失败: {exc}")
 
 
+def _extract_error_text(content: bytes, fallback: str = "") -> str:
+    if not content:
+        return fallback
+    txt = content.decode("utf-8", errors="replace").strip()
+    if not txt:
+        return fallback
+    try:
+        obj = json.loads(txt)
+        if isinstance(obj, dict):
+            err = obj.get("error")
+            if isinstance(err, dict):
+                return str(err.get("message") or err.get("detail") or json.dumps(err, ensure_ascii=False))[:2000]
+            if err:
+                return str(err)[:2000]
+            if obj.get("detail"):
+                return str(obj["detail"])[:2000]
+    except Exception:
+        pass
+    return txt[:2000]
+
+
+async def _wrap_sse_with_trace(task_id: str, gen, *, extra_meta: Optional[Dict[str, Any]] = None):
+    """透明包装 SSE 字节流：即时透传给客户端，并记录首字耗时、输出文本、推理链、错误与总块数。"""
+    chunks = 0
+    first_recorded = False
+    text_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    sse_err = ""
+    usage_obj: Optional[Dict[str, Any]] = None
+    buf = ""
+    try:
+        async for chunk in gen:
+            chunks += 1
+            if not first_recorded:
+                first_recorded = True
+                await ptasks.append_step(
+                    task_id,
+                    "first_token",
+                    "收到上游首包流式响应，正在持续接收输出",
+                    status="info",
+                    detail=extra_meta,
+                )
+            if chunk:
+                try:
+                    buf += chunk.decode("utf-8", errors="ignore")
+                    while "\n" in buf:
+                        line, buf = buf.split("\n", 1)
+                        line = line.strip()
+                        if not line.startswith("data:"):
+                            continue
+                        payload = line[5:].strip()
+                        if not payload or payload == "[DONE]":
+                            continue
+                        try:
+                            ev = json.loads(payload)
+                        except Exception:
+                            continue
+                        if isinstance(ev, dict):
+                            if ev.get("error"):
+                                err_v = ev["error"]
+                                sse_err = (
+                                    str(err_v.get("message") or json.dumps(err_v, ensure_ascii=False))
+                                    if isinstance(err_v, dict)
+                                    else str(err_v)
+                                )[:2000]
+                            if isinstance(ev.get("usage"), dict):
+                                usage_obj = ev["usage"]
+                            choices = ev.get("choices")
+                            if isinstance(choices, list) and choices:
+                                delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
+                                if isinstance(delta, dict):
+                                    if isinstance(delta.get("content"), str) and len(text_parts) < 4000:
+                                        text_parts.append(delta["content"])
+                                    if isinstance(delta.get("reasoning_content"), str) and len(reasoning_parts) < 4000:
+                                        reasoning_parts.append(delta["reasoning_content"])
+                            # Anthropic / Responses SSE delta
+                            delta_top = ev.get("delta")
+                            if isinstance(delta_top, dict):
+                                if isinstance(delta_top.get("text"), str) and len(text_parts) < 4000:
+                                    text_parts.append(delta_top["text"])
+                                elif isinstance(delta_top.get("thinking"), str) and len(reasoning_parts) < 4000:
+                                    reasoning_parts.append(delta_top["thinking"])
+                            elif isinstance(delta_top, str) and ev.get("type", "").endswith(".delta"):
+                                if len(text_parts) < 4000:
+                                    text_parts.append(delta_top)
+                except Exception:
+                    pass
+            yield chunk
+
+        full_text = "".join(text_parts)
+        full_reasoning = "".join(reasoning_parts)
+        resp_obj: Dict[str, Any] = {
+            "stream": True,
+            "chunks": chunks,
+            "text": full_text[:12000],
+        }
+        if full_reasoning:
+            resp_obj["reasoning"] = full_reasoning[:8000]
+        if usage_obj:
+            resp_obj["usage"] = usage_obj
+        if extra_meta:
+            resp_obj["meta"] = extra_meta
+
+        if sse_err:
+            await ptasks.finish_task(
+                task_id,
+                status="failed",
+                http_status=502,
+                response_payload=resp_obj,
+                error_detail=sse_err,
+                step_message=f"流式响应中上游报错：{sse_err[:240]}",
+            )
+        else:
+            await ptasks.finish_task(
+                task_id,
+                status="completed",
+                http_status=200,
+                response_payload=resp_obj,
+                step_message=f"流式传输完成（共 {chunks} 个数据块，输出 {len(full_text)} 字）",
+            )
+    except Exception as exc:
+        await ptasks.finish_task(
+            task_id,
+            status="failed",
+            http_status=502,
+            error_detail=str(exc)[:2000],
+            step_message=f"流式传输异常中断：{exc}",
+        )
+        raise
+
+
+# ==================== 全反代统一历史任务与详细过程查询 API ====================
+
+
+@router.get("/tasks")
+async def ai_proxy_tasks_list(
+    request: Request,
+    provider: str = "",
+    status: str = "",
+    task_type: str = "",
+    q: str = "",
+    scope: str = "",
+    limit: int = 50,
+    offset: int = 0,
+) -> Dict[str, Any]:
+    """查询反代历史任务列表（多租户隔离：普通用户仅看自己，管理员默认看全站或按 scope=mine 过滤）。"""
+    uid, _, is_admin = _actor(request)
+    return ptasks.list_tasks(
+        uid,
+        is_admin,
+        provider=provider,
+        status=status,
+        task_type=task_type,
+        q=q,
+        scope=scope,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/tasks/{task_id}")
+async def ai_proxy_task_detail(task_id: str, request: Request) -> Dict[str, Any]:
+    """查询单条历史任务的完整详情（请求参数、逐阶段执行过程时间线、输出内容与错误明细）。"""
+    uid, _, is_admin = _actor(request)
+    tid = _validate_id(task_id, "task_id")
+    item = ptasks.get_task(tid, uid, is_admin)
+    if not item:
+        raise HTTPException(status_code=404, detail="历史任务不存在或无权查看")
+    return {"ok": True, "task": item}
+
+
+@router.delete("/tasks/{task_id}")
+async def ai_proxy_task_delete(task_id: str, request: Request) -> Dict[str, Any]:
+    uid, _, is_admin = _actor(request)
+    tid = _validate_id(task_id, "task_id")
+    ok = await ptasks.delete_task(tid, uid, is_admin)
+    if not ok:
+        raise HTTPException(status_code=404, detail="历史任务不存在或无权删除")
+    return {"ok": True, "deleted": tid}
+
+
+@router.post("/tasks/clear")
+async def ai_proxy_tasks_clear(request: Request) -> Dict[str, Any]:
+    uid, _, is_admin = _actor(request)
+    body = await _read_json_optional(request)
+    provider = str(body.get("provider") or "").strip().lower()
+    deleted = await ptasks.clear_tasks(uid, is_admin, provider=provider)
+    return {"ok": True, "deleted": deleted}
+
+
 async def _tools_search_with_fallback(body: Dict[str, Any]) -> Response:
     """优先走 Claude sidecar /v1/tools/search；异常或 HTTP>=500 时降级至 Python DuckDuckGo 搜索器。"""
     try:
@@ -422,6 +613,9 @@ _SIDECAR_ADMIN_ONLY_STATUS_FIELDS = (
     "pid",
     "proxy_pid",
     "gui_pid",
+    "cdp_port",
+    "chromium_detected",
+    "config",
     "last_error",
     "proxy_last_error",
     "gui_last_error",
@@ -449,6 +643,7 @@ async def proxies_overview_status(request: Request) -> Dict[str, Any]:
         "is_admin": is_admin,
         "claude": _sanitize_sidecar_status(mgr.claude.status(), is_admin=is_admin),
         "mistral": _sanitize_sidecar_status(mgr.mistral.status(), is_admin=is_admin),
+        "muse": _sanitize_sidecar_status(mgr.muse.status(), is_admin=is_admin),
     }
 
 
@@ -476,6 +671,7 @@ async def unified_outlet_start_all(request: Request) -> Dict[str, Any]:
         _audit(uid, uname, "admin", "UNIFIED_START_ALL", "unified", {
             "claude_ok": (res.get("claude") or {}).get("ok"),
             "mistral_ok": (res.get("mistral") or {}).get("ok"),
+            "muse_ok": (res.get("muse") or {}).get("ok"),
         })
         return res
     except Exception as exc:
@@ -499,14 +695,38 @@ async def unified_outlet_models(request: Request, live: bool = True) -> Dict[str
 
 @router.post("/unified/v1/tools/search")
 async def unified_outlet_tools_search(request: Request) -> Response:
-    _actor(request)
+    uid, uname, _ = _actor(request)
     body = await _read_json_optional(request)
-    return await _tools_search_with_fallback(body)
+    tid = await ptasks.start_task(
+        owner_id=uid,
+        username=uname,
+        provider="unified",
+        task_type="search",
+        endpoint="/unified/v1/tools/search",
+        model="web-search",
+        title=ptasks.extract_prompt_summary(body, "统一出口联网搜索"),
+        request_payload=body,
+        initial_step="收到联网搜索请求，准备调用搜索服务",
+    )
+    try:
+        resp = await _tools_search_with_fallback(body)
+        prev = ptasks.extract_response_preview(bytes(resp.body or b""))
+        await ptasks.finish_task(
+            tid,
+            status="completed" if resp.status_code < 400 else "failed",
+            http_status=resp.status_code,
+            response_payload=prev,
+            error_detail="" if resp.status_code < 400 else _extract_error_text(bytes(resp.body or b"")),
+        )
+        return resp
+    except Exception as exc:
+        await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=str(exc))
+        raise
 
 
 @router.post("/unified/v1/chat/completions")
 async def unified_outlet_chat_completions(request: Request) -> Response:
-    uid, _, is_admin = _actor(request)
+    uid, uname, is_admin = _actor(request)
     body = await _read_json_optional(request)
     h = _h()
     reg = h._state.get("llm_reg")
@@ -516,38 +736,86 @@ async def unified_outlet_chat_completions(request: Request) -> Response:
         unified_prepare_stream,
     )
 
-    if body.get("stream") is True:
+    req_model = str(body.get("model") or "auto")
+    is_stream = body.get("stream") is True
+    tid = await ptasks.start_task(
+        owner_id=uid,
+        username=uname,
+        provider="unified",
+        task_type="chat",
+        endpoint="/unified/v1/chat/completions",
+        model=req_model,
+        title=ptasks.extract_prompt_summary(body, f"统一出口对话 ({req_model})"),
+        request_payload=body,
+        initial_step=f"收到统一出口对话请求（model={req_model}，stream={is_stream}）",
+    )
+
+    if is_stream:
         try:
             provider, concrete_model, gen = await unified_prepare_stream(
                 body, uid=uid, is_admin=is_admin, reg=reg, ds_web=ds_web
             )
+            await ptasks.append_step(
+                tid,
+                "route",
+                f"智能路由命中通道：{provider} · 实际模型：{concrete_model}",
+                status="info",
+                model=concrete_model,
+                detail={"routed_provider": provider, "concrete_model": concrete_model},
+            )
             return StreamingResponse(
-                gen,
+                _wrap_sse_with_trace(
+                    tid, gen, extra_meta={"routed_provider": provider, "concrete_model": concrete_model}
+                ),
                 media_type="text/event-stream",
                 headers={
                     "Cache-Control": "no-cache",
                     "X-Accel-Buffering": "no",
                     "X-Unified-Provider": provider,
                     "X-Unified-Model": concrete_model,
+                    "X-Proxy-Task-Id": tid,
                 },
             )
         except ValueError as exc:
+            await ptasks.finish_task(tid, status="failed", http_status=400, error_detail=str(exc))
             raise HTTPException(status_code=400, detail=str(exc)) from None
         except RuntimeError as exc:
+            await ptasks.finish_task(tid, status="failed", http_status=503, error_detail=str(exc))
             raise HTTPException(status_code=503, detail=str(exc)) from None
         except Exception as exc:
+            await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=str(exc))
             raise _safe_proxy_err(exc) from None
 
+    await ptasks.append_step(tid, "dispatch", "开始执行统一出口非流式路由调用", status="info")
     res = await unified_chat_non_stream(body, uid=uid, is_admin=is_admin, reg=reg, ds_web=ds_web)
     if not res.get("ok"):
         status_code = int(res.get("status_code") or 502)
-        raise HTTPException(status_code=status_code, detail=res.get("error") or "统一出口调用失败")
+        err_msg = str(res.get("error") or "统一出口调用失败")
+        await ptasks.finish_task(tid, status="failed", http_status=status_code, error_detail=err_msg)
+        raise HTTPException(status_code=status_code, detail=err_msg)
+    routed_p = str(res.get("provider") or "")
+    routed_m = str(res.get("model") or req_model)
+    await ptasks.append_step(
+        tid,
+        "route",
+        f"智能路由命中通道：{routed_p} · 实际模型：{routed_m}",
+        status="info",
+        model=routed_m,
+    )
+    data_bytes = json.dumps(res["data"], ensure_ascii=False).encode("utf-8")
+    await ptasks.finish_task(
+        tid,
+        status="completed",
+        http_status=200,
+        response_payload=ptasks.extract_response_preview(data_bytes),
+    )
     return JSONResponse(
         status_code=200,
         content=res["data"],
         headers={
-            "X-Unified-Provider": str(res.get("provider") or ""),
-            "X-Unified-Model": str(res.get("model") or ""),
+            "X-Unified-Provider": routed_p,
+            "X-Unified-Model": routed_m,
+            "X-Proxy-Task-Id": tid,
         },
     )
 
@@ -656,55 +924,124 @@ async def claude_models(request: Request) -> Response:
 
 @router.post("/claude/v1/chat/completions")
 async def claude_chat_completions(request: Request) -> Response:
-    _actor(request)
+    uid, uname, _ = _actor(request)
     body = await _read_json_optional(request)
     mgr = get_ai_proxy_manager().claude
+    model = str(body.get("model") or "claude")
+    is_stream = body.get("stream") is True
+    tid = await ptasks.start_task(
+        owner_id=uid,
+        username=uname,
+        provider="claude",
+        task_type="chat",
+        endpoint="/claude/v1/chat/completions",
+        model=model,
+        title=ptasks.extract_prompt_summary(body, f"Claude 对话 ({model})"),
+        request_payload=body,
+        initial_step=f"转发至 Claude 反代 /v1/chat/completions（stream={is_stream}）",
+    )
     try:
-        if body.get("stream") is True:
+        if is_stream:
             return StreamingResponse(
-                mgr.stream_request("POST", "/v1/chat/completions", json_body=body, use_admin=False),
+                _wrap_sse_with_trace(
+                    tid, mgr.stream_request("POST", "/v1/chat/completions", json_body=body, use_admin=False)
+                ),
                 media_type="text/event-stream",
-                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Proxy-Task-Id": tid},
             )
         code, headers, content = await mgr.request("POST", "/v1/chat/completions", json_body=body, use_admin=False, timeout=240.0)
+        await ptasks.finish_task(
+            tid,
+            status="completed" if code < 400 else "failed",
+            http_status=code,
+            response_payload=ptasks.extract_response_preview(content, headers),
+            error_detail="" if code < 400 else _extract_error_text(content, f"HTTP {code}"),
+        )
         return _build_response(code, headers, content)
     except Exception as exc:
+        await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=str(exc))
         raise _safe_proxy_err(exc) from None
 
 
 @router.post("/claude/v1/responses")
 async def claude_responses(request: Request) -> Response:
-    _actor(request)
+    uid, uname, _ = _actor(request)
     body = await _read_json_optional(request)
     mgr = get_ai_proxy_manager().claude
+    model = str(body.get("model") or "claude")
+    is_stream = body.get("stream") is True
+    tid = await ptasks.start_task(
+        owner_id=uid,
+        username=uname,
+        provider="claude",
+        task_type="responses",
+        endpoint="/claude/v1/responses",
+        model=model,
+        title=ptasks.extract_prompt_summary(body, f"Claude Responses ({model})"),
+        request_payload=body,
+        initial_step=f"转发至 Claude 反代 /v1/responses（stream={is_stream}）",
+    )
     try:
-        if body.get("stream") is True:
+        if is_stream:
             return StreamingResponse(
-                mgr.stream_request("POST", "/v1/responses", json_body=body, use_admin=False),
+                _wrap_sse_with_trace(
+                    tid, mgr.stream_request("POST", "/v1/responses", json_body=body, use_admin=False)
+                ),
                 media_type="text/event-stream",
-                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Proxy-Task-Id": tid},
             )
         code, headers, content = await mgr.request("POST", "/v1/responses", json_body=body, use_admin=False, timeout=240.0)
+        await ptasks.finish_task(
+            tid,
+            status="completed" if code < 400 else "failed",
+            http_status=code,
+            response_payload=ptasks.extract_response_preview(content, headers),
+            error_detail="" if code < 400 else _extract_error_text(content, f"HTTP {code}"),
+        )
         return _build_response(code, headers, content)
     except Exception as exc:
+        await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=str(exc))
         raise _safe_proxy_err(exc) from None
 
 
 @router.post("/claude/v1/messages")
 async def claude_messages(request: Request) -> Response:
-    _actor(request)
+    uid, uname, _ = _actor(request)
     body = await _read_json_optional(request)
     mgr = get_ai_proxy_manager().claude
+    model = str(body.get("model") or "claude")
+    is_stream = body.get("stream") is True
+    tid = await ptasks.start_task(
+        owner_id=uid,
+        username=uname,
+        provider="claude",
+        task_type="messages",
+        endpoint="/claude/v1/messages",
+        model=model,
+        title=ptasks.extract_prompt_summary(body, f"Claude Messages ({model})"),
+        request_payload=body,
+        initial_step=f"转发至 Claude 反代 /v1/messages（stream={is_stream}）",
+    )
     try:
-        if body.get("stream") is True:
+        if is_stream:
             return StreamingResponse(
-                mgr.stream_request("POST", "/v1/messages", json_body=body, use_admin=False),
+                _wrap_sse_with_trace(
+                    tid, mgr.stream_request("POST", "/v1/messages", json_body=body, use_admin=False)
+                ),
                 media_type="text/event-stream",
-                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Proxy-Task-Id": tid},
             )
         code, headers, content = await mgr.request("POST", "/v1/messages", json_body=body, use_admin=False, timeout=240.0)
+        await ptasks.finish_task(
+            tid,
+            status="completed" if code < 400 else "failed",
+            http_status=code,
+            response_payload=ptasks.extract_response_preview(content, headers),
+            error_detail="" if code < 400 else _extract_error_text(content, f"HTTP {code}"),
+        )
         return _build_response(code, headers, content)
     except Exception as exc:
+        await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=str(exc))
         raise _safe_proxy_err(exc) from None
 
 
@@ -721,32 +1058,73 @@ async def claude_count_tokens(request: Request) -> Response:
 
 @router.post("/claude/v1/tools/search")
 async def claude_tools_search(request: Request) -> Response:
-    _actor(request)
+    uid, uname, _ = _actor(request)
     body = await _read_json_optional(request)
+    tid = await ptasks.start_task(
+        owner_id=uid,
+        username=uname,
+        provider="claude",
+        task_type="search",
+        endpoint="/claude/v1/tools/search",
+        model="web-search",
+        title=ptasks.extract_prompt_summary(body, "Claude 联网搜索"),
+        request_payload=body,
+        initial_step="转发至 Claude 联网搜索工具",
+    )
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("POST", "/v1/tools/search", json_body=body, use_admin=True, timeout=60.0)
+        await ptasks.finish_task(
+            tid,
+            status="completed" if code < 400 else "failed",
+            http_status=code,
+            response_payload=ptasks.extract_response_preview(content, headers),
+            error_detail="" if code < 400 else _extract_error_text(content, f"HTTP {code}"),
+        )
         return _build_response(code, headers, content)
     except Exception as exc:
+        await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=str(exc))
         raise _safe_proxy_err(exc) from None
 
 
 @router.post("/claude/v1/tools/fetch")
 async def claude_tools_fetch(request: Request) -> Response:
-    _actor(request)
+    uid, uname, _ = _actor(request)
     body = await _read_json_optional(request)
     _validate_public_fetch_url(str(body.get("url") or ""))
+    tid = await ptasks.start_task(
+        owner_id=uid,
+        username=uname,
+        provider="claude",
+        task_type="fetch",
+        endpoint="/claude/v1/tools/fetch",
+        model="web-fetch",
+        title=ptasks.extract_prompt_summary(body, "Claude 网页抓取"),
+        request_payload=body,
+        initial_step="通过 SSRF 校验，转发至 Claude 网页抓取工具",
+    )
     try:
         code, headers, content = await get_ai_proxy_manager().claude.request("POST", "/v1/tools/fetch", json_body=body, use_admin=True, timeout=60.0)
+        await ptasks.finish_task(
+            tid,
+            status="completed" if code < 400 else "failed",
+            http_status=code,
+            response_payload=ptasks.extract_response_preview(content, headers),
+            error_detail="" if code < 400 else _extract_error_text(content, f"HTTP {code}"),
+        )
         return _build_response(code, headers, content)
     except Exception as exc:
+        await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=str(exc))
         raise _safe_proxy_err(exc) from None
 
 
 @router.get("/claude/v1/accounts")
 async def claude_list_accounts(request: Request) -> Response:
     _require_admin(request)
+    mgr = get_ai_proxy_manager().claude
+    if not mgr._proc.is_running():
+        return JSONResponse(status_code=200, content=mgr.offline_list_accounts())
     try:
-        code, headers, content = await get_ai_proxy_manager().claude.request("GET", "/v1/accounts", use_admin=True)
+        code, headers, content = await mgr.request("GET", "/v1/accounts", use_admin=True, auto_start=False)
         return _sanitize_accounts_response(code, headers, content, is_admin=True)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -756,8 +1134,13 @@ async def claude_list_accounts(request: Request) -> Response:
 async def claude_add_account(request: Request) -> Response:
     uid, uname = _require_admin(request)
     body = await _read_json_optional(request)
+    mgr = get_ai_proxy_manager().claude
     try:
-        code, headers, content = await get_ai_proxy_manager().claude.request("POST", "/v1/accounts", json_body=body, use_admin=True)
+        if not mgr._proc.is_running():
+            res = mgr.offline_add_account(body)
+            _audit(uid, uname, "admin", "CLAUDE_ADD_ACCOUNT_OFFLINE", "claude.accounts", {"status": 200})
+            return JSONResponse(status_code=200, content=res)
+        code, headers, content = await mgr.request("POST", "/v1/accounts", json_body=body, use_admin=True, auto_start=False)
         _audit(uid, uname, "admin", "CLAUDE_ADD_ACCOUNT", "claude.accounts", {"status": code})
         return _build_response(code, headers, content)
     except Exception as exc:
@@ -1189,28 +1572,73 @@ async def mistral_models(request: Request) -> Response:
 
 @router.post("/mistral/v1/chat/completions")
 async def mistral_chat_completions(request: Request) -> Response:
-    _actor(request)
+    uid, uname, _ = _actor(request)
     body = await _read_json_optional(request)
     mgr = get_ai_proxy_manager().mistral
+    model = str(body.get("model") or "mistral")
+    is_stream = body.get("stream") is True
+    tid = await ptasks.start_task(
+        owner_id=uid,
+        username=uname,
+        provider="mistral",
+        task_type="chat",
+        endpoint="/mistral/v1/chat/completions",
+        model=model,
+        title=ptasks.extract_prompt_summary(body, f"Mistral 对话 ({model})"),
+        request_payload=body,
+        initial_step=f"转发至 Mistral 反代 /v1/chat/completions（stream={is_stream}）",
+    )
     try:
-        if body.get("stream") is True:
+        if is_stream:
             return StreamingResponse(
-                mgr.proxy_stream("POST", "/v1/chat/completions", json_body=body),
+                _wrap_sse_with_trace(
+                    tid, mgr.proxy_stream("POST", "/v1/chat/completions", json_body=body)
+                ),
                 media_type="text/event-stream",
-                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Proxy-Task-Id": tid},
             )
         code, headers, content = await mgr.proxy_request("POST", "/v1/chat/completions", json_body=body, timeout=240.0)
+        await ptasks.finish_task(
+            tid,
+            status="completed" if code < 400 else "failed",
+            http_status=code,
+            response_payload=ptasks.extract_response_preview(content, headers),
+            error_detail="" if code < 400 else _extract_error_text(content, f"HTTP {code}"),
+        )
         return _build_response(code, headers, content)
     except Exception as exc:
+        await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=str(exc))
         raise _safe_proxy_err(exc) from None
 
 
 @router.post("/mistral/v1/tools/search")
 async def mistral_tools_search(request: Request) -> Response:
     """为 Mistral 反代工作台提供 DuckDuckGo（含自动降级）联网搜索能力。"""
-    _actor(request)
+    uid, uname, _ = _actor(request)
     body = await _read_json_optional(request)
-    return await _tools_search_with_fallback(body)
+    tid = await ptasks.start_task(
+        owner_id=uid,
+        username=uname,
+        provider="mistral",
+        task_type="search",
+        endpoint="/mistral/v1/tools/search",
+        model="web-search",
+        title=ptasks.extract_prompt_summary(body, "Mistral 联网搜索"),
+        request_payload=body,
+        initial_step="执行 Mistral 工作台联网搜索",
+    )
+    try:
+        resp = await _tools_search_with_fallback(body)
+        await ptasks.finish_task(
+            tid,
+            status="completed" if resp.status_code < 400 else "failed",
+            http_status=resp.status_code,
+            response_payload=ptasks.extract_response_preview(bytes(resp.body or b"")),
+        )
+        return resp
+    except Exception as exc:
+        await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=str(exc))
+        raise
 
 
 @router.get("/mistral/pool")
@@ -1772,14 +2200,36 @@ async def deepseek_plugin_models(request: Request) -> Dict[str, Any]:
 @router.post("/deepseek/v1/tools/search")
 async def deepseek_plugin_tools_search(request: Request) -> Response:
     """为 DeepSeek 反代工作台提供 DuckDuckGo（含自动降级）联网搜索能力。"""
-    _actor(request)
+    uid, uname, _ = _actor(request)
     body = await _read_json_optional(request)
-    return await _tools_search_with_fallback(body)
+    tid = await ptasks.start_task(
+        owner_id=uid,
+        username=uname,
+        provider="deepseek",
+        task_type="search",
+        endpoint="/deepseek/v1/tools/search",
+        model="web-search",
+        title=ptasks.extract_prompt_summary(body, "DeepSeek 联网搜索"),
+        request_payload=body,
+        initial_step="执行 DeepSeek 工作台联网搜索",
+    )
+    try:
+        resp = await _tools_search_with_fallback(body)
+        await ptasks.finish_task(
+            tid,
+            status="completed" if resp.status_code < 400 else "failed",
+            http_status=resp.status_code,
+            response_payload=ptasks.extract_response_preview(bytes(resp.body or b"")),
+        )
+        return resp
+    except Exception as exc:
+        await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=str(exc))
+        raise
 
 
 @router.post("/deepseek/v1/chat/completions")
 async def deepseek_plugin_chat_completions(request: Request) -> Response:
-    uid, _, is_admin = _actor(request)
+    uid, uname, is_admin = _actor(request)
     body = await _read_json_optional(request)
     messages = body.get("messages")
     if not isinstance(messages, list) or not messages:
@@ -1794,6 +2244,18 @@ async def deepseek_plugin_chat_completions(request: Request) -> Response:
     max_tokens = body.get("max_tokens")
     temperature = body.get("temperature")
 
+    tid = await ptasks.start_task(
+        owner_id=uid,
+        username=uname,
+        provider="deepseek",
+        task_type="chat",
+        endpoint="/deepseek/v1/chat/completions",
+        model=model,
+        title=ptasks.extract_prompt_summary(body, f"DeepSeek 对话 ({model})"),
+        request_payload=body,
+        initial_step=f"收到 DeepSeek 对话请求（backend={backend}，thinking={thinking}，search={search}）",
+    )
+
     h = _h()
     reg = h._state.get("llm_reg")
     ds = h._state.get("ds_web")
@@ -1803,12 +2265,18 @@ async def deepseek_plugin_chat_completions(request: Request) -> Response:
 
     if use_web:
         if ds is None or reg is None:
+            await ptasks.finish_task(tid, status="failed", http_status=503, error_detail="DeepSeek 网页端 PoW 适配器未初始化")
             raise HTTPException(status_code=503, detail="DeepSeek 网页端 PoW 适配器未初始化")
         if web_cred is None:
-            raise HTTPException(
-                status_code=400,
-                detail="尚未绑定 DeepSeek 网页端账号，请先在「账号接入与凭据」标签页导入 Token 或手机号登录",
-            )
+            msg = "尚未绑定 DeepSeek 网页端账号，请先在「账号接入与凭据」标签页导入 Token 或手机号登录"
+            await ptasks.finish_task(tid, status="failed", http_status=400, error_detail=msg)
+            raise HTTPException(status_code=400, detail=msg)
+        await ptasks.append_step(
+            tid,
+            "dispatch",
+            f"命中 DeepSeek 网页端 PoW 通道（凭据 {web_cred.get('label') or web_cred.get('id')}）",
+            status="info",
+        )
         token = reg.reveal_credential(web_cred["id"])
         provider = reg.get_provider("deepseek_web") or {"id": "deepseek_web", "kind": "deepseek_web"}
         uk = f"web:{uid}:plugin_playground" if persist_session else None
@@ -1825,6 +2293,7 @@ async def deepseek_plugin_chat_completions(request: Request) -> Response:
                 options={"thinking": thinking, "search": search},
             )
         except Exception as exc:
+            await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=f"DeepSeek 网页端调用失败: {exc}")
             raise HTTPException(status_code=502, detail=f"DeepSeek 网页端调用失败: {exc}") from None
 
         content = str(res.get("content") or "")
@@ -1832,6 +2301,18 @@ async def deepseek_plugin_chat_completions(request: Request) -> Response:
         usage = res.get("usage") or {}
         cid = f"chatcmpl-ds-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
+        await ptasks.finish_task(
+            tid,
+            status="completed",
+            http_status=200,
+            response_payload={
+                "backend": "deepseek_web",
+                "text": content[:12000],
+                **({"reasoning": reasoning[:8000]} if reasoning else {}),
+                "usage": usage,
+            },
+            step_message=f"DeepSeek 网页端返回成功（正文 {len(content)} 字，思考 {len(reasoning)} 字）",
+        )
 
         if stream:
             async def _gen_web_sse():
@@ -1858,7 +2339,7 @@ async def deepseek_plugin_chat_completions(request: Request) -> Response:
             return StreamingResponse(
                 _gen_web_sse(),
                 media_type="text/event-stream",
-                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Proxy-Task-Id": tid},
             )
 
         return JSONResponse(
@@ -1882,15 +2363,15 @@ async def deepseek_plugin_chat_completions(request: Request) -> Response:
                 "usage": usage,
                 "backend": "deepseek_web",
             },
+            headers={"X-Proxy-Task-Id": tid},
         )
 
     # 否则走本地 deepseek_proxy OpenAI 兼容反代集群 (默认 http://127.0.0.1:8761/v1)
     proxy_provider = reg.get_provider("deepseek_proxy") if reg is not None else None
     if not proxy_provider:
-        raise HTTPException(
-            status_code=400,
-            detail="当前未绑定 DeepSeek 网页端账号，且未配置本地 DeepSeek 反代集群",
-        )
+        msg = "当前未绑定 DeepSeek 网页端账号，且未配置本地 DeepSeek 反代集群"
+        await ptasks.finish_task(tid, status="failed", http_status=400, error_detail=msg)
+        raise HTTPException(status_code=400, detail=msg)
     proxy_base = str(proxy_provider.get("base_url") or "http://127.0.0.1:8761/v1").rstrip("/")
     headers = {"Content-Type": "application/json"}
     proxy_creds = reg.list_credentials("deepseek_proxy") if reg is not None else []
@@ -1911,6 +2392,13 @@ async def deepseek_plugin_chat_completions(request: Request) -> Response:
         fwd_payload["max_tokens"] = max_tokens
     if temperature is not None:
         fwd_payload["temperature"] = temperature
+    await ptasks.append_step(
+        tid,
+        "dispatch",
+        f"转发至本地 DeepSeek 反代集群 {proxy_base}（model={proxy_model}）",
+        status="info",
+        model=proxy_model,
+    )
 
     if stream:
         async def _gen_proxy_sse():
@@ -1930,20 +2418,26 @@ async def deepseek_plugin_chat_completions(request: Request) -> Response:
                 yield b"data: [DONE]\n\n"
 
         return StreamingResponse(
-            _gen_proxy_sse(),
+            _wrap_sse_with_trace(tid, _gen_proxy_sse(), extra_meta={"backend": "deepseek_proxy", "proxy_base": proxy_base}),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Proxy-Task-Id": tid},
         )
 
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=240.0) as client:
             resp = await client.post(f"{proxy_base}/chat/completions", json=fwd_payload, headers=headers)
+            await ptasks.finish_task(
+                tid,
+                status="completed" if resp.status_code < 400 else "failed",
+                http_status=resp.status_code,
+                response_payload=ptasks.extract_response_preview(resp.content, dict(resp.headers)),
+                error_detail="" if resp.status_code < 400 else _extract_error_text(resp.content, f"HTTP {resp.status_code}"),
+            )
             return _build_response(resp.status_code, dict(resp.headers), resp.content)
     except Exception as exc:
-        raise HTTPException(
-            status_code=502,
-            detail=f"本地 DeepSeek 反代集群不可达 ({proxy_base})，请先绑定 DeepSeek 网页端账号或启动本地 8761 反代: {exc}",
-        ) from None
+        msg = f"本地 DeepSeek 反代集群不可达 ({proxy_base})，请先绑定 DeepSeek 网页端账号或启动本地 8761 反代: {exc}"
+        await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=msg)
+        raise HTTPException(status_code=502, detail=msg) from None
 
 
 @router.delete("/deepseek/credentials/{cid}")
@@ -2064,6 +2558,701 @@ async def deepseek_admin_sync_llm(request: Request) -> Dict[str, Any]:
             "deepseek_proxy_added": added_proxy,
         }
         _audit(uid, uname, "admin", "DEEPSEEK_SYNC_LLM", "deepseek", res)
+        return res
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+# ==============================================================================
+# Muse Multi-Modal Proxy (muse2api: Chat / Text-to-Image / Text-to-Video)
+# ==============================================================================
+_MUSE_MEDIA_URL_RE = re.compile(r"^https?://(?:127\.0\.0\.1|localhost)(?::\d+)?/v1/media/([A-Za-z0-9._-]{1,128})$")
+
+
+def _rewrite_muse_media_urls(obj: Any) -> Any:
+    """将 Sidecar 返回的 http://127.0.0.1:<port>/v1/media/<name> 重写为控制台受鉴权代理路径。"""
+    if isinstance(obj, str):
+        m = _MUSE_MEDIA_URL_RE.match(obj.strip())
+        if m:
+            return f"/api/ai_proxies/muse/v1/media/{m.group(1)}"
+        return obj
+    if isinstance(obj, list):
+        return [_rewrite_muse_media_urls(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _rewrite_muse_media_urls(v) for k, v in obj.items()}
+    return obj
+
+
+def _build_muse_json_response(status: int, headers: Dict[str, str], content: bytes, *, is_admin: bool) -> Response:
+    if status >= 400 and not is_admin:
+        summary = _summarize_account_error(content.decode("utf-8", errors="replace"))
+        return JSONResponse(
+            status_code=status,
+            content={"error": {"message": summary or f"Muse 反代请求失败 (HTTP {status})"}},
+        )
+    try:
+        parsed = json.loads(content.decode("utf-8", errors="replace"))
+        rewritten = _rewrite_muse_media_urls(parsed)
+        return JSONResponse(status_code=status, content=rewritten)
+    except Exception:
+        return _build_response(status, headers, content)
+
+
+@router.get("/muse/status")
+async def muse_status(request: Request) -> Dict[str, Any]:
+    _, _, is_admin = _actor(request)
+    mgr = get_ai_proxy_manager()
+    st = _sanitize_sidecar_status(mgr.muse.status(), is_admin=is_admin)
+    st["is_admin"] = is_admin
+    return {"ok": True, **st}
+
+
+@router.post("/muse/start")
+async def muse_start(request: Request) -> Dict[str, Any]:
+    uid, uname = _require_admin(request)
+    body = await _read_json_optional(request)
+    port = body.get("port")
+    driver = body.get("driver")
+    try:
+        st = await get_ai_proxy_manager().muse.start(
+            port=int(port) if port else None,
+            driver=str(driver).strip() if driver else None,
+        )
+        _audit(uid, uname, "admin", "MUSE_SIDECAR_START", "muse", {"port": st.get("port"), "driver": st.get("driver")})
+        return {"ok": True, **st}
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.post("/muse/stop")
+async def muse_stop(request: Request) -> Dict[str, Any]:
+    uid, uname = _require_admin(request)
+    st = await get_ai_proxy_manager().muse.stop()
+    _audit(uid, uname, "admin", "MUSE_SIDECAR_STOP", "muse", {"running": st.get("running")})
+    return {"ok": True, **st}
+
+
+@router.post("/muse/restart")
+async def muse_restart(request: Request) -> Dict[str, Any]:
+    uid, uname = _require_admin(request)
+    body = await _read_json_optional(request)
+    port = body.get("port")
+    driver = body.get("driver")
+    try:
+        st = await get_ai_proxy_manager().muse.restart(
+            port=int(port) if port else None,
+            driver=str(driver).strip() if driver else None,
+        )
+        _audit(uid, uname, "admin", "MUSE_SIDECAR_RESTART", "muse", {"port": st.get("port"), "driver": st.get("driver")})
+        return {"ok": True, **st}
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.get("/muse/v1/models")
+async def muse_models(request: Request) -> Response:
+    _, _, is_admin = _actor(request)
+    mgr = get_ai_proxy_manager().muse
+    if not mgr.status().get("running"):
+        return JSONResponse(
+            status_code=200,
+            content={
+                "object": "list",
+                "data": [
+                    {"id": "muse-chat", "object": "model", "owned_by": "muse", "kind": "chat", "description": "Default muse.ai assistant"},
+                    {"id": "muse-image", "object": "model", "owned_by": "muse", "kind": "image", "description": "Text-to-image / image editing"},
+                    {"id": "muse-video", "object": "model", "owned_by": "muse", "kind": "video", "description": "Text-to-video / image-to-video"},
+                ],
+                "offline_catalog": True,
+            },
+        )
+    try:
+        code, headers, content = await mgr.request("GET", "/v1/models", timeout=15.0, auto_start=False)
+        return _build_muse_json_response(code, headers, content, is_admin=is_admin)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.post("/muse/v1/tools/search")
+async def muse_tools_search(request: Request) -> Response:
+    uid, uname, _ = _actor(request)
+    body = await _read_json_optional(request)
+    tid = await ptasks.start_task(
+        owner_id=uid,
+        username=uname,
+        provider="muse",
+        task_type="search",
+        endpoint="/muse/v1/tools/search",
+        model="web-search",
+        title=ptasks.extract_prompt_summary(body, "Muse 联网搜索"),
+        request_payload=body,
+        initial_step="执行 Muse 工作台联网搜索",
+    )
+    try:
+        resp = await _tools_search_with_fallback(body)
+        await ptasks.finish_task(
+            tid,
+            status="completed" if resp.status_code < 400 else "failed",
+            http_status=resp.status_code,
+            response_payload=ptasks.extract_response_preview(bytes(resp.body or b"")),
+        )
+        return resp
+    except Exception as exc:
+        await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=str(exc))
+        raise
+
+
+@router.post("/muse/v1/chat/completions")
+async def muse_chat_completions(request: Request) -> Response:
+    uid, uname, is_admin = _actor(request)
+    body = await _read_json_optional(request)
+    if not isinstance(body.get("messages"), list) or not body["messages"]:
+        raise HTTPException(status_code=400, detail="messages 不能为空")
+    # 多租户会话隔离：若前端传入 session affinity user，强制加租户前缀防止跨用户串话
+    raw_user = str(body.get("user") or "").strip()
+    if raw_user:
+        body["user"] = f"u:{uid}:{raw_user[:48]}"
+
+    model = str(body.get("model") or "muse-chat")
+    is_stream = body.get("stream") is True
+    tid = await ptasks.start_task(
+        owner_id=uid,
+        username=uname,
+        provider="muse",
+        task_type="chat",
+        endpoint="/muse/v1/chat/completions",
+        model=model,
+        title=ptasks.extract_prompt_summary(body, f"Muse 对话 ({model})"),
+        request_payload=body,
+        initial_step=f"收到 Muse 对话请求（model={model}，stream={is_stream}）",
+    )
+
+    if body.get("web_search") is True:
+        await ptasks.append_step(tid, "web_search", "已启用联网搜索，正在检索实时网页资料并注入上下文", status="info")
+        from ..ai_proxy_unified import _enrich_messages_with_search
+        body["messages"], _ = await _enrich_messages_with_search(body["messages"])
+    body.pop("web_search", None)
+
+    mgr = get_ai_proxy_manager().muse
+    await ptasks.append_step(tid, "dispatch", "转发至 Muse Sidecar /v1/chat/completions", status="info")
+    if is_stream:
+        from ..ai_proxy_unified import _sanitize_sse_error_chunk
+
+        async def _gen():
+            async for chunk in mgr.stream_request("POST", "/v1/chat/completions", json_body=body, timeout=300.0):
+                if not is_admin and chunk.startswith(b"data:") and b'"error"' in chunk:
+                    yield _sanitize_sse_error_chunk(chunk)
+                else:
+                    yield chunk
+
+        return StreamingResponse(
+            _wrap_sse_with_trace(tid, _gen()),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Proxy-Task-Id": tid},
+        )
+    try:
+        code, headers, content = await mgr.request("POST", "/v1/chat/completions", json_body=body, timeout=300.0)
+        await ptasks.finish_task(
+            tid,
+            status="completed" if code < 400 else "failed",
+            http_status=code,
+            response_payload=ptasks.extract_response_preview(content, headers),
+            error_detail="" if code < 400 else _extract_error_text(content, f"HTTP {code}"),
+        )
+        return _build_muse_json_response(code, headers, content, is_admin=is_admin)
+    except Exception as exc:
+        await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=str(exc))
+        raise _safe_proxy_err(exc) from None
+
+
+@router.post("/muse/v1/images/generations")
+async def muse_images_generations(request: Request) -> Response:
+    uid, uname, is_admin = _actor(request)
+    body = await _read_json_optional(request)
+    if not str(body.get("prompt") or "").strip():
+        raise HTTPException(status_code=400, detail="prompt 不能为空")
+    model = str(body.get("model") or "muse-image")
+    tid = await ptasks.start_task(
+        owner_id=uid,
+        username=uname,
+        provider="muse",
+        task_type="image",
+        endpoint="/muse/v1/images/generations",
+        model=model,
+        title=ptasks.extract_prompt_summary(body, "Muse 文生图"),
+        request_payload=body,
+        initial_step=f"提交 Muse 文生图任务（size={body.get('size') or 'default'}）",
+    )
+    try:
+        code, headers, content = await get_ai_proxy_manager().muse.request(
+            "POST", "/v1/images/generations", json_body=body, timeout=300.0
+        )
+        prev = ptasks.extract_response_preview(content, headers)
+        up_tid = str(prev.get("upstream_task_id") or "")
+        up_status = str(prev.get("upstream_status") or "").lower()
+        is_async_pending = code < 400 and bool(up_tid) and up_status in ("queued", "running", "in_progress", "pending")
+        await ptasks.finish_task(
+            tid,
+            status="running" if is_async_pending else ("completed" if code < 400 else "failed"),
+            http_status=code,
+            response_payload=prev,
+            upstream_task_id=up_tid,
+            error_detail="" if code < 400 else _extract_error_text(content, f"HTTP {code}"),
+        )
+        return _build_muse_json_response(code, headers, content, is_admin=is_admin)
+    except Exception as exc:
+        await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=str(exc))
+        raise _safe_proxy_err(exc) from None
+
+
+@router.get("/muse/v1/images/generations/{task_id}")
+async def muse_images_task(task_id: str, request: Request) -> Response:
+    uid, _, is_admin = _actor(request)
+    tid = _validate_id(task_id, "task_id")
+    try:
+        code, headers, content = await get_ai_proxy_manager().muse.request(
+            "GET", f"/v1/images/generations/{tid}", timeout=30.0, auto_start=False
+        )
+        prev = ptasks.extract_response_preview(content, headers)
+        up_status = str(prev.get("upstream_status") or ("completed" if code < 400 else "failed"))
+        err_txt = "" if code < 400 and up_status not in ("failed", "error") else _extract_error_text(content)
+        await ptasks.update_upstream_task(
+            tid,
+            uid,
+            upstream_status=up_status,
+            progress=prev.get("progress") if isinstance(prev.get("progress"), (int, float)) else None,
+            response_payload=prev,
+            error_detail=err_txt,
+        )
+        return _build_muse_json_response(code, headers, content, is_admin=is_admin)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.post("/muse/v1/videos")
+async def muse_videos_create(request: Request) -> Response:
+    uid, uname, is_admin = _actor(request)
+    body = await _read_json_optional(request)
+    if not str(body.get("prompt") or "").strip():
+        raise HTTPException(status_code=400, detail="prompt 不能为空")
+    model = str(body.get("model") or "muse-video")
+    tid = await ptasks.start_task(
+        owner_id=uid,
+        username=uname,
+        provider="muse",
+        task_type="video",
+        endpoint="/muse/v1/videos",
+        model=model,
+        title=ptasks.extract_prompt_summary(body, "Muse 文生视频"),
+        request_payload=body,
+        initial_step=f"提交 Muse 文生视频异步任务（size={body.get('size') or 'default'}，duration={body.get('duration') or '按内容自动'}）",
+    )
+    try:
+        code, headers, content = await get_ai_proxy_manager().muse.request(
+            "POST", "/v1/videos", json_body=body, timeout=60.0
+        )
+        prev = ptasks.extract_response_preview(content, headers)
+        up_tid = str(prev.get("upstream_task_id") or "")
+        up_status = str(prev.get("upstream_status") or "").lower()
+        is_async_pending = code < 400 and bool(up_tid) and up_status not in ("completed", "failed", "error")
+        await ptasks.finish_task(
+            tid,
+            status="running" if is_async_pending else ("completed" if code < 400 else "failed"),
+            http_status=code,
+            response_payload=prev,
+            upstream_task_id=up_tid,
+            error_detail="" if code < 400 else _extract_error_text(content, f"HTTP {code}"),
+            step_message=f"已创建上游异步视频任务 {up_tid}，等待渲染轮询" if is_async_pending else "",
+        )
+        return _build_muse_json_response(code, headers, content, is_admin=is_admin)
+    except Exception as exc:
+        await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=str(exc))
+        raise _safe_proxy_err(exc) from None
+
+
+@router.get("/muse/v1/videos/{task_id}")
+async def muse_videos_task(task_id: str, request: Request) -> Response:
+    uid, _, is_admin = _actor(request)
+    tid = _validate_id(task_id, "task_id")
+    try:
+        code, headers, content = await get_ai_proxy_manager().muse.request(
+            "GET", f"/v1/videos/{tid}", timeout=30.0, auto_start=False
+        )
+        prev = ptasks.extract_response_preview(content, headers)
+        up_status = str(prev.get("upstream_status") or ("completed" if code < 400 else "failed"))
+        err_txt = "" if code < 400 and up_status not in ("failed", "error") else _extract_error_text(content)
+        await ptasks.update_upstream_task(
+            tid,
+            uid,
+            upstream_status=up_status,
+            progress=prev.get("progress") if isinstance(prev.get("progress"), (int, float)) else None,
+            response_payload=prev,
+            error_detail=err_txt,
+        )
+        return _build_muse_json_response(code, headers, content, is_admin=is_admin)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.get("/muse/v1/media/{name}")
+async def muse_media_proxy(name: str, request: Request) -> Response:
+    _actor(request)
+    safe_name = _validate_id(name, "name")
+    try:
+        code, headers, content = await get_ai_proxy_manager().muse.request(
+            "GET", f"/v1/media/{safe_name}", timeout=60.0, auto_start=False
+        )
+        ctype = headers.get("content-type") or "application/octet-stream"
+        return Response(
+            content=content,
+            status_code=code,
+            media_type=ctype.split(";")[0].strip(),
+            headers={
+                "Cache-Control": "private, max-age=3600",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+# ---------------- Muse Admin Privileged Routes (ADMIN_REQUIRED) ----------------
+
+
+@router.get("/muse/admin/config")
+async def muse_admin_config_get(request: Request) -> Dict[str, Any]:
+    _require_admin(request)
+    mgr = get_ai_proxy_manager().muse
+    return {
+        "ok": True,
+        "config": mgr.get_config(),
+        "running": mgr.status().get("running", False),
+    }
+
+
+@router.post("/muse/admin/config")
+async def muse_admin_config_save(request: Request) -> Dict[str, Any]:
+    uid, uname = _require_admin(request)
+    body = await _read_json_optional(request)
+    auto_restart = bool(body.pop("restart", False))
+    mgr = get_ai_proxy_manager().muse
+    try:
+        cfg = mgr.save_config(body)
+        restarted = False
+        if auto_restart and mgr.status().get("running"):
+            await mgr.restart(port=cfg.get("port"), driver=cfg.get("driver"))
+            restarted = True
+        _audit(uid, uname, "admin", "MUSE_CONFIG_SAVE", "muse", {"driver": cfg.get("driver"), "restarted": restarted})
+        return {"ok": True, "config": cfg, "restarted": restarted}
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.get("/muse/admin/status")
+async def muse_admin_status(request: Request) -> Response:
+    _require_admin(request)
+    try:
+        code, headers, content = await get_ai_proxy_manager().muse.request(
+            "GET", "/admin/status", timeout=20.0, auto_start=False
+        )
+        return _build_response(code, headers, content)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.get("/muse/admin/accounts")
+async def muse_admin_accounts_list(request: Request) -> Response:
+    _require_admin(request)
+    mgr = get_ai_proxy_manager().muse
+    if not mgr._proc.is_running():
+        return JSONResponse(status_code=200, content=mgr.offline_list_accounts())
+    try:
+        code, headers, content = await mgr.request(
+            "GET", "/admin/accounts", timeout=20.0, auto_start=False
+        )
+        return _build_response(code, headers, content)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.post("/muse/admin/accounts")
+async def muse_admin_accounts_create(request: Request) -> Response:
+    uid, uname = _require_admin(request)
+    body = await _read_json_optional(request)
+    mgr = get_ai_proxy_manager().muse
+    try:
+        if not mgr._proc.is_running():
+            res = mgr.offline_add_account(body)
+            _audit(uid, uname, "admin", "MUSE_ACCOUNT_ADD_OFFLINE", str(body.get("label") or "muse"), {"status": 200})
+            return JSONResponse(status_code=200, content=res)
+        code, headers, content = await mgr.request(
+            "POST", "/admin/accounts", json_body=body, timeout=30.0, auto_start=False
+        )
+        _audit(uid, uname, "admin", "MUSE_ACCOUNT_ADD", str(body.get("label") or "muse"), {"status": code})
+        return _build_response(code, headers, content)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.post("/muse/admin/accounts/import")
+async def muse_admin_accounts_import(request: Request) -> Response:
+    uid, uname = _require_admin(request)
+    body = await _read_json_optional(request)
+    mgr = get_ai_proxy_manager().muse
+    try:
+        if not mgr._proc.is_running():
+            res = mgr.offline_import_accounts(body)
+            _audit(uid, uname, "admin", "MUSE_ACCOUNTS_IMPORT_OFFLINE", "muse", {"count": len(body.get("accounts") or [])})
+            return JSONResponse(status_code=200, content=res)
+        code, headers, content = await mgr.request(
+            "POST", "/admin/accounts/import", json_body=body, timeout=45.0, auto_start=False
+        )
+        _audit(uid, uname, "admin", "MUSE_ACCOUNTS_IMPORT", "muse", {"count": len(body.get("accounts") or []), "status": code})
+        return _build_response(code, headers, content)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.patch("/muse/admin/accounts/{account_id}")
+async def muse_admin_accounts_update(account_id: str, request: Request) -> Response:
+    uid, uname = _require_admin(request)
+    aid = _validate_id(account_id, "account_id")
+    body = await _read_json_optional(request)
+    mgr = get_ai_proxy_manager().muse
+    try:
+        if not mgr._proc.is_running():
+            res = mgr.offline_update_account(aid, body)
+            _audit(uid, uname, "admin", "MUSE_ACCOUNT_UPDATE_OFFLINE", aid, {"status": 200})
+            return JSONResponse(status_code=200, content=res)
+        code, headers, content = await mgr.request(
+            "PATCH", f"/admin/accounts/{aid}", json_body=body, timeout=20.0, auto_start=False
+        )
+        _audit(uid, uname, "admin", "MUSE_ACCOUNT_UPDATE", aid, {"status": code})
+        return _build_response(code, headers, content)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.delete("/muse/admin/accounts/{account_id}")
+async def muse_admin_accounts_delete(account_id: str, request: Request) -> Response:
+    uid, uname = _require_admin(request)
+    aid = _validate_id(account_id, "account_id")
+    mgr = get_ai_proxy_manager().muse
+    try:
+        if not mgr._proc.is_running():
+            res = mgr.offline_delete_account(aid)
+            _audit(uid, uname, "admin", "MUSE_ACCOUNT_DELETE_OFFLINE", aid, {"status": 200})
+            return JSONResponse(status_code=200, content=res)
+        code, headers, content = await mgr.request(
+            "DELETE", f"/admin/accounts/{aid}", timeout=20.0, auto_start=False
+        )
+        _audit(uid, uname, "admin", "MUSE_ACCOUNT_DELETE", aid, {"status": code})
+        return _build_response(code, headers, content)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.post("/muse/admin/accounts/{account_id}/reset")
+async def muse_admin_accounts_reset(account_id: str, request: Request) -> Response:
+    uid, uname = _require_admin(request)
+    aid = _validate_id(account_id, "account_id")
+    try:
+        code, headers, content = await get_ai_proxy_manager().muse.request(
+            "POST", f"/admin/accounts/{aid}/reset", timeout=20.0
+        )
+        _audit(uid, uname, "admin", "MUSE_ACCOUNT_RESET", aid, {"status": code})
+        return _build_response(code, headers, content)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.post("/muse/admin/accounts/{account_id}/renew")
+async def muse_admin_accounts_renew(account_id: str, request: Request) -> Response:
+    uid, uname = _require_admin(request)
+    aid = _validate_id(account_id, "account_id")
+    try:
+        code, headers, content = await get_ai_proxy_manager().muse.request(
+            "POST", f"/admin/accounts/{aid}/renew", timeout=60.0
+        )
+        _audit(uid, uname, "admin", "MUSE_ACCOUNT_RENEW", aid, {"status": code})
+        return _build_response(code, headers, content)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.get("/muse/admin/accounts/{account_id}/quota")
+async def muse_admin_accounts_quota(account_id: str, request: Request, refresh: bool = False) -> Response:
+    _require_admin(request)
+    aid = _validate_id(account_id, "account_id")
+    try:
+        code, headers, content = await get_ai_proxy_manager().muse.request(
+            "GET", f"/admin/accounts/{aid}/quota", params={"refresh": "true" if refresh else "false"}, timeout=60.0
+        )
+        return _build_response(code, headers, content)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.get("/muse/admin/keys")
+async def muse_admin_keys_list(request: Request) -> Response:
+    _require_admin(request)
+    try:
+        code, headers, content = await get_ai_proxy_manager().muse.request(
+            "GET", "/admin/keys", timeout=20.0, auto_start=False
+        )
+        return _build_response(code, headers, content)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.post("/muse/admin/keys")
+async def muse_admin_keys_create(request: Request) -> Response:
+    uid, uname = _require_admin(request)
+    body = await _read_json_optional(request)
+    try:
+        code, headers, content = await get_ai_proxy_manager().muse.request(
+            "POST", "/admin/keys", json_body=body, timeout=20.0
+        )
+        _audit(uid, uname, "admin", "MUSE_KEY_CREATE", str(body.get("name") or "key"), {"status": code})
+        return _build_response(code, headers, content)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.patch("/muse/admin/keys/{key_id}")
+async def muse_admin_keys_update(key_id: str, request: Request) -> Response:
+    uid, uname = _require_admin(request)
+    kid = _validate_id(key_id, "key_id")
+    body = await _read_json_optional(request)
+    try:
+        code, headers, content = await get_ai_proxy_manager().muse.request(
+            "PATCH", f"/admin/keys/{kid}", json_body=body, timeout=20.0
+        )
+        _audit(uid, uname, "admin", "MUSE_KEY_UPDATE", kid, {"status": code})
+        return _build_response(code, headers, content)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.delete("/muse/admin/keys/{key_id}")
+async def muse_admin_keys_delete(key_id: str, request: Request) -> Response:
+    uid, uname = _require_admin(request)
+    kid = _validate_id(key_id, "key_id")
+    try:
+        code, headers, content = await get_ai_proxy_manager().muse.request(
+            "DELETE", f"/admin/keys/{kid}", timeout=20.0
+        )
+        _audit(uid, uname, "admin", "MUSE_KEY_DELETE", kid, {"status": code})
+        return _build_response(code, headers, content)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.get("/muse/admin/tasks")
+async def muse_admin_tasks_list(request: Request, limit: int = 60) -> Response:
+    _require_admin(request)
+    try:
+        code, headers, content = await get_ai_proxy_manager().muse.request(
+            "GET", "/admin/tasks", params={"limit": max(1, min(int(limit or 60), 200))}, timeout=20.0, auto_start=False
+        )
+        return _build_muse_json_response(code, headers, content, is_admin=True)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.post("/muse/admin/tasks/{task_id}/cancel")
+async def muse_admin_tasks_cancel(task_id: str, request: Request) -> Response:
+    uid, uname = _require_admin(request)
+    tid = _validate_id(task_id, "task_id")
+    try:
+        code, headers, content = await get_ai_proxy_manager().muse.request(
+            "POST", f"/admin/tasks/{tid}/cancel", timeout=20.0
+        )
+        _audit(uid, uname, "admin", "MUSE_TASK_CANCEL", tid, {"status": code})
+        return _build_response(code, headers, content)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.get("/muse/admin/requests")
+async def muse_admin_requests_list(request: Request, limit: int = 80, hide_polls: bool = True) -> Response:
+    _require_admin(request)
+    try:
+        code, headers, content = await get_ai_proxy_manager().muse.request(
+            "GET",
+            "/admin/requests",
+            params={"limit": max(1, min(int(limit or 80), 300)), "hide_polls": "true" if hide_polls else "false"},
+            timeout=20.0,
+            auto_start=False,
+        )
+        return _build_response(code, headers, content)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.get("/muse/admin/stats")
+async def muse_admin_stats(request: Request, window: str = "24h") -> Response:
+    _require_admin(request)
+    win = window if window in ("1h", "24h", "7d") else "24h"
+    try:
+        code, headers, content = await get_ai_proxy_manager().muse.request(
+            "GET", "/admin/stats", params={"window": win}, timeout=20.0, auto_start=False
+        )
+        return _build_response(code, headers, content)
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.get("/muse/admin/extension.zip")
+async def muse_admin_extension_zip(request: Request) -> Response:
+    _require_admin(request)
+    mgr = get_ai_proxy_manager().muse
+    try:
+        if not mgr._proc.is_running():
+            content = mgr.offline_extension_zip()
+            return Response(
+                content=content,
+                status_code=200,
+                media_type="application/zip",
+                headers={"Content-Disposition": 'attachment; filename="muse2api-extension.zip"'},
+            )
+        code, headers, content = await mgr.request(
+            "GET", "/admin/extension.zip", timeout=30.0, auto_start=False
+        )
+        return Response(
+            content=content,
+            status_code=code,
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="muse2api-extension.zip"'},
+        )
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.post("/muse/admin/sync-llm")
+async def muse_admin_sync_llm(request: Request) -> Dict[str, Any]:
+    """仅管理员：一键将 Muse 反代网关注册为控制台 LLMRegistry 供应商。"""
+    uid, uname = _require_admin(request)
+    reg = _h()._state.get("llm_reg")
+    if reg is None:
+        raise HTTPException(status_code=503, detail="LLMRegistry 未初始化")
+    try:
+        res = await get_ai_proxy_manager().muse.sync_to_llm_registry(reg)
+        _audit(uid, uname, "admin", "MUSE_SYNC_LLM", "muse_pool_proxy", res)
+        return res
+    except Exception as exc:
+        raise _safe_proxy_err(exc) from None
+
+
+@router.post("/muse/admin/import-local")
+async def muse_admin_import_local(request: Request) -> Dict[str, Any]:
+    """仅管理员：从本机 muse2api-companion 数据目录一键迁移账号与 Key。"""
+    uid, uname = _require_admin(request)
+    body = await _read_json_optional(request)
+    source_dir = str(body.get("source_dir") or "").strip()
+    try:
+        res = await get_ai_proxy_manager().muse.import_from_local_dir(source_dir)
+        _audit(uid, uname, "admin", "MUSE_IMPORT_LOCAL", "muse", {"copied": res.get("copied")})
         return res
     except Exception as exc:
         raise _safe_proxy_err(exc) from None

@@ -2209,19 +2209,15 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
   )
 
   const handleGoGatewayConfig = () => {
-    if (driversDone && scriptDone) {
-      setActiveStep('dispatch')
-    } else if (!driversDone) {
-      toast.info('请先在第 1 步导入或新增至少 1 位司机名单，再前往第 4 步配置外部网关。', {
-        title: '需先完成前置步骤',
-      })
-      setActiveStep('drivers')
-    } else {
-      toast.info('请先在第 2 步创建并保存包含开场白的外呼活动，再前往第 4 步配置外部网关。', {
-        title: '需先完成前置步骤',
-      })
-      setActiveStep('script')
+    if (!driversDone || !scriptDone) {
+      toast.info(
+        !driversDone
+          ? '提示：第 1 步尚未导入司机名单，已为你直达网关配置步（正式外呼前请补齐名单与话术）。'
+          : '提示：第 2 步尚未保存外呼话术，已为你直达网关配置步（正式外呼前请补齐话术）。',
+        { title: '前置提醒' },
+      )
     }
+    setActiveStep('dispatch')
   }
 
   const headerActions = (

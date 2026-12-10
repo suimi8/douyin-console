@@ -5,6 +5,10 @@
   "author": "Douyin Console Suite",
   "description": "四合一电商与内容决策套件：整合直播小黄车全量商品销量排行、带货运营综合分析、AI 直播与作品全维度复盘周报、全网热点与爆款 BGM 创作灵感雷达，以及 16688 商家开放平台自动供货对接。",
   "entrypoint": "plugin:CommerceInsightsSuitePlugin",
+  "platform": "douyin",
+  "platforms": [
+    "douyin"
+  ],
   "permissions": [
     "read:store",
     "write:store",

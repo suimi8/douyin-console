@@ -2,6 +2,8 @@ import { useEffect, useState, useCallback, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../AuthContext'
+import { useAccount } from '../AccountContext'
+import { usePlatform } from '../PlatformContext'
 import { api, ApiError } from '../api'
 import { exportAuditCsv } from '../utils/download'
 import type { UserVIPProfile, AuditLogItem } from '../types'
@@ -14,8 +16,39 @@ interface PersonalCenterProps {
 
 export default function PersonalCenter({ defaultTab }: PersonalCenterProps) {
   const { user, refreshUser, changePassword } = useAuth()
+  const { allAccounts } = useAccount()
+  const { platforms } = usePlatform()
   const navigate = useNavigate()
   const loc = useLocation()
+
+  const platformAccountBreakdown = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const acc of allAccounts) {
+      const pid = String(acc.platform || 'douyin').trim().toLowerCase() || 'douyin'
+      counts.set(pid, (counts.get(pid) || 0) + 1)
+    }
+    const items = platforms.map((pl) => ({
+      platform_id: pl.platform_id,
+      name: pl.name,
+      icon: pl.icon || '🔌',
+      color: pl.color || '#6366f1',
+      status: pl.status,
+      count: counts.get(pl.platform_id) || 0,
+    }))
+    for (const [pid, count] of counts.entries()) {
+      if (!items.some((x) => x.platform_id === pid)) {
+        items.push({
+          platform_id: pid,
+          name: pid,
+          icon: '🔌',
+          color: '#6366f1',
+          status: 'active',
+          count,
+        })
+      }
+    }
+    return items
+  }, [platforms, allAccounts])
 
   // 当通过 KeepAlive 路由传入 defaultTab 时，始终锚定在该槽位自己的 tab，
   // 杜绝 /user/profile 与 /user/accounts 切换时隐藏实例也挂载重复的 <Accounts /> 或重复请求。
@@ -23,7 +56,7 @@ export default function PersonalCenter({ defaultTab }: PersonalCenterProps) {
     if (defaultTab) return defaultTab
     const p = loc.pathname
     if (p === '/user/vip') return 'vip'
-    if (p === '/user/accounts') return 'accounts'
+    if (p === '/user/accounts' || p.startsWith('/user/accounts/')) return 'accounts'
     if (p === '/user/audit') return 'audit'
     if (p === '/user/security') return 'security'
     return 'profile'
@@ -32,6 +65,7 @@ export default function PersonalCenter({ defaultTab }: PersonalCenterProps) {
   const isSlotActive = useMemo(() => {
     const p = loc.pathname
     if (tab === 'profile') return p === '/user/profile' || p === '/user/center'
+    if (tab === 'accounts') return p === '/user/accounts' || p.startsWith('/user/accounts/')
     return p === `/user/${tab}`
   }, [loc.pathname, tab])
 
@@ -264,12 +298,12 @@ export default function PersonalCenter({ defaultTab }: PersonalCenterProps) {
           </div>
 
           <div>
-            <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 4 }}>抖音账号托管配额</div>
+            <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 4 }}>多平台账号托管配额</div>
             <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--fg)' }}>
-              {isAdmin ? '无限制' : `${user.account_count ?? 0} / ${user.max_accounts ?? 1} 个`}
+              {isAdmin ? '无限制' : `${allAccounts.length || (user.account_count ?? 0)} / ${user.max_accounts ?? 1} 个`}
             </div>
             <div style={{ fontSize: 11, color: 'var(--fg3)', marginTop: 2 }}>
-              已绑定账号独立归属
+              多平台已绑定账号独立归属
             </div>
           </div>
 
@@ -328,7 +362,7 @@ export default function PersonalCenter({ defaultTab }: PersonalCenterProps) {
                 <strong>{isUnlimited ? '无限制' : `${user.quota_daily_limit ?? 20} 次 / 天`}</strong>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', paddingBottom: 8, borderBottom: '1px solid var(--line)' }}>
-                <span style={{ color: 'var(--fg2)' }}>账号绑定上限</span>
+                <span style={{ color: 'var(--fg2)' }}>多平台账号绑定上限</span>
                 <strong>{isAdmin ? '无限制' : `${user.max_accounts ?? 1} 个`}</strong>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -341,6 +375,81 @@ export default function PersonalCenter({ defaultTab }: PersonalCenterProps) {
                   查看权益对比表 →
                 </button>
               </div>
+            </div>
+          </div>
+
+          <div className="card" style={{ padding: 20, gridColumn: '1 / -1' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 10,
+                marginBottom: 12,
+              }}
+            >
+              <div>
+                <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700 }}>🌐 多平台已绑定账号分布</h3>
+                <div style={{ fontSize: 12, color: 'var(--fg2)', marginTop: 2 }}>
+                  当前租户共托管 <strong>{allAccounts.length}</strong> 个跨平台账号（按平台完全隔离，绝不串号）
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/user/accounts')}
+                className="btn btn-secondary"
+                style={{ fontSize: 12, padding: '4px 12px' }}
+              >
+                管理多平台账号 →
+              </button>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {platformAccountBreakdown.map((pl) => {
+                const hasBound = pl.count > 0
+                return (
+                  <button
+                    key={pl.platform_id}
+                    type="button"
+                    onClick={() => navigate(`/user/accounts/${encodeURIComponent(pl.platform_id)}`)}
+                    title={`${pl.name} (${pl.platform_id})：已绑定 ${pl.count} 个托管账号`}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '5px 12px',
+                      borderRadius: 999,
+                      fontSize: 12.5,
+                      fontWeight: hasBound ? 600 : 500,
+                      cursor: 'pointer',
+                      color: hasBound ? pl.color : 'var(--fg2)',
+                      background: hasBound
+                        ? `color-mix(in srgb, ${pl.color} 11%, var(--bg2))`
+                        : 'var(--bg3)',
+                      border: hasBound
+                        ? `1px solid color-mix(in srgb, ${pl.color} 34%, var(--line))`
+                        : '1px solid var(--line)',
+                    }}
+                  >
+                    <span aria-hidden>{pl.icon}</span>
+                    <span>{pl.name}</span>
+                    <span
+                      style={{
+                        padding: '1px 7px',
+                        borderRadius: 999,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        background: hasBound
+                          ? `color-mix(in srgb, ${pl.color} 18%, transparent)`
+                          : 'var(--bg2)',
+                        color: hasBound ? pl.color : 'var(--fg3)',
+                      }}
+                    >
+                      {pl.count} 个
+                    </span>
+                  </button>
+                )
+              })}
             </div>
           </div>
         </div>
@@ -534,7 +643,7 @@ export default function PersonalCenter({ defaultTab }: PersonalCenterProps) {
         </div>
       )}
 
-      {/* Tab 3: Douyin Accounts */}
+      {/* Tab 3: Multi-Platform Accounts */}
       {tab === 'accounts' && <Accounts embedded />}
 
       {/* Tab 4: Audit Logs */}

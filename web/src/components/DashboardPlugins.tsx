@@ -1,6 +1,7 @@
 import { t } from '../i18n'
 import { api, useQuery } from '../api'
 import { useAuth } from '../AuthContext'
+import { pluginMatchesPlatform, usePlatform } from '../PlatformContext'
 import { Badge, Card, Grid, StatTile, Table } from './ui'
 
 /**
@@ -20,6 +21,9 @@ interface PluginRow {
   state?: string
   ui_panels?: string[]
   version?: string
+  platform?: string
+  platforms?: string[]
+  manifest?: Record<string, unknown>
 }
 
 interface Comp {
@@ -124,13 +128,15 @@ function PluginPanel({ p }: { p: PluginRow }) {
 
 export default function DashboardPlugins() {
   const { isAuthenticated, user } = useAuth()
+  const { activePlatform } = usePlatform()
   const q = useQuery(() => api.get<{ plugins?: PluginRow[] }>('/api/plugins'), [user?.id], {
     intervalMs: 30000,
     enabled: isAuthenticated,
   })
   if (!isAuthenticated) return null
+  // 严格按当前选中平台过滤插件概览卡片：选择具体子平台时绝不展示其他无关平台的插件概览
   const list = (q.data?.plugins || []).filter(
-    (p) => p.enabled && (p.ui_panels || []).length,
+    (p) => p.enabled && (p.ui_panels || []).length && pluginMatchesPlatform(p, activePlatform),
   )
   if (!list.length) return null
   return (

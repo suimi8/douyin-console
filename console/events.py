@@ -37,6 +37,8 @@ import asyncio
 import inspect
 import logging
 import os
+import re
+import threading
 import time
 from collections import deque
 from contextvars import ContextVar
@@ -150,40 +152,125 @@ EVENTS: Dict[str, Dict[str, Any]] = {
     "settings.changed": {
         "desc": "设置项热更新",
         "payload": ["path", "old", "new"],
+        "platform": "global",
+    },
+    # ---------------------------------------------------------- 多平台内置事件（小红书 / B站）
+    "xhs.note.captured": {
+        "desc": "小红书笔记解析或采集事件",
+        "payload": ["note_id", "title", "author", "likes", "collects", "comments"],
+        "platform": "xiaohongshu",
+    },
+    "xhs.comment.received": {
+        "desc": "小红书评论区新增或捕获评论",
+        "payload": ["note_id", "comment_id", "user_id", "nickname", "content"],
+        "platform": "xiaohongshu",
+    },
+    "bilibili.video.captured": {
+        "desc": "B站视频解析或采集事件",
+        "payload": ["bvid", "aid", "title", "author", "view", "like", "coin"],
+        "platform": "bilibili",
+    },
+    "bilibili.live.danmaku": {
+        "desc": "B站直播间弹幕事件",
+        "payload": ["room_id", "uid", "uname", "content"],
+        "platform": "bilibili",
+        "high_rate": True,
+    },
+    "bilibili.comment.received": {
+        "desc": "B站评论区新增或捕获评论",
+        "payload": ["bvid", "rpid", "uid", "uname", "content"],
+        "platform": "bilibili",
     },
 }
+
+# 默认平台归属标注 (向后兼容：未标明 platform 的历史直播/私信事件默认归属 douyin，系统/AI/插件事件归属 global)
+_GLOBAL_EVENT_PREFIXES = ("alert.", "ai.", "llm.", "plugin.", "task.", "settings.")
+for _ev_name, _ev_meta in EVENTS.items():
+    if "platform" not in _ev_meta:
+        _ev_meta["platform"] = (
+            "global" if _ev_name.startswith(_GLOBAL_EVENT_PREFIXES) else "douyin"
+        )
+
+_EVENTS_LOCK = threading.RLock()
+_EVENT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}(?:\.[a-z0-9][a-z0-9_-]{0,31}){1,3}$")
 
 WILDCARD = "*"
 
 
+def register_event(
+    name: str,
+    desc: str,
+    payload: Optional[List[str]] = None,
+    *,
+    platform: str = "global",
+    high_rate: bool = False,
+) -> Dict[str, Any]:
+    """动态注册平台/插件自定义事件到全局事件登记表 (幂等、线程安全)。
+
+    新平台适配器 (如 xiaohongshu / bilibili / kuaishou) 在启动注册时调用本函数，
+    即可使其命名空间事件 (如 ``xhs.note.captured`` / ``xhs.*``) 通过 manifest 校验
+    并出现在 ``GET /api/plugins/events`` 事件目录中。
+    """
+    key = str(name or "").strip()
+    if not _EVENT_NAME_RE.match(key):
+        raise ValueError(
+            "事件名格式非法 %r (需点分小写标识，如 xhs.note.captured)" % name
+        )
+    plat = str(platform or "global").strip().lower() or "global"
+    meta: Dict[str, Any] = {
+        "desc": str(desc or key),
+        "payload": [str(x) for x in (payload or [])],
+        "platform": plat,
+    }
+    if high_rate:
+        meta["high_rate"] = True
+    with _EVENTS_LOCK:
+        EVENTS[key] = meta
+    return dict(meta)
+
+
 def known_event(name: str) -> bool:
-    """事件名是否在登记表中 (支持 ``room.*`` 前缀通配)。"""
+    """事件名是否在登记表中 (支持 ``room.*`` / ``xhs.*`` 前缀通配)。"""
     if not isinstance(name, str) or not name:
         return False
-    if name in EVENTS:
-        return True
-    if name.endswith("." + WILDCARD):
-        ns = name[:-2]                       # "room.*" -> "room"
-        return any(n.startswith(ns + ".") for n in EVENTS)
+    with _EVENTS_LOCK:
+        if name in EVENTS:
+            return True
+        if name.endswith("." + WILDCARD):
+            ns = name[:-2]                       # "room.*" -> "room"
+            return any(n.startswith(ns + ".") for n in EVENTS)
     return False
 
 
 def namespaces() -> List[str]:
     """所有事件命名空间 (不带事件名)。"""
     out = set()
-    for n in EVENTS:
-        if "." in n:
-            out.add(n.rsplit(".", 1)[0])
+    with _EVENTS_LOCK:
+        for n in EVENTS:
+            if "." in n:
+                out.add(n.rsplit(".", 1)[0])
     return sorted(out)
 
 
-def event_registry() -> List[Dict[str, Any]]:
-    """给前端/manifest 校验用的登记表视图。"""
-    return [{"name": n, "desc": v.get("desc", ""),
-             "payload": list(v.get("payload") or []),
-             "high_rate": bool(v.get("high_rate")),
-             "namespace": n.rsplit(".", 1)[0] if "." in n else ""}
-            for n, v in EVENTS.items()]
+def event_registry(platform: Optional[str] = None) -> List[Dict[str, Any]]:
+    """导出全部登记事件（可按平台过滤：返回目标平台 + global 事件）。"""
+    plat = str(platform or "").strip().lower()
+    with _EVENTS_LOCK:
+        items = list(EVENTS.items())
+    out: List[Dict[str, Any]] = []
+    for k, meta in items:
+        ev_plat = str(meta.get("platform") or "global")
+        if plat and plat != "all" and ev_plat not in (plat, "global"):
+            continue
+        out.append({
+            "name": k,
+            "desc": meta.get("desc", ""),
+            "payload": list(meta.get("payload") or []),
+            "high_rate": bool(meta.get("high_rate")),
+            "namespace": k.rsplit(".", 1)[0] if "." in k else "",
+            "platform": ev_plat,
+        })
+    return out
 
 
 # ====================================================================== 事件

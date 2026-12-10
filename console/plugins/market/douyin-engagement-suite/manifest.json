@@ -5,6 +5,10 @@
   "author": "Douyin Console Suite",
   "description": "二合一抖音精准私域互动工作台：整合直播间在线观众 200+ 实时抓取与高价值用户批量私信触达，以及作品评论区 AI 人设智能回复、意图识别与防违规草稿审校。",
   "entrypoint": "plugin:DouyinEngagementSuitePlugin",
+  "platform": "douyin",
+  "platforms": [
+    "douyin"
+  ],
   "permissions": [
     "read:store",
     "write:store",

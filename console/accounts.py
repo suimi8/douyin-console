@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -69,6 +70,10 @@ class Account:
     role_tags: List[str] = field(default_factory=list)
     group_name: str = "默认分组"
     daily_quota: Dict[str, int] = field(default_factory=lambda: {"dm": 30, "comment": 20})
+    # 多平台聚合标识: 默认 "douyin"（完全兼容历史 accounts.json），可扩展 xiaohongshu/bilibili/kuaishou 等
+    platform: str = "douyin"
+    # 登录后自动抓取并持久化的平台个人基本信息（头像、昵称、平台号/UID、简介、粉丝/关注/作品/获赞等）
+    profile: Dict[str, Any] = field(default_factory=dict)
 
     # ---------- 全局网络代理与沙箱隔离舱 ----------
     def get_proxy_url(self) -> Optional[str]:
@@ -125,65 +130,17 @@ class Account:
 
     # ---------- 物化 ----------
     def material_report(self) -> Dict[str, Any]:
-        """给 UI 用的物料健康报告: 只给存在性/长度, 不给明文。"""
-        rep: Dict[str, Any] = {}
-        for k in ("sessionid", "UIFID", "ttwid", "s_v_web_id", "odin_tt",
-                  "passport_csrf_token", "webid"):
-            v = self.cookies.get(k) or ""
-            rep[k] = {"present": bool(v), "len": len(v)}
-        if self.cookies.get("UIFID_TEMP") and not self.cookies.get("UIFID"):
-            rep["UIFID_TEMP"] = {"present": True,
-                                 "len": len(self.cookies["UIFID_TEMP"]),
-                                 "note": "temporary; sign_material.uifid derived"}
-        for k in ("uifid", "webid", "msToken", "verifyFp", "fp", "uid"):
-            v = self.sign_material.get(k) or ""
-            rep["sig." + k] = {"present": bool(v), "len": len(v)}
-        im_sid = self.sign_material.get("im_sessionid") or ""
-        if im_sid:
-            rep["im.sessionid"] = {
-                "present": True, "len": len(im_sid),
-                "source": self.sign_material.get("im_session_source") or "",
-            }
-        # msToken 不是登录 cookie：账号自身通常没有。运行期由 AccountClient /
-        # AwemeClient 注入全局轮换缓存；这里单独展示，避免把「本账号持久化物料」
-        # 和「运行期兜底」混为一谈。
-        if not self.sign_material.get("msToken"):
+        """给 UI 用的物料健康报告: 只给存在性/长度, 不给明文。按平台分发。"""
+        plat = str(getattr(self, "platform", "douyin") or "douyin").strip().lower() or "douyin"
+        if plat != "douyin":
             try:
-                from .mstoken import cache_token
-                rt = cache_token() or ""
-            except Exception:                               # noqa: BLE001
-                rt = ""
-            rep["runtime.msToken"] = {
-                "present": bool(rt), "len": len(rt),
-                "source": "global_cache", "applies": bool(rt),
-            }
-        missing = []
-        if not self.cookies.get("sessionid"):
-            missing.append("sessionid")
-        # UIFID 可能只下发 UIFID_TEMP；只要签名物料 uifid 已派生出来，
-        # 受保护接口就能正常签名，不应再报“物料缺失”。
-        if not (self.cookies.get("UIFID") or self.cookies.get("UIFID_TEMP")
-                or self.sign_material.get("uifid")):
-            missing.append("UIFID")
-        missing += [k for k in REQUIRED_SIGN if not self.sign_material.get(k)]
-        rep["missing_required"] = missing
-        rep["usable"] = not missing
-        try:
-            from .ticket_guard import assess_account_ticket_guard
-            tg_info = assess_account_ticket_guard(self.cookies, self.sign_material)
-            rep["protocol_comment"] = {
-                "ready": bool(tg_info.get("ready")),
-                "bound_session": bool(tg_info.get("bound_session")),
-                "has_priv_key": bool(tg_info.get("has_priv_key")),
-                "key_matched": bool(tg_info.get("key_matched")),
-                "has_ticket": bool(tg_info.get("has_ticket")),
-                "has_ts_sign": bool(tg_info.get("has_ts_sign")),
-                "has_dtrait": bool(tg_info.get("has_dtrait")),
-                "reason_code": str(tg_info.get("reason_code") or "ok"),
-            }
-        except Exception:
-            pass
-        return rep
+                from .platforms import get_platform_registry
+                adapter = get_platform_registry().get(plat)
+                if adapter is not None:
+                    return adapter.material_report(self)
+            except Exception:
+                pass
+        return _douyin_material_report(self)
 
     def public(self, is_default: Optional[bool] = None) -> Dict[str, Any]:
         with _STORE_LOCK:
@@ -204,11 +161,69 @@ class Account:
                     is_default = False
             d["is_default"] = bool(is_default)
             d["owner_id"] = getattr(self, "owner_id", "admin") or "admin"
+            d["platform"] = str(getattr(self, "platform", "douyin") or "douyin").strip().lower() or "douyin"
             return d
 
     def mask(self, k: str) -> str:
         v = self.cookies.get(k) or self.sign_material.get(k) or ""
         return (v[:6] + "..." + v[-4:]) if len(v) > 12 else ("*" * len(v))
+
+
+def _douyin_material_report(account: Account) -> Dict[str, Any]:
+    """抖音专属物料健康报告（由 Account.material_report 与 DouyinPlatformAdapter 共用）。"""
+    rep: Dict[str, Any] = {"platform": "douyin"}
+    for k in ("sessionid", "UIFID", "ttwid", "s_v_web_id", "odin_tt",
+              "passport_csrf_token", "webid"):
+        v = account.cookies.get(k) or ""
+        rep[k] = {"present": bool(v), "len": len(v)}
+    if account.cookies.get("UIFID_TEMP") and not account.cookies.get("UIFID"):
+        rep["UIFID_TEMP"] = {"present": True,
+                             "len": len(account.cookies["UIFID_TEMP"]),
+                             "note": "temporary; sign_material.uifid derived"}
+    for k in ("uifid", "webid", "msToken", "verifyFp", "fp", "uid"):
+        v = account.sign_material.get(k) or ""
+        rep["sig." + k] = {"present": bool(v), "len": len(v)}
+    im_sid = account.sign_material.get("im_sessionid") or ""
+    if im_sid:
+        rep["im.sessionid"] = {
+            "present": True, "len": len(im_sid),
+            "source": account.sign_material.get("im_session_source") or "",
+        }
+    if not account.sign_material.get("msToken"):
+        try:
+            from .mstoken import cache_token
+            rt = cache_token() or ""
+        except Exception:                               # noqa: BLE001
+            rt = ""
+        rep["runtime.msToken"] = {
+            "present": bool(rt), "len": len(rt),
+            "source": "global_cache", "applies": bool(rt),
+        }
+    missing = []
+    if not account.cookies.get("sessionid"):
+        missing.append("sessionid")
+    if not (account.cookies.get("UIFID") or account.cookies.get("UIFID_TEMP")
+            or account.sign_material.get("uifid")):
+        missing.append("UIFID")
+    missing += [k for k in REQUIRED_SIGN if not account.sign_material.get(k)]
+    rep["missing_required"] = missing
+    rep["usable"] = not missing
+    try:
+        from .ticket_guard import assess_account_ticket_guard
+        tg_info = assess_account_ticket_guard(account.cookies, account.sign_material)
+        rep["protocol_comment"] = {
+            "ready": bool(tg_info.get("ready")),
+            "bound_session": bool(tg_info.get("bound_session")),
+            "has_priv_key": bool(tg_info.get("has_priv_key")),
+            "key_matched": bool(tg_info.get("key_matched")),
+            "has_ticket": bool(tg_info.get("has_ticket")),
+            "has_ts_sign": bool(tg_info.get("has_ts_sign")),
+            "has_dtrait": bool(tg_info.get("has_dtrait")),
+            "reason_code": str(tg_info.get("reason_code") or "ok"),
+        }
+    except Exception:
+        pass
+    return rep
 
 
 def _clean_uid(value: Any) -> str:
@@ -244,8 +259,27 @@ def fetch_webid_sync(cookies: Optional[Dict[str, str]] = None) -> str:
 
 def _derive_sign_material(cookies: Dict[str, str],
                           uid: Any = None,
-                          fingerprint: Optional[Dict[str, Any]] = None
+                          fingerprint: Optional[Dict[str, Any]] = None,
+                          platform: str = "douyin"
                           ) -> Dict[str, str]:
+    """按平台分发签名材料派生；非抖音平台绝不触碰 douyin.com/registerWebId。"""
+    plat = str(platform or "douyin").strip().lower() or "douyin"
+    if plat != "douyin":
+        try:
+            from .platforms import get_platform_registry
+            adapter = get_platform_registry().get(plat)
+            if adapter is not None:
+                return adapter.derive_sign_material(cookies or {}, uid=uid)
+        except Exception:
+            pass
+        return ({"uid": str(uid).strip()} if uid is not None and str(uid).strip() else {})
+    return _derive_douyin_sign_material(cookies, uid=uid, fingerprint=fingerprint)
+
+
+def _derive_douyin_sign_material(cookies: Dict[str, str],
+                                 uid: Any = None,
+                                 fingerprint: Optional[Dict[str, Any]] = None
+                                 ) -> Dict[str, str]:
     """从**当前账号自己的 cookies** 推导签名物料 (G1 护栏不变: 只读本账号)。
 
     这里刻意不再读取 ``out/real_urls.json``。该文件是单账号抓包诊断产物,
@@ -410,39 +444,43 @@ class AccountStore:
             try:
                 cookies = item.get("cookies") or {}
                 stored = item.get("sign_material") or {}
-                # 旧版本可能把全局抓包物料写进了 sign_material。加载时只保留
-                # 可确认属于该账号的 uid，其余从本账号 cookies 重新推导，
-                # 避免旧数据继续造成跨账号身份污染。
-                uid = stored.get("uid") or item.get("uid")
-                from .pc_session import uid_from_cookies
-                c_uid = uid_from_cookies(cookies)
-                if c_uid and (not uid or str(uid) == "1980677149949963" or "im_session_import" in str(item.get("note", ""))):
-                    uid = c_uid
-                    if "1980677149949963" in str(item.get("label", "")):
-                        item["label"] = str(item.get("label", "")).replace("1980677149949963", str(c_uid))
-                        migrated = True
-                # F1: 旧记录可能没有 fingerprint 字段 (缺省 {} 不崩)。
+                plat = str(item.get("platform") or "douyin").strip().lower() or "douyin"
                 fp_binding = item.get("fingerprint")
                 if not isinstance(fp_binding, dict):
                     fp_binding = {}
-                if not cookies.get("webid") and (cookies.get("sessionid") or cookies.get("UIFID") or cookies.get("UIFID_TEMP")):
-                    wid = fetch_webid_sync(cookies)
-                    if wid:
-                        cookies["webid"] = wid
+                if plat == "douyin":
+                    uid = stored.get("uid") or item.get("uid")
+                    from .pc_session import uid_from_cookies
+                    c_uid = uid_from_cookies(cookies)
+                    if c_uid and (not uid or str(uid) == "1980677149949963" or "im_session_import" in str(item.get("note", ""))):
+                        uid = c_uid
+                        if "1980677149949963" in str(item.get("label", "")):
+                            item["label"] = str(item.get("label", "")).replace("1980677149949963", str(c_uid))
+                            migrated = True
+                    if not cookies.get("webid") and (cookies.get("sessionid") or cookies.get("UIFID") or cookies.get("UIFID_TEMP")):
+                        wid = fetch_webid_sync(cookies)
+                        if wid:
+                            cookies["webid"] = wid
+                            migrated = True
+                    sm = _derive_sign_material(cookies, uid=uid,
+                                               fingerprint=fp_binding,
+                                               platform="douyin")
+                    for key in ("im_sessionid", "im_session_uid",
+                                "im_session_source", "tg_priv_key",
+                                "tg_ticket", "tg_ts_sign", "tg_aes_sign_safari",
+                                "tg_server_cert", "dtrait"):
+                        if stored.get(key):
+                            sm[key] = stored[key]
+                    if uid and sm.get("im_session_uid") and sm.get("im_session_uid") != str(uid):
+                        sm["im_session_uid"] = str(uid)
                         migrated = True
-                sm = _derive_sign_material(cookies, uid=uid,
-                                           fingerprint=fp_binding)
-                # IM 专用 PC sessionid 与纯协议 TicketGuard EC 密钥材料不属于 cookie 派生，
-                # 加载时必须保留，避免重启后丢失。
-                for key in ("im_sessionid", "im_session_uid",
-                            "im_session_source", "tg_priv_key",
-                            "tg_ticket", "tg_ts_sign", "tg_aes_sign_safari",
-                            "tg_server_cert", "dtrait"):
-                    if stored.get(key):
-                        sm[key] = stored[key]
-                if uid and sm.get("im_session_uid") and sm.get("im_session_uid") != str(uid):
-                    sm["im_session_uid"] = str(uid)
-                    migrated = True
+                else:
+                    # 非抖音平台账号：直接保留自身 sign_material 并走对应平台派生，绝不发抖音请求
+                    uid = stored.get("uid") or item.get("uid")
+                    sm = dict(stored)
+                    sm.update(_derive_sign_material(cookies, uid=uid,
+                                                    fingerprint=fp_binding,
+                                                    platform=plat))
                 owner_id = item.get("owner_id") or "admin"
                 a = Account(
                     account_id=item["account_id"],
@@ -459,6 +497,8 @@ class AccountStore:
                     role_tags=item.get("role_tags") or [],
                     group_name=item.get("group_name") or "默认矩阵分组",
                     daily_quota=item.get("daily_quota") or {"dm": 30, "comment": 20},
+                    platform=plat,
+                    profile=item.get("profile") if isinstance(item.get("profile"), dict) else {},
                 )
                 object.__setattr__(a, "_store", self)
                 self._accounts[a.account_id] = a
@@ -512,13 +552,20 @@ class AccountStore:
                     pass
 
     # ---------- CRUD ----------
-    def list(self, owner_id: Optional[str] = None, is_admin: bool = False) -> List[Account]:
+    def list(self, owner_id: Optional[str] = None, is_admin: bool = False,
+             platform: Optional[str] = None) -> List[Account]:
         with _STORE_LOCK:
             accts = list(self._accounts.values())
             if not is_admin and owner_id is not None:
                 if not str(owner_id).strip():
                     return []
                 accts = [a for a in accts if getattr(a, "owner_id", "admin") == owner_id]
+            plat = str(platform or "").strip().lower()
+            if plat and plat != "all":
+                accts = [
+                    a for a in accts
+                    if (str(getattr(a, "platform", "douyin") or "douyin").strip().lower() or "douyin") == plat
+                ]
             return sorted(accts, key=lambda a: (a.created_at, a.account_id))
 
     def get(self, account_id: str) -> Account:
@@ -535,19 +582,21 @@ class AccountStore:
             role_tags: Optional[List[str]] = None,
             group_name: str = "默认矩阵分组",
             daily_quota: Optional[Dict[str, int]] = None,
-            security_material: Optional[Dict[str, str]] = None) -> Account:
+            security_material: Optional[Dict[str, str]] = None,
+            platform: str = "douyin") -> Account:
         with _STORE_LOCK:
+            plat = str(platform or "douyin").strip().lower() or "douyin"
             aid = account_id or uuid.uuid4().hex[:12]
             previous = self._accounts.get(aid)
             eff_uid = uid
-            if not eff_uid:
+            if not eff_uid and plat == "douyin":
                 try:
                     from .pc_session import uid_from_cookies
                     eff_uid = uid_from_cookies(cookies or {}) or None
                 except Exception:
                     eff_uid = None
-            sm = _derive_sign_material(cookies or {}, uid=eff_uid)
-            if isinstance(security_material, dict):
+            sm = _derive_sign_material(cookies or {}, uid=eff_uid, platform=plat)
+            if plat == "douyin" and isinstance(security_material, dict):
                 for key in ("tg_priv_key", "tg_ticket", "tg_ts_sign",
                             "tg_aes_sign_safari", "tg_server_cert", "dtrait"):
                     if security_material.get(key):
@@ -561,7 +610,8 @@ class AccountStore:
                         proxy_url=proxy_url,
                         role_tags=role_tags or [],
                         group_name=group_name or "默认矩阵分组",
-                        daily_quota=daily_quota or {"dm": 30, "comment": 20})
+                        daily_quota=daily_quota or {"dm": 30, "comment": 20},
+                        platform=plat)
             object.__setattr__(a, "_store", self)
             self._accounts[aid] = a
             try:
@@ -719,6 +769,113 @@ class AccountStore:
                 clear_account_session(account_id)
             except Exception:
                 pass
+            return a
+
+    def update_profile(
+        self,
+        account_id: str,
+        raw_profile: Dict[str, Any],
+        *,
+        auto_rename_placeholder: bool = True,
+    ) -> Optional[Account]:
+        """持久化账号的平台个人基本信息（头像、昵称、平台号/UID、简介、粉丝/关注/作品/获赞）。
+
+        若原 label 为自动生成的占位名（如 ``抖音_9924``、``扫码-用户...``），则自动替换为真实昵称。
+        """
+        if not isinstance(raw_profile, dict) or not raw_profile:
+            return None
+
+        def _s(key: str, *alts: str) -> str:
+            for k in (key, *alts):
+                v = raw_profile.get(k)
+                if v is not None and str(v).strip():
+                    return str(v).strip()
+            return ""
+
+        def _i(key: str, *alts: str) -> Optional[int]:
+            for k in (key, *alts):
+                v = raw_profile.get(k)
+                if v is None or v == "":
+                    continue
+                try:
+                    return max(0, int(v))
+                except (TypeError, ValueError):
+                    continue
+            return None
+
+        with _STORE_LOCK:
+            try:
+                a = self.get(account_id)
+            except KeyError:
+                return None
+            old_profile = dict(a.profile or {})
+            old_label = a.label
+            old_sm = dict(a.sign_material or {})
+
+            merged = dict(old_profile)
+            nick = _s("nickname", "screen_name", "uname", "username", "name")
+            avatar = _s("avatar_url", "avatar", "face", "imageb", "images")
+            uid = _s("uid", "user_id", "mid")
+            sec_uid = _s("sec_uid")
+            handle = _s("handle", "display_id", "unique_id", "short_id", "red_id")
+            sig = _s("signature", "desc", "sign", "bio")
+            vip = _s("vip_label", "is_verified", "verified_label")
+            ip_loc = _s("ip_location")
+
+            if nick:
+                merged["nickname"] = nick[:80]
+            if avatar:
+                merged["avatar_url"] = avatar[:1024]
+            if uid:
+                merged["uid"] = uid[:64]
+            if sec_uid:
+                merged["sec_uid"] = sec_uid[:160]
+            if handle:
+                merged["handle"] = handle[:64]
+            if "signature" in raw_profile or "desc" in raw_profile or "sign" in raw_profile or sig:
+                merged["signature"] = sig[:300]
+            if vip:
+                merged["vip_label"] = vip[:64]
+            if ip_loc:
+                merged["ip_location"] = ip_loc[:64]
+
+            for dst, keys in (
+                ("follower_count", ("follower_count", "fans", "follower")),
+                ("following_count", ("following_count", "follows", "following")),
+                ("aweme_count", ("aweme_count", "notes_count", "video_count")),
+                ("favorited_count", ("favorited_count", "total_favorited", "liked_count", "interaction_count")),
+            ):
+                val = _i(*keys)
+                if val is not None:
+                    merged[dst] = val
+
+            merged["fetched_at"] = time.time()
+            a.profile = merged
+
+            if uid and str(a.sign_material.get("uid") or "") != uid:
+                sm = dict(a.sign_material)
+                sm["uid"] = uid
+                a.sign_material = sm
+
+            # 若 label 为自动占位名（如 抖音_9924 / 小红书_1234 / 扫码-用户xxx / Cookie 导入），自动更新为真实昵称
+            if auto_rename_placeholder and nick:
+                cur_lbl = (a.label or "").strip()
+                is_placeholder = (
+                    not cur_lbl
+                    or cur_lbl == a.account_id
+                    or bool(re.match(r"^(抖音|小红书|B站|快手|视频号|douyin|xiaohongshu|bilibili|kuaishou|wechat_channels)[_-]\d{3,6}$", cur_lbl, re.I))
+                    or cur_lbl.startswith(("扫码-用户", "扫码账号", "小红书扫码账号", "小红书-", "Cookie导入"))
+                )
+                if is_placeholder:
+                    a.label = nick[:48]
+
+            try:
+                self._save()
+            except Exception:
+                a.profile = old_profile
+                a.label = old_label
+                a.sign_material = old_sm
+                raise
             return a
 
     def delete(self, account_id: str) -> None:
@@ -910,8 +1067,17 @@ class AccountStore:
                 "缺少 out/cookie_parsed.json —— 请先运行 python protocol/refresh_session.py")
         return self.import_cookie_file(label, p, note, owner_id=owner_id)
 
-    def default(self, owner_id: Optional[str] = None, is_admin: bool = False) -> Optional[Account]:
-        """显式默认(且启用)优先, 否则第一个启用账号, 全禁用则 None。严格按租户隔离。"""
+    def default(self, owner_id: Optional[str] = None, is_admin: bool = False,
+                platform: Optional[str] = None) -> Optional[Account]:
+        """显式默认(且启用)优先, 否则第一个启用账号, 全禁用则 None。严格按租户与平台隔离。"""
+        plat = str(platform or "").strip().lower()
+        plat_filter = plat if (plat and plat != "all") else None
+
+        def _plat_ok(acc: Account) -> bool:
+            if not plat_filter:
+                return True
+            return (str(getattr(acc, "platform", "douyin") or "douyin").strip().lower() or "douyin") == plat_filter
+
         with _STORE_LOCK:
             if not is_admin:
                 # 严禁匿名/空 owner_id 在非管理员模式下回退到全局/admin 默认账号（fail-closed）
@@ -922,27 +1088,28 @@ class AccountStore:
                     od = self._owner_defaults.get(oid)
                     if od:
                         a = self._accounts.get(od)
-                        if a is not None and a.enabled and getattr(a, "owner_id", "admin") == oid:
+                        if a is not None and a.enabled and getattr(a, "owner_id", "admin") == oid and _plat_ok(a):
                             return a
                     if self._default_id:
                         a = self._accounts.get(self._default_id)
-                        if a is not None and a.enabled and getattr(a, "owner_id", "admin") == oid:
+                        if a is not None and a.enabled and getattr(a, "owner_id", "admin") == oid and _plat_ok(a):
                             return a
-                    for a in self.list(owner_id=oid, is_admin=False):
+                    for a in self.list(owner_id=oid, is_admin=False, platform=plat_filter):
                         if a.enabled:
                             return a
                     return None
             if self._default_id:
                 a = self._accounts.get(self._default_id)
-                if a is not None and a.enabled:
+                if a is not None and a.enabled and _plat_ok(a):
                     return a
-            for a in self.list():
+            for a in self.list(platform=plat_filter):
                 if a.enabled:
                     return a
             return None
 
-    def is_default(self, account_id: str, owner_id: Optional[str] = None, is_admin: bool = False) -> bool:
-        a = self.default(owner_id=owner_id, is_admin=is_admin)
+    def is_default(self, account_id: str, owner_id: Optional[str] = None, is_admin: bool = False,
+                   platform: Optional[str] = None) -> bool:
+        a = self.default(owner_id=owner_id, is_admin=is_admin, platform=platform)
         return bool(a is not None and a.account_id == account_id)
 
 
@@ -975,46 +1142,66 @@ def _sign_material_with_cache_fallback(material: Optional[Dict[str, str]],
     return s
 
 
+def _build_douyin_client(account: Account, sign: bool = True, delay: float = 2.0,
+                         verbose: bool = False, allow_write: bool = False,
+                         abogus: str = None):
+    from protocol.douyin_client_v5 import DouyinClient  # noqa: E402
+
+    # 默认优先真 a_bogus（bdms 桥）：X-Bogus 只是 16 字符兜底，
+    # 受保护接口（profile/self、history/read、comment/publish）长期用
+    # 假 a_bogus 容易被风控判成未登录。Node 或脚本缺失时自动回退。
+    if abogus is None:
+        env = (os.environ.get("DY_ABOGUS") or "").strip()
+        if env:
+            abogus = env
+        else:
+            try:
+                import shutil
+                if (shutil.which("node")
+                        and os.path.exists(os.path.join(PROTO,
+                                                        "abogus_bdms.js"))):
+                    abogus = "bdms"
+            except Exception:
+                abogus = None
+
+    class _Bound(DouyinClient):
+        def _load_cookies(self_inner):
+            return dict(account.cookies)
+
+        def _load_sign_material(self_inner):
+            return _sign_material_with_cache_fallback(
+                account.sign_material, account.cookies)
+
+    proxy = account.get_proxy_url() if hasattr(account, "get_proxy_url") else getattr(account, 'proxy_url', None)
+    c = _Bound(sign=sign, delay=delay, verbose=verbose, allow_write=allow_write,
+               abogus=abogus, proxy_url=proxy)
+    c._account = account
+    return c
+
+
 class AccountClient:
-    """按账号注入 cookies/签名物料的 DouyinClient 子类。不改 v5 源码。"""
+    """按账号与平台分发构造客户端：抖音走 DouyinClient，其他平台走对应 PlatformAdapter。"""
 
     _cache: Dict[str, Any] = {}
 
     @classmethod
     def build(cls, account: Account, sign: bool = True, delay: float = 2.0,
               verbose: bool = False, allow_write: bool = False,
-              abogus: str = None):
-        from protocol.douyin_client_v5 import DouyinClient  # noqa: E402
-
-        # 默认优先真 a_bogus（bdms 桥）：X-Bogus 只是 16 字符兜底，
-        # 受保护接口（profile/self、history/read、comment/publish）长期用
-        # 假 a_bogus 容易被风控判成未登录。Node 或脚本缺失时自动回退。
-        if abogus is None:
-            env = (os.environ.get("DY_ABOGUS") or "").strip()
-            if env:
-                abogus = env
-            else:
-                try:
-                    import shutil
-                    if (shutil.which("node")
-                            and os.path.exists(os.path.join(PROTO,
-                                                            "abogus_bdms.js"))):
-                        abogus = "bdms"
-                except Exception:
-                    abogus = None
-        class _Bound(DouyinClient):
-            def _load_cookies(self_inner):
-                return dict(account.cookies)
-
-            def _load_sign_material(self_inner):
-                return _sign_material_with_cache_fallback(
-                    account.sign_material, account.cookies)
-
-        proxy = account.get_proxy_url() if hasattr(account, "get_proxy_url") else getattr(account, 'proxy_url', None)
-        c = _Bound(sign=sign, delay=delay, verbose=verbose, allow_write=allow_write,
-                   abogus=abogus, proxy_url=proxy)
-        c._account = account
-        return c
+              abogus: str = None, **extra):
+        plat = str(getattr(account, "platform", "douyin") or "douyin").strip().lower() or "douyin"
+        if plat != "douyin":
+            from .platforms import get_platform_registry
+            adapter = get_platform_registry().get(plat)
+            if adapter is None:
+                raise RuntimeError(f"未注册的平台适配器: {plat}")
+            return adapter.build_client(
+                account, sign=sign, delay=delay, verbose=verbose,
+                allow_write=allow_write, abogus=abogus, **extra,
+            )
+        return _build_douyin_client(
+            account, sign=sign, delay=delay, verbose=verbose,
+            allow_write=allow_write, abogus=abogus,
+        )
 
 
 _STORE: Optional[AccountStore] = None
@@ -1027,8 +1214,8 @@ def store() -> AccountStore:
     return _STORE
 
 
-def client_for(account_id: str = None, **kw):
-    """取账号并构造客户端; account_id 省略时用当前租户默认账号。执行严格租户隔离校验。"""
+def client_for(account_id: str = None, platform: Optional[str] = None, **kw):
+    """取账号并构造客户端; account_id 省略时用当前租户（及指定平台）默认账号。执行严格租户隔离校验。"""
     from .auth import current_user_var, get_current_user, in_http_request_var
     raw_ctx = current_user_var.get()
     in_http = in_http_request_var.get()
@@ -1044,7 +1231,7 @@ def client_for(account_id: str = None, **kw):
         if account_id:
             a = st.get(account_id)
         else:
-            a = st.default(is_admin=True)
+            a = st.default(is_admin=True, platform=platform)
         if a is None:
             raise RuntimeError("尚未导入任何可用账号, 请先在「账号」页导入 Cookie")
         st.touch(a.account_id)
@@ -1053,8 +1240,12 @@ def client_for(account_id: str = None, **kw):
         a = st.get(account_id)
         if not is_admin and getattr(a, "owner_id", "admin") != user_id:
             raise PermissionError("无权使用此账号: %s" % account_id)
+        if platform and platform != "all":
+            ap = str(getattr(a, "platform", "douyin") or "douyin").strip().lower()
+            if ap != str(platform).strip().lower():
+                raise ValueError(f"账号 {account_id} 属于平台 {ap}，与请求的平台 {platform} 不匹配")
     else:
-        a = st.default(owner_id=user_id, is_admin=is_admin)
+        a = st.default(owner_id=user_id, is_admin=is_admin, platform=platform)
     if a is None:
         raise RuntimeError("尚未导入任何可用账号, 请先在「账号」页导入 Cookie")
     st.touch(a.account_id)

@@ -7,16 +7,15 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const WEB_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const SRC_DIR = join(WEB_ROOT, 'src')
-const TEST_TS = join(SRC_DIR, '__tests__', 'querySeq.test.ts')
-const LIB_TS = join(SRC_DIR, 'lib', 'querySeq.ts')
+const TEST_FILES = [
+  { name: 'querySeq', lib: join(SRC_DIR, 'lib', 'querySeq.ts'), test: join(SRC_DIR, '__tests__', 'querySeq.test.ts'), exportFn: 'checkSeqCases', relOut: join('__tests__', 'querySeq.test.js') },
+  { name: 'stepFlow', lib: join(SRC_DIR, 'lib', 'stepFlow.ts'), test: join(SRC_DIR, '__tests__', 'stepFlow.test.ts'), exportFn: 'checkStepFlowCases', relOut: join('__tests__', 'stepFlow.test.js') },
+]
 const TSC_BIN = join(WEB_ROOT, 'node_modules', 'typescript', 'bin', 'tsc')
 
 let tempDir = ''
 try {
-  let testMod
-  if (typeof Bun !== 'undefined') {
-    testMod = await import(pathToFileURL(TEST_TS).href)
-  } else {
+  if (typeof Bun === 'undefined') {
     if (!existsSync(TSC_BIN)) {
       throw new Error(`找不到 TypeScript 编译器: ${TSC_BIN}，请先安装依赖 (npm ci)`)
     }
@@ -40,22 +39,22 @@ try {
         '--esModuleInterop',
         '--strict',
         '--skipLibCheck',
-        LIB_TS,
-        TEST_TS,
+        ...TEST_FILES.flatMap((f) => [f.lib, f.test]),
       ],
       { cwd: WEB_ROOT, stdio: 'inherit' },
     )
-    const compiledTest = join(tempDir, '__tests__', 'querySeq.test.js')
-    testMod = await import(pathToFileURL(compiledTest).href)
   }
 
-  const checkSeqCases = testMod.checkSeqCases ?? testMod.default?.checkSeqCases
-  if (typeof checkSeqCases !== 'function') {
-    throw new Error('querySeq.test.ts 未导出 checkSeqCases()')
+  for (const item of TEST_FILES) {
+    const targetPath = typeof Bun !== 'undefined' ? item.test : join(tempDir, item.relOut)
+    const testMod = await import(pathToFileURL(targetPath).href)
+    const fn = testMod[item.exportFn] ?? testMod.default?.[item.exportFn]
+    if (typeof fn !== 'function') {
+      throw new Error(`${item.name} 测试文件未导出 ${item.exportFn}()`)
+    }
+    const passed = fn()
+    console.log(`unit tests ok: ${item.name} (${passed} cases passed)`)
   }
-
-  const passed = checkSeqCases()
-  console.log(`unit tests ok: querySeq (${passed} cases passed)`)
 } catch (err) {
   console.error('单元测试失败：', err instanceof Error ? err.message : err)
   process.exitCode = 1

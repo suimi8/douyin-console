@@ -5,6 +5,10 @@
   "author": "Douyin Console Suite",
   "description": "五合一全能直播间运维工作台：整合直播伴侣免装推流、7x24 无损录制切片、实时人气榜投屏与跨房大盘 TTS 播报、弹幕口令抽奖/福袋守护，以及企微/飞书/Telegram 开播与大额打赏告警推送机器人。",
   "entrypoint": "plugin:LiveOpsSuitePlugin",
+  "platform": "douyin",
+  "platforms": [
+    "douyin"
+  ],
   "permissions": [
     "read:store",
     "read:accounts",

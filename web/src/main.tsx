@@ -4,8 +4,11 @@ import { HashRouter } from 'react-router-dom'
 import App from './App'
 import { AccountProvider } from './AccountContext'
 import { AuthProvider } from './AuthContext'
+import { PlatformProvider } from './PlatformContext'
+import { MediaUploadProvider } from './MediaUploadContext'
 import { ViewModeProvider } from './hooks/useViewMode'
 import WhaleCast from './pages/WhaleCast'
+import BackgroundUploadTray from './components/BackgroundUploadTray'
 import ErrorBoundary from './components/ErrorBoundary'
 import { ToastViewport } from './components/Toast'
 import { isCastEntry } from './lib/castMode'
@@ -68,9 +71,14 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         <HashRouter>
           <AuthProvider>
             <ViewModeProvider>
-              <AccountProvider>
-                <App />
-              </AccountProvider>
+              <PlatformProvider>
+                <AccountProvider>
+                  <MediaUploadProvider>
+                    <App />
+                    <BackgroundUploadTray />
+                  </MediaUploadProvider>
+                </AccountProvider>
+              </PlatformProvider>
             </ViewModeProvider>
           </AuthProvider>
         </HashRouter>

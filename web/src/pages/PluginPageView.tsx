@@ -5,6 +5,7 @@ import { useAuth } from '../AuthContext'
 import { useViewMode } from '../hooks/useViewMode'
 import { Page, Button, Confirm, Badge, ErrorBox, Loading } from '../components/ui'
 import { lazyWithRetry } from '../lib/lazyRetry'
+import { LEGACY_ALIAS_MAP } from '../lib/pluginRegistry'
 
 const AudienceMessengerTab = lazyWithRetry(() => import('../components/AudienceMessengerTab'))
 const LiveCartRanker = lazyWithRetry(() => import('../components/LiveCartRanker'))
@@ -23,6 +24,8 @@ const UnifiedProxyWorkbench = lazyWithRetry(() => import('./UnifiedProxyWorkbenc
 const ClaudeProxyWorkbench = lazyWithRetry(() => import('./ClaudeProxyWorkbench'))
 const MistralProxyWorkbench = lazyWithRetry(() => import('./MistralProxyWorkbench'))
 const DeepSeekProxyWorkbench = lazyWithRetry(() => import('./DeepSeekProxyWorkbench'))
+const MuseProxyWorkbench = lazyWithRetry(() => import('./MuseProxyWorkbench'))
+const ProxyTaskHistoryPanel = lazyWithRetry(() => import('../components/ProxyTaskHistoryPanel'))
 const PanelViewer = lazyWithRetry(() => import('./Plugins').then((m) => ({ default: m.PanelViewer })))
 
 function LazySlot({ children }: { children: ReactNode }) {
@@ -35,71 +38,13 @@ export interface InstalledPluginRecord {
   version?: string
   author?: string
   description?: string
+  platform?: string
+  platforms?: string[]
   enabled?: boolean
   blocked_by_admin?: boolean
   allow_users?: boolean
   policy_note?: string
   ui_panels?: string[]
-}
-
-interface LegacyRouteResolution {
-  canonicalId: string
-  defaultTab: string
-}
-
-const LEGACY_ALIAS_MAP: Record<string, LegacyRouteResolution> = {
-  // 1. 直播全能运维套件 (5 合 1)
-  'live.ops.suite': { canonicalId: 'live.ops.suite', defaultTab: 'push' },
-  'live-ops-suite': { canonicalId: 'live.ops.suite', defaultTab: 'push' },
-  'live.direct.push': { canonicalId: 'live.ops.suite', defaultTab: 'push' },
-  'live-direct-push': { canonicalId: 'live.ops.suite', defaultTab: 'push' },
-  'live.recorder': { canonicalId: 'live.ops.suite', defaultTab: 'recorder' },
-  'live-recorder': { canonicalId: 'live.ops.suite', defaultTab: 'recorder' },
-  'live.rank.cast': { canonicalId: 'live.ops.suite', defaultTab: 'rank' },
-  'live-rank-cast': { canonicalId: 'live.ops.suite', defaultTab: 'rank' },
-  'danmaku.lottery': { canonicalId: 'live.ops.suite', defaultTab: 'lottery' },
-  'danmaku-lottery': { canonicalId: 'live.ops.suite', defaultTab: 'lottery' },
-  'live.webhook.bot': { canonicalId: 'live.ops.suite', defaultTab: 'webhook' },
-  'live-webhook-bot': { canonicalId: 'live.ops.suite', defaultTab: 'webhook' },
-
-  // 2. 电商带货与数据洞察 (4 合 1)
-  'commerce.insights.suite': { canonicalId: 'commerce.insights.suite', defaultTab: 'cart' },
-  'commerce-insights-suite': { canonicalId: 'commerce.insights.suite', defaultTab: 'cart' },
-  'live.cart.ranker': { canonicalId: 'commerce.insights.suite', defaultTab: 'cart' },
-  'live-cart-analytics': { canonicalId: 'commerce.insights.suite', defaultTab: 'cart' },
-  'live-cart-ranker': { canonicalId: 'commerce.insights.suite', defaultTab: 'cart' },
-  'ai.analytics.report': { canonicalId: 'commerce.insights.suite', defaultTab: 'reports' },
-  'ai-analytics-report': { canonicalId: 'commerce.insights.suite', defaultTab: 'reports' },
-  'trending.discover': { canonicalId: 'commerce.insights.suite', defaultTab: 'discover' },
-  'trending-discover': { canonicalId: 'commerce.insights.suite', defaultTab: 'discover' },
-  'merchant.16688': { canonicalId: 'commerce.insights.suite', defaultTab: 'merchant' },
-  'merchant-16688': { canonicalId: 'commerce.insights.suite', defaultTab: 'merchant' },
-
-  // 3. 抖音私域互动获客 (2 合 1)
-  'douyin.engagement.suite': { canonicalId: 'douyin.engagement.suite', defaultTab: 'audience' },
-  'douyin-engagement-suite': { canonicalId: 'douyin.engagement.suite', defaultTab: 'audience' },
-  'live.audience.messenger': { canonicalId: 'douyin.engagement.suite', defaultTab: 'audience' },
-  'live-audience-messenger': { canonicalId: 'douyin.engagement.suite', defaultTab: 'audience' },
-  'comment.ai.bot': { canonicalId: 'douyin.engagement.suite', defaultTab: 'comment' },
-  'comment-ai-bot': { canonicalId: 'douyin.engagement.suite', defaultTab: 'comment' },
-
-  // 4. 线索雷达与 AI 外呼中心 (2 合 1)
-  'growth.outbound.suite': { canonicalId: 'growth.outbound.suite', defaultTab: 'radar' },
-  'growth-outbound-suite': { canonicalId: 'growth.outbound.suite', defaultTab: 'radar' },
-  'lead.growth.radar': { canonicalId: 'growth.outbound.suite', defaultTab: 'radar' },
-  'lead-growth-radar': { canonicalId: 'growth.outbound.suite', defaultTab: 'radar' },
-  'ai.outbound.bot': { canonicalId: 'growth.outbound.suite', defaultTab: 'outbound' },
-  'ai-outbound-bot': { canonicalId: 'growth.outbound.suite', defaultTab: 'outbound' },
-
-  // 5. AI 反代网关中心 (统一聚合出口 + Claude / Mistral / DeepSeek 独立号池管理)
-  'ai.proxy.hub': { canonicalId: 'ai.proxy.hub', defaultTab: 'unified' },
-  'ai-proxy-hub': { canonicalId: 'ai.proxy.hub', defaultTab: 'unified' },
-  'claude.free.proxy': { canonicalId: 'ai.proxy.hub', defaultTab: 'claude' },
-  'claude-free-proxy': { canonicalId: 'ai.proxy.hub', defaultTab: 'claude' },
-  'mistral.pool.proxy': { canonicalId: 'ai.proxy.hub', defaultTab: 'mistral' },
-  'mistral-pool-proxy': { canonicalId: 'ai.proxy.hub', defaultTab: 'mistral' },
-  'deepseek.web.proxy': { canonicalId: 'ai.proxy.hub', defaultTab: 'deepseek' },
-  'deepseek-web-proxy': { canonicalId: 'ai.proxy.hub', defaultTab: 'deepseek' },
 }
 
 export default function PluginPageView(props: { pluginId: string; initialTab?: string }) {
@@ -118,6 +63,9 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
   const preferredTab = queryTab || initialTab || resolved?.defaultTab || 'default'
 
   const [activeTab, setActiveTab] = useState<string>(preferredTab)
+  const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>(() => ({
+    [`${canonicalId}:${preferredTab}`]: true,
+  }))
   const [rankSubTab, setRankSubTab] = useState<'live' | 'cross'>('live')
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -125,6 +73,10 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
 
   useEffect(() => {
     setActiveTab(preferredTab)
+    setVisitedTabs((prev) => {
+      const k = `${canonicalId}:${preferredTab}`
+      return prev[k] ? prev : { ...prev, [k]: true }
+    })
   }, [canonicalId, preferredTab])
 
   useEffect(() => {
@@ -207,11 +159,27 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
 
   const switchTab = (next: string) => {
     setActiveTab(next)
+    setVisitedTabs((prev) => {
+      const k = `${canonicalId}:${next}`
+      return prev[k] ? prev : { ...prev, [k]: true }
+    })
     setSearchParams((prev) => {
       const n = new URLSearchParams(prev)
       n.set('tab', next)
       return n
     }, { replace: true })
+  }
+
+  // 保活渲染插件内各子 Tab：首次访问后保持挂载，切换 Tab 仅切换 display，绝不销毁正在生成/编辑的状态
+  const keepTab = (tabKey: string, currentKey: string, node: ReactNode) => {
+    const fullKey = `${canonicalId}:${tabKey}`
+    const isActive = currentKey === tabKey
+    if (!isActive && !visitedTabs[fullKey]) return null
+    return (
+      <div key={fullKey} style={{ display: isActive ? 'block' : 'none' }}>
+        {node}
+      </div>
+    )
   }
 
   const renderStatusBanner = () => {
@@ -433,9 +401,11 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
               ],
               cur,
             )}
-            {cur === 'push' && <LazySlot><Live /></LazySlot>}
-            {cur === 'recorder' && <LazySlot><Recordings /></LazySlot>}
-            {cur === 'rank' && (
+            {keepTab('push', cur, <LazySlot><Live /></LazySlot>)}
+            {keepTab('recorder', cur, <LazySlot><Recordings /></LazySlot>)}
+            {keepTab(
+              'rank',
+              cur,
               <div>
                 <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
                   <Button size="sm" kind={rankSubTab === 'live' ? 'primary' : 'ghost'} onClick={() => setRankSubTab('live')}>
@@ -446,13 +416,15 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
                   </Button>
                 </div>
                 <LazySlot>{rankSubTab === 'cross' ? <Rank /> : <LiveRank embedded />}</LazySlot>
-              </div>
+              </div>,
             )}
-            {cur === 'lottery' && <LazySlot><DanmakuLotteryView /></LazySlot>}
-            {cur === 'webhook' && (
+            {keepTab('lottery', cur, <LazySlot><DanmakuLotteryView /></LazySlot>)}
+            {keepTab(
+              'webhook',
+              cur,
               <LazySlot>
                 <PanelViewer pluginId="live.ops.suite" panelKey="webhook_bot_overview" />
-              </LazySlot>
+              </LazySlot>,
             )}
           </>,
         )}
@@ -488,14 +460,16 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
               ],
               cur,
             )}
-            {cur === 'cart' && <LazySlot><LiveCartRanker /></LazySlot>}
-            {cur === 'analytics' && <LazySlot><Analytics /></LazySlot>}
-            {cur === 'reports' && <LazySlot><AIReports /></LazySlot>}
-            {cur === 'discover' && <LazySlot><Discover /></LazySlot>}
-            {cur === 'merchant' && (
+            {keepTab('cart', cur, <LazySlot><LiveCartRanker /></LazySlot>)}
+            {keepTab('analytics', cur, <LazySlot><Analytics /></LazySlot>)}
+            {keepTab('reports', cur, <LazySlot><AIReports /></LazySlot>)}
+            {keepTab('discover', cur, <LazySlot><Discover /></LazySlot>)}
+            {keepTab(
+              'merchant',
+              cur,
               <LazySlot>
                 <PanelViewer pluginId="commerce.insights.suite" panelKey="merchant_16688" />
-              </LazySlot>
+              </LazySlot>,
             )}
           </>,
         )}
@@ -528,8 +502,8 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
               ],
               cur,
             )}
-            {cur === 'audience' && <LazySlot><AudienceMessengerTab /></LazySlot>}
-            {cur === 'comment' && <LazySlot><CommentAI embedded={true} /></LazySlot>}
+            {keepTab('audience', cur, <LazySlot><AudienceMessengerTab /></LazySlot>)}
+            {keepTab('comment', cur, <LazySlot><CommentAI embedded={true} /></LazySlot>)}
           </>,
         )}
         {deleteConfirmModal}
@@ -561,8 +535,8 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
               ],
               cur,
             )}
-            {cur === 'radar' && <LazySlot><LeadGrowthCenter embedded /></LazySlot>}
-            {cur === 'outbound' && <LazySlot><OutboundCenter embedded /></LazySlot>}
+            {keepTab('radar', cur, <LazySlot><LeadGrowthCenter embedded /></LazySlot>)}
+            {keepTab('outbound', cur, <LazySlot><OutboundCenter embedded /></LazySlot>)}
           </>,
         )}
         {deleteConfirmModal}
@@ -570,17 +544,17 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
     )
   }
 
-  // 5. 🤖 AI 反代网关中心 (统一聚合出口 + Claude / Mistral / DeepSeek 各自独立号池管理)
+  // 5. 🤖 AI 反代网关中心 (统一聚合出口 + Claude / Mistral / DeepSeek / Muse 各自独立号池管理 + 全通道历史任务追踪)
   if (canonicalId === 'ai.proxy.hub') {
-    const cur = ['unified', 'claude', 'mistral', 'deepseek'].includes(activeTab) ? activeTab : 'unified'
+    const cur = ['unified', 'claude', 'mistral', 'deepseek', 'muse', 'history'].includes(activeTab) ? activeTab : 'unified'
     return (
       <Page
         fullWidth
         title="🤖 AI 反代网关中心"
         desc={
           showDetails
-            ? '统一聚合出口 + 独立号池管理：免 API Key / 免 Base URL 一键聚合 Claude / Mistral / DeepSeek 全模型，同时保留各自号池独立运维工作台'
-            : '免配 Key 与地址：在「统一聚合出口」直接任选全部模型对话，号池可在对应标签页独立管理'
+            ? '统一聚合出口 + 独立号池管理：免 API Key / 免 Base URL 一键聚合 Claude / Mistral / DeepSeek / Muse 全模型，同时保留各自号池独立运维与多模态创作工作台'
+            : '免配 Key 与地址：在「统一聚合出口」直接任选全部模型对话，各号池与 Muse 文生图/视频可在对应标签页独立管理'
         }
         actions={actionsNode}
       >
@@ -593,17 +567,33 @@ export default function PluginPageView(props: { pluginId: string; initialTab?: s
                 { key: 'claude', label: '🧠 Claude 号池' },
                 { key: 'mistral', label: '🌪️ Mistral 号池' },
                 { key: 'deepseek', label: '🐳 DeepSeek 账号' },
+                { key: 'muse', label: '🎨 Muse 多模态号池' },
+                { key: 'history', label: '📜 全部历史任务' },
               ],
               cur,
             )}
-            {cur === 'unified' && (
+            {keepTab(
+              'unified',
+              cur,
               <LazySlot>
                 <UnifiedProxyWorkbench onManagePool={(pool) => switchTab(pool)} />
-              </LazySlot>
+              </LazySlot>,
             )}
-            {cur === 'claude' && <LazySlot><ClaudeProxyWorkbench embedded /></LazySlot>}
-            {cur === 'mistral' && <LazySlot><MistralProxyWorkbench embedded /></LazySlot>}
-            {cur === 'deepseek' && <LazySlot><DeepSeekProxyWorkbench embedded /></LazySlot>}
+            {keepTab('claude', cur, <LazySlot><ClaudeProxyWorkbench embedded /></LazySlot>)}
+            {keepTab('mistral', cur, <LazySlot><MistralProxyWorkbench embedded /></LazySlot>)}
+            {keepTab('deepseek', cur, <LazySlot><DeepSeekProxyWorkbench embedded /></LazySlot>)}
+            {keepTab('muse', cur, <LazySlot><MuseProxyWorkbench embedded /></LazySlot>)}
+            {keepTab(
+              'history',
+              cur,
+              <LazySlot>
+                <ProxyTaskHistoryPanel
+                  provider="all"
+                  title="📜 全反代通道历史任务与详细过程"
+                  subtitle="汇总 Unified / Claude / Mistral / DeepSeek / Muse 的全部调用任务，支持按通道筛选并点击查看逐阶段执行时间线、参数与输出"
+                />
+              </LazySlot>,
+            )}
           </>,
         )}
         {deleteConfirmModal}

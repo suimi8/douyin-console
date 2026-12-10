@@ -27,7 +27,9 @@ import {
 } from '../components/ui'
 import '../styles/ai-proxy.css'
 
-type ClaudeTab = 'chat' | 'accounts' | 'keys' | 'usage' | 'admin_ops'
+import ProxyTaskHistoryPanel from '../components/ProxyTaskHistoryPanel'
+
+type ClaudeTab = 'chat' | 'accounts' | 'keys' | 'usage' | 'history' | 'admin_ops'
 type ClaudeGuideStep = 'service' | 'accounts' | 'keys' | 'chat'
 type ClaudeSimpleStep = 'ready' | 'chat' | 'connect'
 type ProtocolMode = 'chat' | 'responses' | 'messages'
@@ -1236,6 +1238,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
       { key: 'accounts', label: '👥 账号池与调度', count: accountsCount },
       { key: 'keys', label: '🔑 API Keys 与接入', count: keysCount },
       { key: 'usage', label: '📊 用量与审计日志' },
+      { key: 'history', label: '📜 历史任务与过程' },
     ]
     if (isAdmin) {
       base.push({ key: 'admin_ops', label: '🛠️ 管理员运维 (CF验证与热更新)' })
@@ -1260,8 +1263,15 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
           </div>
           <div className="aip-hero-actions">
             {!status?.running ? (
-              <Button kind="primary" size="sm" busy={busySvc} onClick={() => void controlService('start')}>
-                ▶ 启动服务
+              <Button
+                kind="primary"
+                size="sm"
+                busy={busySvc}
+                disabled={accountsCount === 0}
+                title={accountsCount === 0 ? '未绑定任何账号，请先导入账号或从本机迁移后再启动反代' : undefined}
+                onClick={() => void controlService('start')}
+              >
+                {accountsCount === 0 ? '▶ 启动服务（需先绑号）' : '▶ 启动服务'}
               </Button>
             ) : isAdmin ? (
               <Button size="sm" kind="primary" onClick={() => void handleSyncLlm()}>
@@ -1296,15 +1306,24 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
             title="第 1 步：准备服务"
             tip={
               !status?.running
-                ? '点击右侧「▶ 启动服务」，等待几秒即可免费体验 Claude 对话，无需任何复杂配置。'
+                ? accountsCount === 0
+                  ? '当前 Claude 号池尚未绑定账号（零账号禁止启动空反代），请先由管理员导入账号。'
+                  : '点击右侧「▶ 启动服务」，等待几秒即可免费体验 Claude 对话，无需任何复杂配置。'
                 : accountsCount > 0
                   ? 'Claude 服务已经准备就绪，点击右侧按钮立即进入在线对话。'
                   : '服务已经启动，但当前还没有可用账号；请先补充账号或联系管理员处理后再对话。'
             }
             action={
               !status?.running ? (
-                <Button kind="primary" size="sm" busy={busySvc} onClick={() => void controlService('start')}>
-                  ▶ 启动服务
+                <Button
+                  kind="primary"
+                  size="sm"
+                  busy={busySvc}
+                  disabled={accountsCount === 0}
+                  title={accountsCount === 0 ? '未绑定账号，禁止启动空反代' : undefined}
+                  onClick={() => void controlService('start')}
+                >
+                  {accountsCount === 0 ? '需先绑定账号' : '▶ 启动服务'}
                 </Button>
               ) : (
                 <Button kind="primary" size="sm" onClick={() => setSimpleStep('chat')}>
@@ -1315,13 +1334,21 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
           />
 
           {!status?.running ? (
-            <Card title="服务准备中">
+            <Card title={accountsCount === 0 ? '尚未绑定 Claude 账号' : '服务准备中'}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
                 <span className="muted">
-                  点击「▶ 启动服务」即可开始使用 Claude AI 对话与密钥接入；如无法启动，请联系管理员协助检查。
+                  {accountsCount === 0
+                    ? '当前 Claude 号池无可用账号，不启动空反代；请联系管理员在完整视图中导入账号后再启动。'
+                    : '点击「▶ 启动服务」即可开始使用 Claude AI 对话与密钥接入；如无法启动，请联系管理员协助检查。'}
                 </span>
-                <Button kind="primary" busy={busySvc} onClick={() => void controlService('start')}>
-                  ▶ 启动服务
+                <Button
+                  kind="primary"
+                  busy={busySvc}
+                  disabled={accountsCount === 0}
+                  title={accountsCount === 0 ? '未绑定账号，禁止启动空反代' : undefined}
+                  onClick={() => void controlService('start')}
+                >
+                  {accountsCount === 0 ? '需先绑定账号' : '▶ 启动服务'}
                 </Button>
               </div>
             </Card>
@@ -1653,8 +1680,15 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
               />
             )}
             {!status?.running ? (
-              <Button kind="primary" size="sm" busy={busySvc} onClick={() => void controlService('start')}>
-                ▶ 启动服务
+              <Button
+                kind="primary"
+                size="sm"
+                busy={busySvc}
+                disabled={accountsCount === 0}
+                title={accountsCount === 0 ? '未绑定任何账号，请先导入账号或从本机迁移后再启动反代' : undefined}
+                onClick={() => void controlService('start')}
+              >
+                {accountsCount === 0 ? '▶ 启动服务（需先绑号）' : '▶ 启动服务'}
               </Button>
             ) : isAdmin ? (
               <>
@@ -1717,14 +1751,22 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
       <Tabs tabs={tabsList} active={tab} onChange={(k) => handleTabChange(k as ClaudeTab)} />
 
       {!status?.running && (
-        <Card title="服务尚未启动">
+        <Card title={accountsCount === 0 ? '未绑定账号 · 禁止启动空反代' : '服务尚未启动'}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
             <span className="muted">
-              点击上方「▶ 启动服务」拉起受管 Claude Node Sidecar 后，即可使用模型测试、账号池调度、API Key 与用量看板。
+              {accountsCount === 0
+                ? '当前 Claude 号池尚未绑定任何账号，启动空反代无意义。请先在「账号池与调度」导入账号或点上方「📂 从本机目录迁移」。'
+                : '点击右侧「▶ 立即启动 Claude 反代」拉起受管 Claude Node Sidecar 后，即可使用模型测试、账号池调度与用量看板。'}
             </span>
-            <Button kind="primary" busy={busySvc} onClick={() => void controlService('start')}>
-              ▶ 立即启动 Claude 反代
-            </Button>
+            {accountsCount === 0 ? (
+              <Button kind="primary" onClick={() => handleTabChange('accounts')}>
+                + 去导入 Claude 账号
+              </Button>
+            ) : (
+              <Button kind="primary" busy={busySvc} onClick={() => void controlService('start')}>
+                ▶ 立即启动 Claude 反代
+              </Button>
+            )}
           </div>
         </Card>
       )}
@@ -2598,6 +2640,14 @@ export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
             </Stack>
           </Modal>
         </>
+      )}
+
+      {tab === 'history' && (
+        <ProxyTaskHistoryPanel
+          provider="claude"
+          title="📜 Claude 反代 · 历史任务与详细过程"
+          subtitle="记录所有 Claude Chat / Responses / Messages / 联网搜索与抓取任务，点击可查逐阶段执行过程与原始输出"
+        />
       )}
 
       {isAdmin && (

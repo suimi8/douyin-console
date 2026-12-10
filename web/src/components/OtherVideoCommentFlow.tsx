@@ -1139,6 +1139,30 @@ export default function OtherVideoCommentFlow(props: {
               </Stack>
             </Card>
           )}
+          <StepWizardFooter
+            steps={wizardSteps}
+            activeId={step}
+            onChange={setStep}
+            pendingHint={
+              !realSendReady
+                ? '请先绑定有效抖音账号并确保评论闸门开启'
+                : '请先在上一步勾选并生成至少 1 条待发表评论'
+            }
+            readyHint="所有前置条件已就绪，点击右侧按钮即可按安全间隔批量发评"
+            finishAction={
+              <Button
+                size="sm"
+                kind="primary"
+                busy={publishBatchAction.busy}
+                disabled={!realSendReady || readyToSendItems.length === 0}
+                onClick={() => setConfirmOpen(true)}
+              >
+                {publishBatchAction.busy
+                  ? '安全间隔逐条发送中...'
+                  : `🚀 确认并批量发表评论（${readyToSendItems.length} 条）`}
+              </Button>
+            }
+          />
         </div>
       )}
 

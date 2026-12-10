@@ -11,6 +11,7 @@ import SliderVerifyModal from './SliderVerifyModal'
 import QrLogin from './QrLogin'
 import { ApiError, api } from '../api'
 import { t } from '../i18n'
+import { usePlatform } from '../PlatformContext'
 import { usePermissions } from '../hooks/usePermissions'
 import { toast } from './Toast'
 import {
@@ -59,6 +60,7 @@ export interface MstokenPublic {
 
 export interface AccountRow {
   account_id: string
+  platform?: string
   label?: string
   note?: string
   created_at?: number
@@ -74,6 +76,21 @@ export interface AccountRow {
   role_tags?: string[]
   group_name?: string
   daily_quota?: Record<string, number>
+  profile?: {
+    nickname?: string
+    avatar_url?: string
+    uid?: string
+    sec_uid?: string
+    handle?: string
+    signature?: string
+    follower_count?: number
+    following_count?: number
+    aweme_count?: number
+    favorited_count?: number
+    vip_label?: string
+    ip_location?: string
+    fetched_at?: number
+  }
 }
 
 export interface FingerprintBinding {
@@ -105,12 +122,75 @@ function asItem(v: unknown): { present: boolean | null; len: number | null } | n
 }
 
 function missingOf(rep: MaterialReport | undefined): string[] {
-  const m = rep?.missing_required
+  const m = rep?.missing_required ?? rep?.missing_cookies
   return Array.isArray(m) ? m.filter((x): x is string => typeof x === 'string') : []
 }
 
 function usableOf(rep: MaterialReport | undefined): boolean | null {
-  return typeof rep?.usable === 'boolean' ? (rep.usable as boolean) : null
+  if (typeof rep?.usable === 'boolean') return rep.usable as boolean
+  if (typeof rep?.ready === 'boolean') return rep.ready as boolean
+  return null
+}
+
+const MATERIAL_META_KEYS = new Set([
+  'usable',
+  'ready',
+  'missing_required',
+  'missing_cookies',
+  'missing_sign',
+  'cookies',
+  'sign',
+  'platform',
+  'platform_status',
+  'cookie_count',
+  'note',
+])
+
+function extractPlatformCookieEntries(
+  rep: MaterialReport | undefined,
+  requiredKeys: string[] = [],
+  optionalKeys: string[] = [],
+): { key: string; present: boolean; len: number | null; required: boolean }[] {
+  const reqSet = new Set(requiredKeys)
+  const entries = new Map<string, { present: boolean; len: number | null; required: boolean }>()
+
+  for (const k of requiredKeys) {
+    entries.set(k, { present: false, len: null, required: true })
+  }
+  for (const k of optionalKeys) {
+    if (!entries.has(k)) entries.set(k, { present: false, len: null, required: false })
+  }
+
+  if (rep && typeof rep === 'object') {
+    const ckMap = rep.cookies
+    if (ckMap && typeof ckMap === 'object' && !Array.isArray(ckMap)) {
+      for (const [k, v] of Object.entries(ckMap as Record<string, unknown>)) {
+        const item = asItem(v)
+        const present = item ? item.present === true : Boolean(v)
+        const len = item ? item.len : null
+        const prev = entries.get(k)
+        entries.set(k, {
+          present,
+          len: len ?? prev?.len ?? null,
+          required: prev?.required ?? reqSet.has(k),
+        })
+      }
+    }
+    for (const [k, v] of Object.entries(rep)) {
+      if (MATERIAL_META_KEYS.has(k)) continue
+      const item = asItem(v)
+      if (item && item.present !== null) {
+        const prev = entries.get(k)
+        entries.set(k, {
+          present: item.present,
+          len: item.len ?? prev?.len ?? null,
+          required: prev?.required ?? reqSet.has(k),
+        })
+      }
+    }
+  }
+
+  return Array.from(entries.entries()).map(([key, info]) => ({ key, ...info }))
 }
 
 /**
@@ -205,6 +285,13 @@ export default function AccountCard(props: {
 }) {
   const a = props.account
   const { isAdmin } = usePermissions()
+  const { getPlatformMeta } = usePlatform()
+  const platformId = String(a.platform || 'douyin').trim().toLowerCase() || 'douyin'
+  const isDouyin = platformId === 'douyin'
+  const platformMeta = getPlatformMeta(platformId)
+  const platformIcon = platformMeta?.icon || (isDouyin ? '🎵' : '🔌')
+  const platformName = platformMeta?.name || platformId
+  const platformColor = platformMeta?.color || (isDouyin ? '#fe2c55' : '#6366f1')
   const [edit, setEdit] = useState(false)
   const [del, setDel] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -220,6 +307,31 @@ export default function AccountCard(props: {
   const [proxyCheckResult, setProxyCheckResult] = useState<any>(null)
   const [moreOpen, setMoreOpen] = useState(false)
   const [qrOpen, setQrOpen] = useState(false)
+  const [profileBusy, setProfileBusy] = useState(false)
+  const [avatarFailed, setAvatarFailed] = useState(false)
+
+  const refreshProfile = async () => {
+    setProfileBusy(true)
+    setErr(null)
+    try {
+      const r = await api.post<{ ok?: boolean; error?: string; profile?: AccountRow['profile'] }>(
+        `/api/accounts/${encodeURIComponent(a.account_id)}/refresh_profile`,
+      )
+      if (r.ok) {
+        setAvatarFailed(false)
+        toast.success(`已同步最新资料${r.profile?.nickname ? `：${r.profile.nickname}` : ''}`, {
+          title: '账号资料已更新',
+        })
+        props.onChanged()
+      } else {
+        toast.warn(r.error || '暂未能获取最新个人资料，请确认登录态有效')
+      }
+    } catch (e) {
+      fail(e)
+    } finally {
+      setProfileBusy(false)
+    }
+  }
 
   const handleCheckProxy = async () => {
     setProxyCheckBusy(true)
@@ -305,10 +417,50 @@ export default function AccountCard(props: {
   const [lastCheckTs, setLastCheckTs] = useState<number | null>(null)
 
   // 网页登录态 ≠ 本地物料齐全：cookie 都在也可能被上游判成"用户未登录"。
-  // 这条探测是只读 profile/self，用来解释"为什么小黄车/私信没数据"。
+  // 抖音走只读 /api/accounts/{id}/login_check；非抖音平台统一走 /api/platforms/{platform}/check_account。
   const checkLogin = () => {
     setLoginBusy(true)
     setLoginMsg('')
+    if (!isDouyin) {
+      api
+        .post<{
+          ok?: boolean
+          logged_in?: boolean
+          uid?: string | number
+          mid?: string | number
+          user_id?: string | number
+          nickname?: string
+          uname?: string
+          username?: string
+          vip_label?: string
+          message?: string
+          hint?: string
+          error?: string
+        }>(`/api/platforms/${encodeURIComponent(platformId)}/check_account`, {
+          account_id: a.account_id,
+        })
+        .then((r) => {
+          setLastCheckTs(Date.now())
+          const loggedIn = typeof r.logged_in === 'boolean' ? r.logged_in : Boolean(r.ok)
+          const nick = r.nickname || r.uname || r.username || ''
+          const uidVal = r.uid ?? r.mid ?? r.user_id
+          const uidStr =
+            uidVal !== undefined && uidVal !== null && String(uidVal) !== '' ? String(uidVal) : ''
+          const msg = loggedIn
+            ? `${platformName} 登录有效${nick ? ` · ${nick}` : ''}${uidStr ? ` · uid=${uidStr}` : ''}${r.vip_label ? ` · ${r.vip_label}` : ''}`
+            : (r.message || r.hint || r.error || `${platformName} 登录态无效或已过期`)
+          setLoginMsg(msg)
+          if (loggedIn) {
+            toast.success(msg, { title: `${platformName} 登录态检测通过` })
+            props.onChanged()
+          } else {
+            toast.warn(msg, { title: `${platformName} 登录态需续期` })
+          }
+        })
+        .catch(fail)
+        .finally(() => setLoginBusy(false))
+      return
+    }
     api
       .get<{ ok?: boolean; status_code?: number | null; uid?: string; nickname?: string; hint?: string; error?: string }>(
         `/api/accounts/${encodeURIComponent(a.account_id)}/login_check`,
@@ -319,8 +471,12 @@ export default function AccountCard(props: {
           ? `网页登录有效${r.uid ? ` · uid=${r.uid}` : ''}${r.nickname ? ` · ${r.nickname}` : ''}`
           : (r.hint || r.error || `网页登录态失效 (status_code=${r.status_code})`)
         setLoginMsg(msg)
-        if (r.ok) toast.success(msg, { title: '登录态检测通过' })
-        else toast.warn(msg, { title: '登录态需续期' })
+        if (r.ok) {
+          toast.success(msg, { title: '登录态检测通过' })
+          props.onChanged()
+        } else {
+          toast.warn(msg, { title: '登录态需续期' })
+        }
       })
       .catch(fail)
       .finally(() => setLoginBusy(false))
@@ -480,42 +636,191 @@ export default function AccountCard(props: {
     `msToken: ${msOwn?.present ? `本号 (${msOwn.len ?? 0}B)` : props.mstoken?.cached ? '全局缓存' : '缺失'}`,
   ].join(' | ')
 
+  // 非抖音平台 Cookie 关键凭据存在性摘要（不展示抖音专属 UIFID/webid/msToken/IM 诊断）
+  const platCookieEntries = !isDouyin
+    ? extractPlatformCookieEntries(
+        a.material,
+        platformMeta?.required_cookies ?? [],
+        platformMeta?.optional_cookies ?? [],
+      )
+    : []
+  const platPresentCount = platCookieEntries.filter((x) => x.present).length
+  const platTotalCount = platCookieEntries.length
+  const platNote = typeof a.material?.note === 'string' ? a.material.note : ''
+  const isPlannedReady =
+    !isDouyin &&
+    (platformMeta?.status === 'planned' || a.material?.platform_status === 'planned') &&
+    missing.length === 0 &&
+    (cookies ?? 0) > 0
+
+  const platToneClass =
+    missing.length > 0
+      ? 'is-bad'
+      : usable === true || (missing.length === 0 && platPresentCount > 0)
+        ? 'is-ok'
+        : usable === false && !isPlannedReady
+          ? 'is-warn'
+          : ''
+  const platSummary =
+    missing.length > 0
+      ? `缺 ${missing.length} 项必填`
+      : platTotalCount > 0
+        ? `${platPresentCount}/${platTotalCount} 项就绪`
+        : usable === true
+          ? '凭据就绪'
+          : (cookies ?? 0) > 0
+            ? '已托管 Cookie'
+            : '待导入'
+  const platTooltip =
+    platCookieEntries.length > 0
+      ? platCookieEntries
+          .map(
+            (x) =>
+              `${x.key}${x.required ? '*' : ''}: ${x.present ? (x.len !== null ? `✓(${x.len}B)` : '✓') : '✗'}`,
+          )
+          .join(' | ')
+      : `${platformName} Cookie 项数: ${cookies ?? 0}`
+
   const statusTone = !enabled
     ? 'bad'
     : usable === true
       ? 'ok'
-      : usable === false
-        ? 'warn'
-        : 'neutral'
+      : isPlannedReady
+        ? 'info'
+        : usable === false
+          ? 'warn'
+          : 'neutral'
   const statusLabel = !enabled
     ? t('acct.disabled')
     : usable === true
       ? '有效'
-      : usable === false
-        ? '需续期'
-        : '待检测'
+      : isPlannedReady
+        ? '已托管'
+        : usable === false
+          ? '需续期'
+          : '待检测'
 
   const recentTs = lastCheckTs ?? a.last_used ?? null
+  const prof = a.profile
+  const displayNickname = (prof?.nickname || a.label || a.account_id).trim()
+  const showAvatarImg = Boolean(prof?.avatar_url && !avatarFailed)
+  const avatarInitial = (displayNickname || '?').slice(0, 1).toUpperCase()
+  const handleLabel = isDouyin
+    ? (prof?.handle ? `抖音号 ${prof.handle}` : prof?.uid ? `UID ${prof.uid}` : `ID ${shortUid}`)
+    : platformId === 'xiaohongshu'
+      ? (prof?.handle ? `小红书号 ${prof.handle}` : prof?.uid ? `UID ${prof.uid}` : `ID ${shortUid}`)
+      : (prof?.handle ? `平台号 ${prof.handle}` : prof?.uid ? `UID ${prof.uid}` : `ID ${shortUid}`)
+  const hasProfileStats =
+    prof &&
+    (typeof prof.follower_count === 'number' ||
+      typeof prof.following_count === 'number' ||
+      typeof prof.aweme_count === 'number' ||
+      typeof prof.favorited_count === 'number')
+  const fmtStat = (v?: number) => {
+    if (typeof v !== 'number') return '—'
+    if (v >= 10000) return `${(v / 10000).toFixed(1)}w`
+    return String(v)
+  }
 
   return (
     <section className={'card acct-card-clean' + (!enabled ? ' is-disabled' : '')}>
-      {/* 顶行：名称 + 角色 + 短 UID + 最多 2 个精炼徽标 */}
+      {/* 顶行：真实头像 + 昵称 + 平台徽标 + 角色 + 平台号/简介 + 状态徽标 */}
       <div className="acct-card-top">
-        <div className="acct-card-identity">
-          <div className="acct-card-title-row">
-            <h3 className="acct-card-name" title={a.label || a.account_id}>
-              {a.label || a.account_id}
-            </h3>
-            {roleLabel && <span className="acct-role-chip">{roleLabel}</span>}
-          </div>
-          <div className="acct-card-sub">
-            <span className="acct-uid" title={a.account_id}>UID {shortUid}</span>
-            {a.note ? <span className="acct-sub-sep">· {a.note}</span> : null}
-            {isAdmin && a.owner_id ? (
-              <span className="acct-sub-owner" title={`归属租户: ${a.owner_id}`}>
-                · 归属 {a.owner_id}
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 11, minWidth: 0, flex: 1 }}>
+          {showAvatarImg ? (
+            <img
+              src={prof!.avatar_url}
+              alt={displayNickname}
+              referrerPolicy="no-referrer"
+              onError={() => setAvatarFailed(true)}
+              style={{
+                width: 42,
+                height: 42,
+                borderRadius: '50%',
+                objectFit: 'cover',
+                flexShrink: 0,
+                border: '1.5px solid var(--line)',
+                background: 'var(--bg3)',
+              }}
+            />
+          ) : (
+            <div
+              aria-hidden
+              style={{
+                width: 42,
+                height: 42,
+                borderRadius: '50%',
+                flexShrink: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontWeight: 700,
+                fontSize: 16,
+                color: platformColor,
+                background: `color-mix(in srgb, ${platformColor} 14%, var(--bg3))`,
+                border: `1px solid color-mix(in srgb, ${platformColor} 30%, var(--line))`,
+              }}
+            >
+              {avatarInitial}
+            </div>
+          )}
+
+          <div className="acct-card-identity">
+            <div className="acct-card-title-row">
+              <h3 className="acct-card-name" title={displayNickname}>
+                {displayNickname}
+              </h3>
+              <span
+                className="acct-platform-chip"
+                title={`所属平台: ${platformName} (${platformId})`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '1px 8px',
+                  borderRadius: 999,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  whiteSpace: 'nowrap',
+                  color: platformColor,
+                  background: `color-mix(in srgb, ${platformColor} 12%, transparent)`,
+                  border: `1px solid color-mix(in srgb, ${platformColor} 32%, var(--line))`,
+                }}
+              >
+                <span aria-hidden>{platformIcon}</span>
+                <span>{platformName}</span>
               </span>
-            ) : null}
+              {prof?.vip_label && <Badge tone="info">{prof.vip_label}</Badge>}
+              {roleLabel && <span className="acct-role-chip">{roleLabel}</span>}
+            </div>
+            <div className="acct-card-sub">
+              <span className="acct-uid" title={prof?.uid || a.account_id}>{handleLabel}</span>
+              {prof?.nickname && a.label && a.label !== prof.nickname ? (
+                <span className="acct-sub-sep">· 备注 {a.label}</span>
+              ) : null}
+              {a.note ? <span className="acct-sub-sep">· {a.note}</span> : null}
+              {isAdmin && a.owner_id ? (
+                <span className="acct-sub-owner" title={`归属租户: ${a.owner_id}`}>
+                  · 归属 {a.owner_id}
+                </span>
+              ) : null}
+            </div>
+            {prof?.signature && (
+              <div
+                style={{
+                  marginTop: 3,
+                  fontSize: 11.5,
+                  color: 'var(--fg3)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  maxWidth: 420,
+                }}
+                title={prof.signature}
+              >
+                {prof.signature}
+              </div>
+            )}
           </div>
         </div>
 
@@ -525,16 +830,56 @@ export default function AccountCard(props: {
         </div>
       </div>
 
+      {/* 平台个人资料统计带（粉丝 / 关注 / 作品 / 获赞） */}
+      {hasProfileStats && (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+            gap: 8,
+            padding: '7px 10px',
+            borderRadius: 10,
+            background: 'var(--bg2)',
+            border: '1px solid var(--line)',
+            fontSize: 12,
+          }}
+        >
+          <div>
+            <span className="muted" style={{ fontSize: 11 }}>粉丝</span>
+            <div style={{ fontWeight: 700, color: 'var(--fg)' }}>{fmtStat(prof?.follower_count)}</div>
+          </div>
+          <div>
+            <span className="muted" style={{ fontSize: 11 }}>关注</span>
+            <div style={{ fontWeight: 700, color: 'var(--fg)' }}>{fmtStat(prof?.following_count)}</div>
+          </div>
+          <div>
+            <span className="muted" style={{ fontSize: 11 }}>作品</span>
+            <div style={{ fontWeight: 700, color: 'var(--fg)' }}>{fmtStat(prof?.aweme_count)}</div>
+          </div>
+          <div>
+            <span className="muted" style={{ fontSize: 11 }}>获赞</span>
+            <div style={{ fontWeight: 700, color: 'var(--fg)' }}>{fmtStat(prof?.favorited_count)}</div>
+          </div>
+        </div>
+      )}
+
       {/* 紧凑 4 列核心指标带 */}
       <div className="acct-card-metrics">
         <div className="acct-metric-cell">
           <span className="acct-metric-lb">Cookie 项数</span>
           <span className="acct-metric-val">{cookies ?? 0} 项</span>
         </div>
-        <div className="acct-metric-cell" title={sigTooltip}>
-          <span className="acct-metric-lb">签名材料</span>
-          <span className={`acct-metric-val ${sigToneClass}`}>{sigSummary}</span>
-        </div>
+        {isDouyin ? (
+          <div className="acct-metric-cell" title={sigTooltip}>
+            <span className="acct-metric-lb">签名材料</span>
+            <span className={`acct-metric-val ${sigToneClass}`}>{sigSummary}</span>
+          </div>
+        ) : (
+          <div className="acct-metric-cell" title={platTooltip}>
+            <span className="acct-metric-lb">关键凭据</span>
+            <span className={`acct-metric-val ${platToneClass}`}>{platSummary}</span>
+          </div>
+        )}
         <div className="acct-metric-cell" title={a.proxy_url || '本机直连 (未配独立代理)'}>
           <span className="acct-metric-lb">代理通道</span>
           <span className="acct-metric-val">{a.proxy_url ? '独立代理' : '本机直连'}</span>
@@ -552,10 +897,16 @@ export default function AccountCard(props: {
         </div>
       )}
 
-      {/* 可折叠技术详情：收敛 10 项底层指纹与签名物料 */}
+      {/* 可折叠技术详情：抖音展示签名与指纹；非抖音展示平台 Cookie 凭据摘要 */}
       <details className="acct-tech-details">
-        <summary className="acct-tech-summary">查看签名与指纹详情</summary>
+        <summary className="acct-tech-summary">
+          {isDouyin ? '查看签名与指纹详情' : `查看 ${platformName} 凭据与配置详情`}
+        </summary>
         <div className="kvlist acct-tech-kv">
+          <div className="kvitem">
+            <span className="muted">所属平台</span>
+            <span>{platformIcon} {platformName} (<Mono>{platformId}</Mono>)</span>
+          </div>
           <div className="kvitem">
             <span className="muted">账号 ID</span>
             <span><Mono>{a.account_id}</Mono></span>
@@ -571,49 +922,86 @@ export default function AccountCard(props: {
               {a.role_tags && a.role_tags.length > 0 ? ` · ${a.role_tags.join(', ')}` : ''}
             </span>
           </div>
-          <div className="kvitem">
-            <span className="muted">{t('acct.matUsable')}</span>
-            <span>{usable === true ? t('common.yes') : usable === false ? t('common.no') : t('common.unknown')}</span>
-          </div>
-          <div className="kvitem">
-            <span className="muted">{t('acct.msToken')}</span>
-            <span>
-              {msOwn?.present === true
-                ? t('acct.msTokenOwnOk', { n: msOwn.len ?? 0 })
-                : msOwn?.present === false
-                  ? t('acct.msTokenOwnAbsent')
-                  : t('common.unknown')}
-            </span>
-          </div>
-          <MstokenCacheRow mstoken={props.mstoken} />
-          <div className="kvitem">
-            <span className="muted">{t('acct.fp.title')}</span>
-            <span>
-              {fpBound ? (
-                <Mono title={t('acct.fp.maskedHint')}>{maskFp(fpg?.fp)}</Mono>
-              ) : (
-                <span className="muted">{t('acct.fp.unbound')}</span>
+          {isDouyin ? (
+            <>
+              <div className="kvitem">
+                <span className="muted">{t('acct.matUsable')}</span>
+                <span>{usable === true ? t('common.yes') : usable === false ? t('common.no') : t('common.unknown')}</span>
+              </div>
+              <div className="kvitem">
+                <span className="muted">{t('acct.msToken')}</span>
+                <span>
+                  {msOwn?.present === true
+                    ? t('acct.msTokenOwnOk', { n: msOwn.len ?? 0 })
+                    : msOwn?.present === false
+                      ? t('acct.msTokenOwnAbsent')
+                      : t('common.unknown')}
+                </span>
+              </div>
+              <MstokenCacheRow mstoken={props.mstoken} />
+              <div className="kvitem">
+                <span className="muted">{t('acct.fp.title')}</span>
+                <span>
+                  {fpBound ? (
+                    <Mono title={t('acct.fp.maskedHint')}>{maskFp(fpg?.fp)}</Mono>
+                  ) : (
+                    <span className="muted">{t('acct.fp.unbound')}</span>
+                  )}
+                </span>
+              </div>
+              <div className="kvitem">
+                <span className="muted">verifyFp</span>
+                <span>
+                  {fpBound ? (
+                    <Mono title={t('acct.fp.maskedHint')}>{maskFp(fpg?.verify_fp)}</Mono>
+                  ) : (
+                    <span className="muted">—</span>
+                  )}
+                </span>
+              </div>
+              <div className="kvitem">
+                <span className="muted">{t('acct.fp.kind')} / {t('acct.fp.updated')}</span>
+                <span>
+                  {fpBound
+                    ? `${fpg?.kind === 'custom' ? t('acct.fp.kind.custom') : t('acct.fp.kind.random')} · ${fpg?.updated_at ? fmtTime(fpg.updated_at) : '—'}`
+                    : '—'}
+                </span>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="kvitem">
+                <span className="muted">凭据体检状态</span>
+                <span>
+                  {usable === true
+                    ? '核心 Cookie 已齐全'
+                    : isPlannedReady
+                      ? '凭据已托管（平台扩展槽就绪）'
+                      : missing.length > 0
+                        ? `缺少必填项：${missing.join(', ')}`
+                        : '待进一步检测'}
+                </span>
+              </div>
+              {platCookieEntries.length > 0 && (
+                <div className="kvitem">
+                  <span className="muted">Cookie 键存在性</span>
+                  <span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                    {platCookieEntries.map((item) => (
+                      <Badge key={item.key} tone={item.present ? 'ok' : item.required ? 'bad' : 'neutral'}>
+                        {item.key} {item.present ? (item.len !== null ? `✓(${item.len}B)` : '✓') : '✗'}
+                      </Badge>
+                    ))}
+                  </span>
+                </div>
               )}
-            </span>
-          </div>
-          <div className="kvitem">
-            <span className="muted">verifyFp</span>
-            <span>
-              {fpBound ? (
-                <Mono title={t('acct.fp.maskedHint')}>{maskFp(fpg?.verify_fp)}</Mono>
-              ) : (
-                <span className="muted">—</span>
+              {platNote && (
+                <div className="kvitem">
+                  <span className="muted">平台说明</span>
+                  <span className="muted">{platNote}</span>
+                </div>
               )}
-            </span>
-          </div>
-          <div className="kvitem">
-            <span className="muted">{t('acct.fp.kind')} / {t('acct.fp.updated')}</span>
-            <span>
-              {fpBound
-                ? `${fpg?.kind === 'custom' ? t('acct.fp.kind.custom') : t('acct.fp.kind.random')} · ${fpg?.updated_at ? fmtTime(fpg.updated_at) : '—'}`
-                : '—'}
-            </span>
-          </div>
+            </>
+          )}
           <div className="kvitem">
             <span className="muted">代理地址</span>
             <span>
@@ -629,7 +1017,7 @@ export default function AccountCard(props: {
         </div>
       </details>
 
-      {/* 结构化操作底栏：核心 4-5 项主按钮 + 可折叠「更多工具」 */}
+      {/* 结构化操作底栏：核心主按钮 + 可折叠「更多工具」 */}
       <div className="acct-card-actions">
         <div className="acct-card-actions-main">
           <Button
@@ -644,9 +1032,14 @@ export default function AccountCard(props: {
           <Button size="sm" kind="default" busy={loginBusy} onClick={checkLogin}>
             检测登录态
           </Button>
-          <Button size="sm" kind="primary" onClick={() => setQrOpen(true)}>
-            扫码续期
+          <Button size="sm" kind="ghost" busy={profileBusy} onClick={() => void refreshProfile()}>
+            👤 刷新资料
           </Button>
+          {isDouyin && (
+            <Button size="sm" kind="primary" onClick={() => setQrOpen(true)}>
+              扫码续期
+            </Button>
+          )}
           <Button size="sm" kind="ghost" onClick={() => setEdit(true)}>
             {t('common.edit')}
           </Button>
@@ -664,28 +1057,32 @@ export default function AccountCard(props: {
         </Button>
       </div>
 
-      {/* 高级工具折叠区（普通租户隐藏管理员专用的「从 PC 客户端导入」） */}
+      {/* 高级工具折叠区（非抖音账号隐藏抖音专属 IM / PC 客户端 / 设备指纹 / 滑块工具） */}
       {moreOpen && (
         <div className="acct-more-menu">
           <div className="acct-more-btns">
             <MaterialButton accountId={a.account_id} />
-            {isAdmin && (
+            {isDouyin && isAdmin && (
               <Button size="sm" kind="primary" busy={pcBusy} onClick={importPc}>
                 {t('acct.pcImportBtn')}
               </Button>
             )}
-            <Button size="sm" kind="ghost" onClick={() => setPasteOpen(true)}>
-              {t('acct.imPasteBtn')}
-            </Button>
-            <Button size="sm" kind="ghost" busy={imBusy} onClick={checkIm}>
-              {t('acct.checkImBtn')}
-            </Button>
-            <Button size="sm" kind="ghost" busy={imBusy} onClick={diagIm}>
-              {t('acct.imDiagBtn')}
-            </Button>
-            <Button size="sm" kind="ghost" busy={clearBusy} onClick={clearIm}>
-              {t('acct.imClearBtn')}
-            </Button>
+            {isDouyin && (
+              <>
+                <Button size="sm" kind="ghost" onClick={() => setPasteOpen(true)}>
+                  {t('acct.imPasteBtn')}
+                </Button>
+                <Button size="sm" kind="ghost" busy={imBusy} onClick={checkIm}>
+                  {t('acct.checkImBtn')}
+                </Button>
+                <Button size="sm" kind="ghost" busy={imBusy} onClick={diagIm}>
+                  {t('acct.imDiagBtn')}
+                </Button>
+                <Button size="sm" kind="ghost" busy={clearBusy} onClick={clearIm}>
+                  {t('acct.imClearBtn')}
+                </Button>
+              </>
+            )}
             <Button
               size="sm"
               kind="ghost"
@@ -695,15 +1092,19 @@ export default function AccountCard(props: {
             >
               🔍 测出口 IP
             </Button>
-            <Button size="sm" kind="ghost" busy={fpBusy} onClick={randomizeFingerprint}>
-              {t('acct.fp.randomBtn')}
-            </Button>
-            <Button size="sm" kind="ghost" onClick={() => setFpEdit(true)}>
-              {t('acct.fp.customBtn')}
-            </Button>
-            <Button size="sm" kind="ghost" onClick={() => setSliderOpen(true)}>
-              🧩 安全校验 (滑块)
-            </Button>
+            {isDouyin && (
+              <>
+                <Button size="sm" kind="ghost" busy={fpBusy} onClick={randomizeFingerprint}>
+                  {t('acct.fp.randomBtn')}
+                </Button>
+                <Button size="sm" kind="ghost" onClick={() => setFpEdit(true)}>
+                  {t('acct.fp.customBtn')}
+                </Button>
+                <Button size="sm" kind="ghost" onClick={() => setSliderOpen(true)}>
+                  🧩 安全校验 (滑块)
+                </Button>
+              </>
+            )}
           </div>
           <div className="acct-more-toggle">
             <Toggle
@@ -754,20 +1155,22 @@ export default function AccountCard(props: {
         </div>
       )}
 
-      <Modal
-        open={qrOpen}
-        title={`扫码续期 · ${a.label || a.account_id}`}
-        onClose={() => setQrOpen(false)}
-        width={640}
-      >
-        <QrLogin
-          onImported={() => {
-            setQrOpen(false)
-            toast.success(`账号「${a.label || a.account_id}」扫码续期完成！`, { title: '续期成功' })
-            props.onChanged()
-          }}
-        />
-      </Modal>
+      {isDouyin && (
+        <Modal
+          open={qrOpen}
+          title={`扫码续期 · ${a.label || a.account_id}`}
+          onClose={() => setQrOpen(false)}
+          width={640}
+        >
+          <QrLogin
+            onImported={() => {
+              setQrOpen(false)
+              toast.success(`账号「${a.label || a.account_id}」扫码续期完成！`, { title: '续期成功' })
+              props.onChanged()
+            }}
+          />
+        </Modal>
+      )}
 
       <EditModal
         open={edit}
@@ -779,72 +1182,78 @@ export default function AccountCard(props: {
         }}
       />
 
-      <FingerprintModal
-        open={fpEdit}
-        account={a}
-        onClose={() => setFpEdit(false)}
-        onSaved={() => {
-          setFpEdit(false)
-          props.onChanged()
-        }}
-      />
+      {isDouyin && (
+        <FingerprintModal
+          open={fpEdit}
+          account={a}
+          onClose={() => setFpEdit(false)}
+          onSaved={() => {
+            setFpEdit(false)
+            props.onChanged()
+          }}
+        />
+      )}
 
-      <SliderVerifyModal
-        open={sliderOpen}
-        onClose={() => setSliderOpen(false)}
-        onSuccess={() => {
-          props.onChanged()
-        }}
-        accountId={a.account_id}
-        scene="account"
-        title={`账号安全校验 (手动过滑块) · ${a.label || a.account_id}`}
-        hint="完成滑块拼图以更新该账号的设备指纹与安全校验物料"
-      />
+      {isDouyin && (
+        <SliderVerifyModal
+          open={sliderOpen}
+          onClose={() => setSliderOpen(false)}
+          onSuccess={() => {
+            props.onChanged()
+          }}
+          accountId={a.account_id}
+          scene="account"
+          title={`账号安全校验 (手动过滑块) · ${a.label || a.account_id}`}
+          hint="完成滑块拼图以更新该账号的设备指纹与安全校验物料"
+        />
+      )}
 
       {/* W4: 粘贴导入 IM 会话 —— 内容只在受控 state，关弹窗即清空 */}
-      <Modal
-        open={pasteOpen}
-        title={t('acct.imPasteTitle')}
-        onClose={() => {
-          setPasteOpen(false)
-          setPasteText('')
-        }}
-        footer={
-          <>
-            <Button
-              kind="ghost"
-              onClick={() => {
-                setPasteOpen(false)
-                setPasteText('')
-              }}
-            >
-              {t('common.cancel')}
-            </Button>
-            <Button
-              kind="primary"
-              busy={pasteBusy}
-              disabled={!pasteText.trim()}
-              onClick={importPaste}
-            >
-              {t('acct.imPasteBtn')}
-            </Button>
-          </>
-        }
-      >
-        <Stack gap={8}>
-          <p className="muted hint" style={{ margin: 0 }}>
-            {t('acct.imPasteHint')}
-          </p>
-          <Field label={t('acct.imPastePlaceholder')}>
-            <Textarea
-              rows={6}
-              value={pasteText}
-              onChange={(v: string) => setPasteText(v)}
-              placeholder={t('acct.imPastePlaceholder')}
-            />
-          </Field>
-        </Stack>
-      </Modal>
+      {isDouyin && (
+        <Modal
+          open={pasteOpen}
+          title={t('acct.imPasteTitle')}
+          onClose={() => {
+            setPasteOpen(false)
+            setPasteText('')
+          }}
+          footer={
+            <>
+              <Button
+                kind="ghost"
+                onClick={() => {
+                  setPasteOpen(false)
+                  setPasteText('')
+                }}
+              >
+                {t('common.cancel')}
+              </Button>
+              <Button
+                kind="primary"
+                busy={pasteBusy}
+                disabled={!pasteText.trim()}
+                onClick={importPaste}
+              >
+                {t('acct.imPasteBtn')}
+              </Button>
+            </>
+          }
+        >
+          <Stack gap={8}>
+            <p className="muted hint" style={{ margin: 0 }}>
+              {t('acct.imPasteHint')}
+            </p>
+            <Field label={t('acct.imPastePlaceholder')}>
+              <Textarea
+                rows={6}
+                value={pasteText}
+                onChange={(v: string) => setPasteText(v)}
+                placeholder={t('acct.imPastePlaceholder')}
+              />
+            </Field>
+          </Stack>
+        </Modal>
+      )}
 
       <Confirm
         open={del}
@@ -958,9 +1367,21 @@ function MaterialButton(props: { accountId: string }) {
 }
 
 function MaterialTable(props: { report: MaterialReport }) {
-  const rows = Object.entries(props.report)
-    .filter(([k]) => k !== 'usable' && k !== 'missing_required')
-    .map(([k, v]) => ({ key: k, item: asItem(v) }))
+  const rowMap = new Map<string, { present: boolean | null; len: number | null } | null>()
+  for (const [k, v] of Object.entries(props.report)) {
+    if (MATERIAL_META_KEYS.has(k)) continue
+    rowMap.set(k, asItem(v))
+  }
+  const ckMap = props.report.cookies
+  if (ckMap && typeof ckMap === 'object' && !Array.isArray(ckMap)) {
+    for (const [k, v] of Object.entries(ckMap as Record<string, unknown>)) {
+      if (rowMap.has(k)) continue
+      const item = asItem(v)
+      rowMap.set(k, item ?? { present: Boolean(v), len: null })
+    }
+  }
+  const rows = Array.from(rowMap.entries())
+    .map(([key, item]) => ({ key, item }))
     .sort((x, y) => Number(y.item?.present === true) - Number(x.item?.present === true))
   const missing = missingOf(props.report)
   const usable = usableOf(props.report)

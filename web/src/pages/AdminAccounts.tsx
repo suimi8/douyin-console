@@ -2,10 +2,12 @@ import { useEffect, useState, useCallback, useMemo } from 'react'
 import { api, ApiError } from '../api'
 import type { SaaSUser } from '../types'
 import { useAuth } from '../AuthContext'
+import { usePlatform } from '../PlatformContext'
 import { toast } from '../components/Toast'
 
 interface GlobalAccount {
   account_id: string
+  platform?: string
   label?: string
   owner_id?: string
   note?: string
@@ -26,10 +28,12 @@ interface GlobalAccount {
 
 export default function AdminAccounts() {
   const { user: currentUser } = useAuth()
+  const { platforms, getPlatformMeta } = usePlatform()
   const [accounts, setAccounts] = useState<GlobalAccount[]>([])
   const [users, setUsers] = useState<SaaSUser[]>([])
   const [loading, setLoading] = useState(true)
   const [filterOwner, setFilterOwner] = useState<string>('all')
+  const [filterPlatform, setFilterPlatform] = useState<string>('all')
   const [checkResult, setCheckResult] = useState<Record<string, { ok?: boolean; hint?: string; busy?: boolean }>>({})
   const [error, setError] = useState<string | null>(null)
 
@@ -66,9 +70,13 @@ export default function AdminAccounts() {
   }, [users])
 
   const filteredAccounts = useMemo(() => {
-    if (filterOwner === 'all') return accounts
-    return accounts.filter((a) => (a.owner_id || 'admin') === filterOwner)
-  }, [accounts, filterOwner])
+    return accounts.filter((a) => {
+      if (filterOwner !== 'all' && (a.owner_id || 'admin') !== filterOwner) return false
+      const plat = String(a.platform || 'douyin').toLowerCase()
+      if (filterPlatform !== 'all' && plat !== filterPlatform) return false
+      return true
+    })
+  }, [accounts, filterOwner, filterPlatform])
 
   const handleCheckLogin = async (accountId: string) => {
     setCheckResult((prev) => ({ ...prev, [accountId]: { busy: true } }))
@@ -119,11 +127,25 @@ export default function AdminAccounts() {
             租户账号资产看板
           </h2>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
-            跨租户统一监控全部托管抖音账号 · 实时检测登录态与签名物料健康度
+            跨租户与多平台统一监控全部托管账号 · 实时检测登录态与凭据物料健康度
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-          <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>按租户筛选:</span>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>平台:</span>
+          <select
+            className="input"
+            value={filterPlatform}
+            onChange={(e) => setFilterPlatform(e.target.value)}
+            style={{ width: 145 }}
+          >
+            <option value="all">全部平台 ({accounts.length})</option>
+            {platforms.map((pl) => (
+              <option key={pl.platform_id} value={pl.platform_id}>
+                {pl.icon} {pl.name} ({accounts.filter((a) => String(a.platform || 'douyin').toLowerCase() === pl.platform_id).length})
+              </option>
+            ))}
+          </select>
+          <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>租户:</span>
           <select
             className="input"
             value={filterOwner}
@@ -191,7 +213,23 @@ export default function AdminAccounts() {
                       </span>
                     </td>
                     <td style={{ padding: '14px 18px' }}>
-                      <div style={{ fontWeight: 600 }}>{a.label || a.account_id}</div>
+                      {(() => {
+                        const pm = getPlatformMeta(a.platform || 'douyin')
+                        return (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span style={{ fontWeight: 600 }}>{a.label || a.account_id}</span>
+                            <span style={{
+                              padding: '1px 6px',
+                              borderRadius: 6,
+                              fontSize: 11,
+                              background: 'var(--bg-secondary, rgba(0,0,0,0.06))',
+                              color: 'var(--text-muted)',
+                            }}>
+                              {pm ? `${pm.icon} ${pm.name}` : (a.platform || 'douyin')}
+                            </span>
+                          </div>
+                        )
+                      })()}
                       <div style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'monospace' }}>{a.account_id}</div>
                     </td>
                     <td style={{ padding: '14px 18px' }}>

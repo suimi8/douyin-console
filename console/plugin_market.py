@@ -27,6 +27,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from . import plugin_manifest as pm_mod
 from .plugin_manifest import (ManifestError, permission_catalog,
                               validate_manifest)
 
@@ -276,6 +277,19 @@ def scan_plugin_code(py_sources: List[str],
     return findings
 
 
+def _is_official_sidecar_runtime(base: Path, file_path: Path) -> bool:
+    """官方内置 ai-proxy-hub 插件的外部独立 Sidecar 运行时 (runtime/muse/*)
+    由宿主 ai_proxy_manager 作为隔离外部进程启停，绝不由 plugin_host 沙箱导入，
+    仅对该白名单路径豁免沙箱 AST 扫描。"""
+    if base.name != "ai-proxy-hub":
+        return False
+    try:
+        rel_parts = file_path.relative_to(base).parts
+    except ValueError:
+        return False
+    return len(rel_parts) >= 2 and rel_parts[0] == "runtime" and rel_parts[1] == "muse"
+
+
 def read_dir_py_sources(root: Any) -> List[str]:
     """读取插件目录下全部 .py 源码文本 (超限或不可读时返回 fail-closed 哨兵)。"""
     base = Path(root)
@@ -285,7 +299,7 @@ def read_dir_py_sources(root: Any) -> List[str]:
     try:
         files = sorted(
             f for f in base.rglob("*.py")
-            if "__pycache__" not in f.parts
+            if "__pycache__" not in f.parts and not _is_official_sidecar_runtime(base, f)
         )
     except OSError as exc:
         return [_ScanViolationSentinel("扫描插件目录失败: %s" % exc)]
@@ -380,7 +394,7 @@ def _entry_py_pairs(entry: Dict[str, Any]) -> List[tuple]:
         elif p.is_dir():
             files = sorted(
                 f for f in p.rglob("*.py")
-                if "__pycache__" not in f.parts
+                if "__pycache__" not in f.parts and not _is_official_sidecar_runtime(p, f)
             )
             if len(files) > _SCAN_MAX_FILES:
                 pairs.append((
@@ -525,6 +539,9 @@ class PluginMarket:
             entry.update({k: mf.get(k) for k in
                           ("name", "version", "author", "description",
                            "permissions", "event_subscriptions", "ui", "tags")})
+            plat, plats = pm_mod.normalize_plugin_platforms(mf)
+            entry["platform"] = plat
+            entry["platforms"] = plats
             entry["valid"] = True
         except Exception as e:                      # noqa: BLE001
             entry["valid"] = False
@@ -551,6 +568,9 @@ class PluginMarket:
                 entry.update({k: mf.get(k) for k in
                               ("name", "version", "author", "description",
                                "permissions", "event_subscriptions", "ui", "tags")})
+                plat, plats = pm_mod.normalize_plugin_platforms(mf)
+                entry["platform"] = plat
+                entry["platforms"] = plats
                 entry["valid"] = True
                 entry["zip_files"] = len(names)
         except Exception as e:                      # noqa: BLE001
@@ -644,19 +664,27 @@ class PluginMarket:
         return pid[:-4] if pid.lower().endswith(".zip") else pid
 
     def search(self, q: str = "", category: str = "",
-               limit: int = 100, only_valid: bool = False
+               limit: int = 100, only_valid: bool = False,
+               platform: str = "", strict_platform: bool = False
                ) -> List[Dict[str, Any]]:
         out = self.index()
         q = (q or "").strip().lower()
         if q:
             def hit(e: Dict[str, Any]) -> bool:
                 blob = " ".join(str(e.get(k) or "") for k in
-                                ("plugin_id", "name", "description", "author"))
+                                ("plugin_id", "name", "description", "author", "platform"))
                 return q in blob.lower()
             out = [e for e in out if hit(e)]
         if category:
             out = [e for e in out
                    if category in (e.get("categories") or [])]
+        if platform and str(platform).strip().lower() != "all":
+            out = [
+                e for e in out
+                if pm_mod.plugin_matches_platform(
+                    e, platform, strict=bool(strict_platform)
+                )
+            ]
         if only_valid:
             out = [e for e in out if e.get("valid")]
         return out[:max(1, int(limit))]

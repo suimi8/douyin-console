@@ -237,8 +237,13 @@ def _is_public_path(path: str, method: str = "GET") -> bool:
     """豁免判定: 健康 API、静态资源 (非 /api 前缀) 放行; docs 面不豁免。"""
     if path in _DOCS_PATHS:
         return False
-    # 商城与广告位只对 GET 放行公开浏览
-    if method == "GET" and (path.startswith("/api/ads/slots") or path.startswith("/api/self_products") or path.startswith("/api/mall/config")):
+    # 商城与广告位只对 GET 放行公开浏览；平台目录 GET /api/platforms 也公开元数据（内部匿名零租户泄露）
+    if method == "GET" and (
+        path == "/api/platforms"
+        or path.startswith("/api/ads/slots")
+        or path.startswith("/api/self_products")
+        or path.startswith("/api/mall/config")
+    ):
         return True
     for p in _PUBLIC_API_PATHS:
         if path == p or path.startswith(p + "/"):
@@ -354,6 +359,10 @@ def _verify_zero_trust_access(user_info: dict, method: str, path: str) -> tuple[
     if any(path.startswith(p) for p in admin_paths):
         return False, "无权访问系统管理与运营面板，该模块仅对系统管理员开放", "ADMIN_REQUIRED"
 
+    # 平台独立配置仅限系统管理员读写
+    if path.startswith("/api/platforms/") and path.endswith("/settings"):
+        return False, "平台配置管理仅对系统管理员开放", "ADMIN_REQUIRED"
+
     # CRIT-04: 从服务端本地文件导入账号 Cookie 仅限系统管理员
     if path == "/api/accounts/import" or path.startswith("/api/accounts/import/"):
         return False, "从服务端文件导入账号仅对系统管理员开放", "ADMIN_REQUIRED"
@@ -378,11 +387,12 @@ def _verify_zero_trust_access(user_info: dict, method: str, path: str) -> tuple[
         if role != "admin":
             return False, "插件全局治理、底层代码导入、重载升级与脚手架开发仅对系统管理员开放", "ADMIN_REQUIRED"
 
-    # 内置 AI 反代插件 (Claude / Mistral / DeepSeek / Unified) 的特权运维端点仅限系统管理员
+    # 内置 AI 反代插件 (Claude / Mistral / DeepSeek / Muse / Unified) 的特权运维端点仅限系统管理员
     if path.startswith((
         "/api/ai_proxies/claude/admin",
         "/api/ai_proxies/mistral/admin",
         "/api/ai_proxies/deepseek/admin",
+        "/api/ai_proxies/muse/admin",
         "/api/ai_proxies/unified/admin",
     )):
         return False, "该内置 AI 反代高级管理功能仅对系统管理员开放", "ADMIN_REQUIRED"
@@ -403,7 +413,7 @@ def _verify_zero_trust_access(user_info: dict, method: str, path: str) -> tuple[
         "/api/features",
         "/api/collector/status",
         "/api/stats",
-    ) or path.startswith(("/api/audit/", "/api/verify/slider/")):
+    ) or path.startswith(("/api/audit/", "/api/verify/slider/", "/api/platforms")):
         return True, "", ""
 
     # GET /api/accounts 或带有 account_id 的基础账号读操作放行
@@ -459,8 +469,8 @@ def _verify_zero_trust_access(user_info: dict, method: str, path: str) -> tuple[
     if path.startswith(("/api/llm/providers", "/api/llm/models")) and method in ("POST", "PUT", "PATCH", "DELETE"):
         return False, "无权配置大模型底座与供应商，该操作仅对系统管理员开放", "ADMIN_REQUIRED"
 
-    # 9. AI 创作与文案大模型特权 (只要用户登录即可使用内置 AI 反代模型)
-    if path.startswith(("/api/ai/", "/api/llm/", "/api/comment_ai/", "/api/leads/", "/api/outbound/", "/api/ai_proxies/")):
+    # 9. AI 创作与文案大模型特权 (只要用户登录即可使用内置 AI 反代模型、全平台素材库与作品发布)
+    if path.startswith(("/api/ai/", "/api/llm/", "/api/comment_ai/", "/api/leads/", "/api/outbound/", "/api/ai_proxies/", "/api/media_assets", "/api/platforms/douyin/publish", "/api/publish/")):
         # 只要经过 TokenAuthMiddleware 认证的合法用户 (包括 VIP0/VIP1/VIP2/VIP3 及 Admin)，直接放行
         return True, "", ""
 
@@ -718,6 +728,13 @@ def _dispatch_auto_audit(
     }:
         return
 
+    if path == "/api/platforms/xiaohongshu/protocol/poll":
+        return
+    if method == "GET" and path.startswith("/api/platforms/xiaohongshu/media/"):
+        return
+    if method == "GET" and path.startswith("/api/media_assets/") and path.endswith("/file"):
+        return
+
     # 过滤常规只读轮询 GET 接口 (写操作 POST/PATCH/DELETE 100% 留存)
     if method == "GET" and path in {
         "/api/accounts",
@@ -755,6 +772,24 @@ def _dispatch_auto_audit(
         action_group = "PARSE"
         action_name = "MEDIA_PARSE"
         cost_quota = 1
+    elif path.startswith("/api/platforms/") and path.endswith("/parse"):
+        action_group = "PARSE"
+        action_name = "PLATFORM_CONTENT_PARSE"
+        cost_quota = 1
+    elif path.startswith("/api/platforms/") and path.endswith("/check_account"):
+        action_group = "ACCOUNT"
+        action_name = "PLATFORM_ACCOUNT_CHECK"
+    elif path == "/api/platforms/xiaohongshu/publish" and method == "POST":
+        action_group = "PUBLISH"
+        action_name = "XHS_PROTOCOL_PUBLISH"
+        cost_quota = 1
+    elif path.startswith("/api/platforms/xiaohongshu/studio/") and method == "POST":
+        action_group = "AI"
+        action_name = "XHS_STUDIO_GENERATE"
+        cost_quota = 1 if path.endswith(("/generate", "/ideas")) else 0
+    elif path.startswith("/api/platforms/xiaohongshu/protocol/"):
+        action_group = "ACCOUNT"
+        action_name = "XHS_PROTOCOL_AUTH"
     elif "/user/batch/tasks" in path:
         action_group = "COLLECT"
         action_name = "BATCH_SCRAPE_TASK"

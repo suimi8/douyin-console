@@ -24,14 +24,27 @@
 //   * 安装前一定要 Confirm 并把申请的权限(尤其高危)摊开给用户看。
 //   * 卸载一定会删本机安装目录, 必须 Confirm 且写明后果。
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ApiError, api, useAction, useQuery } from '../api'
 import { useAuth } from '../AuthContext'
+import {
+  formatPlatformBadge,
+  pluginMatchesPlatform,
+  usePlatform,
+} from '../PlatformContext'
 import { t , useLang } from '../i18n'
 import { Markdown } from '../components/Markdown'
 import PluginWizard from '../components/PluginWizard'
 import PageSettings from '../components/settings/PageSettings'
+import {
+  StepStageBanner,
+  StepWizardBar,
+  StepWizardFooter,
+  useStepFlowMode,
+  type StepFlowMode,
+  type WizardStepDef,
+} from '../components/StepWizard'
 import {
   Async,
   Badge,
@@ -90,6 +103,8 @@ interface InstalledPlugin {
   version?: string
   author?: string
   description?: string
+  platform?: string
+  platforms?: string[]
   permissions?: string[]
   event_subscriptions?: string[]
   /** public() 只给面板 key 列表, 不含 schema */
@@ -180,6 +195,7 @@ interface MarketEntry {
   manifest_plugin_id?: string
   manifest?: Record<string, any>
   source?: string
+  tier?: string
   kind?: string
   path?: string
   sha256?: string
@@ -189,6 +205,8 @@ interface MarketEntry {
   version?: string
   author?: string
   description?: string
+  platform?: string
+  platforms?: string[]
   tags?: string[]
   permissions?: string[]
   event_subscriptions?: string[]
@@ -440,15 +458,30 @@ export default function Plugins() {
   // 订阅语言切换：让 t() 的文案随中/EN 切换重渲染
   useLang()
   const { user } = useAuth()
+  const { platforms, activePlatform } = usePlatform()
   const isAdmin = user?.role === 'admin'
   const [tab, setTab] = useState<'market' | 'installed'>('market')
+  const [platformFilter, setPlatformFilter] = useState<string>(activePlatform || 'all')
   const [wizard, setWizard] = useState(false)
+
+  useEffect(() => {
+    setPlatformFilter(activePlatform || 'all')
+  }, [activePlatform])
 
   const listQ = useQuery<PluginsListResp>(() => api.get<PluginsListResp>('/api/plugins'), [])
   // catalog 是权限说明的唯一出处, 单独拉一次; 拉不到时退回 /api/plugins 里附的那份。
   const catalogQ = useQuery<Catalog>(() => api.get<Catalog>('/api/plugins/catalog'), [])
 
   const plugins = listQ.data?.plugins ?? []
+  const filteredInstalledPlugins = useMemo(
+    () =>
+      platformFilter === 'all'
+        ? plugins
+        : plugins.filter((p) =>
+            pluginMatchesPlatform(p, platformFilter, platformFilter === 'global'),
+          ),
+    [plugins, platformFilter],
+  )
   const catalog = catalogQ.data?.permissions ? catalogQ.data : listQ.data?.catalog
   const host = listQ.data?.host
 
@@ -463,8 +496,8 @@ export default function Plugins() {
       title="插件与市场"
       desc={
         isAdmin
-          ? '管理员全局最高权限视图：统一管理全站 5 大整合插件套件的上架放行、禁普通用户、全局启停、卸载重装与底层导入'
-          : '个人插件自选工作台：初始列表为空，可从市场按需安装、停用、删除或一键重新安装插件（租户隔离，不影响他人）'
+          ? '多平台聚合插件治理中心：按平台筛选与管理全局通用插件及各平台专属插件套件，支持放行策略、全局启停、卸载重装与底层导入'
+          : '多平台个人插件工作台：按目标平台按需安装、停用、删除或一键重新安装插件（严格按租户与平台隔离，不影响他人）'
       }
       actions={
         <>
@@ -505,20 +538,72 @@ export default function Plugins() {
       <Tabs
         tabs={[
           { key: 'market', label: '🛍️ 插件市场' },
-          { key: 'installed', label: isAdmin ? '🧩 全局插件管理' : '🧩 我的已装插件', count: plugins.length },
+          {
+            key: 'installed',
+            label: isAdmin ? '🧩 全局插件管理' : '🧩 我的已装插件',
+            count: filteredInstalledPlugins.length,
+          },
         ]}
         active={tab}
         onChange={(k) => setTab(k as 'market' | 'installed')}
       />
 
+      {/* 多平台筛选胶囊栏：按「全部 / 全平台通用 / 抖音 / 小红书 / B站 / 快手 / 视频号」快速切换插件生态 */}
+      <div
+        className="hstack"
+        style={{
+          flexWrap: 'wrap',
+          gap: 6,
+          padding: '8px 12px',
+          borderRadius: 10,
+          border: '1px solid var(--line)',
+          background: 'var(--bg2)',
+        }}
+      >
+        <span className="muted hint" style={{ fontWeight: 600, marginRight: 4 }}>
+          按平台筛选：
+        </span>
+        <Button
+          size="sm"
+          kind={platformFilter === 'all' ? 'primary' : 'ghost'}
+          onClick={() => setPlatformFilter('all')}
+        >
+          🌐 全部平台
+        </Button>
+        <Button
+          size="sm"
+          kind={platformFilter === 'global' ? 'primary' : 'ghost'}
+          onClick={() => setPlatformFilter('global')}
+        >
+          ✨ 全平台通用
+        </Button>
+        {platforms.map((pl) => (
+          <Button
+            key={pl.platform_id}
+            size="sm"
+            kind={platformFilter === pl.platform_id ? 'primary' : 'ghost'}
+            onClick={() => setPlatformFilter(pl.platform_id)}
+          >
+            {pl.icon} {pl.name}
+            {pl.status === 'planned' ? ' (扩展槽)' : ''}
+          </Button>
+        ))}
+      </div>
+
       {tab === 'market' ? (
-        <MarketTab isAdmin={isAdmin} catalog={catalog} installed={plugins} onInstalled={refreshAll} />
+        <MarketTab
+          isAdmin={isAdmin}
+          catalog={catalog}
+          installed={plugins}
+          platformFilter={platformFilter}
+          onInstalled={refreshAll}
+        />
       ) : (
         <InstalledTab
           isAdmin={isAdmin}
           loading={listQ.loading}
           error={listQ.error}
-          plugins={listQ.data ? plugins : null}
+          plugins={listQ.data ? filteredInstalledPlugins : null}
           catalog={catalog}
           catalogBroken={!!catalogQ.error && !catalog}
           host={host}
@@ -647,6 +732,7 @@ function InstalledTab(props: {
   onGoMarket: () => void
 }) {
   const navigate = useNavigate()
+  const { platforms } = usePlatform()
   const plugins = props.plugins ?? []
   const [selected, setSelected] = useState<string | null>(null)
   const [uninstallId, setUninstallId] = useState<string | null>(null)
@@ -817,7 +903,19 @@ function InstalledTab(props: {
                   key: 'name',
                   label: t('plugin.col.name'),
                   clip: 24,
-                  render: (p) => <span className="clip2">{p.name || p.plugin_id}</span>,
+                  render: (p) => {
+                    const pb = formatPlatformBadge(p.platform, platforms, p.platforms)
+                    return (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                        <span className="clip2">{p.name || p.plugin_id}</span>
+                        <div>
+                          <Badge tone={pb.tone}>
+                            {pb.icon} {pb.label}
+                          </Badge>
+                        </div>
+                      </div>
+                    )
+                  },
                 },
                 {
                   key: 'description',
@@ -1804,13 +1902,21 @@ function PanelForm(props: { pluginId: string; data: unknown }) {
 
 // ================================================================= 市场
 
+type MarketInstallStepId = 'select' | 'static_check' | 'ai_review' | 'install'
+const MARKET_INSTALL_FLOW_KEY = 'plugins.market_install'
+
 function MarketTab(props: {
   isAdmin: boolean
   catalog?: Catalog
   installed: InstalledPlugin[]
+  platformFilter: string
   onInstalled: () => void
 }) {
   const navigate = useNavigate()
+  const { platforms } = usePlatform()
+  const [flowMode, setFlowMode] = useStepFlowMode(MARKET_INSTALL_FLOW_KEY, 'sequential')
+  const [wizardStep, setWizardStep] = useState<MarketInstallStepId>('select')
+  const inspectRef = useRef<HTMLDivElement | null>(null)
   const [q, setQ] = useState('')
   const [query, setQuery] = useState('')
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -1824,8 +1930,25 @@ function MarketTab(props: {
   const [cardBusyKey, setCardBusyKey] = useState<string | null>(null)
 
   const listQ = useQuery<{ entries?: MarketEntry[] }>(
-    () => api.get<{ entries?: MarketEntry[] }>('/api/plugins/market', { q: query, limit: 200 }),
-    [query],
+    () =>
+      api.get<{ entries?: MarketEntry[] }>('/api/plugins/market', {
+        q: query,
+        limit: 200,
+        platform: props.platformFilter === 'all' ? undefined : props.platformFilter,
+        strict_platform: props.platformFilter === 'global' ? 1 : undefined,
+      }),
+    [query, props.platformFilter],
+  )
+  // 仅管理员查询 plugins.require_ai_review 策略，用来判断第 3 步 AI 研判是必选还是可选
+  const pluginSettingsQ = useQuery<{ values?: Record<string, unknown> }>(
+    () => api.get<{ values?: Record<string, unknown> }>('/api/settings', { category: 'plugins' }),
+    [props.isAdmin],
+    { enabled: props.isAdmin },
+  )
+  const policyRequireAiReview = Boolean(
+    pluginSettingsQ.data?.values?.require_ai_review ??
+      pluginSettingsQ.data?.values?.['plugins.require_ai_review'] ??
+      false,
   )
   const entries = listQ.data?.entries ?? []
   const installedById = useMemo(() => {
@@ -1858,6 +1981,89 @@ function MarketTab(props: {
     return Boolean(installedRecordOf(e)?.enabled)
   }
 
+  const needAiReviewFor = (entry: MarketEntry | null): boolean => {
+    if (!props.isAdmin || !entry) return false
+    const isImported = entry.tier === 'imported' || entry.source === 'imported'
+    if (isImported) return false
+    const rev = reviews[entry.plugin_id]
+    if (rev && rev.advisory === false) return true
+    return policyRequireAiReview
+  }
+
+  const buildWizardSteps = (entry: MarketEntry | null): WizardStepDef<MarketInstallStepId>[] => {
+    const sid = entry?.plugin_id ?? null
+    const chk = sid ? checks[sid] : undefined
+    const rev = sid ? reviews[sid] : undefined
+    const verdict = aiVerdict(rev?.review)
+    const needAi = needAiReviewFor(entry)
+    const perms = entry?.permissions ?? []
+    const dangerCount = perms.filter((n) => isDangerous(props.catalog, n)).length
+    const installed = entry ? isInstalled(entry) : false
+    const enabled = entry ? isEnabledEntry(entry) : false
+
+    const s1Done = Boolean(entry && entry.valid !== false)
+    const s2Done = Boolean(sid && chk?.ok)
+    const s3Done = Boolean(sid && rev?.ok)
+    const s4Done = Boolean(entry && installed && enabled)
+
+    return [
+      {
+        id: 'select',
+        title: '选择插件与权限检视',
+        desc: s1Done
+          ? `${entry?.name || sid} · v${entry?.version ?? '—'}${dangerCount > 0 ? ` · 高危权限 ${dangerCount}` : ''}`
+          : '点击下方任意插件的「按流程安装 / 审计」检视清单与权限',
+        done: s1Done,
+        unlocked: true,
+        badge: s1Done ? (dangerCount > 0 ? `高危 ${dangerCount}` : '已检视') : '待选择',
+      },
+      {
+        id: 'static_check',
+        title: '静态安全检查 (SHA256)',
+        desc: s2Done
+          ? `校验通过 · SHA256 ${shortSha(chk?.sha256 || entry?.sha256)}`
+          : '执行只读 manifest、权限白名单与源码安全检查',
+        done: s2Done,
+        unlocked: s1Done,
+        lockReason: '请先在第 1 步选择清单有效的市场插件',
+        badge: chk ? (chk.ok ? '通过' : '未通过') : '待检查',
+      },
+      {
+        id: 'ai_review',
+        title: 'AI 安全研判',
+        optional: !needAi,
+        desc: s3Done
+          ? verdict?.text || 'AI 研判已通过'
+          : needAi
+            ? '当前安全策略要求官方/远端插件安装前完成 AI 安全研判'
+            : '可选步骤：调用大模型辅助审阅插件清单与权限风险',
+        done: s3Done,
+        unlocked: s1Done && s2Done,
+        lockReason: !s1Done
+          ? '请先在第 1 步选择市场插件'
+          : '请先完成第 2 步静态安全检查 (SHA256)',
+        badge: verdict ? verdict.text.split(' ')[0] : needAi ? '必选' : '可选',
+      },
+      {
+        id: 'install',
+        title: '确认安装、启用并进入',
+        desc: s4Done
+          ? '插件已安装并启用，可直接进入工作台'
+          : installed
+            ? '插件已安装，启用后即可进入工作台'
+            : '二次确认权限与 SHA256 后安装、启用并进入',
+        done: s4Done,
+        unlocked: s1Done && s2Done && (!needAi || s3Done),
+        lockReason: !s1Done
+          ? '请先在第 1 步选择市场插件'
+          : !s2Done
+            ? '请先完成第 2 步静态安全检查 (SHA256)'
+            : '策略要求先完成第 3 步 AI 安全研判后再安装',
+        badge: s4Done ? '运行中' : installed ? '待启用' : '待安装',
+      },
+    ]
+  }
+
   const lifecycleA = useAction(
     async (arg: { cid: string; kind: 'enable' | 'disable' | 'uninstall' | 'policy'; allowUsers?: boolean }) => {
       setCardBusyKey(`${arg.cid}:${arg.kind}`)
@@ -1886,9 +2092,15 @@ function MarketTab(props: {
     },
   )
 
-  const checkA = useAction((id: string) =>
-    api.post<StaticCheck>(`/api/plugins/market/${encodeURIComponent(id)}/check`),
-  )
+  const checkA = useAction(async (id: string) => {
+    if (props.isAdmin) {
+      return api.post<StaticCheck>(`/api/plugins/market/${encodeURIComponent(id)}/check`)
+    }
+    const detail = await api.get<{ entry?: MarketEntry; check?: StaticCheck }>(
+      `/api/plugins/market/${encodeURIComponent(id)}`,
+    )
+    return detail.check ?? { ok: true, plugin_id: id }
+  })
   const aiA = useAction(async (id: string) => {
     try {
       const r = await api.post<AiReviewResp>(
@@ -1933,8 +2145,22 @@ function MarketTab(props: {
     return r
   })
 
+  const scrollToInspect = () => {
+    window.setTimeout(() => {
+      inspectRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }, 30)
+  }
+
+  const openWizardFor = (entry: MarketEntry, targetStep: MarketInstallStepId = 'select') => {
+    setActiveId(entry.plugin_id)
+    setWizardStep(targetStep)
+    scrollToInspect()
+  }
+
   const runCheck = async (id: string) => {
     setActiveId(id)
+    setWizardStep('static_check')
+    scrollToInspect()
     setCheckBusy(id)
     const r = await checkA.run(id)
     setCheckBusy(null)
@@ -1942,12 +2168,15 @@ function MarketTab(props: {
   }
   const runAi = async (id: string) => {
     setActiveId(id)
+    setWizardStep('ai_review')
+    scrollToInspect()
     setAiBusy(id)
     await aiA.run(id)
     setAiBusy(null)
   }
 
   const activeEntry = entries.find((e) => e.plugin_id === activeId) ?? null
+  const activeWizardSteps = buildWizardSteps(activeEntry)
   const dangerousEntries = entries.filter((e) =>
     (e.permissions ?? []).some((n) => isDangerous(props.catalog, n)),
   ).length
@@ -1998,6 +2227,77 @@ function MarketTab(props: {
           <span className="muted hint">{t('plugin.market.count', { n: entries.length })}</span>
         </div>
 
+        {/* 未选中具体插件时，在市场顶部展示精简 4 步向导引导条；选中后展开完整 4 步审计与安装向导 */}
+        <div ref={inspectRef} style={{ marginTop: 10, marginBottom: 10 }}>
+          {!activeEntry ? (
+            <Stack gap={8}>
+              <StepWizardBar
+                compact
+                title="插件安装与装前安全审计向导（支持顺序 / 自定义）"
+                steps={activeWizardSteps}
+                activeId="select"
+                onChange={() => {
+                  if (entries[0]) openWizardFor(entries[0], 'select')
+                }}
+                flowKey={MARKET_INSTALL_FLOW_KEY}
+                mode={flowMode}
+                onModeChange={setFlowMode}
+                allowFreeMode
+              />
+              <div className="muted hint" style={{ fontSize: 12 }}>
+                💡 在下方插件市场点击任意卡片的 <strong>「🧭 按流程安装 / 审计」</strong>，即可按 4 步完成权限检视、SHA256 静态检查、AI 安全研判与二次确认安装。
+              </div>
+            </Stack>
+          ) : (
+            <MarketInspect
+              key={activeEntry.plugin_id}
+              entry={activeEntry}
+              canonicalId={canonicalIdOf(activeEntry)}
+              isAdmin={props.isAdmin}
+              installed={isInstalled(activeEntry)}
+              enabled={isEnabledEntry(activeEntry)}
+              blockedByAdmin={!props.isAdmin && Boolean(activeEntry.blocked_by_admin)}
+              installBlockReason={installBlock(
+                activeEntry,
+                checks[activeEntry.plugin_id],
+                reviews[activeEntry.plugin_id],
+              )}
+              needAiReview={needAiReviewFor(activeEntry)}
+              steps={activeWizardSteps}
+              activeStep={wizardStep}
+              onStepChange={setWizardStep}
+              flowMode={flowMode}
+              onFlowModeChange={setFlowMode}
+              platformBadge={formatPlatformBadge(activeEntry.platform, platforms, activeEntry.platforms)}
+              catalog={props.catalog}
+              check={checks[activeEntry.plugin_id]}
+              checkBusy={checkBusy === activeEntry.plugin_id}
+              checkDisabled={checkA.busy && checkBusy !== activeEntry.plugin_id}
+              checkError={checkA.error}
+              onClearCheckError={checkA.clear}
+              onRunCheck={() => void runCheck(activeEntry.plugin_id)}
+              review={reviews[activeEntry.plugin_id]}
+              aiBusy={aiBusy === activeEntry.plugin_id}
+              aiDisabled={aiA.busy && aiBusy !== activeEntry.plugin_id}
+              aiError={aiErrors[activeEntry.plugin_id]}
+              onRunAi={() => void runAi(activeEntry.plugin_id)}
+              onRequestInstall={() => {
+                installA.clear()
+                setInstallTarget(activeEntry)
+              }}
+              enableBusy={cardBusyKey === `${canonicalIdOf(activeEntry)}:enable`}
+              lifecycleBusy={lifecycleA.busy}
+              onEnable={() =>
+                void lifecycleA.run({ cid: canonicalIdOf(activeEntry), kind: 'enable' })
+              }
+              onOpenWorkbench={() =>
+                navigate(`/plugins/${encodeURIComponent(canonicalIdOf(activeEntry))}`)
+              }
+              onClose={() => setActiveId(null)}
+            />
+          )}
+        </div>
+
         <Async
             loading={listQ.loading}
             error={listQ.error}
@@ -2023,20 +2323,26 @@ function MarketTab(props: {
                     const perms = e.permissions ?? []
                     const danger = perms.filter((n) => isDangerous(props.catalog, n))
                     const tags = Array.isArray(e.tags) ? e.tags : []
+                    const pb = formatPlatformBadge(e.platform, platforms, e.platforms)
+                    const isSelectedCard = activeId === e.plugin_id
                     return (
                       <div
                         key={e.plugin_id}
                         style={{
-                          border: '1px solid var(--line)',
+                          border: isSelectedCard ? '1.5px solid var(--accent)' : '1px solid var(--line)',
                           borderRadius: 'var(--radius)',
                           padding: '12px 14px',
+                          background: isSelectedCard ? 'color-mix(in srgb, var(--accent) 4%, var(--bg))' : undefined,
                         }}
                       >
-                        {/* 头部: id + 版本 + 状态 + 管理员策略 */}
+                        {/* 头部: id + 所属平台 + 版本 + 状态 + 管理员策略 */}
                         <div className="hstack" style={{ flexWrap: 'wrap', gap: 6 }}>
                           <strong style={{ minWidth: 0 }} className="clamp-1">
                             {e.name || e.plugin_id}
                           </strong>
+                          <Badge tone={pb.tone}>
+                            {pb.icon} {pb.label}
+                          </Badge>
                           <Mono>{cid}</Mono>
                           <span className="muted hint shrink">v{e.version ?? '—'}</span>
                           <span className="muted hint shrink">sha {shortSha(e.sha256)}</span>
@@ -2082,6 +2388,13 @@ function MarketTab(props: {
                         </div>
 
                         <div className="hstack" style={{ marginTop: 9, flexWrap: 'wrap', gap: 6 }}>
+                          <Button
+                            size="sm"
+                            kind={isSelectedCard ? 'primary' : 'default'}
+                            onClick={() => openWizardFor(e, 'select')}
+                          >
+                            🧭 按流程安装 / 审计
+                          </Button>
                           {installed && enabled && !blockedByAdmin && (
                             <Button
                               size="sm"
@@ -2205,25 +2518,13 @@ function MarketTab(props: {
           </div>
         )}
 
-        {checkA.error && (
+        {checkA.error && !activeEntry && (
           <div style={{ marginTop: 8 }}>
             <ErrorBox error={checkA.error} onClose={checkA.clear} />
             <div className="muted hint">
               {t('plugin.market.static_req_failed')}
             </div>
           </div>
-        )}
-
-        {activeEntry && (
-          <MarketInspect
-            key={activeEntry.plugin_id}
-            entry={activeEntry}
-            catalog={props.catalog}
-            check={checks[activeEntry.plugin_id]}
-            review={reviews[activeEntry.plugin_id]}
-            aiError={aiErrors[activeEntry.plugin_id]}
-            onClose={() => setActiveId(null)}
-          />
         )}
       </Card>
 
@@ -2245,6 +2546,16 @@ function MarketTab(props: {
               entry={installTarget}
               catalog={props.catalog}
               check={checks[installTarget.plugin_id]}
+              review={reviews[installTarget.plugin_id]}
+              needAiReview={needAiReviewFor(installTarget)}
+              steps={buildWizardSteps(installTarget)}
+              flowMode={flowMode}
+              onFlowModeChange={setFlowMode}
+              onJumpStep={(targetStep) => {
+                const target = installTarget
+                setInstallTarget(null)
+                openWizardFor(target, targetStep)
+              }}
               error={installA.error}
               onCloseError={installA.clear}
             />
@@ -2295,13 +2606,60 @@ function InstallConfirmBody(props: {
   entry: MarketEntry
   catalog?: Catalog
   check?: StaticCheck
+  review?: AiReviewResp
+  needAiReview: boolean
+  steps: WizardStepDef<MarketInstallStepId>[]
+  flowMode: StepFlowMode
+  onFlowModeChange: (m: StepFlowMode) => void
+  onJumpStep?: (step: MarketInstallStepId) => void
   error: unknown
   onCloseError?: () => void
 }) {
   const perms = props.entry.permissions ?? []
   const danger = perms.filter((n) => isDangerous(props.catalog, n))
+  const verdict = aiVerdict(props.review?.review)
+  const staticOk = Boolean(props.check?.ok)
+  const aiOk = Boolean(props.review?.ok)
+
   return (
     <Stack>
+      <StepWizardBar
+        compact
+        title="安装前 4 步安全审计进度"
+        steps={props.steps}
+        activeId="install"
+        onChange={(target) => {
+          if (target !== 'install') props.onJumpStep?.(target)
+        }}
+        flowKey={MARKET_INSTALL_FLOW_KEY}
+        mode={props.flowMode}
+        onModeChange={props.onFlowModeChange}
+        allowFreeMode
+      />
+
+      {(!staticOk || (props.needAiReview && !aiOk)) && (
+        <div className="wiz-custom-banner">
+          <span>
+            ⚠️ 装前审计提示：
+            {!staticOk ? '尚未在前端执行静态检查 (SHA256)' : ''}
+            {!staticOk && props.needAiReview && !aiOk ? '；' : ''}
+            {props.needAiReview && !aiOk ? '当前策略要求完成 AI 安全研判（未研判或变更时后端将拦截）' : ''}
+          </span>
+          <Row gap={6}>
+            {!staticOk && props.onJumpStep && (
+              <Button size="sm" kind="ghost" onClick={() => props.onJumpStep?.('static_check')}>
+                去做静态检查
+              </Button>
+            )}
+            {props.needAiReview && !aiOk && props.onJumpStep && (
+              <Button size="sm" kind="ghost" onClick={() => props.onJumpStep?.('ai_review')}>
+                去做 AI 研判
+              </Button>
+            )}
+          </Row>
+        </div>
+      )}
+
       <p>
         {t('plugin.market.confirm.copy_before')}{' '}
         <strong>{props.entry.name || props.entry.plugin_id}</strong>{' '}
@@ -2358,6 +2716,13 @@ function InstallConfirmBody(props: {
         </div>
       )}
 
+      {verdict && (
+        <div className="hstack" style={{ gap: 6 }}>
+          <span className="muted hint">AI 研判结论：</span>
+          <Badge tone={verdict.tone}>{verdict.text}</Badge>
+        </div>
+      )}
+
       {props.error ? (
         <div>
           <ErrorBox error={props.error} onClose={props.onCloseError} />
@@ -2371,14 +2736,40 @@ function InstallConfirmBody(props: {
   )
 }
 
-// ------------------------------------------------------------ 市场条目研判详情
+// ------------------------------------------------------------ 市场条目 4 步安全审计与安装向导
 
 function MarketInspect(props: {
   entry: MarketEntry
+  canonicalId: string
+  isAdmin: boolean
+  installed: boolean
+  enabled: boolean
+  blockedByAdmin: boolean
+  installBlockReason: string | null
+  needAiReview: boolean
+  steps: WizardStepDef<MarketInstallStepId>[]
+  activeStep: MarketInstallStepId
+  onStepChange: (s: MarketInstallStepId) => void
+  flowMode: StepFlowMode
+  onFlowModeChange: (m: StepFlowMode) => void
+  platformBadge: { icon: string; label: string; tone: Tone }
   catalog?: Catalog
   check?: StaticCheck
+  checkBusy: boolean
+  checkDisabled: boolean
+  checkError?: unknown
+  onClearCheckError?: () => void
+  onRunCheck: () => void
   review?: AiReviewResp
+  aiBusy: boolean
+  aiDisabled: boolean
   aiError?: string
+  onRunAi: () => void
+  onRequestInstall: () => void
+  enableBusy: boolean
+  lifecycleBusy: boolean
+  onEnable: () => void
+  onOpenWorkbench: () => void
   onClose: () => void
 }) {
   const e = props.entry
@@ -2386,154 +2777,525 @@ function MarketInspect(props: {
   const ai = props.review?.review
   const verdict = aiVerdict(ai)
   const concerns = strList(ai?.concerns)
+  const perms = e.permissions ?? []
   const dangerous = (c?.dangerous_permissions ?? []).length
     ? c?.dangerous_permissions ?? []
-    : (e.permissions ?? []).filter((n) => isDangerous(props.catalog, n))
+    : perms.filter((n) => isDangerous(props.catalog, n))
+  const tags = Array.isArray(e.tags) ? e.tags : []
+
+  const step1Done = Boolean(e && e.valid !== false)
+  const step2Done = Boolean(c?.ok)
+  const step3Done = Boolean(props.review?.ok)
+  const step4Done = Boolean(props.installed && props.enabled)
+
+  const activeIdx = Math.max(0, props.steps.findIndex((s) => s.id === props.activeStep))
+  const curStep = props.steps[activeIdx]
+
+  const stageSubtitles: Record<MarketInstallStepId, string> = {
+    select: '核对插件元数据、适用平台、版本指纹以及所有申请的运行时权限与高危权限告警',
+    static_check: '只读扫描 manifest 清单、白名单权限、事件订阅与 Python AST，核验 SHA256 文件摘要',
+    ai_review: props.needAiReview
+      ? '当前策略要求安装前完成 AI 安全研判并绑定 SHA256 存证'
+      : '调用大模型辅助审阅插件风险与安全隐患（当前为可选增强步骤，可跳过直达安装）',
+    install: '复核安全审计前置状态，执行带二次确认与 SHA256 锁定的安装，并一键启用进入插件工作台',
+  }
+
+  const pendingHint =
+    props.activeStep === 'select'
+      ? '当前所选插件清单存在错误，请更换有效的市场插件'
+      : props.activeStep === 'static_check'
+        ? '请点击「执行静态安全检查 (SHA256)」完成确定性安全校验'
+        : props.activeStep === 'ai_review'
+          ? props.needAiReview
+            ? '当前策略要求完成 AI 安全研判后方可安装'
+            : '可选步骤：可点击执行 AI 安全研判，也可直接进入第 4 步安装'
+          : props.installed
+            ? '插件已安装，点击「启用插件」后即可进入工作台'
+            : '请点击「确认安装插件」完成二次确认安装'
+
+  const readyHint =
+    props.activeStep === 'select'
+      ? '插件清单与权限已检视，可进入第 2 步执行静态安全检查'
+      : props.activeStep === 'static_check'
+        ? 'SHA256 静态安全检查已通过，可继续推进'
+        : props.activeStep === 'ai_review'
+          ? 'AI 安全研判已完成，可进入第 4 步确认安装并启用'
+          : '插件已安装并启用，点击右侧按钮直接进入插件工作台'
+
+  const canTriggerInstall = !props.blockedByAdmin && props.installBlockReason === null && step1Done
 
   return (
-    <div style={{ borderTop: '1px solid var(--line)', paddingTop: 10 }}>
-      <Stack gap={10}>
-      <div className="hstack">
-        <strong>{e.name || e.plugin_id}</strong>
-        <span className="muted hint">
-          <Mono>{e.plugin_id}</Mono> · v{e.version ?? '—'} ·{' '}
-          {e.author || t('plugin.unknown_author')}
-        </span>
-        <Button size="sm" kind="ghost" onClick={props.onClose}>
-          {t('plugin.btn.collapse')}
-        </Button>
-      </div>
-      {e.description && <div className="muted" style={{ fontSize: 13 }}>{e.description}</div>}
+    <div
+      style={{
+        border: '1px solid color-mix(in srgb, var(--accent) 35%, var(--line))',
+        borderRadius: 12,
+        padding: 14,
+        background: 'var(--bg)',
+      }}
+    >
+      <Stack gap={12}>
+        <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+          <div className="hstack" style={{ flexWrap: 'wrap', gap: 6 }}>
+            <strong>🧭 {e.name || e.plugin_id}</strong>
+            <Badge tone={props.platformBadge.tone}>
+              {props.platformBadge.icon} {props.platformBadge.label}
+            </Badge>
+            <Mono>{props.canonicalId}</Mono>
+            <span className="muted hint">
+              v{e.version ?? '—'} · {e.author || t('plugin.unknown_author')}
+            </span>
+            {e.tier && (
+              <Badge tone={e.tier === 'imported' ? 'info' : 'neutral'}>
+                {e.tier === 'imported' ? '本地导入 (imported)' : e.tier === 'remote' ? '远端市场 (remote)' : '官方内置 (official)'}
+              </Badge>
+            )}
+          </div>
+          <Button size="sm" kind="ghost" onClick={props.onClose}>
+            {t('plugin.btn.collapse')}
+          </Button>
+        </div>
 
-      {/* ---------------- 静态检查 ---------------- */}
-      <div>
-        <div className="muted hint">{t('plugin.review.static_title')}</div>
-        {!c ? (
-          <div className="muted hint">{t('plugin.review.static_none')}</div>
-        ) : (
-          <>
-            <Row gap={6}>
-              <Badge tone={c.ok ? 'ok' : 'bad'}>
-                {c.ok ? t('plugin.review.static_pass') : t('plugin.review.static_fail')}
+        <StepWizardBar
+          compact
+          title="装前安全审计与安装流程"
+          steps={props.steps}
+          activeId={props.activeStep}
+          onChange={props.onStepChange}
+          flowKey={MARKET_INSTALL_FLOW_KEY}
+          mode={props.flowMode}
+          onModeChange={props.onFlowModeChange}
+          allowFreeMode
+        />
+
+        <StepStageBanner
+          stepNumber={activeIdx + 1}
+          title={curStep.title}
+          subtitle={stageSubtitles[props.activeStep]}
+        />
+
+        {/* ==================== 第 1 步：选择插件与权限检视 ==================== */}
+        {props.activeStep === 'select' && (
+          <div className="wiz-panel-stage">
+            {e.description && (
+              <div className="muted" style={{ fontSize: 13 }}>
+                {e.description}
+              </div>
+            )}
+
+            <div className="hstack" style={{ flexWrap: 'wrap', gap: 8 }}>
+              <Badge tone={e.valid === false ? 'bad' : 'ok'}>
+                {e.valid === false ? t('plugin.market.invalid') : t('plugin.market.installable')}
               </Badge>
-              <Badge tone="neutral">{c.kind ?? 'unknown'}</Badge>
               <Badge tone="neutral">
-                sha256 <Mono>{shortSha(c.sha256)}</Mono>
+                sha256 <Mono>{shortSha(e.sha256)}</Mono>
               </Badge>
-              {c.sha256 && (
-                <CopyButton text={c.sha256} label={t('plugin.btn.copy_sha')} />
-              )}
-            </Row>
-            {(c.errors ?? []).length > 0 && (
-              <div className="errbox" style={{ marginTop: 6 }} role="alert">
+              {e.sha256 && <CopyButton text={e.sha256} label={t('plugin.btn.copy_sha')} />}
+              {tags.map((tg) => (
+                <Badge key={tg} tone="neutral">
+                  {tg}
+                </Badge>
+              ))}
+            </div>
+
+            {e.valid === false && (
+              <div className="errbox" role="alert">
                 <div className="errbox-hd">
-                  <strong>errors ({(c.errors ?? []).length})</strong>
+                  <strong>插件清单校验失败</strong>
+                </div>
+                <div style={{ marginTop: 4 }}>
+                  {t('plugin.market.manifest_unreadable', {
+                    err: e.error ?? t('plugin.unknown_reason'),
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div>
+              <div className="muted hint" style={{ marginBottom: 4 }}>
+                {t('plugin.market.confirm.perms_title', { n: perms.length })}
+              </div>
+              {perms.length === 0 ? (
+                <div className="muted">{t('plugin.detail.no_perms')}</div>
+              ) : (
+                <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+                  {perms.map((n) => (
+                    <li key={n}>
+                      <Badge tone={permTone(props.catalog, n)}>{n}</Badge>{' '}
+                      <span className="muted">
+                        {findPerm(props.catalog, n)?.desc ?? t('plugin.detail.not_in_allowlist_paren')}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {dangerous.length > 0 && (
+              <div className="errbox" role="alert">
+                <div className="errbox-hd">
+                  <strong>{t('plugin.market.confirm.danger_title', { n: dangerous.length })}</strong>
                 </div>
                 <ul>
-                  {(c.errors ?? []).map((x, i) => (
-                    <li key={i}>{x}</li>
+                  {dangerous.map((n) => (
+                    <li key={n}>
+                      <Mono>{n}</Mono> —{' '}
+                      {findPerm(props.catalog, n)?.desc ?? t('plugin.market.confirm.no_desc')}
+                    </li>
                   ))}
                 </ul>
               </div>
             )}
-            {(c.warnings ?? []).length > 0 && (
-              <ul className="muted" style={{ margin: '6px 0 0', paddingLeft: 18 }}>
-                {(c.warnings ?? []).map((x, i) => (
-                  <li key={i} style={{ color: 'var(--warn)' }}>{x}</li>
-                ))}
-              </ul>
-            )}
-            <div className="muted hint" style={{ marginTop: 4 }}>
-              {t('plugin.review.static_meta', {
-                perms: (c.permissions ?? []).length,
-                danger: dangerous.length,
-                events: (c.events ?? []).length,
-              })}
-            </div>
-          </>
-        )}
-      </div>
-
-      {/* ---------------- AI 研判 ---------------- */}
-      <div>
-        <div className="muted hint">
-          {t('plugin.review.ai_title')}
-        </div>
-        {props.aiError ? (
-          <div className="errbox" role="alert">
-            <div className="errbox-hd">
-              <strong>{t('plugin.review.ai_unavailable')}</strong>
-            </div>
-            <ul>
-              <li>{props.aiError}</li>
-              <li className="muted">
-                {t('plugin.review.ai_unavailable_hint')}
-              </li>
-            </ul>
           </div>
-        ) : !ai ? (
-          <div className="muted hint">{t('plugin.review.ai_none')}</div>
-        ) : (
-          <>
-            <StatRow>
-              <StatTile
-                label={t('plugin.review.verdict')}
-                value={verdict ? <Badge tone={verdict.tone}>{verdict.text}</Badge> : '—'}
-              />
-              <StatTile
-                label={t('plugin.review.risk')}
-                value={
-                  <Badge tone={RISK_TONE[String(ai.risk ?? '').toLowerCase()] ?? 'neutral'}>
-                    {String(ai.risk ?? t('plugin.unknown'))}
-                  </Badge>
-                }
-                hint={t('plugin.review.risk_hint')}
-              />
-              <StatTile
-                label={t('plugin.review.score')}
-                value="—"
-                hint={t('plugin.review.score_hint')}
-              />
-              <StatTile label={t('plugin.review.concerns')} value={concerns.length} />
-              <StatTile
-                label="advisory"
-                value={String(props.review?.advisory ?? false)}
-                hint={t('plugin.review.advisory_hint')}
-              />
-            </StatRow>
-
-            {typeof ai.summary === 'string' && ai.summary ? (
-              <p style={{ marginTop: 6 }}>{ai.summary}</p>
-            ) : (
-              <p className="muted hint" style={{ marginTop: 6 }}>
-                {t('plugin.review.no_summary')}
-              </p>
-            )}
-
-            {concerns.length > 0 && (
-              <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-                {concerns.map((x, i) => (
-                  <li key={i} style={{ color: 'var(--warn)' }}>{x}</li>
-                ))}
-              </ul>
-            )}
-
-            <details style={{ marginTop: 8 }}>
-              <summary className="muted hint" style={{ cursor: 'pointer' }}>
-                {t('plugin.review.raw_json')}
-              </summary>
-              <pre className="plain" style={{ marginTop: 6 }}>
-                {JSON.stringify(props.review ?? null, null, 2)}
-              </pre>
-            </details>
-          </>
         )}
-      </div>
 
-      <div className="muted hint">
-        {t('plugin.review.advice_1')}
-        {t('plugin.review.advice_2')}
-      </div>
+        {/* ==================== 第 2 步：静态安全检查 (SHA256) ==================== */}
+        {props.activeStep === 'static_check' && (
+          <div className="wiz-panel-stage">
+            {!step1Done && (
+              <div className="wiz-custom-banner">
+                <span>⚠️ 当前插件清单无效，请返回第 1 步核查清单错误或选择其他插件。</span>
+                <Button size="sm" kind="ghost" onClick={() => props.onStepChange('select')}>
+                  ← 返回第 1 步
+                </Button>
+              </div>
+            )}
+
+            <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <div className="muted hint">{t('plugin.review.static_title')}</div>
+              <Button
+                size="sm"
+                kind="primary"
+                busy={props.checkBusy}
+                disabled={props.checkDisabled}
+                onClick={props.onRunCheck}
+              >
+                🔍 {c ? '重新执行静态安全检查' : t('plugin.market.btn_static_check')}
+              </Button>
+            </div>
+
+            {props.checkError ? (
+              <div>
+                <ErrorBox error={props.checkError} onClose={props.onClearCheckError} />
+                <div className="muted hint">{t('plugin.market.static_req_failed')}</div>
+              </div>
+            ) : null}
+
+            {!c ? (
+              <div className="muted hint">{t('plugin.review.static_none')}</div>
+            ) : (
+              <>
+                <Row gap={6}>
+                  <Badge tone={c.ok ? 'ok' : 'bad'}>
+                    {c.ok ? t('plugin.review.static_pass') : t('plugin.review.static_fail')}
+                  </Badge>
+                  <Badge tone="neutral">{c.kind ?? 'unknown'}</Badge>
+                  <Badge tone="neutral">
+                    sha256 <Mono>{shortSha(c.sha256)}</Mono>
+                  </Badge>
+                  {c.sha256 && <CopyButton text={c.sha256} label={t('plugin.btn.copy_sha')} />}
+                </Row>
+                {(c.errors ?? []).length > 0 && (
+                  <div className="errbox" style={{ marginTop: 6 }} role="alert">
+                    <div className="errbox-hd">
+                      <strong>errors ({(c.errors ?? []).length})</strong>
+                    </div>
+                    <ul>
+                      {(c.errors ?? []).map((x, i) => (
+                        <li key={i}>{x}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {(c.warnings ?? []).length > 0 && (
+                  <ul className="muted" style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                    {(c.warnings ?? []).map((x, i) => (
+                      <li key={i} style={{ color: 'var(--warn)' }}>
+                        {x}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div className="muted hint" style={{ marginTop: 4 }}>
+                  {t('plugin.review.static_meta', {
+                    perms: (c.permissions ?? []).length,
+                    danger: dangerous.length,
+                    events: (c.events ?? []).length,
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* ==================== 第 3 步：AI 安全研判 ==================== */}
+        {props.activeStep === 'ai_review' && (
+          <div className="wiz-panel-stage">
+            {(!step1Done || !step2Done) && (
+              <div className="wiz-custom-banner">
+                <span>
+                  ⚠️ 前置步骤未完成：
+                  {!step1Done ? '【第 1 步 插件检视】' : ''}
+                  {!step2Done ? '【第 2 步 静态安全检查】' : ''}
+                  ，建议先完成静态 SHA256 检查后再进行 AI 研判。
+                </span>
+                <Row gap={6}>
+                  {!step1Done && (
+                    <Button size="sm" kind="ghost" onClick={() => props.onStepChange('select')}>
+                      ← 返回第 1 步
+                    </Button>
+                  )}
+                  {!step2Done && (
+                    <Button size="sm" kind="ghost" onClick={() => props.onStepChange('static_check')}>
+                      ← 前往第 2 步静态检查
+                    </Button>
+                  )}
+                </Row>
+              </div>
+            )}
+
+            <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
+                <span className="muted hint">{t('plugin.review.ai_title')}</span>
+                <Badge tone={props.needAiReview ? 'warn' : 'info'}>
+                  {props.needAiReview
+                    ? '当前策略：必选 (require_ai_review)'
+                    : '当前策略：可选步骤（不阻塞顺序安装）'}
+                </Badge>
+              </div>
+              {props.isAdmin ? (
+                <Button
+                  size="sm"
+                  kind="primary"
+                  busy={props.aiBusy}
+                  disabled={props.aiDisabled}
+                  onClick={props.onRunAi}
+                >
+                  🤖 {ai ? '重新执行 AI 安全研判' : t('plugin.market.btn_ai_review')}
+                </Button>
+              ) : (
+                <span className="muted hint">AI 研判仅限系统管理员触发，普通用户可直接前往第 4 步安装</span>
+              )}
+            </div>
+
+            {props.aiError ? (
+              <div className="errbox" role="alert">
+                <div className="errbox-hd">
+                  <strong>{t('plugin.review.ai_unavailable')}</strong>
+                </div>
+                <ul>
+                  <li>{props.aiError}</li>
+                  <li className="muted">{t('plugin.review.ai_unavailable_hint')}</li>
+                </ul>
+              </div>
+            ) : !ai ? (
+              <div className="muted hint">{t('plugin.review.ai_none')}</div>
+            ) : (
+              <>
+                <StatRow>
+                  <StatTile
+                    label={t('plugin.review.verdict')}
+                    value={verdict ? <Badge tone={verdict.tone}>{verdict.text}</Badge> : '—'}
+                  />
+                  <StatTile
+                    label={t('plugin.review.risk')}
+                    value={
+                      <Badge tone={RISK_TONE[String(ai.risk ?? '').toLowerCase()] ?? 'neutral'}>
+                        {String(ai.risk ?? t('plugin.unknown'))}
+                      </Badge>
+                    }
+                    hint={t('plugin.review.risk_hint')}
+                  />
+                  <StatTile
+                    label={t('plugin.review.score')}
+                    value="—"
+                    hint={t('plugin.review.score_hint')}
+                  />
+                  <StatTile label={t('plugin.review.concerns')} value={concerns.length} />
+                  <StatTile
+                    label="advisory"
+                    value={String(props.review?.advisory ?? false)}
+                    hint={t('plugin.review.advisory_hint')}
+                  />
+                </StatRow>
+
+                {typeof ai.summary === 'string' && ai.summary ? (
+                  <p style={{ marginTop: 6 }}>{ai.summary}</p>
+                ) : (
+                  <p className="muted hint" style={{ marginTop: 6 }}>
+                    {t('plugin.review.no_summary')}
+                  </p>
+                )}
+
+                {concerns.length > 0 && (
+                  <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+                    {concerns.map((x, i) => (
+                      <li key={i} style={{ color: 'var(--warn)' }}>
+                        {x}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                <details style={{ marginTop: 8 }}>
+                  <summary className="muted hint" style={{ cursor: 'pointer' }}>
+                    {t('plugin.review.raw_json')}
+                  </summary>
+                  <pre className="plain" style={{ marginTop: 6 }}>
+                    {JSON.stringify(props.review ?? null, null, 2)}
+                  </pre>
+                </details>
+              </>
+            )}
+
+            <div className="muted hint">
+              {t('plugin.review.advice_1')}
+              {t('plugin.review.advice_2')}
+            </div>
+          </div>
+        )}
+
+        {/* ==================== 第 4 步：确认安装、启用并进入 ==================== */}
+        {props.activeStep === 'install' && (
+          <div className="wiz-panel-stage">
+            {(!step1Done || !step2Done || (props.needAiReview && !step3Done)) && (
+              <div className="wiz-custom-banner">
+                <span>
+                  ⚠️ 仍有待完成的装前安全检查：
+                  {!step1Done ? '【第 1 步 插件检视】' : ''}
+                  {!step2Done ? '【第 2 步 静态安全检查 (SHA256)】' : ''}
+                  {props.needAiReview && !step3Done ? '【第 3 步 AI 安全研判】' : ''}
+                  （后端安装接口同样会强制校验清单、SHA256 与策略闸门）。
+                </span>
+                <Row gap={6}>
+                  {!step1Done && (
+                    <Button size="sm" kind="ghost" onClick={() => props.onStepChange('select')}>
+                      去第 1 步
+                    </Button>
+                  )}
+                  {!step2Done && (
+                    <Button size="sm" kind="ghost" onClick={() => props.onStepChange('static_check')}>
+                      去第 2 步静态检查
+                    </Button>
+                  )}
+                  {props.needAiReview && !step3Done && (
+                    <Button size="sm" kind="ghost" onClick={() => props.onStepChange('ai_review')}>
+                      去第 3 步 AI 研判
+                    </Button>
+                  )}
+                </Row>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <Badge tone={step1Done ? 'ok' : 'warn'}>
+                {step1Done ? '✓ 第 1 步 清单与权限有效' : '⏳ 第 1 步 清单未通过'}
+              </Badge>
+              <Badge tone={step2Done ? 'ok' : 'warn'}>
+                {step2Done ? `✓ 第 2 步 SHA256 (${shortSha(c?.sha256 || e.sha256)}) 通过` : '⏳ 第 2 步 静态检查待执行'}
+              </Badge>
+              <Badge tone={step3Done ? 'ok' : props.needAiReview ? 'warn' : 'neutral'}>
+                {step3Done
+                  ? `✓ 第 3 步 AI 研判 (${verdict?.text ?? '已完成'})`
+                  : props.needAiReview
+                    ? '⏳ 第 3 步 AI 研判（策略必选）'
+                    : '— 第 3 步 AI 研判（可选）'}
+              </Badge>
+              <Badge tone={step4Done ? 'ok' : props.installed ? 'warn' : 'neutral'}>
+                {step4Done ? '✓ 已安装并运行中' : props.installed ? '已安装 · 待启用' : '待二次确认安装'}
+              </Badge>
+            </div>
+
+            {props.blockedByAdmin && (
+              <div className="errbox" role="alert">
+                <div className="errbox-hd">
+                  <strong>🚫 管理员已全局禁用该插件</strong>
+                </div>
+                <div style={{ marginTop: 4 }}>
+                  {e.policy_note || '当前普通用户工作区不可安装或启用该插件，请联系系统管理员放行。'}
+                </div>
+              </div>
+            )}
+
+            {props.installBlockReason && (
+              <div className="errbox" role="alert">
+                <div className="errbox-hd">
+                  <strong>安装前安全拦截</strong>
+                </div>
+                <div style={{ marginTop: 4 }}>{props.installBlockReason}</div>
+              </div>
+            )}
+
+            <div className="hstack" style={{ flexWrap: 'wrap', gap: 8 }}>
+              <Button
+                size="sm"
+                kind={props.installed ? 'default' : 'primary'}
+                disabled={!canTriggerInstall}
+                title={
+                  props.blockedByAdmin
+                    ? '管理员已全局禁用该插件'
+                    : (props.installBlockReason ?? '打开二次确认弹窗并带 confirm:true + SHA256 安装')
+                }
+                onClick={props.onRequestInstall}
+              >
+                {props.installed ? '🔄 重新安装 / 覆盖更新 (需二次确认)' : `📥 ${t('plugin.market.btn_install')} (需二次确认)`}
+              </Button>
+
+              {props.installed && !props.enabled && !props.blockedByAdmin && (
+                <Button
+                  size="sm"
+                  kind="primary"
+                  busy={props.enableBusy}
+                  disabled={props.lifecycleBusy}
+                  onClick={props.onEnable}
+                >
+                  ▶ 立即启用插件
+                </Button>
+              )}
+
+              {props.installed && props.enabled && !props.blockedByAdmin && (
+                <Button size="sm" kind="primary" onClick={props.onOpenWorkbench}>
+                  🚀 进入插件工作台
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+
+        <StepWizardFooter
+          steps={props.steps}
+          activeId={props.activeStep}
+          onChange={props.onStepChange}
+          flowKey={MARKET_INSTALL_FLOW_KEY}
+          mode={props.flowMode}
+          pendingHint={pendingHint}
+          readyHint={readyHint}
+          finishAction={
+            props.installed && props.enabled && !props.blockedByAdmin ? (
+              <Button size="sm" kind="primary" onClick={props.onOpenWorkbench}>
+                🚀 进入插件工作台 →
+              </Button>
+            ) : props.installed && !props.enabled && !props.blockedByAdmin ? (
+              <Button
+                size="sm"
+                kind="primary"
+                busy={props.enableBusy}
+                disabled={props.lifecycleBusy}
+                onClick={props.onEnable}
+              >
+                ▶ 立即启用插件
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                kind="primary"
+                disabled={!canTriggerInstall}
+                onClick={props.onRequestInstall}
+              >
+                📥 二次确认并安装
+              </Button>
+            )
+          }
+        />
       </Stack>
     </div>
   )

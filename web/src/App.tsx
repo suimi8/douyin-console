@@ -7,8 +7,11 @@ import { t, useLang, getLang } from './i18n'
 import ThemeSwitch from './components/ThemeSwitch'
 import LangSwitch from './components/LangSwitch'
 import AccountSwitcher from './components/AccountSwitcher'
+import PlatformSwitcher from './components/PlatformSwitcher'
 import UserNavPill from './components/UserNavPill'
 import { useAuth } from './AuthContext'
+import { usePlatform, pluginMatchesPlatform } from './PlatformContext'
+import { formatPluginSidebarLabel } from './lib/pluginRegistry'
 import { usePermissions } from './hooks/usePermissions'
 import { useViewMode } from './hooks/useViewMode'
 import Login from './pages/Login'
@@ -60,6 +63,7 @@ const AdminOverview = lazyWithRetry(() => import('./pages/AdminOverview'))
 const AdminAuditLogs = lazyWithRetry(() => import('./pages/AdminAuditLogs'))
 const PersonalCenter = lazyWithRetry(() => import('./pages/PersonalCenter'))
 const PromoteCenter = lazyWithRetry(() => import('./pages/PromoteCenter'))
+const PlatformWorkbench = lazyWithRetry(() => import('./pages/PlatformWorkbench'))
 
 export interface NavItem {
   to: string
@@ -100,7 +104,7 @@ const PERSONAL_NAV: NavGrp[] = [
     items: [
       { to: '/user/profile', label: '个人概况与资料', icon: DashboardIcon, el: <PersonalCenter defaultTab="profile" /> },
       { to: '/user/vip', label: '我的会员与特权', icon: AnalyticsIcon, el: <PersonalCenter defaultTab="vip" /> },
-      { to: '/user/accounts', label: '托管抖音账号', icon: AccountsIcon, el: <PersonalCenter defaultTab="accounts" /> },
+      { to: '/user/accounts', label: '托管账号', i18n: 'nav.personal_accounts', icon: AccountsIcon, el: <PersonalCenter defaultTab="accounts" /> },
       { to: '/user/audit', label: '我的操作审计', icon: AlertsIcon, el: <PersonalCenter defaultTab="audit" /> },
       { to: '/user/security', label: '账号安全与密码', icon: SettingsIcon, el: <PersonalCenter defaultTab="security" /> },
     ],
@@ -137,7 +141,8 @@ const SYSTEM_NAV: NavGrp[] = [
 // 兼容所有历史旧路由映射，确保零断链
 const LEGACY_ROUTES: NavItem[] = [
   { to: '/login', label: '登录', el: <Login /> },
-  { to: '/accounts', label: '托管抖音账号', i18n: 'nav.accounts', icon: AccountsIcon, el: <Navigate to="/user/accounts" replace /> },
+  { to: '/platform-hub', label: '平台工作台', icon: ParseIcon, el: <PlatformWorkbench /> },
+  { to: '/accounts', label: '托管账号', i18n: 'nav.accounts', icon: AccountsIcon, el: <Navigate to="/user/accounts" replace /> },
   { to: '/admin/plugins', label: '插件功能', el: <Navigate to="/plugins" replace /> },
   { to: '/mall', label: '自营优选', icon: ShoppingBagIcon, el: <PromoteCenter /> },
   { to: '/commerce', label: '自营优选', icon: ShoppingBagIcon, el: <PromoteCenter /> },
@@ -183,6 +188,7 @@ function KeepAlivePages(props: { pluginItems?: NavItem[] }) {
   const { can, isAdmin } = usePermissions()
   const { isAuthenticated } = useAuth()
   const [mounted, setMounted] = useState<string[]>([])
+  const [mountedDynamicPlugins, setMountedDynamicPlugins] = useState<string[]>([])
   useLang()
 
   const allPages = useMemo(() => {
@@ -220,14 +226,23 @@ function KeepAlivePages(props: { pluginItems?: NavItem[] }) {
   }
 
   const isPluginSub = path.startsWith('/plugins/') && path.length > '/plugins/'.length
+  const isAccountSub = path.startsWith('/user/accounts/') && path.length > '/user/accounts/'.length
   const matchedPage = allPages.find((it) => it.to === path)
   const isRedirectPage = Boolean(matchedPage && isValidElement(matchedPage.el) && matchedPage.el.type === Navigate)
-  const valid = (Boolean(matchedPage) || isPluginSub) && isPermitted(path)
+  const valid = (Boolean(matchedPage) || isPluginSub || isAccountSub) && isPermitted(path)
 
   useEffect(() => {
     if (!valid || isRedirectPage) return
-    setMounted((prev) => (prev.includes(path) ? prev : [...prev, path]))
-  }, [path, valid, isRedirectPage])
+    if (isPluginSub && !matchedPage) {
+      const pid = path.slice('/plugins/'.length)
+      if (pid) {
+        setMountedDynamicPlugins((prev) => (prev.includes(pid) ? prev : [...prev, pid]))
+      }
+      return
+    }
+    const slotKey = isAccountSub ? '/user/accounts' : path
+    setMounted((prev) => (prev.includes(slotKey) ? prev : [...prev, slotKey]))
+  }, [path, valid, isRedirectPage, isAccountSub, isPluginSub, matchedPage])
 
   if (!valid) return <Navigate to="/dashboard" replace />
 
@@ -243,21 +258,26 @@ function KeepAlivePages(props: { pluginItems?: NavItem[] }) {
       {allPages.map((it) => {
         if (!isPermitted(it.to)) return null
         if (isValidElement(it.el) && it.el.type === Navigate) return null
+        const visible = path === it.to || (it.to === '/user/accounts' && isAccountSub)
         return (
           <div
             key={it.to}
-            style={{ display: path === it.to ? 'block' : 'none' }}
+            style={{ display: visible ? 'block' : 'none' }}
           >
             {mounted.includes(it.to) ? it.el : null}
           </div>
         )
       })}
       {isRedirectPage && matchedPage ? <Fragment key={path}>{matchedPage.el}</Fragment> : null}
-      {isPluginSub && !matchedPage && (
-        <div style={{ display: 'block' }}>
-          <PluginPageView pluginId={path.slice('/plugins/'.length)} />
-        </div>
-      )}
+      {mountedDynamicPlugins.map((pid) => {
+        const pluginPath = `/plugins/${pid}`
+        if (allPages.some((p) => p.to === pluginPath)) return null
+        return (
+          <div key={pluginPath} style={{ display: path === pluginPath ? 'block' : 'none' }}>
+            <PluginPageView pluginId={pid} />
+          </div>
+        )
+      })}
     </Suspense>
   )
 }
@@ -268,7 +288,8 @@ export default function App() {
   const isAdmin = user?.role === 'admin'
   const { can } = usePermissions()
   const { previewAsUser, togglePreviewAsUser } = useViewMode()
-  const { activeAccount } = useAccount()
+  const { activePlatform, activePlatformMeta, platforms } = usePlatform()
+  const { activeAccount, allAccounts } = useAccount()
   const loc = useLocation()
   const navigate = useNavigate()
   const [navOpen, setNavOpen] = useState(false)
@@ -338,6 +359,18 @@ export default function App() {
     }
   }, [can, isAdmin, portalMode, loc.pathname, navigate, loading, isAuthenticated])
 
+  // 切换平台时自动对齐路由：切到非抖音子平台离开抖音专属页，切回抖音/全平台离开非抖音专属工作台
+  useEffect(() => {
+    if (loading || !isAuthenticated) return
+    const p = loc.pathname
+    const isDouyinOnlyRoute = p === '/content' || p === '/live' || p === '/interaction'
+    if (activePlatform !== 'all' && activePlatform !== 'douyin' && isDouyinOnlyRoute) {
+      navigate('/platform-hub', { replace: true })
+    } else if ((activePlatform === 'all' || activePlatform === 'douyin') && p === '/platform-hub') {
+      navigate('/dashboard', { replace: true })
+    }
+  }, [activePlatform, loc.pathname, navigate, loading, isAuthenticated])
+
   useEffect(() => { setNavOpen(false) }, [loc.pathname])
   useEffect(() => {
     if (!navOpen) return
@@ -365,6 +398,7 @@ export default function App() {
   }, [])
 
   const activeId = activeAccount?.account_id ?? ''
+  const activeAccountPlatform = String(activeAccount?.platform || 'douyin').toLowerCase()
   const [loginWarn, setLoginWarn] = useState<{
     ok?: boolean
     status_code?: number | null
@@ -372,7 +406,8 @@ export default function App() {
   } | null>(null)
 
   useEffect(() => {
-    if (!isAuthenticated || !user?.id || !activeId) {
+    // 网页登录态巡检仅针对抖音平台托管账号，非抖音平台不误报抖音登录态告警
+    if (!isAuthenticated || !user?.id || !activeId || activeAccountPlatform !== 'douyin') {
       setLoginWarn(null)
       return
     }
@@ -393,52 +428,41 @@ export default function App() {
       cancelled = true
       window.clearInterval(iv)
     }
-  }, [isAuthenticated, user?.id, activeId])
+  }, [isAuthenticated, user?.id, activeId, activeAccountPlatform])
 
-  // 动态零信任导航过滤：未登录与无权项彻底不在菜单数组中
+  // 动态零信任 + 多平台导航过滤：未登录、无权项与非当前平台模块/插件彻底裁剪
   const filteredUserNav = useMemo(() => {
+    const isDouyinScope = activePlatform === 'all' || activePlatform === 'douyin'
     const items: NavItem[] = [
       { to: '/dashboard', label: '总览', i18n: 'nav.dashboard', icon: DashboardIcon, el: <Dashboard /> },
-      { to: '/content', label: '内容创作', i18n: 'nav.content_center', icon: ParseIcon, el: <ContentStudio /> },
     ]
+    if (isDouyinScope) {
+      items.push({ to: '/content', label: '内容创作', i18n: 'nav.content_center', icon: ParseIcon, el: <ContentStudio /> })
+    }
     if (!isAuthenticated) {
       return [{ title: '工作台', i18n: 'nav.user_workbench', items }]
     }
-    if (can('live_monitor')) {
+    if (!isDouyinScope) {
+      items.push({
+        to: '/platform-hub',
+        label: `${activePlatformMeta?.name || activePlatform}工作台`,
+        icon: ParseIcon,
+        el: <PlatformWorkbench />,
+      })
+    }
+    if (isDouyinScope && can('live_monitor')) {
       items.push({ to: '/live', label: '直播监控', i18n: 'nav.live_center', icon: LiveIcon, el: <LiveCenter /> })
     }
-    if (can('im_bot') || can('ai_copywriting')) {
+    if (isDouyinScope && (can('im_bot') || can('ai_copywriting'))) {
       items.push({ to: '/interaction', label: '智能互动', i18n: 'nav.interaction', icon: IMIcon, el: <InteractionCenter /> })
     }
     const pluginSubItems: NavItem[] = installedPlugins
-      .filter((p) => p && p.plugin_id)
-      .map((p) => {
-        let label = p.name || p.plugin_id
-        const pid = p.plugin_id.toLowerCase()
-        if (pid === 'live.ops.suite') {
-          label = '🎬 ' + (p.name || '直播全能运维套件')
-        } else if (pid === 'commerce.insights.suite') {
-          label = '📊 ' + (p.name || '电商带货与数据洞察')
-        } else if (pid === 'douyin.engagement.suite') {
-          label = '🎯 ' + (p.name || '抖音私域互动获客')
-        } else if (pid === 'growth.outbound.suite') {
-          label = '📡 ' + (p.name || '线索雷达与 AI 外呼中心')
-        } else if (pid === 'ai.proxy.hub') {
-          label = '🤖 ' + (p.name || 'AI 反代网关中心')
-        } else {
-          label = '🔌 ' + label
-        }
-        if (p.blocked_by_admin) {
-          label += ' (已禁用)'
-        } else if (!p.enabled) {
-          label += ' (停用)'
-        }
-        return {
-          to: `/plugins/${p.plugin_id}`,
-          label,
-          el: <PluginPageView pluginId={p.plugin_id} />,
-        }
-      })
+      .filter((p) => p && p.plugin_id && pluginMatchesPlatform(p, activePlatform))
+      .map((p) => ({
+        to: `/plugins/${p.plugin_id}`,
+        label: formatPluginSidebarLabel(p),
+        el: <PluginPageView pluginId={p.plugin_id} />,
+      }))
 
     items.push({
       to: '/plugins',
@@ -449,7 +473,7 @@ export default function App() {
       subItems: pluginSubItems,
     })
     return [{ title: '工作台', i18n: 'nav.user_workbench', items }]
-  }, [can, installedPlugins, isAuthenticated])
+  }, [can, installedPlugins, isAuthenticated, activePlatform, activePlatformMeta])
 
   // 仅将已启用的插件路由传入 KeepAlivePages，切换标签页时保持页面实例存活
   const pluginNavItems = useMemo<NavItem[]>(
@@ -464,13 +488,36 @@ export default function App() {
     [installedPlugins],
   )
 
+  // 个人管理面板导航：在「托管账号」下挂载与「插件功能」完全一致的各平台左侧二级子 Tab
+  const personalNavGroups = useMemo<NavGrp[]>(() => {
+    const accountSubItems: NavItem[] = platforms.map((pl) => {
+      const cnt = allAccounts.filter(
+        (a) => (String((a as { platform?: string }).platform || 'douyin').toLowerCase()) === pl.platform_id,
+      ).length
+      return {
+        to: `/user/accounts/${pl.platform_id}`,
+        label: `${pl.icon || '🔌'} ${pl.name}`,
+        el: <PersonalCenter defaultTab="accounts" />,
+        badge: cnt > 0 ? cnt : undefined,
+      }
+    })
+    return PERSONAL_NAV.map((g) => ({
+      ...g,
+      items: g.items.map((it) =>
+        it.to === '/user/accounts'
+          ? { ...it, subItems: accountSubItems }
+          : it,
+      ),
+    }))
+  }, [platforms, allAccounts])
+
   // 当前视图对应的导航组
   const currentNavGroups = useMemo(() => {
-    if (portalMode === 'personal') return PERSONAL_NAV
+    if (portalMode === 'personal') return personalNavGroups
     if (portalMode === 'admin') return isAdmin ? ADMIN_PANEL_NAV : filteredUserNav
     if (portalMode === 'system') return isAdmin ? SYSTEM_NAV : filteredUserNav
     return filteredUserNav
-  }, [portalMode, isAdmin, filteredUserNav])
+  }, [portalMode, isAdmin, filteredUserNav, personalNavGroups])
 
   // 当前模态标题与元数据
   const portalMeta = useMemo(() => {
@@ -499,12 +546,12 @@ export default function App() {
       }
     }
     return {
-      badge: '创作者',
-      title: '创作者工作台',
-      crumb: '创作者工作台',
-      color: '#10b981'
+      badge: activePlatform === 'all' ? '多平台聚合' : (activePlatformMeta?.name || '创作者'),
+      title: activePlatform === 'all' ? '多平台聚合工作台' : `${activePlatformMeta?.name || '创作者'}工作台`,
+      crumb: activePlatform === 'all' ? '多平台聚合工作台' : `聚合中台 · ${activePlatformMeta?.name || '创作者'}`,
+      color: activePlatformMeta?.color || '#10b981'
     }
-  }, [portalMode])
+  }, [portalMode, activePlatform, activePlatformMeta])
 
   // 动态提取当前面包屑
   const { activeItem } = useMemo(() => {
@@ -566,7 +613,7 @@ export default function App() {
           账号网页登录态已失效
           {loginWarn.status_code ? ` (status_code=${loginWarn.status_code})` : ''}
           ：小黄车、关注开播列表、私信、我的内容等依赖登录的能力都会失败。
-          <Link to="/user/accounts">去「托管抖音账号」重新扫码登录</Link>
+          <Link to="/user/accounts">去「托管账号」重新扫码登录</Link>
           {loginWarn.hint ? <span className="muted"> · {loginWarn.hint}</span> : null}
         </div>
       )}
@@ -583,7 +630,7 @@ export default function App() {
           <div className="side-brand">
             <div className="side-brand-badge">
               <span className="side-logo-glow" aria-hidden />
-              <span className="side-logo">抖</span>
+              <span className="side-logo">{activePlatform === 'all' ? '聚' : (activePlatformMeta?.icon || '聚')}</span>
             </div>
             <div className="side-brand-meta">
               <span className="side-title">{portalMeta.title}</span>
@@ -612,6 +659,7 @@ export default function App() {
                     <div key={it.to} className="nav-item-container">
                       <NavLink
                         to={it.to}
+                        end={Boolean(it.subItems && it.subItems.length > 0)}
                         title={getNavLabel(it)}
                         className={({ isActive }) => {
                           const isChildActive = (it.subItems?.some((s) => s.to === loc.pathname)) ?? false
@@ -695,6 +743,21 @@ export default function App() {
                                 >
                                   {getNavLabel(sub)}
                                 </span>
+                                {sub.badge !== undefined && sub.badge !== '' && (
+                                  <span
+                                    style={{
+                                      fontSize: 10,
+                                      padding: '0px 5px',
+                                      borderRadius: 9,
+                                      background: 'rgba(59, 130, 246, 0.14)',
+                                      color: 'var(--primary, #3b82f6)',
+                                      fontWeight: 600,
+                                      marginLeft: 'auto',
+                                    }}
+                                  >
+                                    {sub.badge}
+                                  </span>
+                                )}
                               </NavLink>
                             )
                           })}
@@ -860,9 +923,12 @@ export default function App() {
                 </button>
               )}
               {isAuthenticated && portalMode === 'creator' && (
-                <div className="topbar-account">
-                  <AccountSwitcher compact />
-                </div>
+                <>
+                  <PlatformSwitcher compact />
+                  <div className="topbar-account">
+                    <AccountSwitcher compact />
+                  </div>
+                </>
               )}
               {isAuthenticated && (isAdmin || portalMode === 'creator') && (
                 <div className="topbar-divider" />
@@ -907,8 +973,9 @@ export default function App() {
           </header>
 
           <main className="main">
+            {/* 仅在切换登录租户 (user.id) 时重建页面树；切平台/切账号/切 Tab 全部保活，绝不清空正在生成或编辑的状态 */}
             <KeepAlivePages
-              key={`${user?.id || 'guest'}:${activeAccount?.account_id || 'no-account'}`}
+              key={user?.id || 'guest'}
               pluginItems={isAuthenticated ? pluginNavItems : []}
             />
           </main>

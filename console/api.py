@@ -496,9 +496,36 @@ async def lifespan(app: FastAPI):
             logging.getLogger(__name__).warning(
                 "live_bridge: 启动失败（不阻断本项目）: %s: %s",
                 type(exc).__name__, exc)
+
+    # AI 反代网关随项目自动启动（后台非阻塞，且严格遵守「0 账号不启动」红线）
+    _state["ai_proxy_autostart_task"] = None
+    if os.environ.get("DY_CONSOLE_NO_AI_PROXY_AUTOSTART") != "1":
+        async def _auto_start_ai_proxies() -> None:
+            try:
+                pm_ref = _state.get("plugin_manager")
+                if pm_ref is not None:
+                    rec = pm_ref.get_record("ai.proxy.hub")
+                    if rec is not None and not rec.enabled:
+                        logging.getLogger(__name__).info(
+                            "ai_proxy_autostart: ai.proxy.hub 插件已停用，跳过自启"
+                        )
+                        return
+                from .ai_proxy_manager import auto_start_bound_proxies as _auto_start_proxies
+                res = await _auto_start_proxies()
+                logging.getLogger(__name__).info("ai_proxy_autostart 完成: %s", res)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logging.getLogger(__name__).warning(
+                    "ai_proxy_autostart 异常（不阻断主服务）: %s: %s",
+                    type(exc).__name__, exc,
+                )
+
+        _state["ai_proxy_autostart_task"] = asyncio.create_task(_auto_start_ai_proxies())
+
     yield
     try:
-        for _tkey in ("schedule_task", "maintenance_task", "_probe_task"):
+        for _tkey in ("ai_proxy_autostart_task", "schedule_task", "maintenance_task", "_probe_task"):
             try:
                 _t = _state.pop(_tkey, None)
                 if _t is not None:
@@ -938,11 +965,17 @@ class RequestBodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
+        # 媒体素材库大视频直传通道单独放宽至 210MB（预留 200MB 视频 + multipart 表单头开销）；其余接口保持 10MB 上限
+        path = scope.get("path", "")
+        effective_max = (
+            210 * 1024 * 1024 if path == "/api/media_assets/upload_raw" else self.max_bytes
+        )
+
         headers = dict(scope.get("headers", []))
         cl = headers.get(b"content-length")
         if cl:
             try:
-                if int(cl) > self.max_bytes:
+                if int(cl) > effective_max:
                     await self._send_413(send)
                     return
             except ValueError:
@@ -954,9 +987,9 @@ class RequestBodyLimitMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 bytes_received += len(message.get("body", b""))
-                if bytes_received > self.max_bytes:
+                if bytes_received > effective_max:
                     from starlette.exceptions import HTTPException as StarletteHTTPException
-                    raise StarletteHTTPException(status_code=413, detail="请求体超出大小限制 (最大 10MB)")
+                    raise StarletteHTTPException(status_code=413, detail="请求体超出大小限制")
             return message
 
         try:
@@ -4646,6 +4679,7 @@ class ScaffoldIn(BaseModel):
     description: str = ""
     events: List[str] = []
     permissions: List[str] = ["read:store"]
+    platform: str = "global"
 
 
 def _market_dir() -> Path:
@@ -4787,6 +4821,8 @@ _OFFICIAL_SUITE_IDS = (
     "douyin.engagement.suite",
     "growth.outbound.suite",
     "ai.proxy.hub",
+    "xhs.ops.suite",
+    "bilibili.ops.suite",
 )
 
 _LEGACY_PLUGIN_ALIASES: Dict[str, str] = {
@@ -4833,6 +4869,10 @@ _LEGACY_PLUGIN_ALIASES: Dict[str, str] = {
     "deepseek.web.proxy": "ai.proxy.hub",
     "deepseek-web-proxy": "ai.proxy.hub",
     "ai-proxy-hub": "ai.proxy.hub",
+    # 6. 小红书官方平台套件
+    "xhs-ops-suite": "xhs.ops.suite",
+    # 7. B站官方平台套件
+    "bilibili-ops-suite": "bilibili.ops.suite",
 }
 
 _LEGACY_PLUGIN_IDS = tuple(
@@ -4931,21 +4971,33 @@ class PluginPolicyIn(BaseModel):
 
 
 @app.get("/api/plugins")
-def plugins_list(request: Request) -> Dict[str, Any]:
-    """插件总览（双层多租户视角）：
+def plugins_list(
+    request: Request,
+    platform: str = "",
+    strict_platform: bool = False,
+) -> Dict[str, Any]:
+    """插件总览（双层多租户视角，支持按 platform 过滤）：
     - 管理员：返回全局宿主全部已装插件 + 每插件面向普通用户的放行策略。
     - 普通用户：默认空白，仅返回该用户自己在市场中安装的插件及其个人启停状态，并标示是否被管理员全局禁用。
     """
+    from .plugin_manifest import normalize_plugin_platforms, plugin_matches_platform
     pm = _pm()
     st = _store()
     uid, _, is_admin = _plugin_actor(request)
     policies = st.get_plugin_policies()
     host_list = pm.list_public()
+    plat_filter = str(platform or "").strip().lower()
 
     if is_admin:
         enriched: List[Dict[str, Any]] = []
         for item in host_list:
             row = dict(item)
+            p_primary, p_list = normalize_plugin_platforms(row)
+            row["platform"] = p_primary
+            row["platforms"] = p_list
+            if plat_filter and plat_filter != "all":
+                if not plugin_matches_platform(row, plat_filter, strict=bool(strict_platform)):
+                    continue
             pid = str(row.get("plugin_id") or "")
             pol = policies.get(pid) or {"plugin_id": pid, "allow_users": True, "note": ""}
             row["admin_policy"] = pol
@@ -4958,6 +5010,7 @@ def plugins_list(request: Request) -> Dict[str, Any]:
             "catalog": pm.catalog(),
             "role": "admin",
             "scope": "global",
+            "platform_filter": plat_filter or "all",
         }
 
     # 普通用户：仅返回其个人在 user_plugins 中 installed=1 的插件（默认初始为空）
@@ -4989,6 +5042,8 @@ def plugins_list(request: Request) -> Dict[str, Any]:
             "version": (mrec or {}).get("version") or "1.0.0",
             "author": (mrec or {}).get("author") or "官方",
             "description": (mrec or {}).get("description") or "",
+            "platform": (mrec or {}).get("platform") or "global",
+            "platforms": (mrec or {}).get("platforms") or ["*"],
             "permissions": (mrec or {}).get("permissions") or [],
             "event_subscriptions": (mrec or {}).get("event_subscriptions") or [],
             "ui_panels": [
@@ -4999,6 +5054,12 @@ def plugins_list(request: Request) -> Dict[str, Any]:
             "crashes": 0,
             "handler_errors": 0,
         }
+        p_primary, p_list = normalize_plugin_platforms(base)
+        base["platform"] = p_primary
+        base["platforms"] = p_list
+        if plat_filter and plat_filter != "all":
+            if not plugin_matches_platform(base, plat_filter, strict=bool(strict_platform)):
+                continue
         base["enabled"] = eff_enabled
         base["user_enabled"] = user_enabled
         base["host_enabled"] = host_enabled
@@ -5020,6 +5081,7 @@ def plugins_list(request: Request) -> Dict[str, Any]:
         "catalog": pm.catalog(),
         "role": "user",
         "scope": "user",
+        "platform_filter": plat_filter or "all",
     }
 
 
@@ -5063,15 +5125,19 @@ def _mkt() -> Any:
 
 @app.get("/api/plugins/market")
 def plugins_market(request: Request, q: str = "", category: str = "", limit: int = 100,
-                   only_valid: bool = False) -> Dict[str, Any]:
-    """市场索引 + 检索（融合当前用户的安装/启停态与管理员全局放行策略）。"""
+                   only_valid: bool = False, platform: str = "",
+                   strict_platform: bool = False) -> Dict[str, Any]:
+    """市场索引 + 检索（融合当前用户的安装/启停态、管理员全局放行策略与平台过滤）。"""
     m = _mkt()
     pm = _pm()
     st = _store()
     uid, _, is_admin = _plugin_actor(request)
     policies = st.get_plugin_policies()
     user_map = {} if is_admin else (st.get_user_plugins(uid) if uid else {})
-    entries_raw = m.search(q, category, limit, only_valid)
+    entries_raw = m.search(
+        q, category, limit, only_valid,
+        platform=platform, strict_platform=bool(strict_platform),
+    )
 
     enriched: List[Dict[str, Any]] = []
     for e in entries_raw:
@@ -5662,12 +5728,18 @@ def plugins_scaffold(b: "ScaffoldIn", request: Request) -> Dict[str, Any]:
     root.mkdir(parents=True, exist_ok=False)
     events = [e for e in (b.events or []) if e]
     perms = [p for p in (b.permissions or ["read:store"]) if p]
+    target_plat = str(b.platform or "global").strip().lower() or "global"
+    from .plugin_manifest import PLATFORM_SLUG_RE
+    if target_plat != "global" and not PLATFORM_SLUG_RE.match(target_plat):
+        raise HTTPException(status_code=400, detail="platform 格式非法 (需 'global' 或 2-32 位小写平台标识)")
     manifest = {
         "plugin_id": pid,
         "name": b.name or pid,
         "version": "0.1.0",
         "author": "local",
         "description": b.description or "本地新建插件",
+        "platform": target_plat,
+        "platforms": ["*"] if target_plat == "global" else [target_plat],
         "entrypoint": "plugin.py",
         "permissions": perms,
         "event_subscriptions": events,
@@ -5709,10 +5781,10 @@ def setup(ctx):
     return Plugin(ctx)
 ''' % (doc_literal, pid), encoding="utf-8")
     (root / "README.md").write_text(
-        "# %s\n\n%s\n\n- plugin_id: `%s`\n- 事件: %s\n- 权限: %s\n"
-        % (b.name or pid, b.description or "", pid,
+        "# %s\n\n%s\n\n- plugin_id: `%s`\n- 目标平台: `%s`\n- 事件: %s\n- 权限: %s\n"
+        % (b.name or pid, b.description or "", pid, target_plat,
            ", ".join(events) or "(无)", ", ".join(perms)), encoding="utf-8")
-    return {"ok": True, "plugin_id": pid, "dir": str(root),
+    return {"ok": True, "plugin_id": pid, "platform": target_plat, "dir": str(root),
             "files": ["manifest.json", "plugin.py", "README.md"],
             "next": "到「市场」里对该插件做静态检查，再安装"}
 
@@ -6009,6 +6081,7 @@ class AccountIn(BaseModel):
     role_tags: Optional[List[str]] = None
     group_name: Optional[str] = "默认矩阵分组"
     daily_quota: Optional[Dict[str, int]] = None
+    platform: str = Field("douyin", description="所属平台 ID (douyin/xiaohongshu/bilibili/kuaishou/...)")
 
 
 class AccountPatch(BaseModel):
@@ -6437,7 +6510,7 @@ def dispatch_matrix_tasks(body: MatrixDispatchIn, request: Request) -> Dict[str,
 
 
 @app.get("/api/accounts")
-def list_accounts(request: Request) -> Dict[str, Any]:
+def list_accounts(request: Request, platform: str = "") -> Dict[str, Any]:
     st = store()
     u = _current_user(request)
     is_adm = (u.get("role") == "admin")
@@ -6445,18 +6518,21 @@ def list_accounts(request: Request) -> Dict[str, Any]:
     if not is_adm and not uid:
         return {"accounts": [], "default_id": None,
                 "store_path": "", "store_error": None, "mstoken": {}}
-    accts = st.list(owner_id=uid, is_admin=is_adm)
-    d = st.default(owner_id=uid, is_admin=is_adm)
+    plat = str(platform or "").strip().lower()
+    plat_arg = plat if (plat and plat != "all") else None
+    accts = st.list(owner_id=uid, is_admin=is_adm, platform=plat_arg)
+    d = st.default(owner_id=uid, is_admin=is_adm, platform=plat_arg)
     return {"accounts": [a.public(is_default=(d is not None and a.account_id == d.account_id)) for a in accts],
             "default_id": d.account_id if d is not None else None,
+            "platform": plat_arg or "all",
             "store_path": st.path if is_adm else "",
             "store_error": st.load_error if is_adm else None,
             "mstoken": _mstoken_public() if is_adm else {}}
 
 
 @app.post("/api/accounts")
-def add_account(body: AccountIn, request: Request) -> Dict[str, Any]:
-    """新增账号。
+async def add_account(body: AccountIn, request: Request) -> Dict[str, Any]:
+    """新增账号（入库后自动尝试拉取平台个人基本信息：头像、昵称、平台号、粉丝/作品数）。
 
     ⚠ **空 cookies 一律拒绝**。``AccountIn.cookies`` 默认是 ``{}``,
     UI 的「添加账号」弹窗如果用户没粘贴就提交, 旧代码会
@@ -6478,6 +6554,12 @@ def add_account(body: AccountIn, request: Request) -> Dict[str, Any]:
     from .audit_log import record_audit
     from .accounts import _STORE_LOCK
     st = store()
+    from .platforms import get_platform_registry, is_valid_platform_id, normalize_platform_id
+    plat = normalize_platform_id(body.platform, default="douyin")
+    if not is_valid_platform_id(plat):
+        raise HTTPException(status_code=400, detail=f"非法 platform: {body.platform!r}")
+    if not get_platform_registry().has(plat):
+        raise HTTPException(status_code=400, detail=f"未注册的平台: {plat}")
     # SEC-16: 在 _STORE_LOCK 内原子完成配额检查与账号添加，消除并发绑定竞态
     with _STORE_LOCK:
         user_accts = [a for a in st.list() if getattr(a, "owner_id", "admin") == u["id"]]
@@ -6489,13 +6571,20 @@ def add_account(body: AccountIn, request: Request) -> Dict[str, Any]:
                 target_res=body.label, status="BLOCKED", details={"reason": limit_msg}, request=request
             )
             raise HTTPException(status_code=403, detail=limit_msg)
-        a = st.add(body.label, cookies, note=body.note, uid=body.uid, owner_id=u["id"], proxy_url=body.proxy_url, role_tags=body.role_tags, group_name=body.group_name or "默认矩阵分组", daily_quota=body.daily_quota)
-    _rebind_account_runtime(a.account_id)
+        a = st.add(body.label, cookies, note=body.note, uid=body.uid, owner_id=u["id"], proxy_url=body.proxy_url, role_tags=body.role_tags, group_name=body.group_name or "默认矩阵分组", daily_quota=body.daily_quota, platform=plat)
+    if a.platform == "douyin":
+        _rebind_account_runtime(a.account_id)
+    # 登录后立即自动拉取一次平台个人基本信息（超时安全兜底，绝不阻塞或导致导入失败）
+    try:
+        await asyncio.wait_for(fetch_and_save_account_profile(a.account_id), timeout=8.0)
+        a = st.get(a.account_id)
+    except Exception:                                       # noqa: BLE001
+        pass
     record_audit(
         user_id=u["id"], username=u["username"], role=u.get("role", "user"),
         action_group="ACCOUNT", action_name="ACCOUNT_ADD",
-        target_res=f"{body.label}({a.account_id})", status="SUCCESS",
-        details={"uid": body.uid, "note": body.note}, request=request
+        target_res=f"{a.label}({a.account_id})", status="SUCCESS",
+        details={"uid": body.uid, "note": body.note, "platform": a.platform}, request=request
     )
     return {"account": a.public()}
 
@@ -6733,20 +6822,23 @@ async def account_tasks_sync(account_id: str, body: TaskSyncIn
 
 
 @app.get("/api/accounts/fingerprints")
-def list_account_fingerprints(request: Request) -> List[Dict[str, Any]]:
-    """各账号的设备指纹绑定一览 (F1)。严格按当前租户过滤，禁止泄露其他租户账号。"""
+def list_account_fingerprints(request: Request, platform: str = "") -> List[Dict[str, Any]]:
+    """各账号的设备指纹绑定一览 (F1)。严格按当前租户与平台过滤，禁止泄露其他租户账号。"""
     st = store()
     u = _current_user(request)
     is_adm = (u.get("role") == "admin")
     uid = str(u.get("id") or "").strip()
     if not is_adm and not uid:
         return []
+    plat = str(platform or "").strip().lower()
+    plat_arg = plat if (plat and plat != "all") else None
     out: List[Dict[str, Any]] = []
-    for a in st.list(owner_id=uid, is_admin=is_adm):
+    for a in st.list(owner_id=uid, is_admin=is_adm, platform=plat_arg):
         f = a.fingerprint or {}
         bound = bool(f.get("fp"))
         out.append({
             "account_id": a.account_id,
+            "platform": getattr(a, "platform", "douyin") or "douyin",
             "label": a.label,
             "fp": str(f.get("fp") or ""),
             "verify_fp": str(f.get("verify_fp") or ""),
@@ -6869,17 +6961,128 @@ async def account_proxy_check(account_id: str, request: Request) -> Dict[str, An
     }
 
 
+async def fetch_and_save_account_profile(account_id: str) -> Dict[str, Any]:
+    """统一多平台抓取并持久化托管账号的个人基本信息（头像、昵称、平台号、简介、粉丝/作品数）。"""
+    st = store()
+    a = st.get(account_id)
+    plat = str(getattr(a, "platform", "douyin") or "douyin").strip().lower() or "douyin"
+    if plat == "douyin":
+        ac, _c, acct = await _aw(account_id)
+        r = await ac.self_profile()
+        sc = r.get("status_code")
+        prof = r.get("profile") or {}
+        ok = bool(r.get("ok")) and sc in (0, None) and isinstance(prof, dict) and bool(prof)
+        if ok:
+            updated = st.update_profile(acct.account_id, prof, auto_rename_placeholder=True)
+            return {
+                "ok": True,
+                "account_id": acct.account_id,
+                "platform": "douyin",
+                "profile": (updated.profile if updated else prof),
+                "account": (updated.public() if updated else acct.public()),
+            }
+        return {
+            "ok": False,
+            "account_id": acct.account_id,
+            "platform": "douyin",
+            "status_code": sc,
+            "error": r.get("status_msg") or r.get("hint") or "未能获取抖音个人资料",
+            "profile": acct.profile or {},
+        }
+
+    # 小红书优先走 XYS_ + mnsv2 签名协议通道，完整拉取 user/me + user/otherinfo（含个人简介 desc / 粉丝 / 关注 / 获赞）
+    if plat == "xiaohongshu":
+        try:
+            from .platforms.xhs_protocol import get_xhs_protocol_manager
+            mgr = get_xhs_protocol_manager()
+            owner_id = str(getattr(a, "owner_id", "admin") or "admin")
+            sess = await mgr.get_session(
+                owner_id=owner_id,
+                session_key=f"acct:{a.account_id}",
+                cookies=dict(a.cookies or {}),
+                proxy_url=a.get_proxy_url() if hasattr(a, "get_proxy_url") else None,
+            )
+            st_res = await sess.get_status(include_profile=True)
+            if st_res.get("logged_in"):
+                raw_p = dict(st_res.get("profile") or {}) if isinstance(st_res.get("profile"), dict) else {}
+                if not raw_p and isinstance(st_res.get("user"), dict):
+                    raw_p = dict(st_res["user"])
+                if raw_p:
+                    updated = st.update_profile(a.account_id, raw_p, auto_rename_placeholder=True)
+                    return {
+                        "ok": True,
+                        "account_id": a.account_id,
+                        "platform": "xiaohongshu",
+                        "profile": (updated.profile if updated else raw_p),
+                        "account": (updated.public() if updated else a.public()),
+                    }
+        except Exception:                                   # noqa: BLE001
+            pass
+
+    # 非抖音平台（及小红书协议通道不可用时的轻量兜底）：通过平台适配器 check_account 拉取昵称/头像/简介/UID/粉丝等基本信息
+    from .platforms import get_platform_registry
+    reg = get_platform_registry()
+    adapter = reg.get(plat) if reg.has(plat) else None
+    if adapter is None or adapter.spec.status == "planned":
+        return {
+            "ok": False,
+            "account_id": a.account_id,
+            "platform": plat,
+            "error": "该平台暂未启用在线资料抓取",
+            "profile": a.profile or {},
+        }
+    client = adapter.build_client(a)
+    check_fn = getattr(client, "check_account", None)
+    if not callable(check_fn):
+        return {
+            "ok": False,
+            "account_id": a.account_id,
+            "platform": plat,
+            "error": "该平台客户端未提供资料查询接口",
+            "profile": a.profile or {},
+        }
+    res = await asyncio.to_thread(check_fn)
+    if isinstance(res, dict) and (res.get("logged_in") or res.get("ok")):
+        raw_p = dict(res.get("profile") or {}) if isinstance(res.get("profile"), dict) else {}
+        for k in ("nickname", "uname", "username", "avatar", "avatar_url", "face", "images", "uid", "mid", "user_id", "red_id", "desc", "sign", "signature", "fans", "follower_count", "follows", "following_count", "vip_label"):
+            if k not in raw_p and res.get(k) is not None and res.get(k) != "":
+                raw_p[k] = res.get(k)
+        updated = st.update_profile(a.account_id, raw_p, auto_rename_placeholder=True) if raw_p else a
+        return {
+            "ok": True,
+            "account_id": a.account_id,
+            "platform": plat,
+            "profile": (updated.profile if updated else {}),
+            "account": (updated.public() if updated else a.public()),
+        }
+    return {
+        "ok": False,
+        "account_id": a.account_id,
+        "platform": plat,
+        "error": (res.get("message") or res.get("error") or "登录态无效或已过期") if isinstance(res, dict) else "抓取失败",
+        "profile": a.profile or {},
+    }
+
+
+@app.post("/api/accounts/{account_id}/refresh_profile")
+async def account_refresh_profile(account_id: str, request: Request) -> Dict[str, Any]:
+    """手动/自动刷新指定托管账号的平台个人基本信息并持久化。"""
+    _verify_account_owner(account_id, request)
+    try:
+        return await fetch_and_save_account_profile(account_id)
+    except Exception as e:                                   # noqa: BLE001
+        return {
+            "ok": False,
+            "account_id": account_id,
+            "error": f"{type(e).__name__}: {str(e)[:160]}",
+        }
+
+
 @app.get("/api/accounts/{account_id}/login_check")
 async def account_login_check(account_id: str) -> Dict[str, Any]:
-    """实测该账号的**网页登录态**，把"为什么功能用不了"说清楚。
+    """实测该账号的**网页登录态**，并在有效时同步落库个人基本信息（头像/昵称/抖音号/粉丝数）。
 
-    本地物料齐全 ≠ 上游登录有效: 2026-10-29 实测该账号
-    `sessionid` 仍在, 但 ``/aweme/v1/web/user/profile/self/`` 回
-    ``status_code=8 用户未登录``, webcast 关注流回 ``20003``,
-    BFF 小黄车回 ``10001010A 用户未登录``。此时小黄车/关注列表/私信/
-    我的内容都会失败, 而页面只显示空列表, 很容易被误判成"功能没做"。
-
-    返回值: ``{ok, status_code, degraded, hint, uid, nickname}``。
+    返回值: ``{ok, status_code, degraded, hint, uid, nickname, profile, account}``。
     """
     ac, _c, a = await _aw(account_id)
     try:
@@ -6892,6 +7095,12 @@ async def account_login_check(account_id: str) -> Dict[str, Any]:
     sc = r.get("status_code")
     prof = r.get("profile") or {}
     ok = bool(r.get("ok")) and sc in (0, None)
+    updated_acct = None
+    if ok and isinstance(prof, dict) and prof:
+        try:
+            updated_acct = store().update_profile(a.account_id, prof, auto_rename_placeholder=True)
+        except Exception:                                   # noqa: BLE001
+            updated_acct = None
     hint = ""
     if not ok:
         hint = ("账号网页登录态已失效 (status_code=%s)。请到「账号」页重新扫码登录; "
@@ -6901,6 +7110,8 @@ async def account_login_check(account_id: str) -> Dict[str, Any]:
             "degraded": bool(r.get("degraded")) or not ok,
             "uid": str(prof.get("uid") or ""),
             "nickname": str(prof.get("nickname") or ""),
+            "profile": (updated_acct.profile if updated_acct else prof),
+            "account": (updated_acct.public() if updated_acct else a.public()),
             "status_msg": r.get("status_msg") or "",
             "hint": hint}
 
@@ -8145,13 +8356,14 @@ def library_stats() -> Dict[str, Any]:
 @app.get("/api/library")
 def library_list(kind: Optional[str] = None, q: Optional[str] = None,
                  user: Optional[str] = None, hours: int = 0,
-                 limit: int = 100, offset: int = 0) -> Dict[str, Any]:
+                 limit: int = 100, offset: int = 0,
+                 platform: Optional[str] = None) -> Dict[str, Any]:
     since = time.time() - max(0, int(hours)) * 3600 if int(hours or 0) > 0 else None
-    rows = _store().library_list(kind, q, limit, offset, since=since, user=user)
-    total = _store().library_count(kind, q, since=since, user=user)
+    rows = _store().library_list(kind, q, limit, offset, since=since, user=user, platform=platform)
+    total = _store().library_count(kind, q, since=since, user=user, platform=platform)
     st = _store().library_stats()
     return {"count": len(rows), "items": rows, "offset": offset,
-            "limit": limit, "total": total,
+            "limit": limit, "total": total, "platform": platform or "all",
             "total_all": st.get("total"), "by_kind": st.get("by_kind") or {},
             "db_path": st.get("db_path"), "db_bytes": st.get("db_bytes")}
 
@@ -9815,6 +10027,9 @@ async def _le_engine_lifespan(fastapi_app: Any):
                 t.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await t
+            with contextlib.suppress(Exception):
+                from .platforms.xhs_protocol import get_xhs_protocol_manager
+                await get_xhs_protocol_manager().close_all()
 
 
 app.router.lifespan_context = _le_engine_lifespan
@@ -9848,6 +10063,15 @@ from .routes.im import router as _im_router
 from .routes.live import router as _live_router
 from .routes.outbound import router as _outbound_router
 from .routes.ai_proxies import router as _ai_proxies_router
+from .routes.platforms import router as _platforms_router
+from .routes.xhs_studio import router as _xhs_studio_router
+from .routes.platform_ops import router as _platform_ops_router
+from .routes.media_assets import router as _media_assets_router
+from .routes.douyin_publish import router as _douyin_publish_router
+from .routes.publish_flow import router as _publish_flow_router
+from .platforms import get_platform_registry as _get_platform_registry
+# 启动时立即引导内置平台适配器与多平台事件命名空间 (douyin/xiaohongshu/bilibili/kuaishou/wechat_channels)
+_get_platform_registry()
 try:
     from .routes.lead import router as _lead_router
 except ModuleNotFoundError as _exc:
@@ -9865,6 +10089,12 @@ if _lead_router is not None:
     app.router.routes.extend(_lead_router.routes)
 app.router.routes.extend(_outbound_router.routes)
 app.router.routes.extend(_ai_proxies_router.routes)
+app.router.routes.extend(_platforms_router.routes)
+app.router.routes.extend(_xhs_studio_router.routes)
+app.router.routes.extend(_platform_ops_router.routes)
+app.router.routes.extend(_media_assets_router.routes)
+app.router.routes.extend(_douyin_publish_router.routes)
+app.router.routes.extend(_publish_flow_router.routes)
 
 _spa_routes = [r for r in app.router.routes
                if getattr(r, "path", "") == "/{spa_path:path}"]

@@ -24,6 +24,7 @@ import re
 import sqlite3
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import (Any, Dict, FrozenSet, Iterable, List, Optional, Sequence,
@@ -54,6 +55,7 @@ CREATE TABLE IF NOT EXISTS cursors (
     key         TEXT NOT NULL,
     value       TEXT NOT NULL,
     updated_at  REAL NOT NULL,
+    platform    TEXT NOT NULL DEFAULT 'douyin',
     PRIMARY KEY (account_id, key)
 );
 
@@ -86,7 +88,8 @@ CREATE TABLE IF NOT EXISTS collection_tasks (
     error       TEXT,
     stats       TEXT,                   -- JSON 累计统计
     started_at  REAL,
-    updated_at  REAL NOT NULL
+    updated_at  REAL NOT NULL,
+    platform    TEXT NOT NULL DEFAULT 'douyin'
 );
 
 -- ---------------------------------------------------------------- 视频/图文统计时序
@@ -213,6 +216,7 @@ CREATE TABLE IF NOT EXISTS user_profiles (
     ip_location  TEXT,
     raw          TEXT,
     owner_id     TEXT,                  -- 租户归属 (多租户隔离)
+    platform     TEXT NOT NULL DEFAULT 'douyin',
     PRIMARY KEY (user_id, collected_at)
 );
 
@@ -344,6 +348,7 @@ CREATE TABLE IF NOT EXISTS im_conversations (
     pinned_at         REAL,                     -- 置顶时间（秒, 服务端毫秒已归一）
     muted             INTEGER,                  -- 服务端 #51.6 免打扰
     favorite          INTEGER,                  -- 服务端 #51.11 收藏
+    platform          TEXT NOT NULL DEFAULT 'douyin',
     PRIMARY KEY (account_id, conversation_id)
 );
 CREATE INDEX IF NOT EXISTS ix_im_conv_peer
@@ -363,6 +368,7 @@ CREATE TABLE IF NOT EXISTS im_messages (
     msg_version       INTEGER,
     status            INTEGER,
     synced_at         REAL NOT NULL,
+    platform          TEXT NOT NULL DEFAULT 'douyin',
     PRIMARY KEY (account_id, server_message_id)
 );
 CREATE INDEX IF NOT EXISTS ix_im_msg_conv
@@ -386,7 +392,8 @@ CREATE TABLE IF NOT EXISTS im_auto_replies (
     created_at        REAL NOT NULL,
     sent_at           REAL,
     resolved_at       REAL,
-    resolved_by       TEXT
+    resolved_by       TEXT,
+    platform          TEXT NOT NULL DEFAULT 'douyin'
 );
 CREATE INDEX IF NOT EXISTS ix_im_ar_status
     ON im_auto_replies(account_id, status, created_at);
@@ -409,6 +416,7 @@ CREATE TABLE IF NOT EXISTS im_reply_log (
     status          TEXT NOT NULL,      -- sent / pending / failed / skipped
     sent_at         REAL,
     created_at      REAL NOT NULL,
+    platform        TEXT NOT NULL DEFAULT 'douyin',
     PRIMARY KEY (account_id, conversation_id, msg_id)
 );
 CREATE INDEX IF NOT EXISTS ix_im_reply_log_time
@@ -427,7 +435,8 @@ CREATE TABLE IF NOT EXISTS ai_reports (
     rendered        TEXT,                      -- markdown/html/text 成品
     payload         TEXT,                      -- 结构化 JSON
     elapsed_ms      INTEGER,
-    created_at      REAL NOT NULL
+    created_at      REAL NOT NULL,
+    platform        TEXT NOT NULL DEFAULT 'douyin'
 );
 CREATE INDEX IF NOT EXISTS ix_ai_report_task
     ON ai_reports(task, created_at);
@@ -446,6 +455,7 @@ CREATE TABLE IF NOT EXISTS library_items (
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL,
     owner_id    TEXT,                    -- 租户归属 (多租户隔离)
+    platform    TEXT NOT NULL DEFAULT 'douyin',
     -- 唯一键含 owner_id: 否则两个租户存同一个 aweme_id 会互相覆盖
     UNIQUE(owner_id, kind, item_id)
 );
@@ -494,7 +504,8 @@ CREATE TABLE IF NOT EXISTS user_batch_tasks (
     finished_at     REAL,
     elapsed_ms      INTEGER,
     created_at      REAL NOT NULL,
-    updated_at      REAL NOT NULL
+    updated_at      REAL NOT NULL,
+    platform        TEXT NOT NULL DEFAULT 'douyin'
 );
 CREATE INDEX IF NOT EXISTS ix_ubt_account_finished
     ON user_batch_tasks(account_id, finished_at DESC);
@@ -514,6 +525,7 @@ CREATE TABLE IF NOT EXISTS user_batch_results (
     position   INTEGER NOT NULL,
     created_at REAL NOT NULL,
     owner_id   TEXT,
+    platform   TEXT NOT NULL DEFAULT 'douyin',
     PRIMARY KEY (task_id, kind, item_id)
 );
 CREATE INDEX IF NOT EXISTS ix_ubr_task_kind_pos
@@ -623,6 +635,7 @@ CREATE TABLE IF NOT EXISTS my_content (
     title      TEXT,
     payload    TEXT NOT NULL,
     updated_at REAL NOT NULL,
+    platform   TEXT NOT NULL DEFAULT 'douyin',
     PRIMARY KEY (account_id, kind, item_id)
 );
 CREATE INDEX IF NOT EXISTS ix_my_content_kind
@@ -711,6 +724,7 @@ CREATE TABLE IF NOT EXISTS followed_anchors (
     last_live_at    REAL,
     last_error      TEXT,
     created_at      REAL NOT NULL,
+    platform        TEXT NOT NULL DEFAULT 'douyin',
     PRIMARY KEY (account_id, anchor_id)
 );
 CREATE INDEX IF NOT EXISTS ix_followed_anchor_status
@@ -726,7 +740,8 @@ CREATE TABLE IF NOT EXISTS anchor_live_sessions (
     started_at  REAL NOT NULL,
     ended_at    REAL,
     duration_s  REAL,
-    recorded    INTEGER NOT NULL DEFAULT 0
+    recorded    INTEGER NOT NULL DEFAULT 0,
+    platform    TEXT NOT NULL DEFAULT 'douyin'
 );
 CREATE INDEX IF NOT EXISTS ix_anchor_live_sessions
     ON anchor_live_sessions(account_id, anchor_id, started_at);
@@ -740,6 +755,7 @@ CREATE TABLE IF NOT EXISTS recording_library (
     web_rid     TEXT,
     enabled     INTEGER NOT NULL DEFAULT 1,
     created_at  REAL NOT NULL,
+    platform    TEXT NOT NULL DEFAULT 'douyin',
     PRIMARY KEY (account_id, anchor_id)
 );
 CREATE INDEX IF NOT EXISTS ix_recording_library
@@ -819,7 +835,8 @@ CREATE TABLE IF NOT EXISTS lead_campaigns (
     last_scan_at REAL,
     last_error TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL,
-    updated_at REAL NOT NULL
+    updated_at REAL NOT NULL,
+    platform TEXT NOT NULL DEFAULT 'douyin'
 );
 CREATE INDEX IF NOT EXISTS ix_lead_camp_owner ON lead_campaigns(owner_id, account_id, enabled);
 CREATE INDEX IF NOT EXISTS ix_lead_camp_acct ON lead_campaigns(account_id, updated_at);
@@ -874,6 +891,7 @@ CREATE TABLE IF NOT EXISTS lead_captures (
     created_at REAL NOT NULL,
     replied_at REAL,
     updated_at REAL NOT NULL,
+    platform TEXT NOT NULL DEFAULT 'douyin',
     UNIQUE(campaign_id, comment_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_lead_cap_cid
@@ -971,6 +989,159 @@ CREATE TABLE IF NOT EXISTS plugin_policies (
     updated_by   TEXT DEFAULT '',
     updated_at   REAL NOT NULL DEFAULT 0
 );
+
+-- ---------------------------------------------------------------- 小红书创作工坊 & 协议发布历史 (按 owner_id 严格隔离)
+CREATE TABLE IF NOT EXISTS xhs_ideas (
+    id          TEXT PRIMARY KEY,
+    owner_id    TEXT NOT NULL,
+    domain      TEXT DEFAULT '',
+    style       TEXT DEFAULT '',
+    title       TEXT NOT NULL DEFAULT '',
+    hook        TEXT DEFAULT '',
+    points_json TEXT DEFAULT '[]',
+    tags_json   TEXT DEFAULT '[]',
+    status      TEXT NOT NULL DEFAULT 'new',
+    created_at  REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_xhs_ideas_owner_ts ON xhs_ideas(owner_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS xhs_publish_history (
+    id          TEXT PRIMARY KEY,
+    owner_id    TEXT NOT NULL,
+    account_id  TEXT DEFAULT '',
+    title       TEXT DEFAULT '',
+    content     TEXT DEFAULT '',
+    tags_json   TEXT DEFAULT '[]',
+    images_json TEXT DEFAULT '[]',
+    visibility  TEXT DEFAULT '公开可见',
+    is_original INTEGER NOT NULL DEFAULT 1,
+    schedule_at TEXT DEFAULT '',
+    via         TEXT DEFAULT 'protocol',
+    ok          INTEGER NOT NULL DEFAULT 0,
+    note_id     TEXT DEFAULT '',
+    share_link  TEXT DEFAULT '',
+    detail      TEXT DEFAULT '',
+    created_at  REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_xhs_pub_owner_ts ON xhs_publish_history(owner_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS xhs_image_services (
+    id           TEXT PRIMARY KEY,
+    owner_id     TEXT NOT NULL,
+    name         TEXT NOT NULL DEFAULT '生图服务',
+    protocol     TEXT DEFAULT '',
+    base_url     TEXT DEFAULT '',
+    api_key_enc  TEXT DEFAULT '',
+    api_key_mask TEXT DEFAULT '',
+    model        TEXT DEFAULT '',
+    size         TEXT DEFAULT '',
+    ref_image    TEXT DEFAULT '',
+    is_default   INTEGER NOT NULL DEFAULT 0,
+    created_at   REAL NOT NULL DEFAULT 0,
+    updated_at   REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_xhs_imgsvc_owner ON xhs_image_services(owner_id, is_default DESC, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS xhs_drafts (
+    id                 TEXT PRIMARY KEY,
+    owner_id           TEXT NOT NULL,
+    title              TEXT DEFAULT '',
+    content            TEXT DEFAULT '',
+    tags_json          TEXT DEFAULT '[]',
+    images_json        TEXT DEFAULT '[]',
+    image_prompts_json TEXT DEFAULT '[]',
+    visibility         TEXT DEFAULT '仅自己可见',
+    is_original        INTEGER NOT NULL DEFAULT 1,
+    schedule_at        TEXT DEFAULT '',
+    meta_json          TEXT DEFAULT '{}',
+    created_at         REAL NOT NULL DEFAULT 0,
+    updated_at         REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_xhs_drafts_owner_ts ON xhs_drafts(owner_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS media_assets (
+    id              TEXT PRIMARY KEY,
+    owner_id        TEXT NOT NULL,
+    kind            TEXT NOT NULL DEFAULT 'image',
+    title           TEXT DEFAULT '',
+    tags_json       TEXT DEFAULT '[]',
+    source          TEXT DEFAULT 'manual',
+    source_platform TEXT DEFAULT 'global',
+    file_name       TEXT NOT NULL,
+    mime            TEXT NOT NULL,
+    size_bytes      INTEGER NOT NULL DEFAULT 0,
+    width           INTEGER NOT NULL DEFAULT 0,
+    height          INTEGER NOT NULL DEFAULT 0,
+    duration_s      REAL NOT NULL DEFAULT 0,
+    prompt          TEXT DEFAULT '',
+    meta_json       TEXT DEFAULT '{}',
+    sha256          TEXT NOT NULL DEFAULT '',
+    created_at      REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_media_assets_owner_ts ON media_assets(owner_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_media_assets_owner_kind ON media_assets(owner_id, kind, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS douyin_publish_history (
+    id             TEXT PRIMARY KEY,
+    owner_id       TEXT NOT NULL,
+    account_id     TEXT NOT NULL DEFAULT '',
+    publish_type   TEXT NOT NULL DEFAULT 'video',
+    title          TEXT DEFAULT '',
+    content        TEXT DEFAULT '',
+    tags_json      TEXT DEFAULT '[]',
+    media_ids_json TEXT DEFAULT '[]',
+    visibility     TEXT DEFAULT '公开可见',
+    is_daily       INTEGER NOT NULL DEFAULT 0,
+    schedule_at    TEXT DEFAULT '',
+    via            TEXT DEFAULT 'creator_web',
+    ok             INTEGER NOT NULL DEFAULT 0,
+    aweme_id       TEXT DEFAULT '',
+    share_link     TEXT DEFAULT '',
+    detail         TEXT DEFAULT '',
+    created_at     REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_dy_pub_owner_ts ON douyin_publish_history(owner_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS douyin_drafts (
+    id             TEXT PRIMARY KEY,
+    owner_id       TEXT NOT NULL,
+    publish_type   TEXT NOT NULL DEFAULT 'video',
+    title          TEXT DEFAULT '',
+    content        TEXT DEFAULT '',
+    tags_json      TEXT DEFAULT '[]',
+    media_ids_json TEXT DEFAULT '[]',
+    visibility     TEXT DEFAULT '公开可见',
+    is_daily       INTEGER NOT NULL DEFAULT 0,
+    schedule_at    TEXT DEFAULT '',
+    meta_json      TEXT DEFAULT '{}',
+    created_at     REAL NOT NULL DEFAULT 0,
+    updated_at     REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_dy_drafts_owner_ts ON douyin_drafts(owner_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS ai_proxy_tasks (
+    task_id          TEXT PRIMARY KEY,
+    owner_id         TEXT NOT NULL,
+    username         TEXT NOT NULL DEFAULT '',
+    provider         TEXT NOT NULL,
+    task_type        TEXT NOT NULL DEFAULT 'chat',
+    endpoint         TEXT NOT NULL DEFAULT '',
+    model            TEXT NOT NULL DEFAULT '',
+    title            TEXT NOT NULL DEFAULT '',
+    status           TEXT NOT NULL DEFAULT 'running',
+    http_status      INTEGER NOT NULL DEFAULT 0,
+    duration_ms      INTEGER NOT NULL DEFAULT 0,
+    upstream_task_id TEXT NOT NULL DEFAULT '',
+    request_payload  TEXT NOT NULL DEFAULT '{}',
+    response_payload TEXT NOT NULL DEFAULT '{}',
+    error_detail     TEXT NOT NULL DEFAULT '',
+    steps_json       TEXT NOT NULL DEFAULT '[]',
+    created_at       REAL NOT NULL DEFAULT 0,
+    updated_at       REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_ai_proxy_tasks_owner_ts ON ai_proxy_tasks(owner_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_ai_proxy_tasks_prov_ts ON ai_proxy_tasks(provider, created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_ai_proxy_tasks_upstream ON ai_proxy_tasks(upstream_task_id);
 """
 
 # 账号维度表的索引统一在迁移之后创建: 旧库的表还没有 account_id 列,
@@ -1116,6 +1287,36 @@ _ACCOUNT_TABLE_PK: Dict[str, tuple] = {
 
 _ACCOUNT_INDEX_NAMES = ("ix_room_time", "ix_dmk_room_ts", "ix_dmk_user",
                         "ix_gift_room_ts", "ix_rank_room")
+
+# 多平台维度迁移: 17 张多平台业务表按 PRAGMA table_info 幂等补齐 platform 列 (默认 'douyin')
+_PLATFORM_MIGRATE_TABLES: Tuple[str, ...] = (
+    "cursors",
+    "collection_tasks",
+    "user_profiles",
+    "library_items",
+    "user_batch_tasks",
+    "user_batch_results",
+    "my_content",
+    "ai_reports",
+    "im_conversations",
+    "im_messages",
+    "im_auto_replies",
+    "im_reply_log",
+    "followed_anchors",
+    "anchor_live_sessions",
+    "recording_library",
+    "lead_campaigns",
+    "lead_captures",
+)
+
+# 高频按 platform 过滤查询的 5 张核心表补轻量化索引
+_PLATFORM_INDEX_TABLES: Tuple[str, ...] = (
+    "library_items",
+    "ai_reports",
+    "user_batch_tasks",
+    "lead_campaigns",
+    "im_conversations",
+)
 
 # 批量提交阈值
 BATCH_SIZE = 200
@@ -1691,19 +1892,23 @@ class Store:
             "ALTER TABLE lead_captures ADD COLUMN intent_tags_json TEXT NOT NULL DEFAULT '[]'",
             "ALTER TABLE lead_captures ADD COLUMN recommended_action TEXT NOT NULL DEFAULT 'reply'",
             "ALTER TABLE lead_captures ADD COLUMN video_relevance_score INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE media_assets ADD COLUMN sha256 TEXT NOT NULL DEFAULT ''",
         ):
             try:
                 self._conn.execute(_sql)
                 self._conn.commit()
             except sqlite3.OperationalError:
                 pass
-        try:
-            self._conn.execute(
-                "CREATE INDEX IF NOT EXISTS ix_evt_account "
-                "ON event_log(account_id, ts)")
-            self._conn.commit()
-        except sqlite3.OperationalError:
-            pass
+        for _idx_sql in (
+            "CREATE INDEX IF NOT EXISTS ix_evt_account ON event_log(account_id, ts)",
+            "CREATE INDEX IF NOT EXISTS ix_media_assets_owner_sha256 ON media_assets(owner_id, sha256)",
+        ):
+            try:
+                self._conn.execute(_idx_sql)
+                self._conn.commit()
+            except sqlite3.OperationalError:
+                pass
+        self._migrate_platform_dimension()
         self._conn.commit()
         # 旧版 collector 把表情当礼物写入 gift_name=NULL 的脏行；没有名字的行
         # 无法参与礼物榜/音币统计，启动时清掉（collector 已修，不再产生）。
@@ -1786,6 +1991,7 @@ class Store:
                     return                      # owner_id 列都还没加, 下一轮再来
                 self._conn.execute("BEGIN IMMEDIATE")
                 try:
+                    has_platform = "platform" in cols
                     cur.execute("DROP TABLE IF EXISTS _mig_library_items")
                     cur.execute(
                         "CREATE TABLE _mig_library_items ("
@@ -1798,10 +2004,13 @@ class Store:
                         " created_at REAL NOT NULL,"
                         " updated_at REAL NOT NULL,"
                         " owner_id TEXT,"
+                        " platform TEXT NOT NULL DEFAULT 'douyin',"
                         " UNIQUE(owner_id, kind, item_id))")
-                    common = [c for c in cols if c in (
+                    allowed = (
                         "id", "kind", "item_id", "title", "payload", "source",
-                        "created_at", "updated_at", "owner_id")]
+                        "created_at", "updated_at", "owner_id",
+                    ) + (("platform",) if has_platform else ())
+                    common = [c for c in cols if c in allowed]
                     quoted = ", ".join(
                         '"%s"' % c.replace('"', '""') for c in common)
                     cur.execute(
@@ -1894,8 +2103,65 @@ class Store:
                 except Exception:
                     pass
 
+    def _migrate_platform_dimension(self) -> None:
+        """为 17 张多平台业务表幂等补齐 ``platform`` 列 (默认 ``'douyin'``) 与高频索引。
+
+        每次启动按 ``PRAGMA table_info`` 实际列集合判断，天然幂等：
+          * 若表缺少 ``platform`` 列则执行 ``ALTER TABLE ... ADD COLUMN platform TEXT NOT NULL DEFAULT 'douyin'``；
+          * 为 5 张高频查询表补建 ``ix_<table>_platform`` 索引；
+          * 清理 ``_cols_cache``，确保 ``_cols_of()`` 与租户 SQL 改写器立即感知最新列集合。
+        """
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                existing = {
+                    r[0]
+                    for r in cur.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                }
+                altered = False
+                for table in _PLATFORM_MIGRATE_TABLES:
+                    if table not in existing:
+                        continue
+                    cols = {
+                        str(r[1]).lower()
+                        for r in cur.execute(
+                            "PRAGMA table_info(%s)" % table
+                        ).fetchall()
+                    }
+                    if "platform" not in cols:
+                        cur.execute(
+                            "ALTER TABLE %s ADD COLUMN platform TEXT NOT NULL DEFAULT 'douyin'"
+                            % table
+                        )
+                        altered = True
+                for table in _PLATFORM_INDEX_TABLES:
+                    if table not in existing:
+                        continue
+                    cur.execute(
+                        "CREATE INDEX IF NOT EXISTS ix_%s_platform ON %s(platform)"
+                        % (table, table)
+                    )
+                self._conn.commit()
+                self._cols_cache.clear()
+                if altered:
+                    log.info("[store] platform dimension migration applied")
+            except Exception:
+                try:
+                    self._conn.rollback()
+                except Exception:
+                    pass
+                raise
+            finally:
+                try:
+                    cur.close()
+                except Exception:
+                    pass
+
     # ---------------------------------------------------------------- 写协程
     async def start(self) -> "Store":
+        self._migrate_platform_dimension()
         if self._writer is None or self._writer.done():
             self._closed = False
             self._writer = asyncio.create_task(self._writer_loop())
@@ -3563,54 +3829,64 @@ class Store:
 
     # ------------------------------------------------------------ 本地资料库
     def library_upsert_sync(self, kind: str, item_id: str, title: str,
-                            payload: Any, source: str = "") -> None:
+                            payload: Any, source: str = "",
+                            platform: str = "douyin") -> None:
         """同步写入（供 sync def 路由用，走同一把锁）。"""
         now = time.time()
+        plat = (str(platform or "").strip().lower()) or "douyin"
         sql = ("INSERT INTO library_items(kind,item_id,title,payload,source,"
-               "owner_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?) "
+               "owner_id,platform,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) "
                "ON CONFLICT(owner_id,kind,item_id) DO UPDATE SET "
                "title=excluded.title,payload=excluded.payload,"
-               "source=excluded.source,updated_at=excluded.updated_at")
+               "source=excluded.source,platform=excluded.platform,"
+               "updated_at=excluded.updated_at")
         with self._lock:
             cur = self._conn.cursor()
             cur.execute(sql, (kind, str(item_id), title or "",
                               json.dumps(payload, ensure_ascii=False,
                                          default=str)[:200000],
-                              source, self._current_owner(), now, now))
+                              source, self._current_owner(), plat, now, now))
             self._conn.commit()
             cur.close()
 
     async def library_upsert(self, kind: str, item_id: str, title: str,
-                             payload: Any, source: str = "") -> None:
+                             payload: Any, source: str = "",
+                             platform: str = "douyin") -> None:
         """按 (owner_id,kind,item_id) 幂等写入；同一作品重复解析只更新时间。"""
         now = time.time()
+        plat = (str(platform or "").strip().lower()) or "douyin"
         await self.submit(
             "INSERT INTO library_items(kind,item_id,title,payload,source,"
-            "owner_id,created_at,updated_at) VALUES(__PH__) "
+            "owner_id,platform,created_at,updated_at) VALUES(__PH__) "
             "ON CONFLICT(owner_id,kind,item_id) DO UPDATE SET "
             "title=excluded.title,payload=excluded.payload,"
-            "source=excluded.source,updated_at=excluded.updated_at",
+            "source=excluded.source,platform=excluded.platform,"
+            "updated_at=excluded.updated_at",
             (kind, str(item_id), title or "",
              json.dumps(payload, ensure_ascii=False, default=str)[:200000],
-             source, self._current_owner(), now, now))
+             source, self._current_owner(), plat, now, now))
 
     async def library_upsert_many(self, kind: str, rows: List[Dict[str, Any]],
-                                  source: str = "") -> int:
+                                  source: str = "",
+                                  platform: str = "douyin") -> int:
         n = 0
         for r in rows or []:
             iid = str(r.get("item_id") or r.get("aweme_id") or r.get("sec_uid")
                       or r.get("mix_id") or "")
             if not iid:
                 continue
+            row_plat = str(r.get("platform") or platform or "douyin")
             await self.library_upsert(kind, iid, str(r.get("title") or ""),
-                                      r.get("payload") or r, source)
+                                      r.get("payload") or r, source,
+                                      platform=row_plat)
             n += 1
         return n
 
     def library_list(self, kind: Optional[str] = None, q: Optional[str] = None,
                      limit: int = 100, offset: int = 0,
                      since: Optional[float] = None,
-                     user: Optional[str] = None) -> List[Dict[str, Any]]:
+                     user: Optional[str] = None,
+                     platform: Optional[str] = None) -> List[Dict[str, Any]]:
         sql = "SELECT * FROM library_items"
         where, args = [], []
         if kind:
@@ -3625,6 +3901,10 @@ class Store:
         if user:
             where.append("(payload LIKE ? OR item_id=?)")
             args += ["%" + user + "%", user]
+        plat = (str(platform).strip().lower()) if platform is not None else ""
+        if plat and plat != "all":
+            where.append("platform=?")
+            args.append(plat)
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY updated_at DESC LIMIT ? OFFSET ?"
@@ -3635,11 +3915,14 @@ class Store:
                 r["payload"] = json.loads(r["payload"])
             except Exception:
                 pass
+            if not r.get("platform"):
+                r["platform"] = "douyin"
         return rows
 
     def library_count(self, kind: Optional[str] = None, q: Optional[str] = None,
                       since: Optional[float] = None,
-                      user: Optional[str] = None) -> int:
+                      user: Optional[str] = None,
+                      platform: Optional[str] = None) -> int:
         sql = "SELECT COUNT(*) c FROM library_items"
         where, args = [], []
         if kind:
@@ -3654,6 +3937,10 @@ class Store:
         if user:
             where.append("(payload LIKE ? OR item_id=?)")
             args += ["%" + user + "%", user]
+        plat = (str(platform).strip().lower()) if platform is not None else ""
+        if plat and plat != "all":
+            where.append("platform=?")
+            args.append(plat)
         if where:
             sql += " WHERE " + " AND ".join(where)
         row = self.query_one(sql, tuple(args))
@@ -4568,6 +4855,1025 @@ class Store:
         await self.execute_write(f"DELETE FROM user_plugins WHERE plugin_id IN ({ph})", tuple(ids))
         await self.execute_write(f"DELETE FROM plugin_policies WHERE plugin_id IN ({ph})", tuple(ids))
         return len(ids)
+
+    # ------------------------------------------------------------ 小红书创作工坊 & 发布历史 (按 owner_id 隔离)
+    def xhs_ideas_list(
+        self, owner_id: str, *, status: Optional[str] = None, limit: int = 200
+    ) -> List[Dict[str, Any]]:
+        oid = str(owner_id or "").strip()
+        if not oid:
+            return []
+        lim = max(1, min(int(limit or 200), 500))
+        if status and status in ("new", "used", "published"):
+            rows = self.query(
+                "SELECT id, owner_id, domain, style, title, hook, points_json, tags_json, status, created_at "
+                "FROM xhs_ideas WHERE owner_id=? AND status=? ORDER BY created_at DESC LIMIT ?",
+                (oid, status, lim),
+            )
+        else:
+            rows = self.query(
+                "SELECT id, owner_id, domain, style, title, hook, points_json, tags_json, status, created_at "
+                "FROM xhs_ideas WHERE owner_id=? ORDER BY created_at DESC LIMIT ?",
+                (oid, lim),
+            )
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            try:
+                pts = json.loads(r.get("points_json") or "[]")
+            except Exception:
+                pts = []
+            try:
+                tags = json.loads(r.get("tags_json") or "[]")
+            except Exception:
+                tags = []
+            out.append(
+                {
+                    "id": str(r.get("id") or ""),
+                    "owner_id": str(r.get("owner_id") or ""),
+                    "domain": str(r.get("domain") or ""),
+                    "style": str(r.get("style") or ""),
+                    "title": str(r.get("title") or ""),
+                    "hook": str(r.get("hook") or ""),
+                    "points": pts if isinstance(pts, list) else [],
+                    "tags": tags if isinstance(tags, list) else [],
+                    "status": str(r.get("status") or "new"),
+                    "created_at": float(r.get("created_at") or 0),
+                }
+            )
+        return out
+
+    async def xhs_ideas_insert_many(
+        self, owner_id: str, ideas: Sequence[Dict[str, Any]]
+    ) -> int:
+        oid = str(owner_id or "").strip()
+        if not oid or not ideas:
+            return 0
+        now = time.time()
+        inserted = 0
+        for it in ideas:
+            iid = str(it.get("id") or ("i" + uuid.uuid4().hex[:10]))
+            await self.execute_write(
+                "INSERT OR REPLACE INTO xhs_ideas"
+                "(id, owner_id, domain, style, title, hook, points_json, tags_json, status, created_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    iid,
+                    oid,
+                    str(it.get("domain") or "")[:80],
+                    str(it.get("style") or "")[:40],
+                    str(it.get("title") or "")[:80],
+                    str(it.get("hook") or "")[:200],
+                    json.dumps(it.get("points") or [], ensure_ascii=False),
+                    json.dumps(it.get("tags") or [], ensure_ascii=False),
+                    str(it.get("status") or "new"),
+                    float(it.get("created_at") or now),
+                ),
+            )
+            inserted += 1
+        return inserted
+
+    async def xhs_ideas_mark(
+        self, owner_id: str, idea_id: str, status: str
+    ) -> bool:
+        oid = str(owner_id or "").strip()
+        iid = str(idea_id or "").strip()
+        st = status if status in ("new", "used", "published") else "used"
+        row = self.query_one(
+            "SELECT id FROM xhs_ideas WHERE id=? AND owner_id=?",
+            (iid, oid),
+        )
+        if not row:
+            return False
+        await self.execute_write(
+            "UPDATE xhs_ideas SET status=? WHERE id=? AND owner_id=?",
+            (st, iid, oid),
+        )
+        return True
+
+    async def xhs_ideas_delete(self, owner_id: str, idea_id: str) -> bool:
+        oid = str(owner_id or "").strip()
+        iid = str(idea_id or "").strip()
+        row = self.query_one(
+            "SELECT id FROM xhs_ideas WHERE id=? AND owner_id=?",
+            (iid, oid),
+        )
+        if not row:
+            return False
+        await self.execute_write(
+            "DELETE FROM xhs_ideas WHERE id=? AND owner_id=?",
+            (iid, oid),
+        )
+        return True
+
+    async def xhs_publish_history_add(
+        self,
+        owner_id: str,
+        *,
+        account_id: str = "",
+        title: str = "",
+        content: str = "",
+        tags: Optional[List[str]] = None,
+        images: Optional[List[str]] = None,
+        visibility: str = "公开可见",
+        is_original: bool = True,
+        schedule_at: str = "",
+        via: str = "protocol",
+        ok: bool = False,
+        note_id: str = "",
+        share_link: str = "",
+        detail: str = "",
+    ) -> Dict[str, Any]:
+        oid = str(owner_id or "").strip()
+        rid = "pub_" + uuid.uuid4().hex[:12]
+        now = time.time()
+        await self.execute_write(
+            "INSERT INTO xhs_publish_history"
+            "(id, owner_id, account_id, title, content, tags_json, images_json, visibility, "
+            "is_original, schedule_at, via, ok, note_id, share_link, detail, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                rid,
+                oid,
+                str(account_id or ""),
+                str(title or "")[:100],
+                str(content or "")[:2000],
+                json.dumps(tags or [], ensure_ascii=False),
+                json.dumps(images or [], ensure_ascii=False),
+                str(visibility or "公开可见")[:32],
+                1 if is_original else 0,
+                str(schedule_at or "")[:40],
+                str(via or "protocol")[:24],
+                1 if ok else 0,
+                str(note_id or "")[:64],
+                str(share_link or "")[:300],
+                str(detail or "")[:500],
+                now,
+            ),
+        )
+        return {
+            "id": rid,
+            "owner_id": oid,
+            "account_id": str(account_id or ""),
+            "title": str(title or "")[:100],
+            "visibility": str(visibility or "公开可见")[:32],
+            "is_original": bool(is_original),
+            "schedule_at": str(schedule_at or ""),
+            "via": str(via or "protocol"),
+            "ok": bool(ok),
+            "note_id": str(note_id or ""),
+            "share_link": str(share_link or ""),
+            "detail": str(detail or ""),
+            "created_at": now,
+        }
+
+    def xhs_publish_history_list(
+        self, owner_id: str, *, limit: int = 50
+    ) -> List[Dict[str, Any]]:
+        oid = str(owner_id or "").strip()
+        if not oid:
+            return []
+        lim = max(1, min(int(limit or 50), 200))
+        rows = self.query(
+            "SELECT id, owner_id, account_id, title, content, tags_json, images_json, "
+            "visibility, is_original, schedule_at, via, ok, note_id, share_link, detail, created_at "
+            "FROM xhs_publish_history WHERE owner_id=? ORDER BY created_at DESC LIMIT ?",
+            (oid, lim),
+        )
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            try:
+                tags = json.loads(r.get("tags_json") or "[]")
+            except Exception:
+                tags = []
+            try:
+                imgs = json.loads(r.get("images_json") or "[]")
+            except Exception:
+                imgs = []
+            out.append(
+                {
+                    "id": str(r.get("id") or ""),
+                    "owner_id": str(r.get("owner_id") or ""),
+                    "account_id": str(r.get("account_id") or ""),
+                    "title": str(r.get("title") or ""),
+                    "content": str(r.get("content") or ""),
+                    "tags": tags if isinstance(tags, list) else [],
+                    "images": imgs if isinstance(imgs, list) else [],
+                    "visibility": str(r.get("visibility") or ""),
+                    "is_original": bool(r.get("is_original", 1)),
+                    "schedule_at": str(r.get("schedule_at") or ""),
+                    "via": str(r.get("via") or "protocol"),
+                    "ok": bool(r.get("ok", 0)),
+                    "note_id": str(r.get("note_id") or ""),
+                    "share_link": str(r.get("share_link") or ""),
+                    "detail": str(r.get("detail") or ""),
+                    "created_at": float(r.get("created_at") or 0),
+                }
+            )
+        return out
+
+    # ------------------------------------------------------------ 小红书生图服务配置 (按 owner_id 隔离 + Key 密文落库)
+    def xhs_image_services_list(
+        self, owner_id: str, *, include_secret: bool = False
+    ) -> List[Dict[str, Any]]:
+        oid = str(owner_id or "").strip()
+        if not oid:
+            return []
+        rows = self.query(
+            "SELECT id, owner_id, name, protocol, base_url, api_key_enc, api_key_mask, "
+            "model, size, ref_image, is_default, created_at, updated_at "
+            "FROM xhs_image_services WHERE owner_id=? "
+            "ORDER BY is_default DESC, updated_at DESC",
+            (oid,),
+        )
+        box = None
+        if include_secret:
+            try:
+                from .cryptobox import get_box
+
+                box = get_box()
+            except Exception:
+                box = None
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            sid = str(r.get("id") or "")
+            item: Dict[str, Any] = {
+                "id": sid,
+                "owner_id": str(r.get("owner_id") or ""),
+                "name": str(r.get("name") or "生图服务"),
+                "protocol": str(r.get("protocol") or ""),
+                "base_url": str(r.get("base_url") or ""),
+                "api_key_masked": str(r.get("api_key_mask") or ""),
+                "has_api_key": bool(r.get("api_key_enc")),
+                "model": str(r.get("model") or ""),
+                "size": str(r.get("size") or ""),
+                "ref_image": str(r.get("ref_image") or ""),
+                "is_default": bool(r.get("is_default", 0)),
+                "created_at": float(r.get("created_at") or 0),
+                "updated_at": float(r.get("updated_at") or 0),
+            }
+            if include_secret and box is not None and r.get("api_key_enc"):
+                try:
+                    item["api_key"] = box.open(str(r["api_key_enc"]), f"xhs_img:{sid}")
+                except Exception:
+                    item["api_key"] = ""
+            elif include_secret:
+                item["api_key"] = ""
+            out.append(item)
+        return out
+
+    def xhs_image_service_get(
+        self, owner_id: str, service_id: str, *, include_secret: bool = False
+    ) -> Optional[Dict[str, Any]]:
+        sid = str(service_id or "").strip()
+        for item in self.xhs_image_services_list(owner_id, include_secret=include_secret):
+            if item["id"] == sid:
+                return item
+        return None
+
+    async def xhs_image_service_upsert(
+        self,
+        owner_id: str,
+        *,
+        service_id: Optional[str] = None,
+        name: str = "生图服务",
+        protocol: str = "",
+        base_url: str = "",
+        api_key: str = "",
+        model: str = "",
+        size: str = "",
+        ref_image: str = "",
+    ) -> Dict[str, Any]:
+        from .cryptobox import get_box, mask_secret
+
+        oid = str(owner_id or "").strip()
+        now = time.time()
+        box = get_box()
+        sid = (service_id or "").strip()
+
+        if sid:
+            existing = self.query_one(
+                "SELECT id, api_key_enc, api_key_mask, is_default, created_at "
+                "FROM xhs_image_services WHERE id=? AND owner_id=?",
+                (sid, oid),
+            )
+            if not existing:
+                raise KeyError("生图服务不存在或无权操作")
+            if (api_key or "").strip():
+                key_clean = api_key.strip()
+                key_enc = box.seal(key_clean, f"xhs_img:{sid}")
+                key_mask = mask_secret(key_clean)
+            else:
+                key_enc = str(existing.get("api_key_enc") or "")
+                key_mask = str(existing.get("api_key_mask") or "")
+            await self.execute_write(
+                "UPDATE xhs_image_services SET name=?, protocol=?, base_url=?, "
+                "api_key_enc=?, api_key_mask=?, model=?, size=?, ref_image=?, updated_at=? "
+                "WHERE id=? AND owner_id=?",
+                (
+                    (name or "生图服务").strip()[:60],
+                    (protocol or "").strip()[:24],
+                    (base_url or "").strip()[:300],
+                    key_enc,
+                    key_mask,
+                    (model or "").strip()[:120],
+                    (size or "").strip()[:32],
+                    (ref_image or "").strip()[:200],
+                    now,
+                    sid,
+                    oid,
+                ),
+            )
+        else:
+            sid = "is" + uuid.uuid4().hex[:10]
+            key_clean = (api_key or "").strip()
+            key_enc = box.seal(key_clean, f"xhs_img:{sid}") if key_clean else ""
+            key_mask = mask_secret(key_clean) if key_clean else ""
+            # 新建服务自动设为默认（方便立即使用）
+            await self.execute_write(
+                "UPDATE xhs_image_services SET is_default=0 WHERE owner_id=?",
+                (oid,),
+            )
+            await self.execute_write(
+                "INSERT INTO xhs_image_services"
+                "(id, owner_id, name, protocol, base_url, api_key_enc, api_key_mask, "
+                "model, size, ref_image, is_default, created_at, updated_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                (
+                    sid,
+                    oid,
+                    (name or "生图服务").strip()[:60],
+                    (protocol or "").strip()[:24],
+                    (base_url or "").strip()[:300],
+                    key_enc,
+                    key_mask,
+                    (model or "").strip()[:120],
+                    (size or "").strip()[:32],
+                    (ref_image or "").strip()[:200],
+                    now,
+                    now,
+                ),
+            )
+        res = self.xhs_image_service_get(oid, sid, include_secret=False)
+        assert res is not None
+        return res
+
+    async def xhs_image_service_delete(self, owner_id: str, service_id: str) -> bool:
+        oid = str(owner_id or "").strip()
+        sid = str(service_id or "").strip()
+        row = self.query_one(
+            "SELECT id, is_default FROM xhs_image_services WHERE id=? AND owner_id=?",
+            (sid, oid),
+        )
+        if not row:
+            return False
+        await self.execute_write(
+            "DELETE FROM xhs_image_services WHERE id=? AND owner_id=?",
+            (sid, oid),
+        )
+        if row.get("is_default"):
+            nxt = self.query_one(
+                "SELECT id FROM xhs_image_services WHERE owner_id=? ORDER BY updated_at DESC LIMIT 1",
+                (oid,),
+            )
+            if nxt and nxt.get("id"):
+                await self.execute_write(
+                    "UPDATE xhs_image_services SET is_default=1 WHERE id=? AND owner_id=?",
+                    (str(nxt["id"]), oid),
+                )
+        return True
+
+    async def xhs_image_service_set_default(self, owner_id: str, service_id: str) -> bool:
+        oid = str(owner_id or "").strip()
+        sid = str(service_id or "").strip()
+        row = self.query_one(
+            "SELECT id FROM xhs_image_services WHERE id=? AND owner_id=?",
+            (sid, oid),
+        )
+        if not row:
+            return False
+        await self.execute_write(
+            "UPDATE xhs_image_services SET is_default=0 WHERE owner_id=?",
+            (oid,),
+        )
+        await self.execute_write(
+            "UPDATE xhs_image_services SET is_default=1, updated_at=? WHERE id=? AND owner_id=?",
+            (time.time(), sid, oid),
+        )
+        return True
+
+    # ------------------------------------------------------------ 小红书笔记草稿箱 (按 owner_id 严格隔离)
+    def xhs_drafts_list(self, owner_id: str, *, limit: int = 50) -> List[Dict[str, Any]]:
+        oid = str(owner_id or "").strip()
+        if not oid:
+            return []
+        lim = max(1, min(int(limit or 50), 200))
+        rows = self.query(
+            "SELECT id, owner_id, title, content, tags_json, images_json, image_prompts_json, "
+            "visibility, is_original, schedule_at, meta_json, created_at, updated_at "
+            "FROM xhs_drafts WHERE owner_id=? ORDER BY updated_at DESC LIMIT ?",
+            (oid, lim),
+        )
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            def _j(raw: Any, default: Any) -> Any:
+                try:
+                    val = json.loads(raw or "")
+                    return val if isinstance(val, type(default)) else default
+                except Exception:
+                    return default
+
+            out.append(
+                {
+                    "id": str(r.get("id") or ""),
+                    "owner_id": str(r.get("owner_id") or ""),
+                    "title": str(r.get("title") or ""),
+                    "content": str(r.get("content") or ""),
+                    "tags": _j(r.get("tags_json"), []),
+                    "images": _j(r.get("images_json"), []),
+                    "image_prompts": _j(r.get("image_prompts_json"), []),
+                    "visibility": str(r.get("visibility") or "仅自己可见"),
+                    "is_original": bool(r.get("is_original", 1)),
+                    "schedule_at": str(r.get("schedule_at") or ""),
+                    "meta": _j(r.get("meta_json"), {}),
+                    "created_at": float(r.get("created_at") or 0),
+                    "updated_at": float(r.get("updated_at") or 0),
+                }
+            )
+        return out
+
+    async def xhs_draft_upsert(
+        self,
+        owner_id: str,
+        *,
+        draft_id: Optional[str] = None,
+        title: str = "",
+        content: str = "",
+        tags: Optional[List[str]] = None,
+        images: Optional[List[Any]] = None,
+        image_prompts: Optional[List[str]] = None,
+        visibility: str = "仅自己可见",
+        is_original: bool = True,
+        schedule_at: str = "",
+        meta: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        oid = str(owner_id or "").strip()
+        now = time.time()
+        did = (draft_id or "").strip()
+        if did:
+            row = self.query_one(
+                "SELECT id FROM xhs_drafts WHERE id=? AND owner_id=?",
+                (did, oid),
+            )
+            if not row:
+                raise KeyError("草稿不存在或无权操作")
+            await self.execute_write(
+                "UPDATE xhs_drafts SET title=?, content=?, tags_json=?, images_json=?, "
+                "image_prompts_json=?, visibility=?, is_original=?, schedule_at=?, meta_json=?, updated_at=? "
+                "WHERE id=? AND owner_id=?",
+                (
+                    str(title or "")[:100],
+                    str(content or "")[:2500],
+                    json.dumps(tags or [], ensure_ascii=False),
+                    json.dumps(images or [], ensure_ascii=False),
+                    json.dumps(image_prompts or [], ensure_ascii=False),
+                    str(visibility or "仅自己可见")[:32],
+                    1 if is_original else 0,
+                    str(schedule_at or "")[:40],
+                    json.dumps(meta or {}, ensure_ascii=False),
+                    now,
+                    did,
+                    oid,
+                ),
+            )
+        else:
+            did = "dr_" + uuid.uuid4().hex[:10]
+            await self.execute_write(
+                "INSERT INTO xhs_drafts"
+                "(id, owner_id, title, content, tags_json, images_json, image_prompts_json, "
+                "visibility, is_original, schedule_at, meta_json, created_at, updated_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    did,
+                    oid,
+                    str(title or "")[:100],
+                    str(content or "")[:2500],
+                    json.dumps(tags or [], ensure_ascii=False),
+                    json.dumps(images or [], ensure_ascii=False),
+                    json.dumps(image_prompts or [], ensure_ascii=False),
+                    str(visibility or "仅自己可见")[:32],
+                    1 if is_original else 0,
+                    str(schedule_at or "")[:40],
+                    json.dumps(meta or {}, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        for item in self.xhs_drafts_list(oid, limit=200):
+            if item["id"] == did:
+                return item
+        return {"id": did, "owner_id": oid, "title": title, "updated_at": now}
+
+    async def xhs_draft_delete(self, owner_id: str, draft_id: str) -> bool:
+        oid = str(owner_id or "").strip()
+        did = str(draft_id or "").strip()
+        row = self.query_one(
+            "SELECT id FROM xhs_drafts WHERE id=? AND owner_id=?",
+            (did, oid),
+        )
+        if not row:
+            return False
+        await self.execute_write(
+            "DELETE FROM xhs_drafts WHERE id=? AND owner_id=?",
+            (did, oid),
+        )
+        return True
+
+    # ------------------------------------------------------------ 全平台统一媒体素材库 (严格按 owner_id 隔离)
+    @staticmethod
+    def _row_to_media_asset(r: Dict[str, Any]) -> Dict[str, Any]:
+        def _j(raw: Any, default: Any) -> Any:
+            try:
+                val = json.loads(raw or "")
+                return val if isinstance(val, type(default)) else default
+            except Exception:
+                return default
+
+        aid = str(r.get("id") or "")
+        return {
+            "id": aid,
+            "owner_id": str(r.get("owner_id") or ""),
+            "kind": str(r.get("kind") or "image"),
+            "title": str(r.get("title") or ""),
+            "tags": _j(r.get("tags_json"), []),
+            "source": str(r.get("source") or "manual"),
+            "source_platform": str(r.get("source_platform") or "global"),
+            "file_name": str(r.get("file_name") or ""),
+            "mime": str(r.get("mime") or "application/octet-stream"),
+            "size_bytes": int(r.get("size_bytes") or 0),
+            "width": int(r.get("width") or 0),
+            "height": int(r.get("height") or 0),
+            "duration_s": float(r.get("duration_s") or 0),
+            "prompt": str(r.get("prompt") or ""),
+            "meta": _j(r.get("meta_json"), {}),
+            "sha256": str(r.get("sha256") or ""),
+            "url": f"/api/media_assets/{aid}/file",
+            "created_at": float(r.get("created_at") or 0),
+        }
+
+    def media_assets_list(
+        self,
+        owner_id: str,
+        *,
+        kind: str = "",
+        source: str = "",
+        platform: str = "",
+        q: str = "",
+        limit: int = 80,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        oid = str(owner_id or "").strip()
+        if not oid:
+            return []
+        conds = ["owner_id=?"]
+        args: List[Any] = [oid]
+        if kind in ("image", "video"):
+            conds.append("kind=?")
+            args.append(kind)
+        if source.strip():
+            conds.append("source=?")
+            args.append(source.strip())
+        if platform.strip():
+            conds.append("source_platform=?")
+            args.append(platform.strip())
+        if q.strip():
+            like = f"%{q.strip()}%"
+            conds.append("(title LIKE ? OR tags_json LIKE ? OR prompt LIKE ? OR file_name LIKE ?)")
+            args.extend([like, like, like, like])
+        lim = max(1, min(int(limit or 80), 200))
+        off = max(0, int(offset or 0))
+        sql = (
+            "SELECT id, owner_id, kind, title, tags_json, source, source_platform, file_name, "
+            "mime, size_bytes, width, height, duration_s, prompt, meta_json, sha256, created_at "
+            f"FROM media_assets WHERE {' AND '.join(conds)} ORDER BY created_at DESC LIMIT ? OFFSET ?"
+        )
+        args.extend([lim, off])
+        return [self._row_to_media_asset(r) for r in self.query(sql, tuple(args))]
+
+    def media_assets_stats(self, owner_id: str) -> Dict[str, Any]:
+        oid = str(owner_id or "").strip()
+        if not oid:
+            return {"total": 0, "images": 0, "videos": 0, "total_bytes": 0, "by_source": {}}
+        rows = self.query(
+            "SELECT kind, source, COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS bytes "
+            "FROM media_assets WHERE owner_id=? GROUP BY kind, source",
+            (oid,),
+        )
+        images = 0
+        videos = 0
+        total_bytes = 0
+        by_source: Dict[str, int] = {}
+        for r in rows:
+            cnt = int(r.get("cnt") or 0)
+            b = int(r.get("bytes") or 0)
+            k = str(r.get("kind") or "image")
+            src = str(r.get("source") or "manual")
+            if k == "video":
+                videos += cnt
+            else:
+                images += cnt
+            total_bytes += b
+            by_source[src] = by_source.get(src, 0) + cnt
+        return {
+            "total": images + videos,
+            "images": images,
+            "videos": videos,
+            "total_bytes": total_bytes,
+            "by_source": by_source,
+        }
+
+    def media_asset_get(self, owner_id: str, asset_id: str) -> Optional[Dict[str, Any]]:
+        oid = str(owner_id or "").strip()
+        aid = str(asset_id or "").strip()
+        if not oid or not aid:
+            return None
+        row = self.query_one(
+            "SELECT id, owner_id, kind, title, tags_json, source, source_platform, file_name, "
+            "mime, size_bytes, width, height, duration_s, prompt, meta_json, sha256, created_at "
+            "FROM media_assets WHERE id=? AND owner_id=?",
+            (aid, oid),
+        )
+        return self._row_to_media_asset(row) if row else None
+
+    def media_asset_find_by_sha256(self, owner_id: str, sha256: str) -> Optional[Dict[str, Any]]:
+        oid = str(owner_id or "").strip()
+        digest = str(sha256 or "").strip().lower()
+        if not oid or not digest:
+            return None
+        row = self.query_one(
+            "SELECT id, owner_id, kind, title, tags_json, source, source_platform, file_name, "
+            "mime, size_bytes, width, height, duration_s, prompt, meta_json, sha256, created_at "
+            "FROM media_assets WHERE owner_id=? AND sha256=? ORDER BY created_at DESC LIMIT 1",
+            (oid, digest),
+        )
+        return self._row_to_media_asset(row) if row else None
+
+    def media_assets_find_by_sha256_batch(
+        self, owner_id: str, hashes: List[str]
+    ) -> Dict[str, Dict[str, Any]]:
+        oid = str(owner_id or "").strip()
+        clean = list(dict.fromkeys(str(h or "").strip().lower() for h in (hashes or []) if str(h or "").strip()))
+        if not oid or not clean:
+            return {}
+        out: Dict[str, Dict[str, Any]] = {}
+        # 分批查询，避免超长 IN 子句
+        for i in range(0, len(clean), 50):
+            chunk = clean[i : i + 50]
+            placeholders = ",".join(["?"] * len(chunk))
+            rows = self.query(
+                "SELECT id, owner_id, kind, title, tags_json, source, source_platform, file_name, "
+                "mime, size_bytes, width, height, duration_s, prompt, meta_json, sha256, created_at "
+                f"FROM media_assets WHERE owner_id=? AND sha256 IN ({placeholders}) ORDER BY created_at DESC",
+                tuple([oid] + chunk),
+            )
+            for r in rows:
+                item = self._row_to_media_asset(r)
+                h = item.get("sha256") or ""
+                if h and h not in out:
+                    out[h] = item
+        return out
+
+    def media_assets_list_unhashed_by_size(
+        self, owner_id: str, size_bytes: int, limit: int = 20
+    ) -> List[Dict[str, Any]]:
+        oid = str(owner_id or "").strip()
+        if not oid or int(size_bytes or 0) <= 0:
+            return []
+        rows = self.query(
+            "SELECT id, owner_id, kind, title, tags_json, source, source_platform, file_name, "
+            "mime, size_bytes, width, height, duration_s, prompt, meta_json, sha256, created_at "
+            "FROM media_assets WHERE owner_id=? AND (sha256 IS NULL OR sha256='') AND size_bytes=? "
+            "ORDER BY created_at DESC LIMIT ?",
+            (oid, int(size_bytes), max(1, min(int(limit or 20), 50))),
+        )
+        return [self._row_to_media_asset(r) for r in rows]
+
+    async def media_asset_set_sha256(self, owner_id: str, asset_id: str, sha256: str) -> None:
+        oid = str(owner_id or "").strip()
+        aid = str(asset_id or "").strip()
+        digest = str(sha256 or "").strip().lower()
+        if not oid or not aid or not digest:
+            return
+        await self.execute_write(
+            "UPDATE media_assets SET sha256=? WHERE id=? AND owner_id=?",
+            (digest, aid, oid),
+        )
+
+    async def media_asset_insert(
+        self,
+        owner_id: str,
+        *,
+        asset_id: str,
+        kind: str,
+        title: str,
+        tags: Optional[List[str]],
+        source: str,
+        source_platform: str,
+        file_name: str,
+        mime: str,
+        size_bytes: int,
+        width: int = 0,
+        height: int = 0,
+        duration_s: float = 0.0,
+        prompt: str = "",
+        meta: Optional[Dict[str, Any]] = None,
+        sha256: str = "",
+    ) -> Dict[str, Any]:
+        oid = str(owner_id or "").strip()
+        now = time.time()
+        await self.execute_write(
+            "INSERT INTO media_assets"
+            "(id, owner_id, kind, title, tags_json, source, source_platform, file_name, "
+            "mime, size_bytes, width, height, duration_s, prompt, meta_json, sha256, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                asset_id,
+                oid,
+                "video" if kind == "video" else "image",
+                str(title or "")[:120],
+                json.dumps(tags or [], ensure_ascii=False),
+                str(source or "manual")[:40],
+                str(source_platform or "global")[:32],
+                str(file_name),
+                str(mime or "application/octet-stream")[:80],
+                int(size_bytes or 0),
+                int(width or 0),
+                int(height or 0),
+                float(duration_s or 0.0),
+                str(prompt or "")[:1000],
+                json.dumps(meta or {}, ensure_ascii=False),
+                str(sha256 or "").strip().lower()[:64],
+                now,
+            ),
+        )
+        got = self.media_asset_get(oid, asset_id)
+        return got or {"id": asset_id, "owner_id": oid, "sha256": str(sha256 or "").strip().lower(), "url": f"/api/media_assets/{asset_id}/file"}
+
+    async def media_asset_update(
+        self,
+        owner_id: str,
+        asset_id: str,
+        *,
+        title: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        oid = str(owner_id or "").strip()
+        aid = str(asset_id or "").strip()
+        cur = self.media_asset_get(oid, aid)
+        if not cur:
+            return None
+        new_title = cur["title"] if title is None else str(title).strip()[:120]
+        new_tags = cur["tags"] if tags is None else [str(t).strip().lstrip("#") for t in tags if str(t).strip()][:15]
+        await self.execute_write(
+            "UPDATE media_assets SET title=?, tags_json=? WHERE id=? AND owner_id=?",
+            (new_title, json.dumps(new_tags, ensure_ascii=False), aid, oid),
+        )
+        return self.media_asset_get(oid, aid)
+
+    async def media_asset_delete(self, owner_id: str, asset_id: str) -> Optional[Dict[str, Any]]:
+        oid = str(owner_id or "").strip()
+        aid = str(asset_id or "").strip()
+        cur = self.media_asset_get(oid, aid)
+        if not cur:
+            return None
+        await self.execute_write(
+            "DELETE FROM media_assets WHERE id=? AND owner_id=?",
+            (aid, oid),
+        )
+        return cur
+
+    # ------------------------------------------------------------ 抖音发布历史 & 草稿箱 (按 owner_id 严格隔离)
+    def douyin_publish_history_list(self, owner_id: str, *, limit: int = 50) -> List[Dict[str, Any]]:
+        oid = str(owner_id or "").strip()
+        if not oid:
+            return []
+        lim = max(1, min(int(limit or 50), 200))
+        rows = self.query(
+            "SELECT id, owner_id, account_id, publish_type, title, content, tags_json, "
+            "media_ids_json, visibility, is_daily, schedule_at, via, ok, aweme_id, share_link, detail, created_at "
+            "FROM douyin_publish_history WHERE owner_id=? ORDER BY created_at DESC LIMIT ?",
+            (oid, lim),
+        )
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            def _jl(raw: Any) -> List[Any]:
+                try:
+                    v = json.loads(raw or "[]")
+                    return v if isinstance(v, list) else []
+                except Exception:
+                    return []
+
+            out.append({
+                "id": str(r.get("id") or ""),
+                "owner_id": str(r.get("owner_id") or ""),
+                "account_id": str(r.get("account_id") or ""),
+                "publish_type": str(r.get("publish_type") or "video"),
+                "title": str(r.get("title") or ""),
+                "content": str(r.get("content") or ""),
+                "tags": _jl(r.get("tags_json")),
+                "media_ids": _jl(r.get("media_ids_json")),
+                "visibility": str(r.get("visibility") or "公开可见"),
+                "is_daily": bool(r.get("is_daily", 0)),
+                "schedule_at": str(r.get("schedule_at") or ""),
+                "via": str(r.get("via") or "creator_web"),
+                "ok": bool(r.get("ok", 0)),
+                "aweme_id": str(r.get("aweme_id") or ""),
+                "share_link": str(r.get("share_link") or ""),
+                "detail": str(r.get("detail") or ""),
+                "created_at": float(r.get("created_at") or 0),
+            })
+        return out
+
+    async def douyin_publish_history_add(
+        self,
+        owner_id: str,
+        *,
+        account_id: str,
+        publish_type: str,
+        title: str,
+        content: str,
+        tags: List[str],
+        media_ids: List[str],
+        visibility: str,
+        is_daily: bool,
+        schedule_at: str,
+        via: str,
+        ok: bool,
+        aweme_id: str = "",
+        share_link: str = "",
+        detail: str = "",
+    ) -> Dict[str, Any]:
+        oid = str(owner_id or "").strip()
+        rid = "dyp_" + uuid.uuid4().hex[:10]
+        now = time.time()
+        await self.execute_write(
+            "INSERT INTO douyin_publish_history"
+            "(id, owner_id, account_id, publish_type, title, content, tags_json, media_ids_json, "
+            "visibility, is_daily, schedule_at, via, ok, aweme_id, share_link, detail, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                rid,
+                oid,
+                str(account_id or ""),
+                str(publish_type or "video"),
+                str(title or "")[:120],
+                str(content or "")[:2500],
+                json.dumps(tags or [], ensure_ascii=False),
+                json.dumps(media_ids or [], ensure_ascii=False),
+                str(visibility or "公开可见")[:32],
+                1 if is_daily else 0,
+                str(schedule_at or "")[:40],
+                str(via or "creator_web")[:32],
+                1 if ok else 0,
+                str(aweme_id or "")[:64],
+                str(share_link or "")[:300],
+                str(detail or "")[:1000],
+                now,
+            ),
+        )
+        return {
+            "id": rid,
+            "owner_id": oid,
+            "account_id": account_id,
+            "publish_type": publish_type,
+            "title": title,
+            "content": content,
+            "tags": tags,
+            "media_ids": media_ids,
+            "visibility": visibility,
+            "is_daily": is_daily,
+            "schedule_at": schedule_at,
+            "via": via,
+            "ok": ok,
+            "aweme_id": aweme_id,
+            "share_link": share_link,
+            "detail": detail,
+            "created_at": now,
+        }
+
+    def douyin_drafts_list(self, owner_id: str, *, limit: int = 50) -> List[Dict[str, Any]]:
+        oid = str(owner_id or "").strip()
+        if not oid:
+            return []
+        lim = max(1, min(int(limit or 50), 200))
+        rows = self.query(
+            "SELECT id, owner_id, publish_type, title, content, tags_json, media_ids_json, "
+            "visibility, is_daily, schedule_at, meta_json, created_at, updated_at "
+            "FROM douyin_drafts WHERE owner_id=? ORDER BY updated_at DESC LIMIT ?",
+            (oid, lim),
+        )
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            def _j(raw: Any, default: Any) -> Any:
+                try:
+                    v = json.loads(raw or "")
+                    return v if isinstance(v, type(default)) else default
+                except Exception:
+                    return default
+
+            out.append({
+                "id": str(r.get("id") or ""),
+                "owner_id": str(r.get("owner_id") or ""),
+                "publish_type": str(r.get("publish_type") or "video"),
+                "title": str(r.get("title") or ""),
+                "content": str(r.get("content") or ""),
+                "tags": _j(r.get("tags_json"), []),
+                "media_ids": _j(r.get("media_ids_json"), []),
+                "visibility": str(r.get("visibility") or "公开可见"),
+                "is_daily": bool(r.get("is_daily", 0)),
+                "schedule_at": str(r.get("schedule_at") or ""),
+                "meta": _j(r.get("meta_json"), {}),
+                "created_at": float(r.get("created_at") or 0),
+                "updated_at": float(r.get("updated_at") or 0),
+            })
+        return out
+
+    async def douyin_draft_upsert(
+        self,
+        owner_id: str,
+        *,
+        draft_id: Optional[str] = None,
+        publish_type: str = "video",
+        title: str = "",
+        content: str = "",
+        tags: Optional[List[str]] = None,
+        media_ids: Optional[List[str]] = None,
+        visibility: str = "公开可见",
+        is_daily: bool = False,
+        schedule_at: str = "",
+        meta: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        oid = str(owner_id or "").strip()
+        now = time.time()
+        did = (draft_id or "").strip()
+        if did:
+            row = self.query_one("SELECT id FROM douyin_drafts WHERE id=? AND owner_id=?", (did, oid))
+            if not row:
+                raise KeyError("草稿不存在或无权操作")
+            await self.execute_write(
+                "UPDATE douyin_drafts SET publish_type=?, title=?, content=?, tags_json=?, "
+                "media_ids_json=?, visibility=?, is_daily=?, schedule_at=?, meta_json=?, updated_at=? "
+                "WHERE id=? AND owner_id=?",
+                (
+                    str(publish_type or "video")[:24],
+                    str(title or "")[:120],
+                    str(content or "")[:2500],
+                    json.dumps(tags or [], ensure_ascii=False),
+                    json.dumps(media_ids or [], ensure_ascii=False),
+                    str(visibility or "公开可见")[:32],
+                    1 if is_daily else 0,
+                    str(schedule_at or "")[:40],
+                    json.dumps(meta or {}, ensure_ascii=False),
+                    now,
+                    did,
+                    oid,
+                ),
+            )
+        else:
+            did = "dyd_" + uuid.uuid4().hex[:10]
+            await self.execute_write(
+                "INSERT INTO douyin_drafts"
+                "(id, owner_id, publish_type, title, content, tags_json, media_ids_json, "
+                "visibility, is_daily, schedule_at, meta_json, created_at, updated_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    did,
+                    oid,
+                    str(publish_type or "video")[:24],
+                    str(title or "")[:120],
+                    str(content or "")[:2500],
+                    json.dumps(tags or [], ensure_ascii=False),
+                    json.dumps(media_ids or [], ensure_ascii=False),
+                    str(visibility or "公开可见")[:32],
+                    1 if is_daily else 0,
+                    str(schedule_at or "")[:40],
+                    json.dumps(meta or {}, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        for item in self.douyin_drafts_list(oid, limit=200):
+            if item["id"] == did:
+                return item
+        return {"id": did, "owner_id": oid, "title": title, "updated_at": now}
+
+    async def douyin_draft_delete(self, owner_id: str, draft_id: str) -> bool:
+        oid = str(owner_id or "").strip()
+        did = str(draft_id or "").strip()
+        row = self.query_one("SELECT id FROM douyin_drafts WHERE id=? AND owner_id=?", (did, oid))
+        if not row:
+            return False
+        await self.execute_write("DELETE FROM douyin_drafts WHERE id=? AND owner_id=?", (did, oid))
+        return True
 
 
 _store: Optional[Store] = None

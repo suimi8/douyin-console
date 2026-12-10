@@ -85,8 +85,8 @@ from . import plugin_ui as pui
 from .events import Event, EventBus, known_event
 from .plugin_manifest import (ID_RE, PERMISSIONS, PLATFORM_VERSION,
                               ManifestError, PROTECTED_SETTINGS, Validation,
-                              is_dangerous, permission_catalog,
-                              validate_manifest)
+                              is_dangerous, normalize_plugin_platforms,
+                              permission_catalog, validate_manifest)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MANIFEST_NAME = "manifest.json"
@@ -761,6 +761,20 @@ class PluginContext:
             return []
         return self._b.read_accounts(owner=eff_owner)
 
+    def read_platform_accounts(self, platform: Optional[str] = None) -> List[Dict[str, Any]]:
+        """按平台过滤读取当前租户名下的托管账号公开信息（默认使用当前插件所属平台）。"""
+        target = str(platform or "").strip().lower()
+        if not target:
+            plat, _ = normalize_plugin_platforms(self.manifest)
+            target = "" if plat == "global" else plat
+        accts = self.read_accounts()
+        if not target or target == "all":
+            return accts
+        return [
+            a for a in accts
+            if str((a or {}).get("platform") or "douyin").strip().lower() == target
+        ]
+
     # ------------------------------------------------------------ 数据
     def store_query(self, sql: str, args: Sequence[Any] = ()) -> List[Dict[str, Any]]:
         """只读查询 (仅 SELECT/WITH 单语句 + 租户改写 + SQLite authorizer 纵深防御)。"""
@@ -1009,12 +1023,15 @@ class PluginRecord:
 
     def public(self) -> Dict[str, Any]:
         m = self.manifest
+        plat, plats = normalize_plugin_platforms(m)
         return {
             "plugin_id": self.plugin_id,
             "name": m.get("name"),
             "version": m.get("version"),
             "author": m.get("author"),
             "description": m.get("description"),
+            "platform": plat,
+            "platforms": plats,
             "permissions": list(m.get("permissions") or []),
             "event_subscriptions": list(m.get("event_subscriptions") or []),
             "ui_panels": [p.get("key") for p in (m.get("ui") or [])

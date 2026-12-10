@@ -102,10 +102,50 @@ export interface AlertEvent {
   [k: string]: unknown
 }
 
+// ---------------------------------------------------------------- 多平台元数据
+export interface PlatformSpec {
+  platform_id: string
+  name: string
+  name_en: string
+  icon: string
+  color: string
+  status: 'active' | 'beta' | 'planned' | string
+  description?: string
+  description_en?: string
+  auth_methods?: string[]
+  capabilities?: string[]
+  required_cookies?: string[]
+  optional_cookies?: string[]
+  api_prefix?: string
+  plugin_namespace?: string
+  sort_order?: number
+  account_count?: number
+  installed_plugin_count?: number
+  dedicated_plugin_count?: number
+  market_plugin_count?: number
+}
+
 // ---------------------------------------------------------------- 账号
-/** public 字段: label/note/created_at/last_used/cookie_count/material/enabled/is_default。 */
+/** public 字段: label/note/platform/created_at/last_used/cookie_count/material/enabled/is_default。 */
+export interface AccountProfile {
+  nickname?: string
+  avatar_url?: string
+  uid?: string
+  sec_uid?: string
+  handle?: string
+  signature?: string
+  follower_count?: number
+  following_count?: number
+  aweme_count?: number
+  favorited_count?: number
+  vip_label?: string
+  ip_location?: string
+  fetched_at?: number
+}
+
 export interface Account {
   account_id: string
+  platform?: string
   label?: string
   note?: string
   created_at?: string | number
@@ -114,6 +154,7 @@ export interface Account {
   material?: unknown
   enabled?: boolean
   is_default?: boolean
+  profile?: AccountProfile
   [k: string]: unknown
 }
 

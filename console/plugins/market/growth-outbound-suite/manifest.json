@@ -5,6 +5,11 @@
   "author": "Douyin Console Suite",
   "description": "二合一全链路获客转化工作台：整合网约车全网视频评论/直播弹幕线索雷达（含「测试演练 / 真实发评」强显开关与 5 层防封流控）与司机 CRM & 5 阶段拟人 AI 语音外呼试拨/外部网关调度。",
   "entrypoint": "plugin:GrowthOutboundSuitePlugin",
+  "platform": "global",
+  "platforms": [
+    "douyin",
+    "global"
+  ],
   "permissions": [
     "read:store",
     "read:accounts",

@@ -154,6 +154,7 @@ def permission_catalog() -> List[Dict[str, Any]]:
 # ====================================================================== 正则
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")
 VER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
+PLATFORM_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
 
 REQUIRED_FIELDS = ("plugin_id", "name", "version", "author", "description",
                    "entrypoint", "permissions")
@@ -165,7 +166,97 @@ KNOWN_TOP_LEVEL = set(REQUIRED_FIELDS) | {
     # P4 (2026-11-06): 进程隔离声明 (inprocess | subprocess)。登记在已知
     # 顶层键里, 否则每份 subprocess 清单都会多一条"未知顶层字段"警告。
     "isolation",
+    # 多平台聚合 Manifest v2: 声明插件归属平台 ("global" | "douyin" | "xiaohongshu" | ...)
+    # 以及支持的多平台列表 (["*"] | ["douyin"] | ["douyin", "xiaohongshu"])
+    "platform", "platforms",
 }
+
+
+def normalize_plugin_platforms(obj: Optional[Dict[str, Any]]) -> tuple[str, List[str]]:
+    """从 manifest 或插件条目中提取归一化的 ``(platform, platforms)``。
+
+    缺省值兼容所有历史插件: ``("global", ["*"])``。
+    """
+    if not isinstance(obj, dict):
+        return "global", ["*"]
+    mf = obj.get("manifest") if isinstance(obj.get("manifest"), dict) else {}
+    raw_plat = obj.get("platform")
+    if raw_plat is None:
+        raw_plat = mf.get("platform")
+    raw_plats = obj.get("platforms")
+    if raw_plats is None:
+        raw_plats = mf.get("platforms")
+
+    plat = str(raw_plat or "").strip().lower()
+    plats: List[str] = []
+    if isinstance(raw_plats, (list, tuple)):
+        seen = set()
+        for x in raw_plats:
+            s = str(x or "").strip().lower()
+            if s and s not in seen:
+                seen.add(s)
+                plats.append(s)
+
+    if not plat:
+        if not plats or "*" in plats or "global" in plats:
+            plat = "global"
+        else:
+            plat = plats[0]
+    if not plats:
+        plats = ["*"] if plat == "global" else [plat]
+    elif plat != "global" and plat not in plats and "*" not in plats:
+        plats.insert(0, plat)
+    return plat, plats
+
+
+def plugin_matches_platform(
+    plugin_or_manifest: Optional[Dict[str, Any]],
+    platform_id: Optional[str],
+    *,
+    strict: bool = False,
+) -> bool:
+    """判定一个插件是否适用于目标平台。
+
+    * ``platform_id`` 为空或 ``"all"`` → 始终返回 True；
+    * ``platform_id == "global"`` → 仅匹配全局/跨平台插件；
+    * ``strict=False``（默认）：目标平台专属插件 **或** 全局插件 (`global` / `*`) 均匹配；
+    * ``strict=True``：仅匹配显式声明支持该目标平台的插件（不含纯全局通配 `*`）。
+    """
+    target = str(platform_id or "").strip().lower()
+    if not target or target == "all":
+        return True
+    plat, plats = normalize_plugin_platforms(plugin_or_manifest)
+    is_global = (plat == "global") or ("*" in plats) or ("global" in plats)
+    if target == "global":
+        return is_global
+    explicit = (plat == target) or (target in plats)
+    if strict:
+        return explicit
+    return is_global or explicit
+
+
+def _check_platform_scope(m: Dict[str, Any], errors: List[str]) -> tuple[str, List[str]]:
+    raw_plat = m.get("platform")
+    raw_plats = m.get("platforms")
+    if raw_plat is not None:
+        if not _is_str(raw_plat) or not raw_plat.strip():
+            errors.append("platform: 必须是非空字符串 (如 'global' / 'douyin' / 'xiaohongshu')")
+        else:
+            p = raw_plat.strip().lower()
+            if p != "global" and not PLATFORM_SLUG_RE.match(p):
+                errors.append("platform: %r 格式非法 (仅允许小写字母/数字/_/-，2~32 位，或 'global')" % raw_plat)
+    if raw_plats is not None:
+        if not isinstance(raw_plats, list):
+            errors.append("platforms: 必须是字符串列表")
+        else:
+            for idx, item in enumerate(raw_plats):
+                if not _is_str(item) or not item.strip():
+                    errors.append("platforms[%d]: 必须是非空字符串" % idx)
+                    continue
+                s = item.strip().lower()
+                if s not in ("*", "global") and not PLATFORM_SLUG_RE.match(s):
+                    errors.append("platforms[%d]: %r 格式非法" % (idx, item))
+    return normalize_plugin_platforms(m)
 
 
 def _ver_tuple(v: str) -> tuple:
@@ -450,8 +541,9 @@ def validate_manifest(manifest: Any,
     else:
         panels = []
 
-    # 7) config / requires
+    # 7) config / requires / platform
     cfg = _check_config(m.get("config", {}), err)
+    plat_primary, plat_list = _check_platform_scope(m, err)
     probe = dict(m.get("requires") or {}) if isinstance(m.get("requires"), dict) else {}
     probe["_self_id"] = pid if _is_str(pid) else None
     req = _check_requires(
@@ -467,6 +559,8 @@ def validate_manifest(manifest: Any,
         m["config"] = cfg
         m["requires"] = req
         m["isolation"] = iso
+        m["platform"] = plat_primary
+        m["platforms"] = plat_list
         m["plugin_id"] = pid
         m["version"] = str(m["version"]).strip()
         m["name"] = str(m["name"]).strip()

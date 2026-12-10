@@ -76,9 +76,11 @@ def validate_base_url(url: str, allow_private: bool = False,
     official_web = kind == "deepseek_web" and host in (
         "chat.deepseek.com", "chat.deepseek.ai", "deepseek.com")
     # SEC-32: 移除 or p.port is None，防止指向本机默认 80 端口形成 SSRF；
-    # 放行内置回环反代端口：8761(DeepSeek) / 1635 / 8787-8809(Claude & Mistral 内置插件及冲突顺延端口)
+    # 放行内置回环反代端口：8761(DeepSeek) / 1635 / 8787-8809(Claude & Mistral) / 18610-18629(Muse2API 内置插件及冲突顺延端口)
     is_local_proxy = host in ("127.0.0.1", "localhost") and (
-        p.port in (8761, 1635) or (p.port is not None and 8787 <= p.port <= 8809)
+        p.port in (8761, 1635)
+        or (p.port is not None and 8787 <= p.port <= 8809)
+        or (p.port is not None and 18610 <= p.port <= 18629)
     )
     if not allow_private and not official_web and not is_local_proxy:
         try:

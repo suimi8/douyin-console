@@ -259,8 +259,11 @@ class ApiCryptoMiddleware(BaseHTTPMiddleware):
                 logger.warning("[api_crypto] 解密请求头 AES 密钥失败: %s", e)
                 return JSONResponse(status_code=400, content={"detail": "非对称加密握手失败"})
 
-        # 2. 检查请求体是否包含加密信封 (POST/PUT/PATCH/DELETE)
-        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        # 2. 检查请求体是否包含加密信封 (POST/PUT/PATCH/DELETE，跳过二进制 multipart / octet-stream 大文件上传)
+        req_ct = (request.headers.get("content-type") or "").lower()
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and not req_ct.startswith(
+            ("multipart/form-data", "application/octet-stream")
+        ):
             body_bytes = await request.body()
             if body_bytes:
                 try:

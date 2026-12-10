@@ -7,6 +7,8 @@ import Parse from './Parse'
 import UserBatch from './UserBatch'
 import Library from './Library'
 import MyContent from './MyContent'
+import DouyinPublishPanel from '../components/DouyinPublishPanel'
+import MediaAssetLibrary from '../components/MediaAssetLibrary'
 import { usePermissions } from '../hooks/usePermissions'
 import {
   ParseIcon,
@@ -15,7 +17,8 @@ import {
   MyContentIcon,
 } from '../components/Icons'
 
-type TabKey = 'parse' | 'user' | 'library' | 'me'
+type TabKey = 'parse' | 'publish' | 'assets' | 'user' | 'library' | 'me'
+const ALL_TABS: TabKey[] = ['parse', 'publish', 'assets', 'user', 'library', 'me']
 
 export default function ContentStudio(props: { defaultTab?: TabKey }) {
   const { isAuthenticated } = useAuth()
@@ -27,7 +30,7 @@ export default function ContentStudio(props: { defaultTab?: TabKey }) {
   const qTab = params.get('tab') as TabKey | null
 
   const resolveAllowedTab = (cand: TabKey | null | undefined): TabKey => {
-    const raw: TabKey = cand && ['parse', 'user', 'library', 'me'].includes(cand) ? cand : 'parse'
+    const raw: TabKey = cand && ALL_TABS.includes(cand) ? cand : 'parse'
     if (!isAuthenticated) return 'parse'
     if (raw === 'user' && !canBatch) return 'parse'
     return raw
@@ -40,6 +43,8 @@ export default function ContentStudio(props: { defaultTab?: TabKey }) {
     const first = resolveAllowedTab(props.defaultTab || qTab)
     return {
       parse: first === 'parse',
+      publish: first === 'publish',
+      assets: first === 'assets',
       user: first === 'user',
       library: first === 'library',
       me: first === 'me',
@@ -49,10 +54,10 @@ export default function ContentStudio(props: { defaultTab?: TabKey }) {
   useEffect(() => {
     if (!isAuthenticated) {
       setActiveTab('parse')
-      setVisited({ parse: true, user: false, library: false, me: false })
+      setVisited({ parse: true, publish: false, assets: false, user: false, library: false, me: false })
       return
     }
-    if (qTab && ['parse', 'user', 'library', 'me'].includes(qTab)) {
+    if (qTab && ALL_TABS.includes(qTab)) {
       const next = resolveAllowedTab(qTab)
       setActiveTab(next)
       setVisited((prev) => (prev[next] ? prev : { ...prev, [next]: true }))
@@ -93,7 +98,29 @@ export default function ContentStudio(props: { defaultTab?: TabKey }) {
           <span>{t('nav.parse')}</span>
         </button>
 
-        {/* 未登录时不展示需要账号/租户隔离的 Tab（批量采集、资料库、我的内容） */}
+        {/* 未登录时不展示需要账号/租户隔离的 Tab（作品发布、统一素材库、批量采集、资料库、我的内容） */}
+        {isAuthenticated && (
+          <button
+            type="button"
+            className={'studio-tab' + (activeTab === 'publish' ? ' on' : '')}
+            onClick={() => switchTab('publish')}
+          >
+            <span aria-hidden="true">🚀</span>
+            <span>{t('nav.dy_publish')}</span>
+          </button>
+        )}
+
+        {isAuthenticated && (
+          <button
+            type="button"
+            className={'studio-tab' + (activeTab === 'assets' ? ' on' : '')}
+            onClick={() => switchTab('assets')}
+          >
+            <span aria-hidden="true">📦</span>
+            <span>{t('nav.media_assets')}</span>
+          </button>
+        )}
+
         {canBatch && (
           <button
             type="button"
@@ -131,6 +158,16 @@ export default function ContentStudio(props: { defaultTab?: TabKey }) {
         <div style={{ display: activeTab === 'parse' ? 'block' : 'none' }}>
           <Parse />
         </div>
+        {isAuthenticated && (visited.publish || activeTab === 'publish') && (
+          <div style={{ display: activeTab === 'publish' ? 'block' : 'none', padding: '14px 2px' }}>
+            <DouyinPublishPanel />
+          </div>
+        )}
+        {isAuthenticated && (visited.assets || activeTab === 'assets') && (
+          <div style={{ display: activeTab === 'assets' ? 'block' : 'none', padding: '14px 2px' }}>
+            <MediaAssetLibrary sourcePlatform="douyin" uploadSource="douyin_upload" />
+          </div>
+        )}
         {canBatch && (visited.user || activeTab === 'user') && (
           <div style={{ display: activeTab === 'user' ? 'block' : 'none' }}>
             <UserBatch />

@@ -26,7 +26,9 @@ import {
 } from '../components/ui'
 import '../styles/ai-proxy.css'
 
-type DsTab = 'chat' | 'accounts' | 'sessions' | 'admin_ops'
+import ProxyTaskHistoryPanel from '../components/ProxyTaskHistoryPanel'
+
+type DsTab = 'chat' | 'accounts' | 'sessions' | 'history' | 'admin_ops'
 type DsGuideStep = 'accounts' | 'chat' | 'sessions'
 type DsBackend = 'auto' | 'deepseek_web' | 'deepseek_proxy'
 type LoginMethod = 'token' | 'password' | 'sms'
@@ -623,6 +625,7 @@ export default function DeepSeekProxyWorkbench(props: { embedded?: boolean }) {
       { key: 'chat', label: '💬 模型与对话测试' },
       { key: 'accounts', label: '🔑 账号接入与凭据', count: creds.length },
       { key: 'sessions', label: '🧵 会话树与模型监控', count: sessionRows.length },
+      { key: 'history', label: '📜 历史任务与过程' },
     ]
     if (isAdmin) {
       base.push({ key: 'admin_ops', label: '🛠️ 管理员集群配置' })
@@ -1136,6 +1139,13 @@ export default function DeepSeekProxyWorkbench(props: { embedded?: boolean }) {
             </Stack>
           </Card>
         </Stack>
+      )}
+      {tab === 'history' && (
+        <ProxyTaskHistoryPanel
+          provider="deepseek"
+          title="📜 DeepSeek 反代 · 历史任务与详细过程"
+          subtitle="记录所有 DeepSeek 网页端 PoW 与本地反代集群对话及联网搜索任务，含深度思考链与耗时追踪"
+        />
       )}
     </Stack>
   )

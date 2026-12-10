@@ -1,10 +1,14 @@
 {
   "plugin_id": "ai.proxy.hub",
   "name": "AI 反代网关中心",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "author": "Douyin Console Suite",
-  "description": "三合一内置多模型 AI 反代网关中心：统一集成 Claude 反代网关（OpenAI/Responses/Anthropic 三协议与 5h/7d 账号池）、Mistral 反代网关（Pro/Free 轮询池与多模态桥接）及 DeepSeek 反代网关（网页端 PoW WASM 适配器与本地集群），内置 DuckDuckGo 联网搜索与双重 RBAC 权限隔离。",
+  "description": "四合一内置多模型 AI 反代网关中心：统一集成 Claude 反代网关（OpenAI/Responses/Anthropic 三协议与 5h/7d 账号池）、Mistral 反代网关（Pro/Free 轮询池与多模态桥接）、DeepSeek 反代网关（网页端 PoW WASM 适配器与本地集群）及 Muse 多模态反代网关（muse.ai 对话 / 文生图 / 文生视频与 Chromium CDP 号池），内置 DuckDuckGo 联网搜索与双重 RBAC 权限隔离。",
   "entrypoint": "plugin:AIProxyHubPlugin",
+  "platform": "global",
+  "platforms": [
+    "*"
+  ],
   "permissions": [
     "net:http",
     "read:store",
@@ -18,7 +22,9 @@
     "claude_port": 8787,
     "mistral_proxy_port": 8799,
     "mistral_gui_port": 8790,
-    "deepseek_proxy_url": "http://127.0.0.1:8761/v1"
+    "deepseek_proxy_url": "http://127.0.0.1:8761/v1",
+    "muse_port": 18610,
+    "muse_cdp_port": 19210
   },
   "requires": {
     "platform": "1.0.0"
@@ -27,14 +33,17 @@
     "Claude反代",
     "Mistral反代",
     "DeepSeek反代",
+    "Muse反代",
     "AI网关",
+    "文生图",
+    "文生视频",
     "DuckDuckGo联网"
   ],
   "ui": [
     {
       "key": "overview",
       "title": "AI 反代网关中心状态总览",
-      "description": "Claude / Mistral / DeepSeek 三大反代引擎运行状态与兼容端点",
+      "description": "Claude / Mistral / DeepSeek / Muse 四大反代引擎运行状态与兼容端点",
       "refresh_interval_s": 15,
       "components": [
         {
@@ -68,9 +77,19 @@
           }
         },
         {
+          "key": "kpi_muse",
+          "type": "card",
+          "title": "Muse 多模态反代引擎",
+          "data_source": "kpi_muse",
+          "refresh_interval_s": 10,
+          "props": {
+            "label": "Muse 状态"
+          }
+        },
+        {
           "key": "guide_markdown",
           "type": "markdown",
-          "title": "三引擎能力与权限隔离说明",
+          "title": "四引擎能力与权限隔离说明",
           "data_source": "guide_markdown",
           "refresh_interval_s": 0
         }

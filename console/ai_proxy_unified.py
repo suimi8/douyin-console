@@ -37,6 +37,7 @@ PROVIDER_LABELS: Dict[str, str] = {
     "claude": "Claude 号池",
     "mistral": "Mistral 号池",
     "deepseek": "DeepSeek 通道",
+    "muse": "Muse 多模态号池",
 }
 
 # 静态兜底目录：即使某个 Sidecar 尚未启动，统一出口也能立刻列出全部可选模型，
@@ -65,6 +66,10 @@ _DEEPSEEK_CATALOG: List[Dict[str, Any]] = [
     {"id": "vision", "description": "DeepSeek 识图 (图文理解)", "supports_thinking": False, "supports_vision": True},
     {"id": "deepseek-chat", "description": "DeepSeek Chat (本地反代/通用映射)", "supports_thinking": False, "supports_vision": False},
     {"id": "deepseek-reasoner", "description": "DeepSeek Reasoner (R1 深度思考映射)", "supports_thinking": True, "supports_vision": False},
+]
+
+_MUSE_CATALOG: List[Dict[str, Any]] = [
+    {"id": "muse-chat", "description": "Muse Chat (muse.ai 多模态对话代理)", "supports_thinking": False, "supports_vision": True},
 ]
 
 # 运行期缓存：记录在线从各 Sidecar / 集群探测到的 model_id -> provider 精确归属及各号池实测模型列表
@@ -224,6 +229,38 @@ async def _fetch_mistral_live_models(timeout: float = 3.5) -> Tuple[bool, List[D
     return False, []
 
 
+async def _fetch_muse_live_models(timeout: float = 3.5) -> Tuple[bool, List[Dict[str, Any]]]:
+    muse = getattr(get_ai_proxy_manager(), "muse", None)
+    if muse is None:
+        return False, []
+    st = muse.status()
+    if not st.get("running"):
+        return False, []
+    try:
+        code, _, body = await muse.request("GET", "/v1/models", timeout=timeout, auto_start=False)
+        if code == 200:
+            data = json.loads(body.decode("utf-8", errors="replace"))
+            rows = data.get("data") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+            out: List[Dict[str, Any]] = []
+            live_ids: List[str] = []
+            for item in rows or []:
+                mid = str(item.get("id") or "").strip() if isinstance(item, dict) else str(item or "").strip()
+                if not mid:
+                    continue
+                # 统一对话出口仅收录对话模型（muse-image / muse-video 在 Muse 多模态工作台专用页签使用）
+                if mid in ("muse-image", "muse-video"):
+                    continue
+                _LIVE_MODEL_OWNER[mid.lower()] = "muse"
+                live_ids.append(mid)
+                out.append(item if isinstance(item, dict) else {"id": mid})
+            if live_ids:
+                _LIVE_MODELS_BY_PROVIDER["muse"] = live_ids
+            return True, out
+    except Exception as exc:
+        _log.debug("[unified] fetch muse live models failed: %s", exc)
+    return False, []
+
+
 def _format_model_entry(
     model_id: str,
     provider: str,
@@ -261,36 +298,44 @@ async def unified_list_models(
     ds_web: Any = None,
     live_probe: bool = True,
 ) -> Dict[str, Any]:
-    """聚合 Claude + Mistral + DeepSeek 三个通道的全部模型列表。"""
+    """聚合 Claude + Mistral + DeepSeek + Muse 四个通道的全部模型列表。"""
     mgr = get_ai_proxy_manager()
     c_st = mgr.claude.status()
     m_st = mgr.mistral.status()
+    muse_sidecar = getattr(mgr, "muse", None)
+    mu_st = muse_sidecar.status() if muse_sidecar is not None else {}
 
     c_running = bool(c_st.get("running"))
     m_running = bool(m_st.get("proxy_running"))
+    mu_running = bool(mu_st.get("running"))
     c_accts = int(c_st.get("accounts_count") or 0)
     m_accts = int(m_st.get("accounts_count") or 0)
+    mu_accts = int(mu_st.get("accounts_count") or 0)
+    mu_driver = str(mu_st.get("driver") or "browser")
     c_auto = bool(c_st.get("runtime_ready") and c_accts > 0)
     m_auto = bool(m_st.get("runtime_ready") and m_accts > 0)
+    mu_auto = bool(mu_st.get("runtime_ready") and mu_accts > 0)
 
     ds_web_cred = _pick_ds_web_credential(reg, uid, is_admin, "deepseek_web")
     ds_web_count = _count_ds_web_credentials(reg, uid, is_admin)
     ds_web_ready = bool(ds_web is not None and ds_web_cred is not None)
 
     if live_probe:
-        (c_ok, c_live), (m_ok, m_live), (ds_proxy_ok, ds_proxy_models, _proxy_url) = await asyncio.gather(
+        (c_ok, c_live), (m_ok, m_live), (mu_ok, mu_live), (ds_proxy_ok, ds_proxy_models, _proxy_url) = await asyncio.gather(
             _fetch_claude_live_models(),
             _fetch_mistral_live_models(),
+            _fetch_muse_live_models(),
             _probe_deepseek_proxy(reg),
         )
     else:
         c_ok, c_live = False, []
         m_ok, m_live = False, []
+        mu_ok, mu_live = False, []
         ds_proxy_ok, ds_proxy_models = False, []
 
     ds_ready = bool(ds_web_ready or ds_proxy_ok)
-    any_ready = bool(c_running or m_running or ds_ready)
-    any_usable = bool(any_ready or c_auto or m_auto)
+    any_ready = bool(c_running or m_running or mu_running or ds_ready)
+    any_usable = bool(any_ready or c_auto or m_auto or mu_auto)
 
     items: List[Dict[str, Any]] = [
         _format_model_entry(
@@ -300,7 +345,7 @@ async def unified_list_models(
             ready=any_ready,
             auto_startable=any_usable,
             live=any_ready,
-            accounts_count=c_accts + m_accts + ds_web_count,
+            accounts_count=c_accts + m_accts + mu_accts + ds_web_count,
             supports_thinking=True,
             supports_vision=True,
             owned_by="ai-proxy-hub",
@@ -440,10 +485,57 @@ async def unified_list_models(
             )
         )
 
+    # 4. Muse 多模态反代模型（实时列表优先，未启动时回退静态目录）
+    seen_mu: set[str] = set()
+    if muse_sidecar is not None:
+        mu_cat_map = {x["id"]: x for x in _MUSE_CATALOG}
+        if mu_ok and mu_live:
+            for raw in mu_live:
+                mid = str(raw.get("id") or "").strip()
+                if not mid or mid in seen_mu:
+                    continue
+                seen_mu.add(mid)
+                meta = mu_cat_map.get(mid) or {}
+                items.append(
+                    _format_model_entry(
+                        mid,
+                        "muse",
+                        description=str(raw.get("description") or meta.get("description") or f"{mid} · Muse 多模态号池"),
+                        ready=True,
+                        auto_startable=mu_auto,
+                        live=True,
+                        accounts_count=mu_accts,
+                        supports_thinking=False,
+                        supports_vision=bool(meta.get("supports_vision", True)),
+                        owned_by=str(raw.get("owned_by") or "muse"),
+                    )
+                )
+        else:
+            for meta in _MUSE_CATALOG:
+                mid = meta["id"]
+                if mid in seen_mu:
+                    continue
+                seen_mu.add(mid)
+                items.append(
+                    _format_model_entry(
+                        mid,
+                        "muse",
+                        description=meta["description"],
+                        ready=mu_running,
+                        auto_startable=mu_auto,
+                        live=False,
+                        accounts_count=mu_accts,
+                        supports_thinking=meta["supports_thinking"],
+                        supports_vision=meta["supports_vision"],
+                        owned_by="muse",
+                    )
+                )
+
     counts_by_provider = {
         "claude": len(seen_c),
         "mistral": len(seen_m),
         "deepseek": len(seen_d),
+        **({"muse": len(seen_mu)} if muse_sidecar is not None else {}),
     }
     return {
         "object": "list",
@@ -454,6 +546,11 @@ async def unified_list_models(
             "claude": {"running": c_running, "accounts_count": c_accts, "live_models": c_ok, "models_count": len(seen_c)},
             "mistral": {"running": m_running, "accounts_count": m_accts, "live_models": m_ok, "models_count": len(seen_m)},
             "deepseek": {"running": ds_ready, "web_ready": ds_web_ready, "proxy_reachable": ds_proxy_ok, "accounts_count": ds_web_count, "models_count": len(seen_d)},
+            **(
+                {"muse": {"running": mu_running, "accounts_count": mu_accts, "live_models": mu_ok, "models_count": len(seen_mu), "driver": mu_driver}}
+                if muse_sidecar is not None
+                else {}
+            ),
         },
     }
 
@@ -465,10 +562,12 @@ async def unified_status(
     reg: Any = None,
     ds_web: Any = None,
 ) -> Dict[str, Any]:
-    """统一聚合出口总览状态（聚合 3 个号池健康度 + 全站默认出口激活态）。"""
+    """统一聚合出口总览状态（聚合 4 个号池健康度 + 全站默认出口激活态）。"""
     mgr = get_ai_proxy_manager()
     c_st = mgr.claude.status()
     m_st = mgr.mistral.status()
+    muse_sidecar = getattr(mgr, "muse", None)
+    mu_st = muse_sidecar.status() if muse_sidecar is not None else None
 
     ds_web_cred = _pick_ds_web_credential(reg, uid, is_admin, "deepseek_web")
     ds_web_count = _count_ds_web_credentials(reg, uid, is_admin)
@@ -487,7 +586,7 @@ async def unified_status(
     m_running = bool(m_st.get("proxy_running"))
     ds_ready = bool(ds_web_ready or ds_proxy_ok)
 
-    pools = {
+    pools: Dict[str, Dict[str, Any]] = {
         "claude": {
             "key": "claude",
             "label": "Claude 号池",
@@ -524,12 +623,23 @@ async def unified_status(
             "auto_startable": False,
         },
     }
+    if mu_st is not None:
+        mu_accts = int(mu_st.get("accounts_count") or 0)
+        mu_driver = str(mu_st.get("driver") or "browser")
+        pools["muse"] = {
+            "key": "muse",
+            "label": "Muse 多模态号池",
+            "running": bool(mu_st.get("running")),
+            "runtime_ready": bool(mu_st.get("runtime_ready")),
+            "accounts_count": mu_accts,
+            "driver": mu_driver,
+            "port": mu_st.get("port"),
+            "pid": mu_st.get("pid") if is_admin else None,
+            "auto_startable": bool(mu_st.get("runtime_ready") and mu_accts > 0),
+            "last_error": mu_st.get("last_error") if is_admin else "",
+        }
 
-    total_accounts = (
-        pools["claude"]["accounts_count"]
-        + pools["mistral"]["accounts_count"]
-        + pools["deepseek"]["accounts_count"]
-    )
+    total_accounts = sum(int(p.get("accounts_count") or 0) for p in pools.values())
     online_pools = sum(1 for p in pools.values() if p["running"])
 
     return {
@@ -542,23 +652,29 @@ async def unified_status(
         "registered_models_count": len([m for m in unified_models if m.get("enabled")]),
         "total_accounts": total_accounts,
         "online_pools": online_pools,
-        "total_pools": 3,
+        "total_pools": len(pools),
         "pools": pools,
     }
 
 
 async def unified_start_all() -> Dict[str, Any]:
-    """一键并行拉起 Claude 与 Mistral 两个反代服务（单个异常不影响另一个）。"""
+    """一键并行拉起已绑定账号的反代服务（零账号号池自动跳过，绝不空转启动）。"""
     mgr = get_ai_proxy_manager()
 
     async def _start_claude() -> Dict[str, Any]:
+        cnt = int(mgr.claude.status().get("accounts_count") or 0)
+        if cnt <= 0:
+            return {"ok": False, "skipped": True, "running": False, "accounts_count": 0, "reason": "未绑定账号，已跳过启动"}
         try:
             st = await mgr.claude.start()
-            return {"ok": True, "running": bool(st.get("running")), "port": st.get("port"), "pid": st.get("pid")}
+            return {"ok": True, "running": bool(st.get("running")), "port": st.get("port"), "pid": st.get("pid"), "accounts_count": cnt}
         except Exception as exc:
-            return {"ok": False, "running": False, "error": str(exc)}
+            return {"ok": False, "running": False, "error": str(exc), "accounts_count": cnt}
 
     async def _start_mistral() -> Dict[str, Any]:
+        cnt = int(mgr.mistral.status().get("accounts_count") or 0)
+        if cnt <= 0:
+            return {"ok": False, "skipped": True, "running": False, "accounts_count": 0, "reason": "未绑定账号，已跳过启动"}
         try:
             st = await mgr.mistral.start(start_proxy=True, start_gui=True)
             return {
@@ -566,15 +682,34 @@ async def unified_start_all() -> Dict[str, Any]:
                 "running": bool(st.get("proxy_running")),
                 "port": st.get("proxy_port"),
                 "pid": st.get("proxy_pid"),
+                "accounts_count": cnt,
             }
         except Exception as exc:
-            return {"ok": False, "running": False, "error": str(exc)}
+            return {"ok": False, "running": False, "error": str(exc), "accounts_count": cnt}
 
-    c_res, m_res = await asyncio.gather(_start_claude(), _start_mistral())
+    async def _start_muse() -> Dict[str, Any]:
+        muse_sc = getattr(mgr, "muse", None)
+        if muse_sc is None:
+            return {"ok": False, "skipped": True, "running": False, "accounts_count": 0, "reason": "Muse Sidecar 未注册"}
+        cnt = int(muse_sc.status().get("accounts_count") or 0)
+        if cnt <= 0:
+            return {"ok": False, "skipped": True, "running": False, "accounts_count": 0, "reason": "未绑定账号，已跳过启动"}
+        try:
+            st = await muse_sc.start()
+            return {"ok": True, "running": bool(st.get("running")), "port": st.get("port"), "pid": st.get("pid"), "accounts_count": cnt}
+        except Exception as exc:
+            return {"ok": False, "running": False, "error": str(exc), "accounts_count": cnt}
+
+    c_res, m_res, mu_res = await asyncio.gather(_start_claude(), _start_mistral(), _start_muse())
+    any_ok = bool(c_res.get("ok") or m_res.get("ok") or mu_res.get("ok"))
+    all_skipped = bool(c_res.get("skipped") and m_res.get("skipped") and mu_res.get("skipped"))
     return {
-        "ok": bool(c_res.get("ok") or m_res.get("ok")),
+        "ok": any_ok,
+        "all_skipped": all_skipped,
+        "message": "暂无已绑定账号的反代号池，请先在对应号池导入账号后再启动反代" if all_skipped else "",
         "claude": c_res,
         "mistral": m_res,
+        "muse": mu_res,
     }
 
 
@@ -582,7 +717,7 @@ def resolve_model_provider(model_id: str, explicit_provider: Optional[str] = Non
     """将请求中的 ``model``（可带 ``provider/model`` 前缀）解析为 ``(provider, concrete_model)``。"""
     raw_model = str(model_id or "auto").strip() or "auto"
     exp = str(explicit_provider or "").strip().lower()
-    if exp in ("claude", "mistral", "deepseek"):
+    if exp in ("claude", "mistral", "deepseek", "muse"):
         if "/" in raw_model:
             p_head, rest = raw_model.split("/", 1)
             if p_head.strip().lower() == exp and rest.strip():
@@ -592,7 +727,7 @@ def resolve_model_provider(model_id: str, explicit_provider: Optional[str] = Non
     if "/" in raw_model:
         p_head, rest = raw_model.split("/", 1)
         p_low = p_head.strip().lower()
-        if p_low in ("claude", "mistral", "deepseek") and rest.strip():
+        if p_low in ("claude", "mistral", "deepseek", "muse") and rest.strip():
             return p_low, rest.strip()
 
     low = raw_model.lower()
@@ -600,9 +735,11 @@ def resolve_model_provider(model_id: str, explicit_provider: Optional[str] = Non
         return "auto", "auto"
 
     cached = _LIVE_MODEL_OWNER.get(low)
-    if cached in ("claude", "mistral", "deepseek"):
+    if cached in ("claude", "mistral", "deepseek", "muse"):
         return cached, raw_model
 
+    if low.startswith("muse"):
+        return "muse", raw_model
     if low.startswith("claude"):
         return "claude", raw_model
     if low in _DEEPSEEK_EXACT:
@@ -618,6 +755,9 @@ def resolve_model_provider(model_id: str, explicit_provider: Optional[str] = Non
         return "claude", raw_model
     if mgr.mistral.status().get("accounts_count", 0) > 0:
         return "mistral", raw_model
+    muse_sc = getattr(mgr, "muse", None)
+    if muse_sc is not None and muse_sc.status().get("accounts_count", 0) > 0:
+        return "muse", raw_model
     return "deepseek", raw_model
 
 
@@ -652,6 +792,12 @@ async def resolve_auto_candidates(
 
     c_default = (_LIVE_MODELS_BY_PROVIDER.get("claude") or ["claude-sonnet-5-5"])[0]
     m_default = (_LIVE_MODELS_BY_PROVIDER.get("mistral") or ["mistral-large-4-0"])[0]
+    muse_sc = getattr(mgr, "muse", None)
+    mu_st = muse_sc.status() if muse_sc is not None else {}
+    mu_running = bool(mu_st.get("running"))
+    mu_accts = int(mu_st.get("accounts_count") or 0)
+    mu_can = bool(mu_st.get("runtime_ready") and mu_accts > 0)
+    mu_default = (_LIVE_MODELS_BY_PROVIDER.get("muse") or ["muse-chat"])[0]
 
     candidates: List[Tuple[str, str]] = []
     # Tier 1: 已运行且有账号的号池（响应最快）
@@ -663,18 +809,24 @@ async def resolve_auto_candidates(
         candidates.append(("deepseek", "default"))
     elif ds_proxy_ok:
         candidates.append(("deepseek", ds_proxy_models[0] if ds_proxy_models else "deepseek-chat"))
+    if mu_running and mu_accts > 0:
+        candidates.append(("muse", mu_default))
 
     # Tier 2: 尚未启动但有账号且运行环境就绪（会自动按需拉起）
     if not c_running and c_can:
         candidates.append(("claude", c_default))
     if not m_running and m_can:
         candidates.append(("mistral", m_default))
+    if not mu_running and mu_can:
+        candidates.append(("muse", mu_default))
 
     # Tier 3: 运行中但账号统计未知的兜底
     if c_running and ("claude", c_default) not in candidates:
         candidates.append(("claude", c_default))
     if m_running and ("mistral", m_default) not in candidates:
         candidates.append(("mistral", m_default))
+    if mu_running and ("muse", mu_default) not in candidates:
+        candidates.append(("muse", mu_default))
 
     return candidates
 
@@ -835,6 +987,47 @@ async def _call_single_provider_non_stream(
         data["provider_label"] = PROVIDER_LABELS["mistral"]
         data["latency_ms"] = ms
         return {"ok": True, "status_code": 200, "provider": "mistral", "model": model_name, "data": data, "latency_ms": ms}
+
+    if provider == "muse":
+        muse_sc = getattr(mgr, "muse", None)
+        if muse_sc is None:
+            return {
+                "ok": False,
+                "status_code": 503,
+                "provider": "muse",
+                "model": model_name,
+                "error": "Muse 多模态反代未初始化",
+                "latency_ms": 0.0,
+            }
+        payload = {
+            "model": model_name,
+            "messages": messages,
+            "stream": False,
+            "user": f"u:{uid}",
+        }
+        if max_tokens is not None:
+            payload["max_tokens"] = int(max_tokens)
+        if temperature is not None:
+            payload["temperature"] = float(temperature)
+        code, _hdrs, raw = await muse_sc.request(
+            "POST", "/v1/chat/completions", json_body=payload, timeout=max(timeout, 240.0), auto_start=True
+        )
+        ms = round((time.perf_counter() - t0) * 1000, 1)
+        if code >= 400:
+            return {
+                "ok": False,
+                "status_code": code,
+                "provider": "muse",
+                "model": model_name,
+                "error": _extract_error_text(raw, code, is_admin=is_admin),
+                "latency_ms": ms,
+            }
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+        data["unified_provider"] = "muse"
+        data["unified_model"] = model_name
+        data["provider_label"] = PROVIDER_LABELS["muse"]
+        data["latency_ms"] = ms
+        return {"ok": True, "status_code": 200, "provider": "muse", "model": model_name, "data": data, "latency_ms": ms}
 
     if provider == "deepseek":
         web_cred = _pick_ds_web_credential(reg, uid, is_admin, "deepseek_web")
@@ -1138,6 +1331,30 @@ async def unified_prepare_stream(
 
         return provider, concrete_model, _gen_mistral()
 
+    if provider == "muse":
+        muse_sc = getattr(mgr, "muse", None)
+        if muse_sc is None:
+            raise RuntimeError("Muse 多模态反代未初始化")
+        payload = {
+            "model": concrete_model,
+            "messages": messages,
+            "stream": True,
+            "user": f"u:{uid}",
+        }
+        if max_tokens is not None:
+            payload["max_tokens"] = int(max_tokens)
+        if temperature is not None:
+            payload["temperature"] = float(temperature)
+
+        async def _gen_muse() -> AsyncIterator[bytes]:
+            async for chunk in muse_sc.stream_request("POST", "/v1/chat/completions", json_body=payload):
+                if not is_admin and chunk.startswith(b"data:") and b'"error"' in chunk:
+                    yield _sanitize_sse_error_chunk(chunk)
+                else:
+                    yield chunk
+
+        return provider, concrete_model, _gen_muse()
+
     # provider == "deepseek"
     web_cred = _pick_ds_web_credential(reg, uid, is_admin, "deepseek_web")
     if web_cred is not None and ds_web is not None and reg is not None:
@@ -1308,7 +1525,7 @@ async def activate_unified_outlet(
     enabled_names: List[str] = []
 
     target_entries: List[Tuple[str, str, int]] = [
-        ("auto", "✨ 自动优选（跨 Claude / Mistral / DeepSeek 自动路由）", 10),
+        ("auto", "✨ 自动优选（跨 Claude / Mistral / DeepSeek / Muse 自动路由）", 10),
     ]
     if sync_all_models:
         prio = 15

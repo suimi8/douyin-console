@@ -1,17 +1,22 @@
 import { useState } from 'react'
 import { api, useAction } from '../api'
+import { usePlatform } from '../PlatformContext'
 import { t } from '../i18n'
 import { Button, ErrorBox, Field, Input, Modal, Textarea } from './ui'
 
-/** 在插件市场目录生成最小插件骨架（manifest + plugin.py + README）。 */
+/** 在插件市场目录生成最小插件骨架（manifest + plugin.py + README），支持指定目标平台。 */
 export default function PluginWizard(props: {
   open: boolean
   onClose: () => void
   onCreated: () => void
 }) {
+  const { platforms, activePlatform } = usePlatform()
   const [id, setId] = useState('')
   const [name, setName] = useState('')
   const [desc, setDesc] = useState('')
+  const [targetPlatform, setTargetPlatform] = useState<string>(
+    activePlatform && activePlatform !== 'all' ? activePlatform : 'global',
+  )
   const [events, setEvents] = useState('room.sample')
   const [perms, setPerms] = useState('read:store')
   const [result, setResult] = useState<{ dir?: string; files?: string[] } | null>(null)
@@ -21,6 +26,7 @@ export default function PluginWizard(props: {
       plugin_id: id.trim(),
       name: name.trim(),
       description: desc.trim(),
+      platform: targetPlatform || 'global',
       events: events.split(',').map((s) => s.trim()).filter(Boolean),
       permissions: perms.split(',').map((s) => s.trim()).filter(Boolean),
     })
@@ -61,8 +67,22 @@ export default function PluginWizard(props: {
       <div className="muted hint" style={{ marginBottom: 8 }}>
         {t('pwiz.hint')}
       </div>
-      <Field label="plugin_id" hint="小写字母/数字/._-，3-49 位，例如 my.watch">
-        <Input value={id} onChange={setId} placeholder="my.watch" />
+      <Field label="plugin_id" hint="小写字母/数字/._-，3-49 位，例如 xhs.note.watch">
+        <Input value={id} onChange={setId} placeholder="xhs.note.watch" />
+      </Field>
+      <Field label="目标平台 (platform)" hint="决定该插件归属哪个平台的插件生态；选「全平台通用」则在所有平台下均可用">
+        <select
+          className="input"
+          value={targetPlatform}
+          onChange={(e) => setTargetPlatform(e.target.value)}
+        >
+          <option value="global">🌐 全平台通用 (global)</option>
+          {platforms.map((p) => (
+            <option key={p.platform_id} value={p.platform_id}>
+              {p.icon} {p.name} ({p.platform_id})
+            </option>
+          ))}
+        </select>
       </Field>
       <Field label={t('pwiz.name')}>
         <Input value={name} onChange={setName} placeholder={t('pwiz.namePh')} />

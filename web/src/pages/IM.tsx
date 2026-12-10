@@ -12,6 +12,13 @@ import SendGatePanel from '../components/SendGatePanel'
 import AutoReplyPanel from '../components/AutoReplyPanel'
 import { toast } from '../components/Toast'
 import {
+  StepStageBanner,
+  StepWizardBar,
+  StepWizardFooter,
+  useStepFlowMode,
+  type WizardStepDef,
+} from '../components/StepWizard'
+import {
   Async,
   Badge,
   Button,
@@ -22,11 +29,18 @@ import {
   Input,
   Page,
   Select,
+  Stack,
+  StatRow,
+  StatTile,
   Toggle,
   ago,
   fmtNum,
 } from '../components/ui'
 import '../styles/im.css'
+
+type ImStepId = 'conv' | 'send' | 'auto' | 'live'
+
+const IM_FLOW_KEY = 'interaction.im'
 
 /** GET /api/im/accounts 的行 = account.public() 的一部分 + store.im_counts()。 */
 interface ImAccountRow {
@@ -189,14 +203,8 @@ export default function IM(props?: { embedded?: boolean }) {
   const { isAdmin, showDetails } = useViewMode()
   const { activeAccountId: globalAccountId, setActive } = useAccount()
   const [accountId, setAccountId] = useState(globalAccountId)
-  // 页面内子分类导航（纯布局分区，不影响任何请求逻辑）。
-  const [sec, setSec] = useState<'conv' | 'send' | 'auto'>('conv')
-  const activeSec: 'conv' | 'send' | 'auto' = !showDetails && sec === 'send' ? 'conv' : sec
-  useEffect(() => {
-    if (!showDetails && sec === 'send') {
-      setSec('conv')
-    }
-  }, [showDetails, sec])
+  const [flowMode] = useStepFlowMode(IM_FLOW_KEY)
+  const [step, setStep] = useState<ImStepId>('conv')
   const [convId, setConvId] = useState('')
   const [search, setSearch] = useState('')
   const [confirmRealDm, setConfirmRealDm] = useState(false)
@@ -216,7 +224,9 @@ export default function IM(props?: { embedded?: boolean }) {
       desktop_im?: { has_state?: boolean; matched_uid?: boolean }
     }
   }
-  const gatesQ = useQuery<ImSendGatesResp>(() => api.get<ImSendGatesResp>('/api/im/send/gates'), [])
+  const gatesQ = useQuery<ImSendGatesResp>(() => api.get<ImSendGatesResp>('/api/im/send/gates'), [], {
+    intervalMs: 20000,
+  })
   const toggleDmGate = useAction(async (patch: Record<string, unknown>, confirm: boolean, msg: string) => {
     try {
       const r = await api.patch<{
@@ -676,55 +686,126 @@ export default function IM(props?: { embedded?: boolean }) {
       : `拦截原因：${(gatesQ.data.blocked_reasons ?? []).join('；') || '未放行'}`
     : ''
 
+  const convReady = Boolean(effAccount) && visibleConversations.length > 0
+  const sendGateReady = Boolean(gatesQ.data?.real_dm_send_enabled)
+  const autoEnabled = Boolean(gatesQ.data?.auto_reply_enabled)
+  const wsRunning = Boolean(wsQ.data?.running)
+
+  const handleStepChange = (next: ImStepId) => {
+    setStep(next)
+    if (next === 'send' || next === 'auto' || next === 'live') {
+      gatesQ.reload()
+    }
+    if (next === 'live') {
+      wsQ.reload()
+      accountsQ.reload()
+    }
+  }
+
+  const wizardSteps = useMemo<WizardStepDef<ImStepId>[]>(() => [
+    {
+      id: 'conv',
+      title: '选择账号并同步会话',
+      desc: effAccount
+        ? `当前账号已同步 ${visibleConversations.length} 条有效会话，可在左侧选联系人浏览并回复`
+        : '选择托管抖音账号并同步私信会话与联系人昵称',
+      done: convReady,
+      badge: visibleConversations.length > 0
+        ? `${visibleConversations.length} 会话`
+        : effAccount
+          ? '待同步'
+          : '待选号',
+    },
+    {
+      id: 'send',
+      title: '核验五道发信闸门与演练',
+      desc: sendGateReady
+        ? '五道发信闸门已全部放行，可安全执行预览演练或真实发信'
+        : '核验五道安全闸门状态并执行零风险 dry-run 发信预览演练',
+      done: sendGateReady,
+      unlocked: convReady,
+      lockReason: '请先在第 1 步选择托管账号并同步出至少 1 条会话后再核验发信闸门',
+      badge: sendGateReady ? '已放行' : '演练拦截',
+    },
+    {
+      id: 'auto',
+      title: '配置 AI 自动回复',
+      desc: autoEnabled
+        ? (gatesQ.data?.auto_reply_real_send_enabled ? 'AI 自动回复已开启（真实发信）' : 'AI 自动回复已开启（演练/草稿）')
+        : '可选配置人设、LLM 引擎、白名单与频控上限，自动回复新私信',
+      done: Boolean(autoEnabled || gatesQ.data?.auto_reply_enabled),
+      optional: true,
+      unlocked: convReady && sendGateReady,
+      lockReason: '请先完成前序会话同步与发信闸门核验，或切换顶部「🎛️ 自定义操作」直接配置',
+      badge: autoEnabled
+        ? (gatesQ.data?.auto_reply_real_send_enabled ? '真发开启' : '演练开启')
+        : '可选',
+    },
+    {
+      id: 'live',
+      title: '开启实时收信与持续运营',
+      desc: wsRunning
+        ? `实时监听运行中（已收 ${wsQ.data?.frames ?? 0} 帧 / 入库 ${wsQ.data?.stored ?? 0} 条）`
+        : '按需启停 Frontier WebSocket 实时收信，巡检会话健康并随时回到收件箱',
+      done: wsRunning,
+      optional: true,
+      unlocked: convReady && sendGateReady,
+      lockReason: '请先完成前序会话同步与发信闸门核验，或切换顶部「🎛️ 自定义操作」自由进入',
+      badge: wsRunning ? (wsQ.data?.connected ? '实时在线' : '连接中') : '可选',
+    },
+  ], [
+    effAccount,
+    visibleConversations.length,
+    convReady,
+    sendGateReady,
+    autoEnabled,
+    gatesQ.data?.auto_reply_enabled,
+    gatesQ.data?.auto_reply_real_send_enabled,
+    wsRunning,
+    wsQ.data?.frames,
+    wsQ.data?.stored,
+    wsQ.data?.connected,
+  ])
+
   const workspace = (
     <div className="im-workspace">
-      {/* 统一单行顶控栏：左侧子分区 + 紧凑实时指标；右侧闸门胶囊 + 双开关 + 参数 + 同步 */}
+      <StepWizardBar
+        compact
+        flowKey={IM_FLOW_KEY}
+        title="私信收发与自动化 · 4 步向导"
+        steps={wizardSteps}
+        activeId={step}
+        onChange={handleStepChange}
+      />
+
+      {/* 统一单行顶控栏：左侧实时指标与通道态；右侧闸门胶囊 + 双开关 + 参数 + 同步 */}
       <div className="im-control-bar">
         <div className="im-control-left">
-          <div className="im-subtabs" role="tablist" aria-label="私信功能分区">
-            {(showDetails
-              ? ([
-                  ['conv', '💬 会话与消息'],
-                  ['send', '🛡️ 发送与闸门'],
-                  ['auto', '🤖 自动回复'],
-                ] as const)
-              : ([
-                  ['conv', '💬 私信对话'],
-                  ['auto', '🤖 AI 自动回复'],
-                ] as const)
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                role="tab"
-                aria-selected={activeSec === k}
-                className={`im-subtab${activeSec === k ? ' on' : ''}`}
-                onClick={() => setSec(k)}
-              >
-                {label}
-              </button>
-            ))}
+          <div className="im-inline-stats">
+            <span>
+              账号 <strong>{accounts.length}</strong>
+            </span>
+            <span className="im-stat-sep">·</span>
+            <span>
+              会话 <strong>{fmtNum(convTotal)}</strong>
+            </span>
+            <span className="im-stat-sep">·</span>
+            <span>
+              消息 <strong>{fmtNum(msgTotal)}</strong>
+            </span>
+            <span className="im-stat-sep">·</span>
+            <span>
+              同步于 <strong>{conversations.length ? ago(conversations[0]?.synced_at ?? null) : '—'}</strong>
+            </span>
+            {wsRunning && (
+              <>
+                <span className="im-stat-sep">·</span>
+                <Badge tone={wsQ.data?.connected ? 'ok' : 'warn'}>
+                  📡 {wsQ.data?.connected ? '实时收信在线' : '实时收信连接中'}
+                </Badge>
+              </>
+            )}
           </div>
-
-          {showDetails && (
-            <div className="im-inline-stats">
-              <span>
-                账号 <strong>{accounts.length}</strong>
-              </span>
-              <span className="im-stat-sep">·</span>
-              <span>
-                会话 <strong>{fmtNum(convTotal)}</strong>
-              </span>
-              <span className="im-stat-sep">·</span>
-              <span>
-                消息 <strong>{fmtNum(msgTotal)}</strong>
-              </span>
-              <span className="im-stat-sep">·</span>
-              <span>
-                同步于 <strong>{conversations.length ? ago(conversations[0]?.synced_at ?? null) : '—'}</strong>
-              </span>
-            </div>
-          )}
         </div>
 
         <div className="im-control-right">
@@ -796,8 +877,36 @@ export default function IM(props?: { embedded?: boolean }) {
         </div>
       </div>
 
-      {activeSec === 'conv' && (
-        <div className="im-layout">
+      {step === 'conv' && (
+        <div className="wiz-panel-stage">
+          <StepStageBanner
+            stepNumber={1}
+            title="选择账号并同步会话"
+            subtitle={
+              effAccount
+                ? `当前已选账号「${currentAcct?.label || effAccount}」，同步会话并选中任意联系人即可浏览完整私信记录与回复`
+                : '请先在左侧选择或前往账号管理绑定至少 1 个托管抖音号'
+            }
+            actions={
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {!effAccount && (
+                  <Button
+                    size="sm"
+                    kind="primary"
+                    onClick={() => { window.location.hash = '#/user/accounts' }}
+                  >
+                    前往绑定抖音账号 →
+                  </Button>
+                )}
+                {missingNick > 0 && (
+                  <Button size="sm" kind="ghost" busy={resolvePeers.busy} onClick={onResolvePeers}>
+                    补全昵称 ({missingNick})
+                  </Button>
+                )}
+              </div>
+            }
+          />
+          <div className="im-layout">
           <div className="im-left">
             <Card
               className="im-panel-card"
@@ -1241,18 +1350,341 @@ export default function IM(props?: { embedded?: boolean }) {
               </div>
             </Card>
           </div>
+          </div>
+
+          <StepWizardFooter
+            flowKey={IM_FLOW_KEY}
+            steps={wizardSteps}
+            activeId={step}
+            onChange={handleStepChange}
+            pendingHint={
+              !effAccount
+                ? '请先选择或绑定至少 1 个托管抖音账号'
+                : '请点击右上角「🔄 同步会话」拉取联系人列表后再进入第 2 步'
+            }
+            readyHint={`已同步 ${visibleConversations.length} 条有效会话，可前往第 2 步核验五道发信闸门并做演练`}
+          />
         </div>
       )}
 
-      {showDetails && activeSec === 'send' && (
-        <SendGatePanel
-          accountId={effAccount}
-          conversation={current}
-          onGatesChanged={gatesQ.reload}
-        />
+      {step === 'send' && (
+        <div className="wiz-panel-stage">
+          <StepStageBanner
+            stepNumber={2}
+            title="核验五道发信闸门与演练"
+            subtitle="查看后端五道发信安全闸门状态并执行零风险 dry-run 预览演练；全部闸门就绪后即可放行真实发信"
+            actions={
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Button size="sm" kind="ghost" onClick={() => gatesQ.reload()}>
+                  🔄 刷新闸门状态
+                </Button>
+                <Button size="sm" kind="ghost" onClick={() => handleStepChange('conv')}>
+                  💬 返回选会话
+                </Button>
+              </div>
+            }
+          />
+
+          {!convReady && (
+            <div className="im-sync-note is-warn">
+              <span>
+                ⚠️ {flowMode === 'custom' ? '自定义模式前置提醒：' : ''}当前尚未选定托管账号或会话列表为空，建议先返回第 1 步选择账号并同步会话（选中联系人后演练预览将自动带入目标会话）。
+              </span>
+              <Button size="sm" kind="primary" onClick={() => handleStepChange('conv')}>
+                ← 前往第 1 步同步会话
+              </Button>
+            </div>
+          )}
+
+          <SendGatePanel
+            accountId={effAccount}
+            conversation={current}
+            onGatesChanged={gatesQ.reload}
+          />
+
+          <StepWizardFooter
+            flowKey={IM_FLOW_KEY}
+            steps={wizardSteps}
+            activeId={step}
+            onChange={handleStepChange}
+            pendingHint="请核验五道发信闸门并确认放行（或切换顶部「🎛️ 自定义操作」先配置 AI 自动回复与实时收信）"
+            readyHint="五道发信闸门已全部放行，可前往第 3 步配置 AI 自动回复或第 4 步开启实时收信"
+          />
+        </div>
       )}
 
-      {activeSec === 'auto' && <AutoReplyPanel accountId={effAccount} />}
+      {step === 'auto' && (
+        <div className="wiz-panel-stage">
+          <StepStageBanner
+            stepNumber={3}
+            title="配置 AI 自动回复（可选）"
+            subtitle="自定义回复人设、LLM 引擎、白名单/全量模式与频控上限；建议先运行演练决策预览再正式开启"
+            actions={
+              <Button size="sm" kind="ghost" onClick={() => gatesQ.reload()}>
+                🔄 同步自动回复状态
+              </Button>
+            }
+          />
+
+          {(!convReady || !sendGateReady) && (
+            <div className="im-sync-note is-warn">
+              <span>
+                ⚠️ {flowMode === 'custom' ? '自定义模式前置提醒：' : ''}
+                {!convReady
+                  ? '尚未选择托管账号并同步会话，配置完成后需有已同步账号才可处理新私信。'
+                  : '当前私信真实发送闸门仍处于拦截态：AI 自动回复可正常生成演练草稿，但真实外发需先在第 2 步放行五道闸门。'}
+              </span>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {!convReady && (
+                  <Button size="sm" kind="primary" onClick={() => handleStepChange('conv')}>
+                    ← 前往第 1 步同步会话
+                  </Button>
+                )}
+                {!sendGateReady && (
+                  <Button size="sm" kind="ghost" onClick={() => handleStepChange('send')}>
+                    前往第 2 步核验闸门
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <AutoReplyPanel accountId={effAccount} />
+
+          <StepWizardFooter
+            flowKey={IM_FLOW_KEY}
+            steps={wizardSteps}
+            activeId={step}
+            onChange={handleStepChange}
+            pendingHint="本步为可选步骤：可按需开启并配置 AI 自动回复，或直接前往第 4 步开启实时收信"
+            readyHint="AI 自动回复已启用，可前往第 4 步开启实时收信并持续运营"
+          />
+        </div>
+      )}
+
+      {step === 'live' && (
+        <div className="wiz-panel-stage">
+          <StepStageBanner
+            stepNumber={4}
+            title="开启实时收信与持续运营（可选）"
+            subtitle="按需手动启停 Frontier WebSocket 实时通道、巡检账号会话熔断状态，并一键返回私信收件箱处理会话"
+            actions={
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Button
+                  size="sm"
+                  kind={wsRunning ? 'ghost' : 'primary'}
+                  busy={wsToggle.busy}
+                  disabled={!effAccount}
+                  title="默认按需手动开启，避免与本机 Chrome/抖音客户端互踢掉线；使用官方浏览器发信前会自动避让"
+                  onClick={() => void wsToggle.run()}
+                >
+                  {wsRunning ? t('im.btn.wsStop') : t('im.btn.wsStart')}
+                </Button>
+                <Button size="sm" kind="ghost" onClick={() => handleStepChange('conv')}>
+                  💬 返回收件箱
+                </Button>
+              </div>
+            }
+          />
+
+          {(!convReady || !sendGateReady) && (
+            <div className="im-sync-note is-warn">
+              <span>
+                ⚠️ {flowMode === 'custom' ? '自定义模式前置提醒：' : ''}
+                {!convReady
+                  ? '当前未选定托管账号或尚未同步会话，开启实时收信前请先确认第 1 步账号就绪。'
+                  : '五道发信闸门暂未全部放行（仅影响真实外发，实时收信监听与消息入库仍可独立运行）。'}
+              </span>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {!convReady && (
+                  <Button size="sm" kind="primary" onClick={() => handleStepChange('conv')}>
+                    ← 前往第 1 步同步会话
+                  </Button>
+                )}
+                {!sendGateReady && (
+                  <Button size="sm" kind="ghost" onClick={() => handleStepChange('send')}>
+                    前往第 2 步核验闸门
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <Stack gap={14}>
+            <Card
+              title="📡 实时 WebSocket 收信通道（Frontier IM）"
+              subtitle="默认按需手动启停，避免与本机 Chrome / 抖音客户端互踢掉线；实时推送消息将自动入库并触发界面更新"
+              actions={
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <Button size="sm" kind="ghost" busy={wsQ.loading} onClick={() => wsQ.reload()}>
+                    刷新通道状态
+                  </Button>
+                  <Button
+                    size="sm"
+                    kind={wsRunning ? 'danger' : 'primary'}
+                    busy={wsToggle.busy}
+                    disabled={!effAccount}
+                    onClick={() => void wsToggle.run()}
+                  >
+                    {wsRunning ? t('im.btn.wsStop') : t('im.btn.wsStart')}
+                  </Button>
+                </div>
+              }
+            >
+              <Stack gap={12}>
+                <StatRow>
+                  <StatTile
+                    label="实时监听状态"
+                    value={wsRunning ? (wsQ.data?.connected ? '🟢 已连接' : '🟡 连接中') : '⚪ 未开启'}
+                  />
+                  <StatTile label="累计接收帧" value={fmtNum(wsQ.data?.frames ?? 0)} />
+                  <StatTile label="实时入库消息" value={fmtNum(wsQ.data?.stored ?? 0)} />
+                  <StatTile label="当前托管账号" value={currentAcct?.label || effAccount || '未选择'} />
+                </StatRow>
+
+                {wsQ.data?.last_error && (
+                  <div className="im-sync-note is-warn">
+                    <span>最近通道异常：{wsQ.data.last_error}</span>
+                  </div>
+                )}
+
+                {showDetails && wsQ.data?.url && (
+                  <div className="muted" style={{ fontSize: 12, wordBreak: 'break-all' }}>
+                    实时端点：<span className="mono">{wsQ.data.url}</span>
+                  </div>
+                )}
+              </Stack>
+            </Card>
+
+            <Card
+              title="🩺 账号会话健康与运营就绪总览"
+              subtitle="实时监控登录态熔断保护、五道发信闸门与 AI 自动回复运行状态"
+              actions={
+                <Button
+                  size="sm"
+                  kind="ghost"
+                  busy={accountsQ.loading}
+                  onClick={() => {
+                    accountsQ.reload()
+                    gatesQ.reload()
+                    wsQ.reload()
+                  }}
+                >
+                  🔄 刷新体检
+                </Button>
+              }
+            >
+              <Stack gap={10}>
+                {sessionHealth?.tripped ? (
+                  <div className="im-sync-note is-warn">
+                    <span>
+                      ⚠ {sessionHealth.reason || '当前抖音账号登录态已失效，已自动熔断暂停后台轮询，请重新扫码绑定'}
+                    </span>
+                    <Button
+                      size="sm"
+                      kind="primary"
+                      onClick={() => { window.location.hash = '#/user/accounts' }}
+                    >
+                      前往重新扫码绑定
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="im-sync-note">
+                    <span>
+                      🟢 当前账号登录会话健康正常（未触发熔断保护） · 会话 {fmtNum(convTotal)} 条 · 消息 {fmtNum(msgTotal)} 条 · 最近同步 {conversations.length ? ago(conversations[0]?.synced_at ?? null) : '—'}
+                    </span>
+                  </div>
+                )}
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+                  <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg2)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 600 }}>🛡️ 五道发信闸门</div>
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        {sendGateReady ? '已全部放行，可真实发信' : '当前拦截/演练保护中'}
+                      </div>
+                    </div>
+                    <Button size="sm" kind="ghost" onClick={() => handleStepChange('send')}>
+                      核验
+                    </Button>
+                  </div>
+
+                  <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg2)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 600 }}>🤖 AI 自动回复</div>
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        {autoEnabled
+                          ? (gatesQ.data?.auto_reply_real_send_enabled ? '已开启（真发模式）' : '已开启（演练草稿模式）')
+                          : '当前未开启'}
+                      </div>
+                    </div>
+                    <Button size="sm" kind="ghost" onClick={() => handleStepChange('auto')}>
+                      配置
+                    </Button>
+                  </div>
+                </div>
+              </Stack>
+            </Card>
+
+            <Card
+              title="💬 返回私信收件箱与活跃会话线程"
+              subtitle={
+                current
+                  ? `当前已选会话：${convTitle(current, selfUid)}，点击右侧按钮立即切回聊天线程`
+                  : '可点击下方最近联系人直接跳回第 1 步打开对应聊天线程'
+              }
+              actions={
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <Button size="sm" kind="ghost" busy={sync.busy} disabled={!effAccount} onClick={onSync}>
+                    🔄 立即同步最新消息
+                  </Button>
+                  <Button size="sm" kind="primary" onClick={() => handleStepChange('conv')}>
+                    💬 打开私信收件箱 →
+                  </Button>
+                </div>
+              }
+            >
+              {visibleConversations.length === 0 ? (
+                <Empty label="暂无活跃会话" hint="返回第 1 步同步会话后，即可在此快速定位最近联系人。" />
+              ) : (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {visibleConversations.slice(0, 6).map((c) => {
+                    const cid = c.conversation_id ?? ''
+                    const name = convTitle(c, selfUid)
+                    return (
+                      <Button
+                        key={cid || `${c.peer_uid ?? ''}-${c.synced_at ?? 0}`}
+                        size="sm"
+                        kind={cid && cid === selectedId ? 'primary' : 'ghost'}
+                        onClick={() => {
+                          if (cid) setConvId(cid)
+                          handleStepChange('conv')
+                        }}
+                      >
+                        💬 {name}
+                      </Button>
+                    )
+                  })}
+                </div>
+              )}
+            </Card>
+          </Stack>
+
+          <StepWizardFooter
+            flowKey={IM_FLOW_KEY}
+            steps={wizardSteps}
+            activeId={step}
+            onChange={handleStepChange}
+            pendingHint="本步为可选运营步骤：按需开启实时收信后，可随时返回私信收件箱持续回复联系人"
+            readyHint="实时收信通道已运行，点击右侧按钮返回私信收件箱查看实时消息与会话线程"
+            finishAction={
+              <Button size="sm" kind="primary" onClick={() => handleStepChange('conv')}>
+                💬 返回私信收件箱 →
+              </Button>
+            }
+          />
+        </div>
+      )}
     </div>
   )
 

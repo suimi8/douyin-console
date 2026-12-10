@@ -1,0 +1,168 @@
+{
+  "plugin_id": "xhs.ops.suite",
+  "name": "小红书笔记与私域运营套件",
+  "version": "1.0.0",
+  "author": "Multi-Platform Console Suite",
+  "description": "小红书平台专属笔记与私域运营工作台：实时捕获小红书笔记与评论区互动事件，支持 AI 爆款笔记改写、话题标签规划、小红书真诚种草风评论回复生成，并提供声明式运营数据面板。",
+  "entrypoint": "plugin:XhsOpsSuitePlugin",
+  "platform": "xiaohongshu",
+  "platforms": [
+    "xiaohongshu"
+  ],
+  "permissions": [
+    "read:store",
+    "read:accounts",
+    "llm:call",
+    "events:subscribe",
+    "events:publish",
+    "settings:read",
+    "ui:panel"
+  ],
+  "event_subscriptions": [
+    "xhs.note.captured",
+    "xhs.comment.received"
+  ],
+  "tags": [
+    "小红书",
+    "爆文改写",
+    "笔记运营",
+    "评论获客"
+  ],
+  "config": {
+    "default_tone": "种草真诚风",
+    "max_hashtags": 6,
+    "auto_capture_log": true
+  },
+  "requires": {
+    "platform": "1.0.0"
+  },
+  "ui": [
+    {
+      "key": "xhs_overview",
+      "title": "小红书笔记与私域运营概览",
+      "description": "实时查看当前租户小红书账号规模、捕获笔记流、AI 文案产出与运营参数配置",
+      "refresh_interval_s": 15,
+      "components": [
+        {
+          "key": "kpi_accounts",
+          "type": "card",
+          "title": "小红书托管账号",
+          "data_source": "kpi_accounts",
+          "refresh_interval_s": 15,
+          "props": {
+            "label": "已绑定账号",
+            "unit": "个",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_captured_notes",
+          "type": "card",
+          "title": "会话捕获笔记数",
+          "data_source": "kpi_captured_notes",
+          "refresh_interval_s": 10,
+          "props": {
+            "label": "累计捕获笔记",
+            "unit": "篇",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_generated_drafts",
+          "type": "card",
+          "title": "AI 生成草稿与回复",
+          "data_source": "kpi_generated_drafts",
+          "refresh_interval_s": 10,
+          "props": {
+            "label": "文案 / 回复产出",
+            "unit": "条",
+            "format": "int"
+          }
+        },
+        {
+          "key": "xhs_settings_form",
+          "type": "form",
+          "title": "小红书运营策略配置",
+          "data_source": "xhs_settings_form",
+          "refresh_interval_s": 0,
+          "props": {
+            "save_key": "xhs.ops.suite",
+            "submit_label": "保存小红书运营配置",
+            "fields": [
+              {
+                "key": "default_tone",
+                "label": "默认笔记与回复口吻",
+                "type": "select",
+                "options": [
+                  "种草真诚风",
+                  "干货攻略风",
+                  "避坑测评风",
+                  "闺蜜聊天风",
+                  "情绪共鸣风"
+                ],
+                "default": "种草真诚风"
+              },
+              {
+                "key": "max_hashtags",
+                "label": "单篇笔记最多话题标签数 (#)",
+                "type": "number",
+                "default": 6
+              },
+              {
+                "key": "auto_capture_log",
+                "label": "自动记录笔记与评论捕获日志",
+                "type": "bool",
+                "default": true
+              }
+            ]
+          }
+        },
+        {
+          "key": "recent_notes_table",
+          "type": "table",
+          "title": "近期捕获与分析笔记",
+          "data_source": "recent_notes_table",
+          "refresh_interval_s": 10,
+          "props": {
+            "page_size": 20,
+            "columns": [
+              {
+                "key": "note_id",
+                "label": "笔记 ID",
+                "align": "left"
+              },
+              {
+                "key": "title",
+                "label": "笔记标题",
+                "align": "left"
+              },
+              {
+                "key": "author",
+                "label": "博主",
+                "align": "left"
+              },
+              {
+                "key": "likes",
+                "label": "点赞数",
+                "format": "int",
+                "align": "right"
+              },
+              {
+                "key": "captured_at",
+                "label": "捕获时间",
+                "align": "center"
+              }
+            ]
+          }
+        },
+        {
+          "key": "guide_markdown",
+          "type": "markdown",
+          "title": "小红书套件使用说明",
+          "data_source": "guide_markdown",
+          "refresh_interval_s": 0
+        }
+      ]
+    }
+  ]
+}

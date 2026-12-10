@@ -1,0 +1,168 @@
+{
+  "plugin_id": "bilibili.ops.suite",
+  "name": "B站视频与直播运维套件",
+  "version": "1.0.0",
+  "author": "Multi-Platform Console Suite",
+  "description": "B站平台专属视频与直播运维工作台：实时监听 BV 视频采集、直播间弹幕流与评论区动态，支持 AI 结构化视频要点总结、弹幕互动引导与置顶三连文案生成，并提供声明式运维面板。",
+  "entrypoint": "plugin:BilibiliOpsSuitePlugin",
+  "platform": "bilibili",
+  "platforms": [
+    "bilibili"
+  ],
+  "permissions": [
+    "read:store",
+    "read:accounts",
+    "llm:call",
+    "events:subscribe",
+    "events:publish",
+    "settings:read",
+    "ui:panel"
+  ],
+  "event_subscriptions": [
+    "bilibili.video.captured",
+    "bilibili.live.danmaku",
+    "bilibili.comment.received"
+  ],
+  "tags": [
+    "B站",
+    "弹幕监控",
+    "UP主运营",
+    "AI总结"
+  ],
+  "config": {
+    "danmaku_keyword_filter": "",
+    "summary_style": "结构化要点",
+    "track_live_alerts": true
+  },
+  "requires": {
+    "platform": "1.0.0"
+  },
+  "ui": [
+    {
+      "key": "bilibili_overview",
+      "title": "B站视频与直播运维概览",
+      "description": "实时查看当前租户 B站账号规模、已追踪 BV 视频、直播弹幕命中统计与运营策略配置",
+      "refresh_interval_s": 15,
+      "components": [
+        {
+          "key": "kpi_accounts",
+          "type": "card",
+          "title": "B站托管账号",
+          "data_source": "kpi_accounts",
+          "refresh_interval_s": 15,
+          "props": {
+            "label": "已绑定账号",
+            "unit": "个",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_tracked_videos",
+          "type": "card",
+          "title": "已追踪 BV 视频",
+          "data_source": "kpi_tracked_videos",
+          "refresh_interval_s": 10,
+          "props": {
+            "label": "累计追踪视频",
+            "unit": "条",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_danmaku_hits",
+          "type": "card",
+          "title": "直播弹幕命中数",
+          "data_source": "kpi_danmaku_hits",
+          "refresh_interval_s": 10,
+          "props": {
+            "label": "捕获直播弹幕",
+            "unit": "条",
+            "format": "int"
+          }
+        },
+        {
+          "key": "bili_settings_form",
+          "type": "form",
+          "title": "B站运维与弹幕策略配置",
+          "data_source": "bili_settings_form",
+          "refresh_interval_s": 0,
+          "props": {
+            "save_key": "bilibili.ops.suite",
+            "submit_label": "保存 B站运维配置",
+            "fields": [
+              {
+                "key": "danmaku_keyword_filter",
+                "label": "直播弹幕关键词过滤 (逗号分隔，留空记录全部)",
+                "type": "text",
+                "default": ""
+              },
+              {
+                "key": "summary_style",
+                "label": "AI 视频总结风格",
+                "type": "select",
+                "options": [
+                  "结构化要点",
+                  "时间戳提纲",
+                  "深度解说稿",
+                  "弹幕热梗速览"
+                ],
+                "default": "结构化要点"
+              },
+              {
+                "key": "track_live_alerts",
+                "label": "启用直播弹幕命中与亮点记录",
+                "type": "bool",
+                "default": true
+              }
+            ]
+          }
+        },
+        {
+          "key": "recent_videos_table",
+          "type": "table",
+          "title": "近期追踪视频与直播亮点",
+          "data_source": "recent_videos_table",
+          "refresh_interval_s": 10,
+          "props": {
+            "page_size": 20,
+            "columns": [
+              {
+                "key": "bvid",
+                "label": "BV号 / 直播间",
+                "align": "left"
+              },
+              {
+                "key": "title",
+                "label": "视频标题 / 直播亮点",
+                "align": "left"
+              },
+              {
+                "key": "up_name",
+                "label": "UP主 / 观众",
+                "align": "left"
+              },
+              {
+                "key": "views",
+                "label": "播放 / 热度",
+                "format": "int",
+                "align": "right"
+              },
+              {
+                "key": "captured_at",
+                "label": "捕获时间",
+                "align": "center"
+              }
+            ]
+          }
+        },
+        {
+          "key": "guide_markdown",
+          "type": "markdown",
+          "title": "B站套件使用说明",
+          "data_source": "guide_markdown",
+          "refresh_interval_s": 0
+        }
+      ]
+    }
+  ]
+}

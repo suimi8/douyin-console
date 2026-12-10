@@ -94,6 +94,9 @@ const ACCOUNT_SCOPE_EXCLUDE = [
   '/api/health',
   '/api/features',
   '/api/ai_proxies',
+  '/api/platforms',
+  '/api/media_assets',
+  '/api/publish',
 ]
 
 function withAccountScope(
@@ -181,10 +184,13 @@ export function clearStoredActiveAccounts(): void {
   setActiveAccountId('')
   try {
     localStorage.removeItem('console.activeAccountId')
+    localStorage.removeItem('console.activePlatform')
     const toRemove: string[] = []
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i)
-      if (k && k.startsWith('console.activeAccountId:')) toRemove.push(k)
+      if (k && (k.startsWith('console.activeAccountId:') || k.startsWith('console.activePlatform:'))) {
+        toRemove.push(k)
+      }
     }
     for (const k of toRemove) localStorage.removeItem(k)
   } catch {}

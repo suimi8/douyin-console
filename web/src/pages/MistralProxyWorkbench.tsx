@@ -27,7 +27,9 @@ import {
 } from '../components/ui'
 import '../styles/ai-proxy.css'
 
-type MistralTab = 'chat' | 'pool' | 'usage' | 'admin_register' | 'admin_assets' | 'admin_mcp'
+import ProxyTaskHistoryPanel from '../components/ProxyTaskHistoryPanel'
+
+type MistralTab = 'chat' | 'pool' | 'usage' | 'history' | 'admin_register' | 'admin_assets' | 'admin_mcp'
 type MistralGuideStep = 'service' | 'pool' | 'chat' | 'usage'
 
 interface MistralStatus {
@@ -1121,6 +1123,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
       { key: 'chat', label: '💬 模型与对话测试' },
       { key: 'pool', label: '👥 账号库与调度', count: accountsCount },
       { key: 'usage', label: '📊 用量看板' },
+      { key: 'history', label: '📜 历史任务与过程' },
     ]
     if (isAdmin) {
       base.push(
@@ -1160,8 +1163,15 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                 </>
               )}
               {!status?.running ? (
-                <Button kind="primary" size="sm" busy={busySvc} onClick={() => void controlService('start')}>
-                  ▶ 启动双引擎
+                <Button
+                  kind="primary"
+                  size="sm"
+                  busy={busySvc}
+                  disabled={accountsCount === 0}
+                  title={accountsCount === 0 ? '未绑定任何账号，请先导入账号或批量注册后再启动反代' : undefined}
+                  onClick={() => void controlService('start')}
+                >
+                  {accountsCount === 0 ? '▶ 启动反代（需先绑号）' : '▶ 启动双引擎'}
                 </Button>
               ) : isAdmin ? (
                 <>
@@ -1226,8 +1236,15 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
           </div>
           <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
             {!status?.running && (
-              <Button kind="primary" size="sm" busy={busySvc} onClick={() => void controlService('start')}>
-                ▶ 一键启动服务
+              <Button
+                kind="primary"
+                size="sm"
+                busy={busySvc}
+                disabled={accountsCount === 0}
+                title={accountsCount === 0 ? '未绑定任何账号，禁止启动空反代' : undefined}
+                onClick={() => void controlService('start')}
+              >
+                {accountsCount === 0 ? '需先绑定账号' : '▶ 一键启动服务'}
               </Button>
             )}
             <Button size="sm" kind="ghost" onClick={() => void loadStatus()}>🔄 刷新状态</Button>
@@ -1264,7 +1281,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
       )}
 
       {/* ==================== TAB 1: 模型与对话测试 ==================== */}
-      {tab === 'chat' && (showDetails || Boolean(status?.running)) && (
+      {tab === 'chat' && (
         <Stack gap={14}>
           <SimpleGuideBox
             step={3}
@@ -2119,6 +2136,14 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
             </div>
           </Stack>
         </Modal>
+      )}
+
+      {tab === 'history' && (
+        <ProxyTaskHistoryPanel
+          provider="mistral"
+          title="📜 Mistral 反代 · 历史任务与详细过程"
+          subtitle="记录所有 Mistral 对话与联网搜索任务，点击可查看逐阶段执行过程、参数与完整响应"
+        />
       )}
 
       {isAdmin && (
