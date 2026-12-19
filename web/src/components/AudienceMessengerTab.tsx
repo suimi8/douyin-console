@@ -1,9 +1,11 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { api } from '../api'
 import { useAccount } from '../AccountContext'
-import { useViewMode, SimpleGuideBox } from '../hooks/useViewMode'
+import { useViewMode } from '../hooks/useViewMode'
+import { HelpTipPopover } from './HelpTip'
 import { Button, Card, Badge, Stack, Input, Select, Textarea, Confirm } from './ui'
 import { toast } from './Toast'
+import { getLocaleTag, t, useLang } from '../i18n'
 import {
   StepStageBanner,
   StepWizardBar,
@@ -63,21 +65,13 @@ export interface DispatchLog {
 }
 
 const SIMPLE_SAMPLE_TEMPLATES: Array<{ label: string; text: string }> = [
-  {
-    label: '👋 热情交友',
-    text: '嗨，{nickname}！刚才在直播间看到你也在看，关注交个朋友呀～',
-  },
-  {
-    label: '🎁 粉丝福利',
-    text: '你好呀 {nickname}！感谢支持直播间，这边有专属粉丝福利想分享给你～',
-  },
-  {
-    label: '💎 礼貌问候',
-    text: '你好 {nickname}，在直播间看到你消费等级好高呀，方便互关交流一下吗？',
-  },
+  { get label() { return t('opsEx.aud.tpl1Lbl') }, get text() { return t('opsEx.aud.tpl1Txt') } },
+  { get label() { return t('opsEx.aud.tpl2Lbl') }, get text() { return t('opsEx.aud.tpl2Txt') } },
+  { get label() { return t('opsEx.aud.tpl3Lbl') }, get text() { return t('opsEx.aud.tpl3Txt') } },
 ]
 
 export default function AudienceMessengerTab() {
+  const [lang] = useLang()
   const { accounts, activeAccount } = useAccount()
   const { showDetails } = useViewMode()
 
@@ -102,9 +96,7 @@ export default function AudienceMessengerTab() {
   const [fansOnly, setFansOnly] = useState<boolean>(false)
 
   // 4. 私信群发配置
-  const [template, setTemplate] = useState<string>(
-    '嗨，{nickname}！在直播间看到你也是主播粉丝，你消费等级都 Lv.{pay_level} 啦好厉害，关注交个朋友呀！'
-  )
+  const [template, setTemplate] = useState<string>(() => t('opsEx.aud.defaultTpl'))
   const [selectedAccountId, setSelectedAccountId] = useState<string>(activeAccount?.account_id || '')
   const [intervalSeconds, setIntervalSeconds] = useState<string>('2.0')
   const [dryRun, setDryRun] = useState<boolean>(true)
@@ -136,7 +128,7 @@ export default function AudienceMessengerTab() {
       const list = res.data?.rooms || []
       setActiveRooms(list)
     } catch (err: any) {
-      console.warn('获取活跃房间失败:', err)
+      console.warn('[AudienceMessenger] failed to fetch active rooms:', err)
     } finally {
       setLoadingRooms(false)
     }
@@ -150,7 +142,7 @@ export default function AudienceMessengerTab() {
   const handleFetchAudience = async (targetRoomId?: string) => {
     const inputVal = targetRoomId || roomInput
     if (!inputVal.trim()) {
-      setErrorMsg('请输入直播间完整链接或房间号')
+      setErrorMsg(t('opsEx.aud.errNoRoom'))
       return
     }
     setErrorMsg('')
@@ -169,7 +161,7 @@ export default function AudienceMessengerTab() {
       })
 
       if (!res.ok || !res.data) {
-        throw new Error(res.error || '提取观众失败，请核验房间号并重试')
+        throw new Error(res.error || t('opsEx.aud.errExtract'))
       }
 
       const users = res.data.users || []
@@ -181,7 +173,7 @@ export default function AudienceMessengerTab() {
       users.slice(0, 20).forEach((u) => initialSelected.add(u.user_id))
       setSelectedUserIds(initialSelected)
     } catch (err: any) {
-      setErrorMsg(err.message || '抓取直播间在线观众失败，请检查网络或主播开播状态')
+      setErrorMsg(err.message || t('opsEx.aud.errFetch'))
     } finally {
       setFetchingAudience(false)
     }
@@ -270,11 +262,11 @@ export default function AudienceMessengerTab() {
   const executeBatchSend = async () => {
     const targetUsers = audienceList.filter((u) => selectedUserIds.has(u.user_id))
     if (!targetUsers.length) {
-      toast.warn('请至少选择一位目标观众！')
+      toast.warn(t('opsEx.aud.warnNoUser'))
       return
     }
     if (!template.trim()) {
-      toast.warn('私信模板内容不能为空！')
+      toast.warn(t('opsEx.aud.warnNoTpl'))
       return
     }
 
@@ -303,7 +295,7 @@ export default function AudienceMessengerTab() {
       })
 
       if (!res.ok || !res.data) {
-        throw new Error(res.error || '批量发送任务响应异常')
+        throw new Error(res.error || t('opsEx.aud.errDispatch'))
       }
 
       setDispatchLogs(res.data.logs || [])
@@ -313,7 +305,7 @@ export default function AudienceMessengerTab() {
         fail: res.data.fail_count,
       })
     } catch (err: any) {
-      toast.error('批量发送任务失败: ' + (err.message || err))
+      toast.error(t('opsEx.aud.errDispatchFail', { err: String(err.message || err) }))
     } finally {
       setIsSending(false)
     }
@@ -323,11 +315,11 @@ export default function AudienceMessengerTab() {
   const handleBatchSend = () => {
     const targetUsers = audienceList.filter((u) => selectedUserIds.has(u.user_id))
     if (!targetUsers.length) {
-      toast.warn('请至少选择一位目标观众！')
+      toast.warn(t('opsEx.aud.warnNoUser'))
       return
     }
     if (!template.trim()) {
-      toast.warn('私信模板内容不能为空！')
+      toast.warn(t('opsEx.aud.warnNoTpl'))
       return
     }
     if (!dryRun) {
@@ -344,13 +336,13 @@ export default function AudienceMessengerTab() {
 
   const selectedAccountLabel = useMemo(() => {
     const found = accounts.find((a) => a.account_id === selectedAccountId)
-    if (!found) return selectedAccountId || '未选择账号'
+    if (!found) return selectedAccountId || t('opsEx.aud.noAccSelected')
     return found.alias ? `${found.alias} (${found.account_id})` : found.account_id
   }, [accounts, selectedAccountId])
 
   const selectedAccountSimpleLabel = useMemo(() => {
     const found = accounts.find((a) => a.account_id === selectedAccountId)
-    if (!found) return selectedAccountId || '未绑定账号'
+    if (!found) return selectedAccountId || t('opsEx.aud.noAccBound')
     return String(found.alias || found.account_id || '')
   }, [accounts, selectedAccountId])
 
@@ -363,14 +355,14 @@ export default function AudienceMessengerTab() {
     if (!sampleSelectedUser) return template
     return template
       .replace('{nickname}', sampleSelectedUser.nickname)
-      .replace('{昵称}', sampleSelectedUser.nickname)
+      .replace('{\u6635\u79f0}', sampleSelectedUser.nickname)
       .replace('{uid}', sampleSelectedUser.user_id)
       .replace('{pay_level}', String(sampleSelectedUser.pay_level))
-      .replace('{消费等级}', String(sampleSelectedUser.pay_level))
-      .replace('{fans_club_name}', sampleSelectedUser.fans_club_name || '粉丝团')
-      .replace('{粉丝团}', sampleSelectedUser.fans_club_name || '粉丝团')
+      .replace('{\u6d88\u8d39\u7b49\u7ea7}', String(sampleSelectedUser.pay_level))
+      .replace('{fans_club_name}', sampleSelectedUser.fans_club_name || t('opsEx.aud.fansClub'))
+      .replace('{\u7c89\u4e1d\u56e2}', sampleSelectedUser.fans_club_name || t('opsEx.aud.fansClub'))
       .replace('{rank}', String(sampleSelectedUser.rank))
-      .replace('{榜单排名}', String(sampleSelectedUser.rank))
+      .replace('{\u699c\u5355\u6392\u540d}', String(sampleSelectedUser.rank))
   }, [template, sampleSelectedUser])
 
   const wizardSteps = useMemo<WizardStepDef<AudStep>[]>(
@@ -379,70 +371,71 @@ export default function AudienceMessengerTab() {
         ? [
             {
               id: 'room',
-              title: '选择直播间提取观众',
-              desc: '输入直播间链接/房间号或挑选热门开播，抓取真实在线观众',
+              title: t('opsEx.aud.s1ProTitle'),
+              desc: t('opsEx.aud.s1ProDesc'),
               done: roomInfo !== null && audienceList.length > 0,
-              badge: audienceList.length > 0 ? `已提取 ${audienceList.length} 人` : '待提取',
+              badge: audienceList.length > 0 ? t('opsEx.aud.s1ProBadge', { n: audienceList.length }) : t('opsEx.aud.badgeExtractWait'),
             },
             {
               id: 'select',
-              title: '筛选并勾选目标受众',
-              desc: '按消费等级、粉丝团与关键词筛选，批量或单选目标观众',
+              title: t('opsEx.aud.s2ProTitle'),
+              desc: t('opsEx.aud.s2ProDesc'),
               done: selectedUserIds.size > 0,
-              badge: selectedUserIds.size > 0 ? `已选 ${selectedUserIds.size} 人` : '待勾选',
-              lockReason: '请先在第 1 步提取直播间在线观众列表',
+              badge: selectedUserIds.size > 0 ? t('opsEx.aud.badgeSelected', { n: selectedUserIds.size }) : t('opsEx.aud.badgePickWait'),
+              lockReason: t('opsEx.aud.s2ProLock'),
             },
             {
               id: 'compose',
-              title: '配置发信账号与私信模板',
-              desc: '选定发信抖音账号与流控间隔，编写变量模板并预览效果',
+              title: t('opsEx.aud.s3ProTitle'),
+              desc: t('opsEx.aud.s3ProDesc'),
               done: Boolean(selectedAccountId) && template.trim().length > 0,
-              badge: template.trim() ? '模板就绪' : '待编写',
-              lockReason: '请先在第 2 步勾选至少 1 位目标观众',
+              badge: template.trim() ? t('opsEx.aud.badgeTplReady') : t('opsEx.aud.badgeComposeWait'),
+              lockReason: t('opsEx.aud.s3ProLock'),
             },
             {
               id: 'send',
-              title: '演练试跑、真实下发与流水',
-              desc: '复核受众名单，执行 Dry Run 演练或真实群发并查看明细流水',
+              title: t('opsEx.aud.s4ProTitle'),
+              desc: t('opsEx.aud.s4ProDesc'),
               done: dispatchLogs.length > 0 || batchSummary !== null,
-              badge: dispatchLogs.length > 0 ? `${dispatchLogs.length} 条流水` : '待执行',
-              lockReason: '请先在第 3 步选择发信账号并填写私信模板',
+              badge: dispatchLogs.length > 0 ? t('opsEx.aud.badgeLogs', { n: dispatchLogs.length }) : t('opsEx.aud.badgeExecWait'),
+              lockReason: t('opsEx.aud.s4ProLock'),
             },
           ]
         : [
             {
               id: 'room',
-              title: '选择直播间',
-              desc: '粘贴直播间链接或点选热门开播主播',
+              title: t('opsEx.aud.s1SimpleTitle'),
+              desc: t('opsEx.aud.s1SimpleDesc'),
               done: roomInfo !== null && audienceList.length > 0,
-              badge: audienceList.length > 0 ? `已找到 ${audienceList.length} 人` : '待选择',
+              badge: audienceList.length > 0 ? t('opsEx.aud.s1SimpleBadge', { n: audienceList.length }) : t('opsEx.aud.badgeSelectWait'),
             },
             {
               id: 'select',
-              title: '勾选在线观众',
-              desc: '挑选想打招呼的观众，支持按等级和粉丝团筛选',
+              title: t('opsEx.aud.s2SimpleTitle'),
+              desc: t('opsEx.aud.s2SimpleDesc'),
               done: selectedUserIds.size > 0,
-              badge: selectedUserIds.size > 0 ? `已选 ${selectedUserIds.size} 人` : '待勾选',
-              lockReason: '请先在第 1 步选择一个直播间',
+              badge: selectedUserIds.size > 0 ? t('opsEx.aud.badgeSelected', { n: selectedUserIds.size }) : t('opsEx.aud.badgePickWait'),
+              lockReason: t('opsEx.aud.s2SimpleLock'),
             },
             {
               id: 'compose',
-              title: '编辑问候私信',
-              desc: '编写问候语或一键套用推荐话术并预览效果',
+              title: t('opsEx.aud.s3SimpleTitle'),
+              desc: t('opsEx.aud.s3SimpleDesc'),
               done: Boolean(selectedAccountId) && template.trim().length > 0,
-              badge: template.trim() ? '已写好' : '待编写',
-              lockReason: '请先在第 2 步勾选至少 1 位在线观众',
+              badge: template.trim() ? t('opsEx.aud.badgeWritten') : t('opsEx.aud.badgeComposeWait'),
+              lockReason: t('opsEx.aud.s3SimpleLock'),
             },
             {
               id: 'send',
-              title: '开始批量发送',
-              desc: '先测试再正式发送，实时查看发送结果',
+              title: t('opsEx.aud.s4SimpleTitle'),
+              desc: t('opsEx.aud.s4SimpleDesc'),
               done: dispatchLogs.length > 0 || batchSummary !== null,
-              badge: dispatchLogs.length > 0 ? `已处理 ${dispatchLogs.length} 人` : '待发送',
-              lockReason: '请先在第 3 步编辑好问候私信内容',
+              badge: dispatchLogs.length > 0 ? t('opsEx.aud.s4SimpleBadge', { n: dispatchLogs.length }) : t('opsEx.aud.badgeSendWait'),
+              lockReason: t('opsEx.aud.s4SimpleLock'),
             },
           ],
     [
+      lang,
       showDetails,
       roomInfo,
       audienceList.length,
@@ -468,12 +461,17 @@ export default function AudienceMessengerTab() {
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 22 }}>🎯</span>
               <h2 style={{ margin: 0, fontSize: 17, fontWeight: 800, color: 'var(--fg)' }}>
-                {showDetails ? '直播间在线观众获客与批量私信 (真实数据)' : '直播间观众私信助手'}
+                {showDetails ? t('opsEx.aud.hdrPro') : t('opsEx.aud.hdrSimple')}
               </h2>
+              <HelpTipPopover
+                size="sm"
+                title={t('opsEx.aud.helpTitle')}
+                items={[t('opsEx.aud.help1'), t('opsEx.aud.help2'), t('opsEx.aud.help3'), t('opsEx.aud.help4')]}
+              />
               {showDetails && (
                 <>
                   <span className="plugin-tag-pill">
-                    官方认证插件 · live.audience.messenger
+                    {t('opsEx.aud.pluginBadge')}
                   </span>
                   <span style={{
                     padding: '2px 10px',
@@ -484,22 +482,17 @@ export default function AudienceMessengerTab() {
                     color: '#059669',
                     border: '1px solid rgba(16, 185, 129, 0.3)',
                   }}>
-                    🟢 在线观众真实通道 (实测支持 200+ 人)
+                    {t('opsEx.aud.liveChannelBadge')}
                   </span>
                 </>
               )}
             </div>
-            <p style={{ margin: '6px 0 0', fontSize: 12.5, color: 'var(--fg2)', lineHeight: 1.45 }}>
-              {showDetails
-                ? '按 4 步顺序完成「提取直播间观众 → 精准筛选受众 → 编写宏变量私信 → 演练/真实群发与流水审计」'
-                : '按 4 步轻松完成直播间观众私信：选择直播间 → 勾选在线观众 → 编辑问候私信 → 开始批量发送'}
-            </p>
           </div>
           {roomInfo && (
             <Badge tone="info">
               {showDetails
-                ? `当前房间：${roomInfo.anchor_name} · ${audienceList.length} 人`
-                : `当前直播间：${roomInfo.anchor_name} · ${audienceList.length} 人`}
+                ? t('opsEx.aud.curRoomPro', { name: roomInfo.anchor_name, n: audienceList.length })
+                : t('opsEx.aud.curRoomSimple', { name: roomInfo.anchor_name, n: audienceList.length })}
             </Badge>
           )}
         </div>
@@ -507,7 +500,7 @@ export default function AudienceMessengerTab() {
 
       {/* 4 步顺序分步向导条 */}
       <StepWizardBar
-        title={showDetails ? '直播间观众私信 · 分步触达向导' : '4 步完成观众私信'}
+        title={showDetails ? t('opsEx.aud.wizPro') : t('opsEx.aud.wizSimple')}
         steps={wizardSteps}
         activeId={step}
         onChange={setStep}
@@ -516,32 +509,29 @@ export default function AudienceMessengerTab() {
       {/* ======================================================== 第 1 步：选择直播间提取观众 ======================================================== */}
       {step === 'room' && (
         <div className="wiz-panel-stage">
-          {showDetails ? (
+          {showDetails && (
             <StepStageBanner
               stepNumber={1}
-              title="选择直播间提取观众"
-              subtitle="输入直播间分享链接/19 位 Room ID 或点击下方当前开播热门主播，实时提取在线观众列表"
+              title={t('opsEx.aud.s1ProTitle')}
+              subtitle={t('opsEx.aud.s1Sub')}
               actions={
                 <Button size="sm" kind="ghost" busy={loadingRooms} onClick={() => void loadActiveRooms()}>
-                  🔄 刷新热门开播
-                </Button>
-              }
-            />
-          ) : (
-            <SimpleGuideBox
-              title="第 1 步 · 选择直播间"
-              tip="粘贴抖音直播间分享链接点「查找在线观众」，或者直接点击下方正在开播的热门主播卡片，就能自动获取观众列表。"
-              action={
-                <Button size="sm" kind="ghost" busy={loadingRooms} onClick={() => void loadActiveRooms()}>
-                  🔄 刷新推荐主播
+                  {t('opsEx.aud.refreshHot')}
                 </Button>
               }
             />
           )}
 
           <Card
-            title={showDetails ? '📡 目标直播间抓取' : '📡 选择目标直播间'}
-            subtitle={showDetails ? '支持任意开播中直播间链接或 19 位房间号，单次实测提取 200+ 名在线活跃观众' : undefined}
+            title={showDetails ? t('opsEx.aud.roomCardPro') : t('opsEx.aud.roomCardSimple')}
+            subtitle={showDetails ? t('opsEx.aud.roomCardSub') : undefined}
+            actions={
+              !showDetails ? (
+                <Button size="sm" kind="ghost" busy={loadingRooms} onClick={() => void loadActiveRooms()}>
+                  {t('opsEx.aud.refreshRec')}
+                </Button>
+              ) : undefined
+            }
           >
             <Stack gap={14}>
               {/* 全宽交互搜索与抓取条 */}
@@ -556,8 +546,8 @@ export default function AudienceMessengerTab() {
                   }}
                   placeholder={
                     showDetails
-                      ? '粘贴直播间分享链接 (如 https://live.douyin.com/7705382707588762377) 或输入 19 位 room_id...'
-                      : '粘贴抖音直播间分享链接...'
+                      ? t('opsEx.aud.roomPhPro')
+                      : t('opsEx.aud.roomPhSimple')
                   }
                   disabled={fetchingAudience}
                 />
@@ -568,8 +558,8 @@ export default function AudienceMessengerTab() {
                   onClick={() => void handleFetchAudience()}
                 >
                   {fetchingAudience
-                    ? (showDetails ? '⏳ 正在提取在线观众...' : '⏳ 正在查找在线观众...')
-                    : (showDetails ? '⚡ 提取在线观众 (200人)' : '🔍 查找在线观众')}
+                    ? (showDetails ? t('opsEx.aud.extractBusyPro') : t('opsEx.aud.extractBusySimple'))
+                    : (showDetails ? t('opsEx.aud.extractBtnPro') : t('opsEx.aud.extractBtnSimple'))}
                 </button>
               </div>
 
@@ -584,8 +574,8 @@ export default function AudienceMessengerTab() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--fg2)' }}>
                     {showDetails
-                      ? `⭐ 当前开播与热门主播 (${activeRooms.length}) — 点击立即提取：`
-                      : `⭐ 正在开播的热门主播 (${activeRooms.length}) — 点击直接选用：`}
+                      ? t('opsEx.aud.hotTitlePro', { n: activeRooms.length })
+                      : t('opsEx.aud.hotTitleSimple', { n: activeRooms.length })}
                   </span>
                   <div style={{ display: 'flex', gap: 10, overflowX: 'auto', paddingBottom: 6 }}>
                     {activeRooms.map((r) => (
@@ -620,15 +610,15 @@ export default function AudienceMessengerTab() {
                             {r.anchor_name}
                           </strong>
                           <span style={{ fontSize: 11, color: 'var(--accent)', marginLeft: 'auto' }}>
-                            {r.category || '直播中'}
+                            {r.category || t('opsEx.aud.liveCatDefault')}
                           </span>
                         </div>
                         <div style={{ fontSize: 12, color: 'var(--fg2)', marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {r.title}
                         </div>
                         <div style={{ fontSize: 11, color: 'var(--fg3)', marginTop: 4 }}>
-                          👥 在线: {r.user_count ? r.user_count.toLocaleString() : '火爆'} 人
-                          {showDetails ? ` · 房间号: ${r.room_id.slice(-6)}` : ''}
+                          {t('opsEx.aud.onlineCount', { val: r.user_count ? r.user_count.toLocaleString(getLocaleTag()) : t('opsEx.aud.onlineHot') })}
+                          {showDetails ? t('opsEx.aud.roomIdShort', { id: r.room_id.slice(-6) }) : ''}
                         </div>
                       </div>
                     ))}
@@ -678,25 +668,25 @@ export default function AudienceMessengerTab() {
               <div style={{ flex: 1, minWidth: 200 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <span style={{ fontWeight: 700, fontSize: '1rem' }}>{roomInfo.title}</span>
-                  <Badge tone="ok">直播进行中</Badge>
+                  <Badge tone="ok">{t('opsEx.aud.liveBadge')}</Badge>
                 </div>
                 <div style={{ fontSize: '0.83rem', color: 'var(--fg2)', marginTop: 4 }}>
-                  主播: <strong style={{ color: 'var(--fg)' }}>{roomInfo.anchor_name}</strong>
+                  {t('opsEx.aud.anchorPrefix')}<strong style={{ color: 'var(--fg)' }}>{roomInfo.anchor_name}</strong>
                   {showDetails && (
                     <>
-                      {' '}· 房间ID: <code>{roomInfo.room_id}</code>
+                      {t('opsEx.aud.roomIdPrefix')}<code>{roomInfo.room_id}</code>
                     </>
                   )}
-                  {' '}· 在线人气: {roomInfo.user_count.toLocaleString()}
-                  {showDetails ? ` · 提取时间: ${roomInfo.fetched_at}` : ''}
+                  {t('opsEx.aud.popPrefix', { n: roomInfo.user_count.toLocaleString(getLocaleTag()) })}
+                  {showDetails ? t('opsEx.aud.fetchedAt', { t: roomInfo.fetched_at }) : ''}
                 </div>
               </div>
               <div style={{ textAlign: 'right' }}>
                 <div style={{ fontSize: '1.4rem', fontWeight: 700, color: '#6366f1' }}>
-                  {audienceList.length} <span style={{ fontSize: '0.85rem', color: 'var(--fg2)' }}>人</span>
+                  {audienceList.length} <span style={{ fontSize: '0.85rem', color: 'var(--fg2)' }}>{t('opsEx.aud.unitPerson')}</span>
                 </div>
                 <div style={{ fontSize: '0.75rem', color: 'var(--fg3)' }}>
-                  {showDetails ? '已捕获真实活跃观众' : '已找到在线观众'}
+                  {showDetails ? t('opsEx.aud.capturedPro') : t('opsEx.aud.capturedSimple')}
                 </div>
               </div>
             </div>
@@ -708,13 +698,13 @@ export default function AudienceMessengerTab() {
             onChange={setStep}
             pendingHint={
               showDetails
-                ? '请输入直播间链接/房间号或点击热门主播，提取在线观众后进入第 2 步'
-                : '粘贴直播间链接或点选上方热门主播，找到观众后进入下一步'
+                ? t('opsEx.aud.pend1Pro')
+                : t('opsEx.aud.pend1Simple')
             }
             readyHint={
               showDetails
-                ? `已提取 ${audienceList.length} 位在线观众（已默认预选前 ${Math.min(20, audienceList.length)} 位），可前往第 2 步精细筛选`
-                : `已找到 ${audienceList.length} 位在线观众（已默认勾选前 ${Math.min(20, audienceList.length)} 位），点击下一步勾选名单`
+                ? t('opsEx.aud.ready1Pro', { total: audienceList.length, pre: Math.min(20, audienceList.length) })
+                : t('opsEx.aud.ready1Simple', { total: audienceList.length, pre: Math.min(20, audienceList.length) })
             }
           />
         </div>
@@ -723,63 +713,62 @@ export default function AudienceMessengerTab() {
       {/* ======================================================== 第 2 步：筛选并勾选目标受众 ======================================================== */}
       {step === 'select' && (
         <div className="wiz-panel-stage">
-          {showDetails ? (
+          {showDetails && (
             <StepStageBanner
               stepNumber={2}
-              title="筛选并勾选目标受众"
+              title={t('opsEx.aud.s2ProTitle')}
               subtitle={
                 roomInfo
-                  ? `来源直播间：${roomInfo.anchor_name} (${roomInfo.room_id}) · 共提取 ${audienceList.length} 位在线观众`
-                  : '按消费等级、粉丝团标签与昵称/UID 精准筛选并勾选需要私信触达的目标观众'
+                  ? t('opsEx.aud.s2SubRoom', { name: roomInfo.anchor_name, id: roomInfo.room_id, n: audienceList.length })
+                  : t('opsEx.aud.s2SubDefault')
               }
               actions={
                 <Button size="sm" kind="ghost" onClick={() => setStep('room')}>
-                  🔄 更换直播间
-                </Button>
-              }
-            />
-          ) : (
-            <SimpleGuideBox
-              title="第 2 步 · 勾选在线观众"
-              tip="勾选你想发私信的观众，也可以点击下方快捷按钮一键挑出消费等级高或已加粉丝团的活跃观众。"
-              action={
-                <Button size="sm" kind="ghost" onClick={() => setStep('room')}>
-                  🔄 换个直播间
+                  {t('opsEx.aud.changeRoomPro')}
                 </Button>
               }
             />
           )}
 
-          <Card title={showDetails ? '👥 在线观众名册与多维度画像透视' : '👥 在线观众列表'}>
+          <Card
+            title={showDetails ? t('opsEx.aud.listCardPro') : t('opsEx.aud.listCardSimple')}
+            actions={
+              !showDetails ? (
+                <Button size="sm" kind="ghost" onClick={() => setStep('room')}>
+                  {t('opsEx.aud.changeRoomSimple')}
+                </Button>
+              ) : undefined
+            }
+          >
             <Stack gap={14}>
               {/* 统计指标与快捷选择工具栏 */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <span style={{ fontWeight: 600, fontSize: '0.95rem' }}>
-                    已选: <span style={{ color: '#6366f1', fontSize: '1.1rem' }}>{selectedUserIds.size}</span> /{' '}
-                    {filteredUsers.length} 人
+                    {t('opsEx.aud.selectedPrefix')}<span style={{ color: '#6366f1', fontSize: '1.1rem' }}>{selectedUserIds.size}</span> /{' '}
+                    {filteredUsers.length} {t('opsEx.aud.unitPerson')}
                   </span>
-                  <Badge tone="neutral">{showDetails ? `总提取: ${audienceList.length} 人` : `共 ${audienceList.length} 人`}</Badge>
-                  <Badge tone="warn">高净值 (Lv.10+): {audienceList.filter((u) => u.pay_level >= 10).length} 人</Badge>
-                  <Badge tone="info">粉丝团: {audienceList.filter((u) => u.fans_club_name).length} 人</Badge>
+                  <Badge tone="neutral">{showDetails ? t('opsEx.aud.totalExtracted', { n: audienceList.length }) : t('opsEx.aud.totalSimple', { n: audienceList.length })}</Badge>
+                  <Badge tone="warn">{t('opsEx.aud.highValBadge', { n: audienceList.filter((u) => u.pay_level >= 10).length })}</Badge>
+                  <Badge tone="info">{t('opsEx.aud.fansBadge', { n: audienceList.filter((u) => u.fans_club_name).length })}</Badge>
                 </div>
 
                 {/* 快捷批量选择按钮组 */}
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <Button size="sm" kind="ghost" onClick={handleSelectAll}>
-                    全选当前
+                    {t('opsEx.aud.selAll')}
                   </Button>
                   <Button size="sm" kind="ghost" onClick={handleInvertSelect}>
-                    反选
+                    {t('opsEx.aud.selInvert')}
                   </Button>
                   <Button size="sm" kind="ghost" onClick={handleClearSelect}>
-                    清空
+                    {t('opsEx.aud.selClear')}
                   </Button>
                   <Button size="sm" kind="default" onClick={handleSelectHighValueOnly}>
-                    💰 选消费≥10级金主
+                    {t('opsEx.aud.selVip')}
                   </Button>
                   <Button size="sm" kind="default" onClick={handleSelectFansOnly}>
-                    🎖️ 选粉丝团成员
+                    {t('opsEx.aud.selFans')}
                   </Button>
                 </div>
               </div>
@@ -788,7 +777,7 @@ export default function AudienceMessengerTab() {
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                 <div style={{ flex: '1 1 200px' }}>
                   <Input
-                    placeholder={showDetails ? '搜索昵称或 UID...' : '搜索观众昵称...'}
+                    placeholder={showDetails ? t('opsEx.aud.searchPhPro') : t('opsEx.aud.searchPhSimple')}
                     value={filterKeyword}
                     onChange={(val) => setFilterKeyword(val)}
                   />
@@ -798,11 +787,11 @@ export default function AudienceMessengerTab() {
                     value={minPayLevel}
                     onChange={(val) => setMinPayLevel(val)}
                     options={[
-                      { value: '0', label: '消费等级: 不限' },
-                      { value: '5', label: '消费等级 ≥ 5 级' },
-                      { value: '10', label: '消费等级 ≥ 10 级 (金主)' },
-                      { value: '20', label: '消费等级 ≥ 20 级 (大户)' },
-                      { value: '30', label: '消费等级 ≥ 30 级 (神豪)' },
+                      { value: '0', label: t('opsEx.aud.lvAny') },
+                      { value: '5', label: t('opsEx.aud.lv5') },
+                      { value: '10', label: t('opsEx.aud.lv10') },
+                      { value: '20', label: t('opsEx.aud.lv20') },
+                      { value: '30', label: t('opsEx.aud.lv30') },
                     ]}
                   />
                 </div>
@@ -811,7 +800,7 @@ export default function AudienceMessengerTab() {
                   kind={fansOnly ? 'primary' : 'ghost'}
                   onClick={() => setFansOnly(!fansOnly)}
                 >
-                  {fansOnly ? '✓ 仅看粉丝团' : '过滤粉丝团'}
+                  {fansOnly ? t('opsEx.aud.fansOnlyOn') : t('opsEx.aud.fansOnlyOff')}
                 </Button>
               </div>
 
@@ -819,14 +808,15 @@ export default function AudienceMessengerTab() {
               {audienceList.length === 0 ? (
                 <div style={{ padding: 36, textAlign: 'center', color: 'var(--fg2)', fontSize: 13 }}>
                   {showDetails
-                    ? '尚未提取直播间在线观众，请先返回第 1 步完成观众抓取。'
-                    : '还没有在线观众数据，请先返回第 1 步选择直播间。'}
+                    ? t('opsEx.aud.emptyUsersPro')
+                    : t('opsEx.aud.emptyUsersSimple')}
                 </div>
               ) : (
                 <div
                   style={{
                     maxHeight: 460,
                     overflowY: 'auto',
+                    overflowX: 'auto',
                     border: '1px solid var(--border, var(--line))',
                     borderRadius: 8,
                   }}
@@ -856,12 +846,12 @@ export default function AudienceMessengerTab() {
                             }}
                           />
                         </th>
-                        {showDetails && <th style={{ padding: '10px 8px', width: 64 }}>排名</th>}
-                        <th style={{ padding: '10px 12px' }}>{showDetails ? '观众信息 (昵称 / UID)' : '观众'}</th>
-                        <th style={{ padding: '10px 12px', width: 120 }}>{showDetails ? '消费财富等级' : '消费等级'}</th>
-                        <th style={{ padding: '10px 12px', width: 130 }}>粉丝团</th>
-                        {showDetails && <th style={{ padding: '10px 12px', width: 90 }}>贡献票数</th>}
-                        <th style={{ padding: '10px 12px', width: 80, textAlign: 'center' }}>操作</th>
+                        {showDetails && <th style={{ padding: '10px 8px', width: 64 }}>{t('opsEx.aud.colRank')}</th>}
+                        <th style={{ padding: '10px 12px' }}>{showDetails ? t('opsEx.aud.colUserPro') : t('opsEx.aud.colUserSimple')}</th>
+                        <th style={{ padding: '10px 12px', width: 120 }}>{showDetails ? t('opsEx.aud.colLvPro') : t('opsEx.aud.colLvSimple')}</th>
+                        <th style={{ padding: '10px 12px', width: 130 }}>{t('opsEx.aud.fansClub')}</th>
+                        {showDetails && <th style={{ padding: '10px 12px', width: 90 }}>{t('opsEx.aud.colTicket')}</th>}
+                        <th style={{ padding: '10px 12px', width: 80, textAlign: 'center' }}>{t('opsEx.aud.colAction')}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -968,7 +958,7 @@ export default function AudienceMessengerTab() {
                                   💎 Lv.{u.pay_level}
                                 </span>
                               ) : (
-                                <span style={{ color: 'var(--text-muted, var(--fg3))', fontSize: '0.78rem' }}>普通观众</span>
+                                <span style={{ color: 'var(--text-muted, var(--fg3))', fontSize: '0.78rem' }}>{t('opsEx.aud.normalViewer')}</span>
                               )}
                             </td>
                             <td style={{ padding: '8px 12px' }}>
@@ -987,17 +977,17 @@ export default function AudienceMessengerTab() {
                                   💖 {u.fans_club_name} {u.fans_level ? `Lv.${u.fans_level}` : ''}
                                 </span>
                               ) : (
-                                <span style={{ color: 'var(--text-muted, var(--fg3))', fontSize: '0.75rem' }}>未入团</span>
+                                <span style={{ color: 'var(--text-muted, var(--fg3))', fontSize: '0.75rem' }}>{t('opsEx.aud.noClub')}</span>
                               )}
                             </td>
                             {showDetails && (
                               <td style={{ padding: '8px 12px', color: 'var(--text-muted, var(--fg2))' }}>
-                                {u.ticket_count ? u.ticket_count.toLocaleString() : '—'}
+                                {u.ticket_count ? u.ticket_count.toLocaleString(getLocaleTag()) : '—'}
                               </td>
                             )}
                             <td style={{ padding: '8px 12px', textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
                               <Button size="sm" kind="ghost" onClick={() => handleSingleSelect(u)}>
-                                发信
+                                {t('opsEx.aud.sendBtn')}
                               </Button>
                             </td>
                           </tr>
@@ -1014,11 +1004,11 @@ export default function AudienceMessengerTab() {
             steps={wizardSteps}
             activeId={step}
             onChange={setStep}
-            pendingHint="请至少勾选 1 位目标观众（可点击上方「选消费≥10级金主」或「全选当前」）"
+            pendingHint={t('opsEx.aud.pend2')}
             readyHint={
               showDetails
-                ? `已锁定 ${selectedUserIds.size} 位目标观众，可前往第 3 步配置发信账号与私信模板`
-                : `已勾选 ${selectedUserIds.size} 位观众，点击下一步编辑问候私信`
+                ? t('opsEx.aud.ready2Pro', { n: selectedUserIds.size })
+                : t('opsEx.aud.ready2Simple', { n: selectedUserIds.size })
             }
           />
         </div>
@@ -1027,27 +1017,22 @@ export default function AudienceMessengerTab() {
       {/* ======================================================== 第 3 步：配置发信账号与私信模板 ======================================================== */}
       {step === 'compose' && (
         <div className="wiz-panel-stage">
-          {showDetails ? (
+          {showDetails && (
             <StepStageBanner
               stepNumber={3}
-              title="配置发信账号与私信模板"
-              subtitle={`已选目标受众 ${selectedUserIds.size} 人 · 选择发信账号与防封间隔，编写带变量替换的个性化话术并实时预览`}
-            />
-          ) : (
-            <SimpleGuideBox
-              title="第 3 步 · 编辑问候私信"
-              tip="可以直接点下方的推荐话术一键套用，也可以按需要修改文字。系统会自动帮每位观众填上昵称，下方可预览实际效果。"
+              title={t('opsEx.aud.s3ProTitle')}
+              subtitle={t('opsEx.aud.s3Sub', { n: selectedUserIds.size })}
             />
           )}
 
-          <Card title={showDetails ? '✉️ 发信账号、流控间隔与个性化私信模板' : '✉️ 编辑问候私信内容'}>
+          <Card title={showDetails ? t('opsEx.aud.cfgCardPro') : t('opsEx.aud.cfgCardSimple')}>
             <Stack gap={14}>
               {/* 账号与流控间隔设置 */}
               {showDetails ? (
                 <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
                   <div style={{ flex: '1 1 240px' }}>
                     <label style={{ fontSize: '0.85rem', fontWeight: 600, display: 'block', marginBottom: 4 }}>
-                      发信抖音账号
+                      {t('opsEx.aud.senderAccLbl')}
                     </label>
                     <Select
                       value={selectedAccountId}
@@ -1058,23 +1043,23 @@ export default function AudienceMessengerTab() {
                               value: ac.account_id,
                               label: ac.alias ? `${ac.alias} (${ac.account_id})` : ac.account_id,
                             }))
-                          : [{ value: '', label: '暂无可用托管账号（请先添加账号）' }]
+                          : [{ value: '', label: t('opsEx.aud.noHostedAcc') }]
                       }
                     />
                   </div>
 
                   <div style={{ width: 200 }}>
                     <label style={{ fontSize: '0.85rem', fontWeight: 600, display: 'block', marginBottom: 4 }}>
-                      发送间隔 (防封流控)
+                      {t('opsEx.aud.intervalLbl')}
                     </label>
                     <Select
                       value={intervalSeconds}
                       onChange={(val) => setIntervalSeconds(val)}
                       options={[
-                        { value: '1.0', label: '1.0 秒 / 条' },
-                        { value: '2.0', label: '2.0 秒 / 条 (推荐)' },
-                        { value: '3.0', label: '3.0 秒 / 条 (稳健)' },
-                        { value: '5.0', label: '5.0 秒 / 条 (高敏)' },
+                        { value: '1.0', label: t('opsEx.aud.int1') },
+                        { value: '2.0', label: t('opsEx.aud.int2') },
+                        { value: '3.0', label: t('opsEx.aud.int3') },
+                        { value: '5.0', label: t('opsEx.aud.int5') },
                       ]}
                     />
                   </div>
@@ -1083,7 +1068,7 @@ export default function AudienceMessengerTab() {
                 accounts.length > 1 ? (
                   <div style={{ maxWidth: 320 }}>
                     <label style={{ fontSize: '0.85rem', fontWeight: 600, display: 'block', marginBottom: 4 }}>
-                      选择发信抖音号
+                      {t('opsEx.aud.pickSenderSimple')}
                     </label>
                     <Select
                       value={selectedAccountId}
@@ -1096,11 +1081,11 @@ export default function AudienceMessengerTab() {
                   </div>
                 ) : accounts.length === 0 ? (
                   <div style={{ padding: '10px 12px', borderRadius: 8, background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.3)', fontSize: 13, color: 'var(--warn, #d97706)' }}>
-                    ⚠️ 还没有绑定抖音号，请先在「个人中心 → 托管抖音号」完成扫码登录。
+                    {t('opsEx.aud.noBoundWarn')}
                   </div>
                 ) : (
                   <div style={{ fontSize: 12.5, color: 'var(--fg2)' }}>
-                    发信抖音号：<strong style={{ color: 'var(--fg)' }}>{selectedAccountSimpleLabel}</strong> · 将发送给 <strong style={{ color: '#6366f1' }}>{selectedUserIds.size}</strong> 位观众
+                    {t('opsEx.aud.senderSummaryPre')}<strong style={{ color: 'var(--fg)' }}>{selectedAccountSimpleLabel}</strong>{t('opsEx.aud.senderSummaryMid')}<strong style={{ color: '#6366f1' }}>{selectedUserIds.size}</strong>{t('opsEx.aud.senderSummaryPost')}
                   </div>
                 )
               )}
@@ -1108,7 +1093,7 @@ export default function AudienceMessengerTab() {
               {/* 极简模式：一键套用推荐话术模板 */}
               {!showDetails && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--fg2)' }}>推荐话术一键套用：</span>
+                  <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--fg2)' }}>{t('opsEx.aud.quickTplLbl')}</span>
                   {SIMPLE_SAMPLE_TEMPLATES.map((tpl) => (
                     <Button
                       key={tpl.label}
@@ -1126,22 +1111,22 @@ export default function AudienceMessengerTab() {
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, flexWrap: 'wrap', gap: 6 }}>
                   <span style={{ fontSize: '0.85rem', fontWeight: 600 }}>
-                    {showDetails ? '个性化私信内容模板 (支持宏变量替换)' : '问候私信内容'}
+                    {showDetails ? t('opsEx.aud.tplLblPro') : t('opsEx.aud.tplLblSimple')}
                   </span>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <Button size="sm" kind="ghost" onClick={() => insertMacro('{nickname}')}>
-                      {showDetails ? '+ 昵称' : '+ 插入对方昵称'}
+                      {showDetails ? t('opsEx.aud.insNickPro') : t('opsEx.aud.insNickSimple')}
                     </Button>
                     {showDetails && (
                       <>
                         <Button size="sm" kind="ghost" onClick={() => insertMacro('{pay_level}')}>
-                          + 消费等级
+                          {t('opsEx.aud.insLv')}
                         </Button>
                         <Button size="sm" kind="ghost" onClick={() => insertMacro('{fans_club_name}')}>
-                          + 粉丝团
+                          {t('opsEx.aud.insClub')}
                         </Button>
                         <Button size="sm" kind="ghost" onClick={() => insertMacro('{rank}')}>
-                          + 排名
+                          {t('opsEx.aud.insRank')}
                         </Button>
                       </>
                     )}
@@ -1153,8 +1138,8 @@ export default function AudienceMessengerTab() {
                   onChange={(val) => setTemplate(val)}
                   placeholder={
                     showDetails
-                      ? '输入私信内容模板，使用 {nickname}、{pay_level}、{fans_club_name} 动态替换...'
-                      : '输入想发送给观众的问候私信内容...'
+                      ? t('opsEx.aud.tplPhPro')
+                      : t('opsEx.aud.tplPhSimple')
                   }
                 />
               </div>
@@ -1171,14 +1156,14 @@ export default function AudienceMessengerTab() {
                 }}
               >
                 <div style={{ fontWeight: 600, color: 'var(--fg2)', marginBottom: 4 }}>
-                  {showDetails ? '👁️ 首位选中观众实际渲染预览' : '👁️ 发送效果预览'}
+                  {showDetails ? t('opsEx.aud.prevLblPro') : t('opsEx.aud.prevLblSimple')}
                   {sampleSelectedUser
                     ? (showDetails
                         ? `（${sampleSelectedUser.nickname} · Lv.${sampleSelectedUser.pay_level}）`
-                        : `（发给 ${sampleSelectedUser.nickname}）`)
+                        : t('opsEx.aud.prevFor', { name: sampleSelectedUser.nickname }))
                     : ''}：
                 </div>
-                <div style={{ color: '#6366f1', fontWeight: 500 }}>{previewMessage || '（请先填写私信内容）'}</div>
+                <div style={{ color: '#6366f1', fontWeight: 500 }}>{previewMessage || t('opsEx.aud.prevEmpty')}</div>
               </div>
             </Stack>
           </Card>
@@ -1189,13 +1174,13 @@ export default function AudienceMessengerTab() {
             onChange={setStep}
             pendingHint={
               showDetails
-                ? '请先选择发信抖音账号并填写非空的私信内容模板'
-                : '请先绑定抖音号并输入私信问候内容'
+                ? t('opsEx.aud.pend3Pro')
+                : t('opsEx.aud.pend3Simple')
             }
             readyHint={
               showDetails
-                ? '发信账号、防封流控与模板已就绪，可进入第 4 步试跑或真实下发'
-                : '问候私信已准备好，点击下一步开始批量发送'
+                ? t('opsEx.aud.ready3Pro')
+                : t('opsEx.aud.ready3Simple')
             }
           />
         </div>
@@ -1204,32 +1189,27 @@ export default function AudienceMessengerTab() {
       {/* ======================================================== 第 4 步：演练试跑、真实下发与流水 ======================================================== */}
       {step === 'send' && (
         <div className="wiz-panel-stage">
-          {showDetails ? (
+          {showDetails && (
             <StepStageBanner
               stepNumber={4}
-              title="演练试跑、真实下发与流水"
-              subtitle="推荐先在 Dry Run 安全模式下试跑核验渲染与受众，确认无误后再切换真实发送"
-            />
-          ) : (
-            <SimpleGuideBox
-              title="第 4 步 · 开始批量发送"
-              tip="建议先勾选「模拟测试」跑一遍确认效果（不会真的发出私信），确认无误后再取消勾选正式发送。"
+              title={t('opsEx.aud.s4ProTitle')}
+              subtitle={t('opsEx.aud.s4Sub')}
             />
           )}
 
           {/* 触达总览与下发控制台 */}
-          <Card title={showDetails ? '🚀 任务复核与执行下发' : '🚀 确认并开始发送'}>
+          <Card title={showDetails ? t('opsEx.aud.execCardPro') : t('opsEx.aud.execCardSimple')}>
             <Stack gap={14}>
               {/* 受众与配置摘要 */}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
                 <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg2)', border: '1px solid var(--line)' }}>
-                  <div style={{ fontSize: 11.5, color: 'var(--fg3)' }}>{showDetails ? '目标受众人数' : '准备发送人数'}</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--fg3)' }}>{showDetails ? t('opsEx.aud.statRecipPro') : t('opsEx.aud.statRecipSimple')}</div>
                   <div style={{ fontSize: 20, fontWeight: 800, color: '#6366f1', marginTop: 2 }}>
-                    {selectedUserIds.size} 人
+                    {selectedUserIds.size} {t('opsEx.aud.unitPerson')}
                   </div>
                 </div>
                 <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg2)', border: '1px solid var(--line)' }}>
-                  <div style={{ fontSize: 11.5, color: 'var(--fg3)' }}>发信抖音账号</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--fg3)' }}>{t('opsEx.aud.senderAccLbl')}</div>
                   <div
                     style={{ fontSize: 13, fontWeight: 700, color: 'var(--fg)', marginTop: 6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                     title={showDetails ? selectedAccountLabel : selectedAccountSimpleLabel}
@@ -1239,16 +1219,16 @@ export default function AudienceMessengerTab() {
                 </div>
                 {showDetails && (
                   <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg2)', border: '1px solid var(--line)' }}>
-                    <div style={{ fontSize: 11.5, color: 'var(--fg3)' }}>防封流控间隔</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--fg3)' }}>{t('opsEx.aud.statPacing')}</div>
                     <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--fg)', marginTop: 4 }}>
-                      {intervalSeconds} 秒 / 条
+                      {t('opsEx.aud.pacingVal', { s: intervalSeconds })}
                     </div>
                   </div>
                 )}
                 <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg2)', border: '1px solid var(--line)' }}>
-                  <div style={{ fontSize: 11.5, color: 'var(--fg3)' }}>{showDetails ? '预计总耗时' : '预计用时'}</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--fg3)' }}>{showDetails ? t('opsEx.aud.statEtaPro') : t('opsEx.aud.statEtaSimple')}</div>
                   <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--fg)', marginTop: 4 }}>
-                    约 {estimatedSeconds} 秒
+                    {t('opsEx.aud.etaVal', { s: estimatedSeconds })}
                   </div>
                 </div>
               </div>
@@ -1258,8 +1238,8 @@ export default function AudienceMessengerTab() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--fg2)' }}>
                     {showDetails
-                      ? `已选目标受众（展示前 ${Math.min(8, selectedUsers.length)} / ${selectedUsers.length} 位）：`
-                      : `收件观众（共 ${selectedUsers.length} 位）：`}
+                      ? t('opsEx.aud.recipListPro', { shown: Math.min(8, selectedUsers.length), total: selectedUsers.length })
+                      : t('opsEx.aud.recipListSimple', { total: selectedUsers.length })}
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                     {selectedUsers.slice(0, 8).map((u) => (
@@ -1268,7 +1248,7 @@ export default function AudienceMessengerTab() {
                       </Badge>
                     ))}
                     {selectedUsers.length > 8 && (
-                      <Badge tone="info">+{selectedUsers.length - 8} 人</Badge>
+                      <Badge tone="info">{t('opsEx.aud.moreRecips', { n: selectedUsers.length - 8 })}</Badge>
                     )}
                   </div>
                 </div>
@@ -1285,7 +1265,7 @@ export default function AudienceMessengerTab() {
                 }}
               >
                 <span style={{ fontWeight: 600, color: 'var(--fg2)', marginRight: 6 }}>
-                  {showDetails ? '示例话术预览:' : '发送内容预览：'}
+                  {showDetails ? t('opsEx.aud.samplePrevPro') : t('opsEx.aud.samplePrevSimple')}
                 </span>
                 <span style={{ color: '#6366f1', fontWeight: 500 }}>{previewMessage}</span>
               </div>
@@ -1311,12 +1291,12 @@ export default function AudienceMessengerTab() {
                       checked={dryRun}
                       onChange={(e) => setDryRun(e.target.checked)}
                     />
-                    <span>{showDetails ? '模拟试跑模式 (Dry Run)' : '先模拟测试（不会真的发出去）'}</span>
+                    <span>{showDetails ? t('opsEx.aud.dryTogglePro') : t('opsEx.aud.dryToggleSimple')}</span>
                   </label>
                   {dryRun ? (
-                    <Badge tone="ok">{showDetails ? '安全模式 · 仅演练协议不消耗风控' : '测试模式 · 仅预览效果'}</Badge>
+                    <Badge tone="ok">{showDetails ? t('opsEx.aud.dryBadgePro') : t('opsEx.aud.dryBadgeSimple')}</Badge>
                   ) : (
-                    <Badge tone="warn">{showDetails ? '真实发送 · 将向目标观众下发真实私信' : '正式发送 · 将真实发送私信'}</Badge>
+                    <Badge tone="warn">{showDetails ? t('opsEx.aud.liveBadgePro') : t('opsEx.aud.liveBadgeSimple')}</Badge>
                   )}
                 </div>
 
@@ -1329,11 +1309,11 @@ export default function AudienceMessengerTab() {
                 >
                   {showDetails
                     ? (dryRun
-                        ? `🧪 模拟试跑群发 (${selectedUserIds.size}人)`
-                        : `🚀 确认真实批量发送 (${selectedUserIds.size}人)`)
+                        ? t('opsEx.aud.btnDryPro', { n: selectedUserIds.size })
+                        : t('opsEx.aud.btnLivePro', { n: selectedUserIds.size }))
                     : (dryRun
-                        ? `🧪 开始模拟测试 (${selectedUserIds.size}人)`
-                        : `🚀 开始批量发送 (${selectedUserIds.size}人)`)}
+                        ? t('opsEx.aud.btnDrySimple', { n: selectedUserIds.size })
+                        : t('opsEx.aud.btnLiveSimple', { n: selectedUserIds.size }))}
                 </Button>
               </div>
 
@@ -1341,8 +1321,8 @@ export default function AudienceMessengerTab() {
               {isSending && (
                 <div style={{ padding: '10px 14px', borderRadius: 8, background: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.25)', fontSize: 13, color: '#2563eb' }}>
                   {showDetails
-                    ? `⏳ 正在按 ${dryRun ? '模拟试跑' : `${intervalSeconds}s/条 真实流控`} 执行批次任务，请勿关闭页面...`
-                    : `⏳ 正在${dryRun ? '模拟测试' : '依次发送私信'}，请稍候并保持页面打开...`}
+                    ? t('opsEx.aud.runningPro', { mode: dryRun ? t('opsEx.aud.modeDry') : t('opsEx.aud.modeLive', { s: intervalSeconds }) })
+                    : t('opsEx.aud.runningSimple', { act: dryRun ? t('opsEx.aud.actDry') : t('opsEx.aud.actLive') })}
                 </div>
               )}
 
@@ -1359,8 +1339,8 @@ export default function AudienceMessengerTab() {
                   }}
                 >
                   {showDetails
-                    ? `✅ 本轮批次完成：总数 ${batchSummary.total} 条，成功 ${batchSummary.success} 条，失败 ${batchSummary.fail} 条。`
-                    : `✅ ${dryRun ? '模拟测试' : '批量发送'}完成：共 ${batchSummary.total} 人，成功 ${batchSummary.success} 人${batchSummary.fail > 0 ? `，未成功 ${batchSummary.fail} 人` : ''}。`}
+                    ? t('opsEx.aud.summaryPro', { total: batchSummary.total, ok: batchSummary.success, fail: batchSummary.fail })
+                    : t('opsEx.aud.summarySimple', { act: dryRun ? t('opsEx.aud.actDry') : t('opsEx.aud.actBatch'), total: batchSummary.total, ok: batchSummary.success, failPart: batchSummary.fail > 0 ? t('opsEx.aud.failPartSimple', { n: batchSummary.fail }) : '' })}
                 </div>
               )}
             </Stack>
@@ -1368,20 +1348,21 @@ export default function AudienceMessengerTab() {
 
           {/* 触达执行明细流水表 */}
           <Card
-            title={showDetails ? `📋 触达执行明细流水 (${dispatchLogs.length} 条记录)` : `📋 发送结果 (${dispatchLogs.length} 人)`}
-            subtitle={showDetails ? '实时记录每位观众的试跑/发送状态、最终渲染文案及风控报错原因' : undefined}
+            title={showDetails ? t('opsEx.aud.logTitlePro', { n: dispatchLogs.length }) : t('opsEx.aud.logTitleSimple', { n: dispatchLogs.length })}
+            subtitle={showDetails ? t('opsEx.aud.logSubPro') : undefined}
           >
             {dispatchLogs.length === 0 ? (
               <div style={{ padding: 28, textAlign: 'center', color: 'var(--fg3)', fontSize: 13 }}>
                 {showDetails
-                  ? `暂无执行流水，点击上方【${dryRun ? '模拟试跑群发' : '确认真实批量发送'}】开始执行本轮批次。`
-                  : `还没有发送记录，点击上方「${dryRun ? '开始模拟测试' : '开始批量发送'}」即可开始。`}
+                  ? t('opsEx.aud.logEmptyPro', { btn: dryRun ? t('opsEx.aud.btnShortDryPro') : t('opsEx.aud.btnShortLivePro') })
+                  : t('opsEx.aud.logEmptySimple', { btn: dryRun ? t('opsEx.aud.btnShortDrySimple') : t('opsEx.aud.btnShortLiveSimple') })}
               </div>
             ) : (
               <div
                 style={{
                   maxHeight: 340,
                   overflowY: 'auto',
+                  overflowX: 'auto',
                   border: '1px solid var(--border, var(--line))',
                   borderRadius: 8,
                 }}
@@ -1398,11 +1379,11 @@ export default function AudienceMessengerTab() {
                         zIndex: 1,
                       }}
                     >
-                      {showDetails && <th style={{ padding: '8px 10px', width: 96 }}>时间</th>}
-                      <th style={{ padding: '8px 10px', width: 90 }}>状态</th>
-                      <th style={{ padding: '8px 10px', width: 170 }}>{showDetails ? '观众 (昵称 / UID)' : '观众昵称'}</th>
-                      <th style={{ padding: '8px 10px' }}>{showDetails ? '实际下发内容' : '发送内容'}</th>
-                      <th style={{ padding: '8px 10px', width: 140 }}>{showDetails ? '备注 / 错误' : '说明'}</th>
+                      {showDetails && <th style={{ padding: '8px 10px', width: 96 }}>{t('opsEx.aud.colTime')}</th>}
+                      <th style={{ padding: '8px 10px', width: 90 }}>{t('opsEx.aud.colStatus')}</th>
+                      <th style={{ padding: '8px 10px', width: 170 }}>{showDetails ? t('opsEx.aud.colRecipPro') : t('opsEx.aud.colRecipSimple')}</th>
+                      <th style={{ padding: '8px 10px' }}>{showDetails ? t('opsEx.aud.colMsgPro') : t('opsEx.aud.colMsgSimple')}</th>
+                      <th style={{ padding: '8px 10px', width: 140 }}>{showDetails ? t('opsEx.aud.colNotePro') : t('opsEx.aud.colNoteSimple')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1416,10 +1397,10 @@ export default function AudienceMessengerTab() {
                         <td style={{ padding: '7px 10px' }}>
                           <Badge tone={log.ok ? 'ok' : 'bad'}>
                             {log.status === 'DRY_RUN'
-                              ? (showDetails ? '试跑完成' : '测试通过')
+                              ? (showDetails ? t('opsEx.aud.stDryPro') : t('opsEx.aud.stDrySimple'))
                               : log.ok
-                              ? '发送成功'
-                              : (showDetails ? '失败' : '未成功')}
+                              ? t('opsEx.aud.stSent')
+                              : (showDetails ? t('opsEx.aud.stFailPro') : t('opsEx.aud.stFailSimple'))}
                           </Badge>
                         </td>
                         <td style={{ padding: '7px 10px' }}>
@@ -1450,17 +1431,17 @@ export default function AudienceMessengerTab() {
             onChange={setStep}
             pendingHint={
               showDetails
-                ? '点击上方「模拟试跑群发」验证渲染效果，或关闭 Dry Run 后执行真实批量下发'
-                : '点击上方按钮开始模拟测试或正式批量发送'
+                ? t('opsEx.aud.pend4Pro')
+                : t('opsEx.aud.pend4Simple')
             }
             readyHint={
               showDetails
-                ? `本轮已生成 ${dispatchLogs.length} 条触达流水记录`
-                : `本轮已完成 ${dispatchLogs.length} 位观众的处理`
+                ? t('opsEx.aud.ready4Pro', { n: dispatchLogs.length })
+                : t('opsEx.aud.ready4Simple', { n: dispatchLogs.length })
             }
             finishAction={
               <Button size="sm" kind="ghost" onClick={() => setStep('room')}>
-                {showDetails ? '🔄 切换新直播间再跑一轮' : '🔄 换个直播间继续'}
+                {showDetails ? t('opsEx.aud.nextRoomPro') : t('opsEx.aud.nextRoomSimple')}
               </Button>
             }
           />
@@ -1471,8 +1452,8 @@ export default function AudienceMessengerTab() {
       <Confirm
         open={confirmRealSend}
         danger
-        title={showDetails ? '确认真实批量发送私信？' : '确认正式批量发送私信？'}
-        confirmLabel={showDetails ? '确认立即真实发送' : '确认开始发送'}
+        title={showDetails ? t('opsEx.aud.cfmTitlePro') : t('opsEx.aud.cfmTitleSimple')}
+        confirmLabel={showDetails ? t('opsEx.aud.cfmBtnPro') : t('opsEx.aud.cfmBtnSimple')}
         busy={isSending}
         onCancel={() => setConfirmRealSend(false)}
         onConfirm={() => {
@@ -1482,14 +1463,14 @@ export default function AudienceMessengerTab() {
         body={
           showDetails ? (
             <p>
-              即将使用账号 <strong>{selectedAccountLabel}</strong> 向 <strong>{selectedUserIds.size}</strong>{' '}
-              位在线观众真实发送私信！当前已开启每条 <strong>{Number(intervalSeconds) || 2.0} 秒</strong>{' '}
-              防封流控，确定立即执行吗？
+              {t('opsEx.aud.cfmPro1')}<strong>{selectedAccountLabel}</strong>{t('opsEx.aud.cfmPro2')}<strong>{selectedUserIds.size}</strong>
+              {t('opsEx.aud.cfmPro3')}<strong>{t('opsEx.aud.cfmProSec', { s: Number(intervalSeconds) || 2.0 })}</strong>
+              {t('opsEx.aud.cfmPro4')}
             </p>
           ) : (
             <p>
-              即将使用 <strong>{selectedAccountSimpleLabel}</strong> 向 <strong>{selectedUserIds.size}</strong>{' '}
-              位在线观众正式发送私信，确认立即开始吗？
+              {t('opsEx.aud.cfmSimple1')}<strong>{selectedAccountSimpleLabel}</strong>{t('opsEx.aud.cfmSimple2')}<strong>{selectedUserIds.size}</strong>
+              {t('opsEx.aud.cfmSimple3')}
             </p>
           )
         }

@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { t, useLang } from '../i18n'
 import { api, getConsoleToken } from '../api'
+import { useKeepAlivePin } from '../app/keepAlivePin'
+import { useAuth } from '../AuthContext'
+import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
 import { getDeviceFingerprint } from '../lib/fingerprint'
+import { createRafBatcher } from '../lib/useProxyStream'
 import { usePermissions } from '../hooks/usePermissions'
-import { useViewMode, SimpleGuideBox } from '../hooks/useViewMode'
+import { useViewMode } from '../hooks/useViewMode'
+import { HelpTipPopover } from '../components/HelpTip'
 import { StepWizardBar, type WizardStepDef } from '../components/StepWizard'
 import {
   Badge,
@@ -19,7 +25,6 @@ import {
   Stack,
   StatRow,
   StatTile,
-  Tabs,
   Textarea,
   Toggle,
   fmtNum,
@@ -30,8 +35,8 @@ import '../styles/ai-proxy.css'
 import ProxyTaskHistoryPanel from '../components/ProxyTaskHistoryPanel'
 
 type ClaudeTab = 'chat' | 'accounts' | 'keys' | 'usage' | 'history' | 'admin_ops'
-type ClaudeGuideStep = 'service' | 'accounts' | 'keys' | 'chat'
-type ClaudeSimpleStep = 'ready' | 'chat' | 'connect'
+type ClaudeGuideStep = 'accounts' | 'service' | 'keys' | 'chat' | 'history'
+type ClaudeSimpleStep = 'ready' | 'chat' | 'connect' | 'history'
 type ProtocolMode = 'chat' | 'responses' | 'messages'
 
 interface ClaudeStatus {
@@ -131,29 +136,29 @@ function summarizeProxyError(raw?: string): string {
     if (!Number.isNaN(d.getTime())) {
       const hh = String(d.getHours()).padStart(2, '0')
       const mm = String(d.getMinutes()).padStart(2, '0')
-      resetSuffix = `（预计 ${hh}:${mm} 恢复）`
+      resetSuffix = t('aiProxy.tpl.resetAt', { hh, mm })
     }
   }
   if (/\b429\b/.test(text) || lower.includes('rate_limit') || lower.includes('exceeded_limit')) {
-    return `账号额度触发限流${resetSuffix || '（正在冷却恢复中）'}`
+    return t('aiProxy.tpl.rateLimited', { suffix: resetSuffix || t('aiProxy.tpl.coolingDown') })
   }
   if (lower.includes('cloudflare') || lower.includes('cf_clearance') || lower.includes('just a moment')) {
-    return '触发 Cloudflare 安全验证，需管理员过 CF 验证'
+    return t('aiProxy.s0')
   }
   if (/\b401\b/.test(text) || lower.includes('invalid_session') || lower.includes('unauthorized') || lower.includes('authentication_error')) {
-    return '账号登录凭证已失效，需重新登录或更换账号'
+    return t('aiProxy.s1')
   }
   if (/\b402\b/.test(text) || lower.includes('exhausted') || lower.includes('quota') || lower.includes('insufficient')) {
-    return `账号配额已耗尽${resetSuffix}`
+    return t('aiProxy.tpl.quotaExhaustedSuffix', { suffix: resetSuffix })
   }
   if (/\b403\b/.test(text) || lower.includes('forbidden') || lower.includes('disabled')) {
-    return '账号权限受限或组织不可用'
+    return t('aiProxy.s2')
   }
   if (/\b(408|502|503|504)\b/.test(text) || lower.includes('timeout') || lower.includes('fetch failed') || lower.includes('overloaded')) {
-    return '上游服务连接超时或暂时繁忙，请稍后重试'
+    return t('aiProxy.s3')
   }
   if (text.includes('{') || text.includes('}')) {
-    return '账号请求异常，请联系管理员排查'
+    return t('aiProxy.s4')
   }
   return text.length > 96 ? `${text.slice(0, 96)}…` : text
 }
@@ -186,10 +191,12 @@ function errMsg(e: unknown): string {
 }
 
 export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
+  const lang = useLang()
+  const { user } = useAuth()
   const { isAdmin } = usePermissions()
   const { showDetails } = useViewMode()
   const [tab, setTab] = useState<ClaudeTab>('chat')
-  const [guideStep, setGuideStep] = useState<ClaudeGuideStep>('service')
+  const [guideStep, setGuideStep] = useState<ClaudeGuideStep>('accounts')
   const [simpleStep, setSimpleStep] = useState<ClaudeSimpleStep>('ready')
   const initialGuidedRef = useRef(false)
   const simpleInitRef = useRef(false)
@@ -210,16 +217,39 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
   ])
   const [protocol, setProtocol] = useState<ProtocolMode>('chat')
   const [selectedModel, setSelectedModel] = useState('claude-sonnet-4-5')
-  const [systemPrompt, setSystemPrompt] = useState('')
+  const [systemPrompt, setSystemPrompt] = useState(() =>
+    readSessionDraft<{ promptInput: string; systemPrompt: string }>(user?.id, 'proxy.claude.draft', {
+      promptInput: '',
+      systemPrompt: '',
+    }).systemPrompt,
+  )
   const [streamOn, setStreamOn] = useState(true)
   const [webSearchOn, setWebSearchOn] = useState(true)
   const [temperature, setTemperature] = useState('0.6')
   const [maxTokens, setMaxTokens] = useState('2048')
-  const [promptInput, setPromptInput] = useState('')
+  const [promptInput, setPromptInput] = useState(() =>
+    readSessionDraft<{ promptInput: string; systemPrompt: string }>(user?.id, 'proxy.claude.draft', {
+      promptInput: '',
+      systemPrompt: '',
+    }).promptInput,
+  )
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [sending, setSending] = useState(false)
   const [tokenCountRes, setTokenCountRes] = useState('')
   const abortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    const saved = readSessionDraft<{ promptInput: string; systemPrompt: string }>(user?.id, 'proxy.claude.draft', {
+      promptInput: '',
+      systemPrompt: '',
+    })
+    setPromptInput(saved.promptInput)
+    setSystemPrompt(saved.systemPrompt)
+  }, [user?.id])
+
+  useEffect(() => {
+    writeSessionDraft(user?.id, 'proxy.claude.draft', { promptInput, systemPrompt })
+  }, [user?.id, promptInput, systemPrompt])
 
   // Tools Search / Fetch
   const [searchQuery, setSearchQuery] = useState('')
@@ -428,7 +458,10 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
     if (simpleStep === 'connect') void loadKeys()
   }, [showDetails, simpleStep, status?.running, loadAccountsAndPool, loadModels, loadKeys])
 
-  // Poll CF verify flow when active (admin only)
+  // 进行中流式对话、工具调用或 CF 验证流程期间钉选保活槽位，绝不被 LRU 回收（规则 §6）
+  useKeepAlivePin(Boolean(activeFlowId || sending || busyTool), { key: 'claude-proxy-active' })
+
+  // Poll CF verify flow when active (admin only; 进行中验证任务隐藏态不暂停)
   useEffect(() => {
     if (!isAdmin || !activeFlowId) return
     let stopped = false
@@ -466,10 +499,11 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
   useEffect(() => {
     if (!status || initialGuidedRef.current || userPickedTabRef.current) return
     initialGuidedRef.current = true
-    if (!status.running) {
-      setGuideStep('service')
-    } else if ((status.accounts_count ?? 0) === 0) {
+    if ((status.accounts_count ?? 0) === 0) {
       setGuideStep('accounts')
+      setTab('accounts')
+    } else if (!status.running) {
+      setGuideStep('service')
     } else if ((status.keys_count ?? 0) === 0) {
       setGuideStep('keys')
     } else {
@@ -497,10 +531,10 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
       setStatus(res)
       notify(
         act === 'stop'
-          ? 'Claude 反代服务已停止'
+          ? t('aiProxy.s5')
           : showDetails
-            ? `Claude 反代服务已就绪 (127.0.0.1:${res.port})`
-            : 'Claude 服务已就绪，可以开始对话了',
+            ? t('aiProxy.tpl.claudeReadyPort', { port: res.port })
+            : t('aiProxy.s6'),
       )
       if (act !== 'stop') void loadModels()
     } catch (e) {
@@ -518,7 +552,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         '/api/ai_proxies/claude/admin/sync-llm',
         {},
       )
-      notify(`已同步至控制台大模型底座 (${res.provider_id})，新增模型 ${(res.added_models || []).length} 个`)
+      notify(t('aiProxy.tpl.syncedLlmAdded', { providerId: res.provider_id, count: (res.added_models || []).length }))
     } catch (e) {
       setErr(e)
     }
@@ -534,7 +568,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         { source_dir: importDir.trim() },
       )
       setShowImportModal(false)
-      notify(`已迁移本地数据文件：${(res.copied || []).join(', ') || '无匹配文件'}`)
+      notify(t('aiProxy.tpl.migratedDataFiles', { files: (res.copied || []).join(', ') || t('aiProxy.tpl.noMatchedFiles') }))
       void loadStatus()
       if (status?.running) void loadAccountsAndPool()
     } catch (e) {
@@ -571,11 +605,11 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         const hits = sr.results || []
         if (hits.length) {
           const ctxBlock = hits
-            .map((h, idx) => `[${idx + 1}] ${h.title || ''}\nURL: ${h.url || ''}\n摘要: ${h.snippet || ''}`)
+            .map((h, idx) => t('aiProxy.tpl.searchResultItem', { idx: idx + 1, title: h.title || '', url: h.url || '', snippet: h.snippet || '' }))
             .join('\n\n')
           effectiveSystem = [
             effectiveSystem,
-            '以下是实时联网检索结果（DuckDuckGo 优先，自动兜底），请优先结合这些最新信息回答并在必要时注明来源链接：',
+            t('aiProxy.s7'),
             ctxBlock,
           ]
             .filter(Boolean)
@@ -667,48 +701,57 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         let buf = ''
         let accText = ''
         let accReason = ''
+        const batcher = createRafBatcher<{ content: string; reasoning: string }>((snap) => {
+          setMessages((prev) => {
+            if (!prev.length) return prev
+            const copy = [...prev]
+            copy[copy.length - 1] = { role: 'assistant', content: snap.content, reasoning: snap.reasoning }
+            return copy
+          })
+        })
 
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          buf += dec.decode(value, { stream: true })
-          const lines = buf.split(/\r?\n/)
-          buf = lines.pop() || ''
-          for (const line of lines) {
-            const trimmed = line.trim()
-            if (!trimmed.startsWith('data:')) continue
-            const raw = trimmed.slice(5).trim()
-            if (!raw || raw === '[DONE]') continue
-            try {
-              const ev = JSON.parse(raw) as Record<string, unknown>
-              if (ev.error) {
-                const rawEm = String((ev.error as Record<string, unknown>).message || JSON.stringify(ev.error))
-                const em = showDetails ? rawEm : (summarizeProxyError(rawEm) || '请求失败，请稍后重试')
-                accText += `\n[错误] ${em}`
+        try {
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            buf += dec.decode(value, { stream: true })
+            const lines = buf.split(/\r?\n/)
+            buf = lines.pop() || ''
+            for (const line of lines) {
+              const trimmed = line.trim()
+              if (!trimmed.startsWith('data:')) continue
+              const raw = trimmed.slice(5).trim()
+              if (!raw || raw === '[DONE]') continue
+              try {
+                const ev = JSON.parse(raw) as Record<string, unknown>
+                if (ev.error) {
+                  const rawEm = String((ev.error as Record<string, unknown>).message || JSON.stringify(ev.error))
+                  const em = showDetails ? rawEm : (summarizeProxyError(rawEm) || t('aiProxy.s8'))
+                  accText += t('aiProxy.tpl.streamErrLine', { msg: em })
+                }
+                // OpenAI chat delta
+                const choice = ((ev.choices as Record<string, unknown>[]) || [])[0]
+                const delta = choice?.delta as Record<string, unknown> | undefined
+                if (delta?.content) accText += String(delta.content)
+                if (delta?.reasoning_content) accReason += String(delta.reasoning_content)
+                // OpenAI responses delta
+                if (ev.type === 'response.output_text.delta' && ev.delta) accText += String(ev.delta)
+                if (ev.type === 'response.reasoning_summary_text.delta' && ev.delta) accReason += String(ev.delta)
+                // Anthropic messages delta
+                if (ev.type === 'content_block_delta') {
+                  const ad = ev.delta as Record<string, unknown> | undefined
+                  if (ad?.type === 'text_delta' && ad.text) accText += String(ad.text)
+                  if (ad?.type === 'thinking_delta' && ad.thinking) accReason += String(ad.thinking)
+                }
+                batcher.schedule({ content: accText, reasoning: accReason })
+              } catch {
+                /* 忽略非 JSON SSE 行 */
               }
-              // OpenAI chat delta
-              const choice = ((ev.choices as Record<string, unknown>[]) || [])[0]
-              const delta = choice?.delta as Record<string, unknown> | undefined
-              if (delta?.content) accText += String(delta.content)
-              if (delta?.reasoning_content) accReason += String(delta.reasoning_content)
-              // OpenAI responses delta
-              if (ev.type === 'response.output_text.delta' && ev.delta) accText += String(ev.delta)
-              if (ev.type === 'response.reasoning_summary_text.delta' && ev.delta) accReason += String(ev.delta)
-              // Anthropic messages delta
-              if (ev.type === 'content_block_delta') {
-                const ad = ev.delta as Record<string, unknown> | undefined
-                if (ad?.type === 'text_delta' && ad.text) accText += String(ad.text)
-                if (ad?.type === 'thinking_delta' && ad.thinking) accReason += String(ad.thinking)
-              }
-              setMessages((prev) => {
-                const copy = [...prev]
-                copy[copy.length - 1] = { role: 'assistant', content: accText, reasoning: accReason }
-                return copy
-              })
-            } catch {
-              /* 忽略非 JSON SSE 行 */
             }
           }
+          batcher.flushNow()
+        } finally {
+          batcher.cancel()
         }
       }
     } catch (e) {
@@ -716,8 +759,8 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         setErr(e)
         setMessages((prev) => {
           const copy = [...prev]
-          const friendly = showDetails ? errMsg(e) : (summarizeProxyError(errMsg(e)) || '服务暂时不可用，请稍后重试')
-          copy[copy.length - 1] = { role: 'assistant', content: `[请求失败] ${friendly}` }
+          const friendly = showDetails ? errMsg(e) : (summarizeProxyError(errMsg(e)) || t('aiProxy.s9'))
+          copy[copy.length - 1] = { role: 'assistant', content: t('aiProxy.tpl.reqFailedMsg', { msg: friendly }) }
           return copy
         })
       }
@@ -798,7 +841,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
       setNewAcctSk('')
       setNewAcctOrg('')
       setNewAcctCookie('')
-      notify('已成功添加 Claude 账号')
+      notify(t('aiProxy.s10'))
       void loadStatus()
       void loadAccountsAndPool()
     } catch (e) {
@@ -818,7 +861,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
       )
       setShowBatchImport(false)
       setBatchText('')
-      notify(`批量导入完成：新增 ${res.imported ?? 0}，更新 ${res.updated ?? 0}，跳过 ${res.skipped ?? 0}，失败 ${res.failed ?? 0}`)
+      notify(t('aiProxy.tpl.batchImportDone', { imported: res.imported ?? 0, updated: res.updated ?? 0, skipped: res.skipped ?? 0, failed: res.failed ?? 0 }))
       void loadAccountsAndPool()
     } catch (e) {
       setErr(e)
@@ -838,7 +881,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
 
   const handleCheckKyc = async (fresh: boolean) => {
     setErr(null)
-    setAcctActionMsg('正在探测账号 KYC 状态...')
+    setAcctActionMsg(t('aiProxy.s11'))
     try {
       const res = await api.get<{ results?: Record<string, unknown>; checked?: number }>(
         '/api/ai_proxies/claude/v1/kyc',
@@ -846,7 +889,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         90000,
       )
       setKycMap(res.results || {})
-      setAcctActionMsg(`KYC 查询完成：实时探测 ${res.checked ?? 0} 个`)
+      setAcctActionMsg(t('aiProxy.tpl.kycDone', { count: res.checked ?? 0 }))
     } catch (e) {
       setErr(e)
       setAcctActionMsg('')
@@ -861,7 +904,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         '/api/ai_proxies/claude/v1/accounts/clear-cooldowns',
         { clearExhausted: force, force },
       )
-      notify(`已清理 ${res.cleared ?? 0} 个账号冷却状态`)
+      notify(t('aiProxy.tpl.cooldownClearedCount', { count: res.cleared ?? 0 }))
       void loadAccountsAndPool()
     } catch (e) {
       setErr(e)
@@ -882,7 +925,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
 
   const handleTestAccount = async (id: string, mode: 'model' | 'org') => {
     setErr(null)
-    setAcctActionMsg(`正在对账号 ${id} 执行 ${mode === 'model' ? '真实模型测活' : '组织连通探测'}...`)
+    setAcctActionMsg(t('aiProxy.tpl.probingAcct', { id, mode: mode === 'model' ? t('aiProxy.tpl.probeModeModel') : t('aiProxy.tpl.probeModeOrg') }))
     try {
       const res = await api.get<{ ok?: boolean; latency_ms?: number; model?: string; reply?: string; plan?: string }>(
         `/api/ai_proxies/claude/v1/accounts/${encodeURIComponent(id)}/test`,
@@ -890,7 +933,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         90000,
       )
       setAcctActionMsg(
-        `测试通过 (${res.latency_ms ?? 0}ms) · ${mode === 'model' ? `模型=${res.model} 回复=${res.reply || '-'}` : `计划=${res.plan || 'free'}`}`,
+        t('aiProxy.tpl.probePassed', { ms: res.latency_ms ?? 0, detail: mode === 'model' ? t('aiProxy.tpl.probeModelDetail', { model: res.model, reply: res.reply || '-' }) : t('aiProxy.tpl.probePlanDetail', { plan: res.plan || 'free' }) }),
       )
       void loadAccountsAndPool()
     } catch (e) {
@@ -901,7 +944,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
 
   const handleProbeQuota = async (id: string) => {
     setErr(null)
-    setAcctActionMsg(`正在探测账号 ${id} 实时额度...`)
+    setAcctActionMsg(t('aiProxy.tpl.probingQuota', { id }))
     try {
       const res = await api.post<{ quota?: { remaining?: number } }>(
         `/api/ai_proxies/claude/v1/accounts/${encodeURIComponent(id)}/quota`,
@@ -909,8 +952,8 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         undefined,
         90000,
       )
-      const rem = res.quota?.remaining != null ? `${Math.round(res.quota.remaining * 100)}%` : '已更新'
-      setAcctActionMsg(`账号 ${id} 额度探测完成（剩余：${rem}）`)
+      const rem = res.quota?.remaining != null ? `${Math.round(res.quota.remaining * 100)}%` : t('aiProxy.s12')
+      setAcctActionMsg(t('aiProxy.tpl.quotaProbeDone', { id, rem }))
       void loadAccountsAndPool()
     } catch (e) {
       setErr(e)
@@ -923,7 +966,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
     setErr(null)
     try {
       await api.del(`/api/ai_proxies/claude/v1/accounts/${encodeURIComponent(id)}`)
-      notify(`已删除账号 ${id}`)
+      notify(t('aiProxy.tpl.deletedAcct', { id }))
       void loadAccountsAndPool()
     } catch (e) {
       setErr(e)
@@ -954,7 +997,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
           url: pProxyUrl.trim(),
         },
       })
-      notify('账号池调度与代理配置已保存并热生效')
+      notify(t('aiProxy.s13'))
       void loadAccountsAndPool()
     } catch (e) {
       setErr(e)
@@ -967,7 +1010,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
     setErr(null)
     try {
       const payload: Record<string, unknown> = {
-        name: newKeyName.trim() || '新调用 Key',
+        name: newKeyName.trim() || t('aiProxy.s14'),
         role: isAdmin ? newKeyRole : 'inference',
         rpm: Number(newKeyRpm) || 0,
         tpm: Number(newKeyTpm) || 0,
@@ -985,7 +1028,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
       const res = await api.post<{ secret?: string }>('/api/ai_proxies/claude/v1/keys', payload)
       if (res.secret) setCreatedSecret(res.secret)
       setNewKeyName('')
-      notify('API Key 创建成功')
+      notify(t('aiProxy.s15'))
       void loadKeys()
     } catch (e) {
       setErr(e)
@@ -1008,7 +1051,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
     setErr(null)
     try {
       await api.post(`/api/ai_proxies/claude/v1/keys/${encodeURIComponent(id)}/reset`, {})
-      notify('已清零该 Key 用量')
+      notify(t('aiProxy.s16'))
       void loadKeys()
     } catch (e) {
       setErr(e)
@@ -1020,7 +1063,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
     setErr(null)
     try {
       await api.del(`/api/ai_proxies/claude/v1/keys/${encodeURIComponent(id)}`)
-      notify('已删除 Key')
+      notify(t('aiProxy.s17'))
       void loadKeys()
     } catch (e) {
       setErr(e)
@@ -1040,7 +1083,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         setActiveFlowId(res.flowId)
         setTab('admin_ops')
       }
-      notify(`已为账号 ${accountId} 发起本机浏览器过 CF 验证`)
+      notify(t('aiProxy.tpl.startedCfSingle', { id: accountId }))
     } catch (e) {
       setErr(e)
     }
@@ -1054,7 +1097,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         `/api/ai_proxies/claude/admin/accounts/${encodeURIComponent(accountId)}/open-web`,
         {},
       )
-      notify(res.message || '已在宿主机浏览器打开官方 Claude 网页端')
+      notify(res.message || t('aiProxy.s18'))
     } catch (e) {
       setErr(e)
     }
@@ -1069,7 +1112,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         { ids: selectedCfIds },
       )
       if (res.flowId) setActiveFlowId(res.flowId)
-      notify(`已发起批量过 CF 验证：共 ${res.total ?? selectedCfIds.length} 个账号`)
+      notify(t('aiProxy.tpl.startedCfBatch', { count: res.total ?? selectedCfIds.length }))
     } catch (e) {
       setErr(e)
     }
@@ -1080,7 +1123,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
     setErr(null)
     try {
       await api.post(`/api/ai_proxies/claude/admin/cfverify/${encodeURIComponent(activeFlowId)}/cancel`, {})
-      notify('已请求取消过 CF 流程')
+      notify(t('aiProxy.s19'))
     } catch (e) {
       setErr(e)
     }
@@ -1093,7 +1136,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
     try {
       const res = await api.post<Record<string, unknown>>('/api/ai_proxies/claude/admin/version/check', {}, undefined, 60000)
       setVersionInfo(res)
-      notify('GitHub 版本检查完成')
+      notify(t('aiProxy.s20'))
     } catch (e) {
       setErr(e)
     } finally {
@@ -1108,7 +1151,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
     try {
       const res = await api.post<Record<string, unknown>>('/api/ai_proxies/claude/admin/version/install', {}, undefined, 180000)
       setVersionInfo(res)
-      notify('热更新指令已执行，正在重新探测 Sidecar 状态')
+      notify(t('aiProxy.s21'))
       window.setTimeout(() => void loadStatus(), 3000)
     } catch (e) {
       setErr(e)
@@ -1125,25 +1168,26 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
     setTab(nextTab)
     if (nextTab === 'accounts') setGuideStep('accounts')
     else if (nextTab === 'keys') setGuideStep('keys')
+    else if (nextTab === 'history') setGuideStep('history')
     else if (nextTab === 'admin_ops') setGuideStep('service')
-    else setGuideStep(status?.running ? 'chat' : 'service')
-  }, [status?.running])
+    else setGuideStep(status?.running ? 'chat' : (accountsCount > 0 ? 'service' : 'accounts'))
+  }, [status?.running, accountsCount])
 
   const handleGuideStepChange = useCallback((step: ClaudeGuideStep) => {
     userPickedTabRef.current = true
     if (step === 'service') {
       setGuideStep('service')
-      if (!status?.running) {
-        heroRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-        notify('请点击上方「▶ 启动服务」拉起 Claude 反代网关')
-      } else if (accountsCount === 0) {
+      if (accountsCount === 0) {
         setTab('accounts')
         setGuideStep('accounts')
+        notify(t('aiProxy.s22'))
+      } else if (!status?.running) {
+        heroRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+        notify(t('aiProxy.s23'))
       } else if (isAdmin) {
         setTab('admin_ops')
       } else {
-        setTab('accounts')
-        setGuideStep('accounts')
+        setTab('chat')
       }
       return
     }
@@ -1153,73 +1197,94 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
 
   const guideSteps = useMemo<WizardStepDef<ClaudeGuideStep>[]>(() => [
     {
-      id: 'service',
-      title: '启动反代服务',
-      desc: status?.running ? `已运行于 127.0.0.1:${status.port}` : '拉起受管 Claude 反代 Sidecar 服务',
-      done: Boolean(status?.running),
-      badge: status?.running ? '运行中' : '未启动',
+      id: 'accounts',
+      title: t('aiProxy.s24'),
+      desc: t('aiProxy.s25'),
+      done: accountsCount > 0,
+      badge: accountsCount > 0 ? t('aiProxy.tpl.countGe', { count: accountsCount }) : t('aiProxy.s26'),
     },
     {
-      id: 'accounts',
-      title: '接入账号池',
-      desc: '录入 sessionKey / Cookie 并探测可用额度',
-      done: accountsCount > 0,
-      lockReason: '请先启动 Claude 反代服务后再配置账号池',
-      badge: accountsCount > 0 ? `${accountsCount} 个` : '待接入',
+      id: 'service',
+      title: t('aiProxy.s27'),
+      desc: status?.running ? t('aiProxy.tpl.runningOnLocalPort', { port: status.port }) : t('aiProxy.s28'),
+      done: Boolean(status?.running),
+      unlocked: accountsCount > 0,
+      lockReason: t('aiProxy.s29'),
+      badge: status?.running ? t('aiProxy.s30') : t('aiProxy.s31'),
     },
     {
       id: 'keys',
-      title: '创建 API Key',
-      desc: '分配客户端调用密钥与限流配额',
+      title: t('aiProxy.s32'),
+      desc: t('aiProxy.s33'),
       done: keysCount > 0,
-      lockReason: '请先接入至少 1 个 Claude 账号后再创建 API Key',
-      badge: keysCount > 0 ? `${keysCount} 个` : '待创建',
+      lockReason: t('aiProxy.s34'),
+      badge: keysCount > 0 ? t('aiProxy.tpl.countGe', { count: keysCount }) : t('aiProxy.s35'),
     },
     {
       id: 'chat',
-      title: '对话测试与接入底座',
-      desc: '在线测试三协议流式输出并同步控制台大模型底座',
+      title: t('aiProxy.s36'),
+      desc: t('aiProxy.s37'),
       done: messages.length > 0,
-      lockReason: '请先完成前序账号与 Key 准备后再进行对话测试',
-      badge: messages.length > 0 ? `${messages.length} 条对话` : '待测试',
+      lockReason: t('aiProxy.s38'),
+      badge: messages.length > 0 ? t('aiProxy.tpl.chatTurns', { count: messages.length }) : t('aiProxy.s39'),
     },
-  ], [status?.running, status?.port, accountsCount, keysCount, messages.length])
+    {
+      id: 'history',
+      title: t('aiProxy.s40'),
+      desc: t('aiProxy.s41'),
+      done: false,
+      optional: true,
+      unlocked: true,
+      badge: t('aiProxy.s42'),
+    },
+  ], [status?.running, status?.port, accountsCount, keysCount, messages.length, lang])
 
   const simpleGuideSteps = useMemo<WizardStepDef<ClaudeSimpleStep>[]>(() => [
     {
       id: 'ready',
-      title: '准备服务',
+      title: t('aiProxy.s43'),
       desc: status?.running
         ? accountsCount > 0
-          ? '服务已就绪，可直接开始对话'
-          : '服务已运行，等待可用账号'
-        : '点击一键启动 Claude 服务',
+          ? t('aiProxy.s44')
+          : t('aiProxy.s45')
+        : accountsCount > 0
+          ? t('aiProxy.s46')
+          : t('aiProxy.s47'),
       done: Boolean(status?.running),
-      badge: status?.running ? '已就绪' : '待启动',
+      badge: status?.running ? t('aiProxy.s48') : t('aiProxy.s49'),
     },
     {
       id: 'chat',
-      title: '在线对话体验',
-      desc: '选择模型并直接输入问题即可体验对话',
+      title: t('aiProxy.s50'),
+      desc: t('aiProxy.s51'),
       done: messages.length > 0,
       unlocked: Boolean(status?.running),
-      lockReason: '请先在第 1 步点击「▶ 启动服务」后再开始对话',
-      badge: messages.length > 0 ? `${messages.length} 条消息` : '去对话',
+      lockReason: t('aiProxy.s52'),
+      badge: messages.length > 0 ? t('aiProxy.tpl.msgCount', { count: messages.length }) : t('aiProxy.s53'),
     },
     {
       id: 'connect',
-      title: '获取接入密钥',
-      desc: '复制接口地址和密钥，接入其他 AI 工具或本平台助手',
+      title: t('aiProxy.s54'),
+      desc: t('aiProxy.s55'),
       done: keysCount > 0,
       unlocked: Boolean(status?.running),
-      lockReason: '请先在第 1 步启动服务后再查看接入密钥',
-      badge: keysCount > 0 ? `${keysCount} 个密钥` : '接入使用',
+      lockReason: t('aiProxy.s56'),
+      badge: keysCount > 0 ? t('aiProxy.tpl.keyCount', { count: keysCount }) : t('aiProxy.s57'),
     },
-  ], [status?.running, accountsCount, messages.length, keysCount])
+    {
+      id: 'history',
+      title: t('aiProxy.s40'),
+      desc: t('aiProxy.s58'),
+      done: false,
+      optional: true,
+      unlocked: true,
+      badge: t('aiProxy.s59'),
+    },
+  ], [status?.running, accountsCount, messages.length, keysCount, lang])
 
   const displayErr = useMemo(
-    () => (!showDetails && err ? new Error(summarizeProxyError(errMsg(err)) || '操作未成功，请稍后重试') : err),
-    [showDetails, err],
+    () => (!showDetails && err ? new Error(summarizeProxyError(errMsg(err)) || t('aiProxy.s60')) : err),
+    [showDetails, err, lang],
   )
 
   const simpleAcctIssues = useMemo(() => {
@@ -1227,24 +1292,10 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
       .map((a) => {
         const rawErr = a.last_error_raw || a.last_error || a.stats?.lastError || ''
         const summary = a.last_error_summary || summarizeProxyError(rawErr)
-        return summary ? { id: a.id, label: a.label || '账号', summary } : null
+        return summary ? { id: a.id, label: a.label || t('aiProxy.s61'), summary } : null
       })
       .filter((x): x is { id: string; label: string; summary: string } => Boolean(x))
-  }, [accountsList])
-
-  const tabsList = useMemo(() => {
-    const base: { key: ClaudeTab; label: string; count?: number }[] = [
-      { key: 'chat', label: '💬 模型与对话测试' },
-      { key: 'accounts', label: '👥 账号池与调度', count: accountsCount },
-      { key: 'keys', label: '🔑 API Keys 与接入', count: keysCount },
-      { key: 'usage', label: '📊 用量与审计日志' },
-      { key: 'history', label: '📜 历史任务与过程' },
-    ]
-    if (isAdmin) {
-      base.push({ key: 'admin_ops', label: '🛠️ 管理员运维 (CF验证与热更新)' })
-    }
-    return base
-  }, [isAdmin, accountsCount, keysCount])
+  }, [accountsList, lang])
 
   const simpleBody = (
     <Stack gap={14}>
@@ -1252,30 +1303,39 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
       {toast ? <div className="aip-toast">✅ {toast}</div> : null}
 
       {/* 极简顶部状态卡 */}
-      <div className="aip-hero" ref={heroRef}>
-        <div className="aip-hero-top">
-          <div className="aip-hero-title">
-            <span style={{ fontSize: 22 }}>🧠</span>
-            <h2>Claude AI 助手</h2>
+      <div className="aip-hero" ref={heroRef} style={{ padding: '10px 12px', gap: 6, minWidth: 0 }}>
+        <div className="aip-hero-top" style={{ gap: 8 }}>
+          <div className="aip-hero-title" style={{ gap: 8, minWidth: 0 }}>
+            <span style={{ fontSize: 19 }}>🧠</span>
+            <h2 style={{ fontSize: 15.5 }}>{t('aiProxy.s62')}</h2>
+            <HelpTipPopover
+              size="sm"
+              title={t('aiProxy.s63')}
+              items={[
+                t('aiProxy.s64'),
+                t('aiProxy.s65'),
+                t('aiProxy.s66'),
+              ]}
+            />
             <Badge tone={status?.running ? 'ok' : 'neutral'}>
-              {status?.running ? '🟢 服务已就绪' : '⚪ 服务未启动'}
+              {status?.running ? t('aiProxy.s67') : t('aiProxy.s68')}
             </Badge>
           </div>
-          <div className="aip-hero-actions">
+          <div className="aip-hero-actions" style={{ gap: 6 }}>
             {!status?.running ? (
               <Button
                 kind="primary"
                 size="sm"
                 busy={busySvc}
                 disabled={accountsCount === 0}
-                title={accountsCount === 0 ? '未绑定任何账号，请先导入账号或从本机迁移后再启动反代' : undefined}
+                title={accountsCount === 0 ? t('aiProxy.s69') : undefined}
                 onClick={() => void controlService('start')}
               >
-                {accountsCount === 0 ? '▶ 启动服务（需先绑号）' : '▶ 启动服务'}
+                {accountsCount === 0 ? t('aiProxy.s70') : t('aiProxy.s71')}
               </Button>
             ) : isAdmin ? (
               <Button size="sm" kind="primary" onClick={() => void handleSyncLlm()}>
-                🔗 一键接入我的 AI 助手
+                {t('aiProxy.s72')}
               </Button>
             ) : (
               <Button
@@ -1283,7 +1343,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                 kind="primary"
                 onClick={() => setSimpleStep(simpleStep === 'chat' ? 'connect' : 'chat')}
               >
-                {simpleStep === 'chat' ? '🔑 获取接入密钥' : '💬 立即开始对话'}
+                {simpleStep === 'chat' ? t('aiProxy.s73') : t('aiProxy.s74')}
               </Button>
             )}
           </div>
@@ -1293,7 +1353,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
       {/* 单一清晰的分步导航（无重复标签栏） */}
       <StepWizardBar
         compact
-        title="Claude 使用步骤"
+        title={t('aiProxy.s75')}
         steps={simpleGuideSteps}
         activeId={simpleStep}
         onChange={setSimpleStep}
@@ -1302,60 +1362,29 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
       {/* 第 1 步：准备服务 */}
       {simpleStep === 'ready' && (
         <Stack gap={14}>
-          <SimpleGuideBox
-            title="第 1 步：准备服务"
-            tip={
-              !status?.running
-                ? accountsCount === 0
-                  ? '当前 Claude 号池尚未绑定账号（零账号禁止启动空反代），请先由管理员导入账号。'
-                  : '点击右侧「▶ 启动服务」，等待几秒即可免费体验 Claude 对话，无需任何复杂配置。'
-                : accountsCount > 0
-                  ? 'Claude 服务已经准备就绪，点击右侧按钮立即进入在线对话。'
-                  : '服务已经启动，但当前还没有可用账号；请先补充账号或联系管理员处理后再对话。'
-            }
-            action={
-              !status?.running ? (
-                <Button
-                  kind="primary"
-                  size="sm"
-                  busy={busySvc}
-                  disabled={accountsCount === 0}
-                  title={accountsCount === 0 ? '未绑定账号，禁止启动空反代' : undefined}
-                  onClick={() => void controlService('start')}
-                >
-                  {accountsCount === 0 ? '需先绑定账号' : '▶ 启动服务'}
-                </Button>
-              ) : (
-                <Button kind="primary" size="sm" onClick={() => setSimpleStep('chat')}>
-                  💬 进入在线对话 →
-                </Button>
-              )
-            }
-          />
-
           {!status?.running ? (
-            <Card title={accountsCount === 0 ? '尚未绑定 Claude 账号' : '服务准备中'}>
+            <Card title={accountsCount === 0 ? t('aiProxy.s76') : t('aiProxy.s77')}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
                 <span className="muted">
                   {accountsCount === 0
-                    ? '当前 Claude 号池无可用账号，不启动空反代；请联系管理员在完整视图中导入账号后再启动。'
-                    : '点击「▶ 启动服务」即可开始使用 Claude AI 对话与密钥接入；如无法启动，请联系管理员协助检查。'}
+                    ? t('aiProxy.s78')
+                    : t('aiProxy.s79')}
                 </span>
                 <Button
                   kind="primary"
                   busy={busySvc}
                   disabled={accountsCount === 0}
-                  title={accountsCount === 0 ? '未绑定账号，禁止启动空反代' : undefined}
+                  title={accountsCount === 0 ? t('aiProxy.s80') : undefined}
                   onClick={() => void controlService('start')}
                 >
-                  {accountsCount === 0 ? '需先绑定账号' : '▶ 启动服务'}
+                  {accountsCount === 0 ? t('aiProxy.s81') : t('aiProxy.s71')}
                 </Button>
               </div>
             </Card>
           ) : (
             <>
               <Card
-                title="🟢 服务已就绪"
+                title={t('aiProxy.s67')}
                 actions={
                   <Button
                     size="sm"
@@ -1366,7 +1395,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                       void loadAccountsAndPool()
                     }}
                   >
-                    刷新检查
+                    {t('aiProxy.s82')}
                   </Button>
                 }
               >
@@ -1374,27 +1403,27 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                   <div className="simple-kpi-strip">
                     <div className="simple-kpi-items">
                       <span className="simple-kpi-item">
-                        服务状态<strong>🟢 正常运行</strong>
+                        {t('aiProxy.s83')}<strong>{t('aiProxy.s84')}</strong>
                       </span>
                       <span className="simple-kpi-item">
-                        可用账号<strong>{accountsCount} 个</strong>
+                        {t('aiProxy.s85')}<strong>{accountsCount} {t('aiProxy.s86')}</strong>
                       </span>
                       <span className="simple-kpi-item">
-                        可用密钥<strong>{keysCount} 个</strong>
+                        {t('aiProxy.s87')}<strong>{keysCount} {t('aiProxy.s86')}</strong>
                       </span>
                     </div>
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                       <Button size="sm" kind="primary" onClick={() => setSimpleStep('chat')}>
-                        💬 开始在线对话
+                        {t('aiProxy.s88')}
                       </Button>
                       <Button size="sm" kind="ghost" onClick={() => setSimpleStep('connect')}>
-                        🔑 获取接入密钥
+                        {t('aiProxy.s73')}
                       </Button>
                     </div>
                   </div>
                   {simpleAcctIssues.length > 0 && (
                     <Stack gap={6}>
-                      <div className="muted" style={{ fontSize: 12 }}>部分账号当前提示：</div>
+                      <div className="muted" style={{ fontSize: 12 }}>{t('aiProxy.s89')}</div>
                       {simpleAcctIssues.slice(0, 3).map((item) => (
                         <div key={item.id} style={{ fontSize: 12.5, color: '#ef4444' }}>
                           ⚠️ {item.label}：{item.summary}
@@ -1407,20 +1436,20 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
 
               {accountsCount === 0 && (
                 <Card
-                  title="绑定我的 Claude 账号"
+                  title={t('aiProxy.s90')}
                   subtitle={
                     isAdmin
-                      ? '粘贴你的 Claude sessionKey 即可快速添加到服务中'
-                      : '当前暂无可用账号，请联系管理员在后台补充 Claude 账号后刷新页面'
+                      ? t('aiProxy.s91')
+                      : t('aiProxy.s92')
                   }
                 >
                   {isAdmin ? (
                     <Stack gap={10}>
                       <div className="aip-grid-2">
-                        <Field label="账号备注名（可选）">
-                          <Input value={newAcctLabel} onChange={setNewAcctLabel} placeholder="如：我的 Claude 账号" />
+                        <Field label={t('aiProxy.s93')}>
+                          <Input value={newAcctLabel} onChange={setNewAcctLabel} placeholder={t('aiProxy.s94')} />
                         </Field>
-                        <Field label="sessionKey（必填）">
+                        <Field label={t('aiProxy.s95')}>
                           <Input value={newAcctSk} onChange={setNewAcctSk} placeholder="sk-ant-sid01-..." />
                         </Field>
                       </div>
@@ -1431,13 +1460,13 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                           disabled={!newAcctSk.trim()}
                           onClick={() => void handleAddAccount()}
                         >
-                          确认绑定账号
+                          {t('aiProxy.s96')}
                         </Button>
                       </div>
                     </Stack>
                   ) : (
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-                      <span className="muted">管理员完成账号配置后，您无需任何额外设置即可直接对话。</span>
+                      <span className="muted">{t('aiProxy.s97')}</span>
                       <Button
                         size="sm"
                         kind="ghost"
@@ -1446,7 +1475,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                           void loadAccountsAndPool()
                         }}
                       >
-                        重新检查
+                        {t('aiProxy.s98')}
                       </Button>
                     </div>
                   )}
@@ -1460,21 +1489,11 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
       {/* 第 2 步：在线对话体验 */}
       {simpleStep === 'chat' && (
         <Stack gap={14}>
-          <SimpleGuideBox
-            title="第 2 步：在线对话体验"
-            tip="选择你想使用的 Claude 模型，在下方输入框提问即可；需要实时资料时可以打开「联网搜索」。"
-            action={
-              <Button size="sm" kind="ghost" onClick={() => setSimpleStep('connect')}>
-                下一步：获取接入密钥 →
-              </Button>
-            }
-          />
-
-          <Card title="💬 与 Claude 对话">
+          <Card title={t('aiProxy.s99')}>
             <Stack gap={12}>
               <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
                 <div style={{ minWidth: 220, flex: '0 1 280px' }}>
-                  <Field label="选择模型">
+                  <Field label={t('aiProxy.s100')}>
                     <Select
                       value={selectedModel}
                       onChange={setSelectedModel}
@@ -1483,10 +1502,10 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                   </Field>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
-                  <Toggle checked={webSearchOn} onChange={setWebSearchOn} label="🌐 联网搜索" />
+                  <Toggle checked={webSearchOn} onChange={setWebSearchOn} label={t('aiProxy.s101')} />
                   {messages.length > 0 && (
                     <Button size="sm" kind="ghost" onClick={() => setMessages([])}>
-                      清空对话
+                      {t('aiProxy.s102')}
                     </Button>
                   )}
                 </div>
@@ -1494,20 +1513,20 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
 
               <div className="aip-chat-box">
                 {!messages.length ? (
-                  <Empty label="开始你的第一次对话" hint="在下方输入任何问题，点击「发送」即可与 Claude 交流" />
+                  <Empty label={t('aiProxy.s103')} hint={t('aiProxy.s104')} />
                 ) : (
                   messages.map((m, i) => (
                     <div key={i} className={`aip-msg ${m.role === 'user' ? 'aip-msg-user' : 'aip-msg-assistant'}`}>
                       <div style={{ fontSize: 11, color: 'var(--fg2)', marginBottom: 4 }}>
-                        {m.role === 'user' ? '🧑 你' : `🧠 ${selectedModel}`}
+                        {m.role === 'user' ? t('aiProxy.s105') : `🧠 ${selectedModel}`}
                       </div>
                       {m.reasoning ? (
                         <div className="aip-msg-reasoning">
-                          <strong>思考过程：</strong>
+                          <strong>{t('aiProxy.s106')}</strong>
                           {m.reasoning}
                         </div>
                       ) : null}
-                      <div>{m.content || (sending && i === messages.length - 1 ? '思考中...' : '')}</div>
+                      <div>{m.content || (sending && i === messages.length - 1 ? t('aiProxy.s107') : '')}</div>
                     </div>
                   ))
                 )}
@@ -1518,16 +1537,16 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                   value={promptInput}
                   onChange={setPromptInput}
                   rows={3}
-                  placeholder="输入你想问 Claude 的问题..."
+                  placeholder={t('aiProxy.s108')}
                   style={{ flex: 1 }}
                 />
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <Button kind="primary" busy={sending} onClick={() => void sendChat()}>
-                    发送
+                    {t('aiProxy.s109')}
                   </Button>
                   {sending && (
                     <Button kind="danger" size="sm" onClick={() => abortRef.current?.abort()}>
-                      中止
+                      {t('aiProxy.s110')}
                     </Button>
                   )}
                 </div>
@@ -1540,38 +1559,22 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
       {/* 第 3 步：获取接入密钥 */}
       {simpleStep === 'connect' && (
         <Stack gap={14}>
-          <SimpleGuideBox
-            title="第 3 步：获取接入密钥"
-            tip="复制下方的接口地址与密钥，粘贴到 Cherry Studio、ChatBox、Cursor 等常用 AI 工具即可随时使用。"
-            action={
-              isAdmin ? (
-                <Button size="sm" kind="primary" onClick={() => void handleSyncLlm()}>
-                  🔗 接入本平台 AI 助手
-                </Button>
-              ) : (
-                <Button size="sm" kind="ghost" onClick={() => setSimpleStep('chat')}>
-                  ← 返回在线对话
-                </Button>
-              )
-            }
-          />
-
-          <Card title="🔗 接口地址">
+          <Card title={t('aiProxy.s111')}>
             <Stack gap={10}>
               <div className="aip-endpoints">
                 <span className="aip-endpoint-chip">
-                  通用接口地址 (OpenAI)：{status?.openai_base_url || `http://127.0.0.1:${portInput}/v1`}
-                  <CopyButton text={status?.openai_base_url || `http://127.0.0.1:${portInput}/v1`} label="复制地址" />
+                  {t('aiProxy.s112')}{status?.openai_base_url || `http://127.0.0.1:${portInput}/v1`}
+                  <CopyButton text={status?.openai_base_url || `http://127.0.0.1:${portInput}/v1`} label={t('aiProxy.s113')} />
                 </span>
                 <span className="aip-endpoint-chip">
-                  Claude 原生地址：{status?.anthropic_base_url || `http://127.0.0.1:${portInput}`}
-                  <CopyButton text={status?.anthropic_base_url || `http://127.0.0.1:${portInput}`} label="复制地址" />
+                  {t('aiProxy.s114')}{status?.anthropic_base_url || `http://127.0.0.1:${portInput}`}
+                  <CopyButton text={status?.anthropic_base_url || `http://127.0.0.1:${portInput}`} label={t('aiProxy.s113')} />
                 </span>
               </div>
               {isAdmin && (
                 <div>
                   <Button size="sm" kind="primary" onClick={() => void handleSyncLlm()}>
-                    🔗 一键接入本平台 AI 助手
+                    {t('aiProxy.s115')}
                   </Button>
                 </div>
               )}
@@ -1581,45 +1584,45 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
           {isAdmin && createdSecret && (
             <div className="aip-admin-banner">
               <div>
-                <strong>🔑 新生成的密钥（请立即复制保存）：</strong>
+                <strong>{t('aiProxy.s116')}</strong>
                 <code style={{ marginLeft: 8 }}>{createdSecret}</code>
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
-                <CopyButton text={createdSecret} label="复制密钥" />
-                <Button size="sm" kind="ghost" onClick={() => setCreatedSecret('')}>关闭</Button>
+                <CopyButton text={createdSecret} label={t('aiProxy.s117')} />
+                <Button size="sm" kind="ghost" onClick={() => setCreatedSecret('')}>{t('aiProxy.s118')}</Button>
               </div>
             </div>
           )}
 
           <Card
-            title="🔑 可用 API 密钥"
+            title={t('aiProxy.s119')}
             actions={
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 {isAdmin && (
                   <Button size="sm" kind="primary" onClick={() => void handleCreateKey()}>
-                    + 一键生成密钥
+                    {t('aiProxy.s120')}
                   </Button>
                 )}
                 <Button size="sm" kind="ghost" busy={loadingKeys} onClick={() => void loadKeys()}>
-                  刷新
+                  {t('aiProxy.s121')}
                 </Button>
               </div>
             }
           >
             {!keysList.length ? (
               <Empty
-                label="暂无可用密钥"
-                hint={isAdmin ? '点击右上角「+ 一键生成密钥」即可快速创建' : '请联系管理员为您分配一个调用密钥'}
+                label={t('aiProxy.s122')}
+                hint={isAdmin ? t('aiProxy.s123') : t('aiProxy.s124')}
               />
             ) : (
               <div className="aip-table-wrap">
                 <table className="aip-table">
                   <thead>
                     <tr>
-                      <th>名称</th>
-                      <th>密钥</th>
-                      <th>状态</th>
-                      <th>复制</th>
+                      <th>{t('aiProxy.s125')}</th>
+                      <th>{t('aiProxy.s126')}</th>
+                      <th>{t('aiProxy.s127')}</th>
+                      <th>{t('aiProxy.s128')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1627,18 +1630,18 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                       const copyVal = k.key || ''
                       return (
                         <tr key={k.id}>
-                          <td style={{ fontWeight: 600 }}>{k.name || '默认密钥'}</td>
+                          <td style={{ fontWeight: 600 }}>{k.name || t('aiProxy.s129')}</td>
                           <td><code>{k.key_masked || k.masked || k.key || k.id}</code></td>
                           <td>
                             <Badge tone={k.enabled === false ? 'neutral' : 'ok'}>
-                              {k.enabled === false ? '已停用' : '可用'}
+                              {k.enabled === false ? t('aiProxy.s130') : t('aiProxy.s131')}
                             </Badge>
                           </td>
                           <td>
                             {copyVal ? (
-                              <CopyButton text={copyVal} label="复制密钥" />
+                              <CopyButton text={copyVal} label={t('aiProxy.s117')} />
                             ) : (
-                              <span className="muted" style={{ fontSize: 12 }}>仅创建时可复制明文</span>
+                              <span className="muted" style={{ fontSize: 12 }}>{t('aiProxy.s132')}</span>
                             )}
                           </td>
                         </tr>
@@ -1651,120 +1654,162 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
           </Card>
         </Stack>
       )}
+
+      {/* 第 4 步：历史任务与过程 */}
+      {simpleStep === 'history' && (
+        <ProxyTaskHistoryPanel
+          provider="claude"
+          title={t('aiProxy.s133')}
+          subtitle={t('aiProxy.s134')}
+        />
+      )}
     </Stack>
   )
 
   const body = !showDetails ? simpleBody : (
-    <Stack gap={14}>
+    <Stack gap={10}>
       {err ? <ErrorBox error={err} onClose={() => setErr(null)} /> : null}
       {toast ? <div className="aip-toast">✅ {toast}</div> : null}
 
-      {/* 服务控制与端点总览 */}
-      <div className="aip-hero" ref={heroRef}>
-        <div className="aip-hero-top">
-          <div className="aip-hero-title">
-            <span style={{ fontSize: 22 }}>🧠</span>
-            <h2>Claude 反代网关工作台</h2>
+      {/* 紧凑单行服务控制与端点工具栏 */}
+      <div className="aip-hero" ref={heroRef} style={{ padding: '10px 12px', gap: 6, minWidth: 0 }}>
+        <div className="aip-hero-top" style={{ gap: 8 }}>
+          <div className="aip-hero-title" style={{ gap: 7, minWidth: 0 }}>
+            <span style={{ fontSize: 19 }}>🧠</span>
+            <h2 style={{ fontSize: 15.5 }}>{t('aiProxy.s135')}</h2>
+            <HelpTipPopover
+              size="sm"
+              title={t('aiProxy.s63')}
+              items={[
+                t('aiProxy.s136'),
+                t('aiProxy.s137'),
+                t('aiProxy.s138'),
+              ]}
+            />
             <Badge tone={status?.running ? 'ok' : 'warn'}>
-              {status?.running ? `运行中 · PID ${status.pid}` : '未启动'}
+              {status?.running ? t('aiProxy.tpl.runningPort', { port: status.port }) : t('aiProxy.s31')}
             </Badge>
-            {isAdmin ? <Badge tone="info">管理员全权视图</Badge> : <Badge tone="neutral">反代用户视图</Badge>}
-          </div>
-          <div className="aip-hero-actions">
+            <Badge tone="neutral">{t('aiProxy.s139')} {accountsCount}</Badge>
             {isAdmin && (
               <Input
                 value={portInput}
                 onChange={setPortInput}
-                placeholder="端口 8787"
-                style={{ width: 92 }}
+                placeholder="8787"
+                style={{ width: 68, padding: '3px 7px', fontSize: 12 }}
               />
             )}
+          </div>
+          <div className="aip-hero-actions" style={{ gap: 6 }}>
             {!status?.running ? (
               <Button
                 kind="primary"
                 size="sm"
                 busy={busySvc}
                 disabled={accountsCount === 0}
-                title={accountsCount === 0 ? '未绑定任何账号，请先导入账号或从本机迁移后再启动反代' : undefined}
+                title={accountsCount === 0 ? t('aiProxy.s69') : undefined}
                 onClick={() => void controlService('start')}
               >
-                {accountsCount === 0 ? '▶ 启动服务（需先绑号）' : '▶ 启动服务'}
+                {accountsCount === 0 ? t('aiProxy.s140') : t('aiProxy.s71')}
               </Button>
             ) : isAdmin ? (
               <>
                 <Button size="sm" busy={busySvc} onClick={() => void controlService('restart')}>
-                  🔄 重启
+                  {busySvc ? t('aiProxy.s141') : t('aiProxy.s142')}
                 </Button>
                 <Button kind="danger" size="sm" busy={busySvc} onClick={() => void controlService('stop')}>
-                  ⏹ 停止
+                  {t('aiProxy.s143')}
                 </Button>
               </>
             ) : null}
             <Button size="sm" kind="ghost" onClick={() => void loadStatus()}>
-              刷新状态
+              {t('aiProxy.s121')}
             </Button>
             <Button size="sm" kind="ghost" onClick={() => setShowLogs((v) => !v)}>
-              {showLogs ? '隐藏日志' : '运行日志'}
+              {showLogs ? t('aiProxy.s144') : t('aiProxy.s145')}
             </Button>
             {isAdmin && (
               <>
                 <Button size="sm" kind="primary" onClick={() => void handleSyncLlm()}>
-                  🔗 接入大模型底座
+                  {t('aiProxy.s146')}
                 </Button>
-                <Button size="sm" onClick={() => setShowImportModal(true)}>
-                  📂 从本机目录迁移
+                <Button size="sm" kind="ghost" onClick={() => setShowImportModal(true)}>
+                  {t('aiProxy.s147')}
                 </Button>
               </>
             )}
           </div>
         </div>
-        <div className="aip-endpoints">
-          <span className="aip-endpoint-chip">
-            OpenAI Base: {status?.openai_base_url || `http://127.0.0.1:${portInput}/v1`}
-            <CopyButton text={status?.openai_base_url || `http://127.0.0.1:${portInput}/v1`} label="复制" />
+        <div className="aip-endpoints" style={{ gap: 6, minWidth: 0 }}>
+          <span className="aip-endpoint-chip" style={{ padding: '2px 8px', fontSize: 11.5, maxWidth: '100%', overflowWrap: 'anywhere' }}>
+            OpenAI: {status?.openai_base_url || `http://127.0.0.1:${portInput}/v1`}
+            <CopyButton text={status?.openai_base_url || `http://127.0.0.1:${portInput}/v1`} label={t('aiProxy.s128')} />
           </span>
-          <span className="aip-endpoint-chip">
-            Anthropic Base: {status?.anthropic_base_url || `http://127.0.0.1:${portInput}`}
-            <CopyButton text={status?.anthropic_base_url || `http://127.0.0.1:${portInput}`} label="复制" />
+          <span className="aip-endpoint-chip" style={{ padding: '2px 8px', fontSize: 11.5, maxWidth: '100%', overflowWrap: 'anywhere' }}>
+            Anthropic: {status?.anthropic_base_url || `http://127.0.0.1:${portInput}`}
+            <CopyButton text={status?.anthropic_base_url || `http://127.0.0.1:${portInput}`} label={t('aiProxy.s128')} />
           </span>
-          <span className="muted">数据目录：{status?.data_dir || 'console/data/plugins/claude.free.proxy'}</span>
+          {isAdmin && (
+            <details style={{ fontSize: 11.5, color: 'var(--fg3)', display: 'inline-block' }}>
+              <summary style={{ cursor: 'pointer', userSelect: 'none' }}>{t('aiProxy.s148')}</summary>
+              <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--fg2)', wordBreak: 'break-all' }}>
+                PID: {status?.pid ?? '—'} {t('aiProxy.s149')}{status?.data_dir || 'console/data/plugins/claude.free.proxy'}
+              </div>
+            </details>
+          )}
         </div>
         {showLogs && (
           <div className="aip-terminal">
             {(status?.logs_tail || []).length
               ? (status?.logs_tail || []).join('\n')
-              : '（暂无子进程输出日志）'}
+              : t('aiProxy.s150')}
           </div>
         )}
       </div>
 
-      {/* 紧凑型上手引导向导条（直接映射到下方真实工作台标签页） */}
+      {/* 单层紧凑向导 + 扩展功能直达胶囊（消除双导航栏堆叠） */}
       <StepWizardBar
         compact
-        title="Claude 反代上手向导"
+        title={t('aiProxy.s151')}
         steps={guideSteps}
         activeId={guideStep}
         onChange={handleGuideStepChange}
+        extra={
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+            <Button
+              size="sm"
+              kind={tab === 'usage' ? 'primary' : 'ghost'}
+              onClick={() => handleTabChange('usage')}
+            >
+              {t('aiProxy.s152')}
+            </Button>
+            {isAdmin && (
+              <Button
+                size="sm"
+                kind={tab === 'admin_ops' ? 'primary' : 'ghost'}
+                onClick={() => handleTabChange('admin_ops')}
+              >
+                {t('aiProxy.s153')}
+              </Button>
+            )}
+          </div>
+        }
       />
 
-      {/* 独立多标签页 */}
-      <Tabs tabs={tabsList} active={tab} onChange={(k) => handleTabChange(k as ClaudeTab)} />
-
       {!status?.running && (
-        <Card title={accountsCount === 0 ? '未绑定账号 · 禁止启动空反代' : '服务尚未启动'}>
+        <Card title={accountsCount === 0 ? t('aiProxy.s154') : t('aiProxy.s155')}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
             <span className="muted">
               {accountsCount === 0
-                ? '当前 Claude 号池尚未绑定任何账号，启动空反代无意义。请先在「账号池与调度」导入账号或点上方「📂 从本机目录迁移」。'
-                : '点击右侧「▶ 立即启动 Claude 反代」拉起受管 Claude Node Sidecar 后，即可使用模型测试、账号池调度与用量看板。'}
+                ? t('aiProxy.s156')
+                : t('aiProxy.s157')}
             </span>
             {accountsCount === 0 ? (
               <Button kind="primary" onClick={() => handleTabChange('accounts')}>
-                + 去导入 Claude 账号
+                {t('aiProxy.s158')}
               </Button>
             ) : (
               <Button kind="primary" busy={busySvc} onClick={() => void controlService('start')}>
-                ▶ 立即启动 Claude 反代
+                {t('aiProxy.s159')}
               </Button>
             )}
           </div>
@@ -1775,12 +1820,12 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
       {tab === 'chat' && (
         <Stack gap={14}>
           <Card
-            title="三协议在线对话测试台"
-            subtitle="同时支持 OpenAI Chat Completions、OpenAI Responses API 与 Anthropic Messages API 及流式 SSE 输出"
+            title={t('aiProxy.s160')}
+            subtitle={t('aiProxy.s161')}
           >
             <Stack gap={12}>
               <div className="aip-grid-3">
-                <Field label="接口协议">
+                <Field label={t('aiProxy.s162')}>
                   <Select<ProtocolMode>
                     value={protocol}
                     onChange={setProtocol}
@@ -1791,52 +1836,52 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                     ]}
                   />
                 </Field>
-                <Field label="目标模型">
+                <Field label={t('aiProxy.s163')}>
                   <Select
                     value={selectedModel}
                     onChange={setSelectedModel}
                     options={models.map((m) => ({ value: m, label: m }))}
                   />
                 </Field>
-                <Field label="温度 / 最大 Token">
+                <Field label={t('aiProxy.s164')}>
                   <div style={{ display: 'flex', gap: 8 }}>
                     <Input value={temperature} onChange={setTemperature} placeholder="0.6" />
                     <Input value={maxTokens} onChange={setMaxTokens} placeholder="2048" />
                   </div>
                 </Field>
               </div>
-              <Field label="System Prompt（可选）">
-                <Input value={systemPrompt} onChange={setSystemPrompt} placeholder="设定角色或回答风格..." />
+              <Field label={t('aiProxy.s165')}>
+                <Input value={systemPrompt} onChange={setSystemPrompt} placeholder={t('aiProxy.s166')} />
               </Field>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
                 <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'center' }}>
-                  <Toggle checked={streamOn} onChange={setStreamOn} label="启用 SSE 流式输出" />
-                  <Toggle checked={webSearchOn} onChange={setWebSearchOn} label="🦆 开启 DuckDuckGo 联网搜索" />
+                  <Toggle checked={streamOn} onChange={setStreamOn} label={t('aiProxy.s167')} />
+                  <Toggle checked={webSearchOn} onChange={setWebSearchOn} label={t('aiProxy.s168')} />
                 </div>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <Button size="sm" onClick={() => void loadModels()}>刷新模型列表</Button>
-                  <Button size="sm" onClick={() => void handleCountTokens()}>计算 Token (count_tokens)</Button>
-                  <Button size="sm" kind="ghost" onClick={() => { setMessages([]); setTokenCountRes('') }}>清空对话</Button>
+                  <Button size="sm" onClick={() => void loadModels()}>{t('aiProxy.s169')}</Button>
+                  <Button size="sm" onClick={() => void handleCountTokens()}>{t('aiProxy.s170')}</Button>
+                  <Button size="sm" kind="ghost" onClick={() => { setMessages([]); setTokenCountRes('') }}>{t('aiProxy.s102')}</Button>
                 </div>
               </div>
-              {tokenCountRes && <div className="aip-code">Token 统计结果: {tokenCountRes}</div>}
+              {tokenCountRes && <div className="aip-code">{t('aiProxy.s171')} {tokenCountRes}</div>}
 
               <div className="aip-chat-box">
                 {!messages.length ? (
-                  <Empty label="暂无对话记录" hint="在下方输入问题，立即验证 Claude 反代链路与流式回复" />
+                  <Empty label={t('aiProxy.s172')} hint={t('aiProxy.s173')} />
                 ) : (
                   messages.map((m, i) => (
                     <div key={i} className={`aip-msg ${m.role === 'user' ? 'aip-msg-user' : 'aip-msg-assistant'}`}>
                       <div style={{ fontSize: 11, color: 'var(--fg2)', marginBottom: 4 }}>
-                        {m.role === 'user' ? '🧑 你' : `🤖 ${selectedModel}`}
+                        {m.role === 'user' ? t('aiProxy.s105') : `🤖 ${selectedModel}`}
                       </div>
                       {m.reasoning ? (
                         <div className="aip-msg-reasoning">
-                          <strong>思考过程：</strong>
+                          <strong>{t('aiProxy.s106')}</strong>
                           {m.reasoning}
                         </div>
                       ) : null}
-                      <div>{m.content || (sending && i === messages.length - 1 ? '思考中...' : '')}</div>
+                      <div>{m.content || (sending && i === messages.length - 1 ? t('aiProxy.s107') : '')}</div>
                     </div>
                   ))
                 )}
@@ -1847,16 +1892,16 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                   value={promptInput}
                   onChange={setPromptInput}
                   rows={3}
-                  placeholder="输入测试消息..."
+                  placeholder={t('aiProxy.s174')}
                   style={{ flex: 1 }}
                 />
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <Button kind="primary" busy={sending} onClick={() => void sendChat()}>
-                    发送
+                    {t('aiProxy.s109')}
                   </Button>
                   {sending && (
                     <Button kind="danger" size="sm" onClick={() => abortRef.current?.abort()}>
-                      中止
+                      {t('aiProxy.s110')}
                     </Button>
                   )}
                 </div>
@@ -1864,25 +1909,25 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
             </Stack>
           </Card>
 
-          <Card title="代理内置外部工具测试 (Search / Fetch)" subtitle="内置 DuckDuckGo 检索与公网网页抓取（抓取接口已强制开启 SSRF 内网地址阻断）">
+          <Card title={t('aiProxy.s175')} subtitle={t('aiProxy.s176')}>
             <div className="aip-grid-2">
               <Stack gap={8}>
-                <Field label="联网搜索 (/v1/tools/search)">
+                <Field label={t('aiProxy.s177')}>
                   <div style={{ display: 'flex', gap: 8 }}>
-                    <Input value={searchQuery} onChange={setSearchQuery} placeholder="输入搜索关键词..." />
+                    <Input value={searchQuery} onChange={setSearchQuery} placeholder={t('aiProxy.s178')} />
                     <Button size="sm" kind="primary" busy={busyTool} onClick={() => void handleSearchTool()}>
-                      搜索
+                      {t('aiProxy.s179')}
                     </Button>
                   </div>
                 </Field>
                 {searchOut && <div className="aip-terminal">{searchOut}</div>}
               </Stack>
               <Stack gap={8}>
-                <Field label="公网网页抓取 (/v1/tools/fetch)">
+                <Field label={t('aiProxy.s180')}>
                   <div style={{ display: 'flex', gap: 8 }}>
                     <Input value={fetchUrl} onChange={setFetchUrl} placeholder="https://example.com" />
                     <Button size="sm" kind="primary" busy={busyTool} onClick={() => void handleFetchTool()}>
-                      抓取
+                      {t('aiProxy.s181')}
                     </Button>
                   </div>
                 </Field>
@@ -1897,55 +1942,55 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
       {tab === 'accounts' && (
         <Stack gap={14}>
           <StatRow>
-            <StatTile label="总账号数" value={fmtNum(accountsList.length)} />
-            <StatTile label="当前立即可用" value={fmtNum(acctData?.eligible_now ?? 0)} />
-            <StatTile label="有效账号池" value={fmtNum(acctData?.valid_pool ?? 0)} />
-            <StatTile label="当前调度策略" value={String(acctData?.strategy || pStrategy)} />
+            <StatTile label={t('aiProxy.s182')} value={fmtNum(accountsList.length)} />
+            <StatTile label={t('aiProxy.s183')} value={fmtNum(acctData?.eligible_now ?? 0)} />
+            <StatTile label={t('aiProxy.s184')} value={fmtNum(acctData?.valid_pool ?? 0)} />
+            <StatTile label={t('aiProxy.s185')} value={String(acctData?.strategy || pStrategy)} />
             <StatTile
-              label="上游退避保护"
+              label={t('aiProxy.s186')}
               value={String(((acctData?.upstream_backoff as Record<string, unknown>)?.state) || 'open')}
             />
           </StatRow>
 
           <Card
-            title="Claude 账号池管理"
+            title={t('aiProxy.s187')}
             actions={
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                 {isAdmin && (
                   <>
-                    <Button size="sm" kind="primary" onClick={() => setShowAddAcct(true)}>+ 添加账号</Button>
-                    <Button size="sm" onClick={() => setShowBatchImport(true)}>📥 批量导入</Button>
-                    <Button size="sm" onClick={() => setShowLookup(true)}>🔍 凭据反查</Button>
+                    <Button size="sm" kind="primary" onClick={() => setShowAddAcct(true)}>{t('aiProxy.s188')}</Button>
+                    <Button size="sm" onClick={() => setShowBatchImport(true)}>{t('aiProxy.s189')}</Button>
+                    <Button size="sm" onClick={() => setShowLookup(true)}>{t('aiProxy.s190')}</Button>
                   </>
                 )}
-                <Button size="sm" onClick={() => void handleCheckKyc(true)}>🛡️ 刷新 KYC</Button>
+                <Button size="sm" onClick={() => void handleCheckKyc(true)}>{t('aiProxy.s191')}</Button>
                 {isAdmin && (
                   <>
-                    <Button size="sm" onClick={() => void handleClearCooldowns(false)}>♻️ 清冷却</Button>
-                    <Button size="sm" kind="danger" onClick={() => void handleClearCooldowns(true)}>强清受限/耗尽</Button>
+                    <Button size="sm" onClick={() => void handleClearCooldowns(false)}>{t('aiProxy.s192')}</Button>
+                    <Button size="sm" kind="danger" onClick={() => void handleClearCooldowns(true)}>{t('aiProxy.s193')}</Button>
                   </>
                 )}
-                <Button size="sm" kind="ghost" busy={loadingAccts} onClick={() => void loadAccountsAndPool()}>刷新</Button>
+                <Button size="sm" kind="ghost" busy={loadingAccts} onClick={() => void loadAccountsAndPool()}>{t('aiProxy.s121')}</Button>
               </div>
             }
           >
             {acctActionMsg && <div className="aip-toast" style={{ marginBottom: 10 }}>{acctActionMsg}</div>}
             {!accountsList.length ? (
               <Empty
-                label="账号池为空"
-                hint={isAdmin ? '点击「+ 添加账号」或「📥 批量导入」录入 sessionKey / cookie' : '请联系管理员在后台添加 Claude 反代账号'}
+                label={t('aiProxy.s194')}
+                hint={isAdmin ? t('aiProxy.s195') : t('aiProxy.s196')}
               />
             ) : (
               <div className="aip-table-wrap">
                 <table className="aip-table">
                   <thead>
                     <tr>
-                      <th>名称 / ID</th>
-                      <th>状态</th>
-                      <th>5h / 7d 额度</th>
-                      <th>请求 / Tokens</th>
+                      <th>{t('aiProxy.s197')}</th>
+                      <th>{t('aiProxy.s127')}</th>
+                      <th>{t('aiProxy.s198')}</th>
+                      <th>{t('aiProxy.s199')}</th>
                       <th>KYC</th>
-                      <th>操作</th>
+                      <th>{t('aiProxy.s200')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1976,7 +2021,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                                 {hasRawJson && (
                                   <details style={{ marginTop: 2 }}>
                                     <summary style={{ fontSize: 11, color: 'var(--fg3)', cursor: 'pointer', userSelect: 'none' }}>
-                                      查看原始 JSON（仅管理员）
+                                      {t('aiProxy.s201')}
                                     </summary>
                                     <pre
                                       style={{
@@ -2004,10 +2049,10 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                           <td>
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                               <Badge tone={a.enabled === false || a.auto_disabled ? 'neutral' : a.sessionInvalid ? 'bad' : a.exhausted || inCooldown ? 'warn' : 'ok'}>
-                                {a.enabled === false ? '已禁用' : a.auto_disabled ? '自动禁用' : a.sessionInvalid ? '会话失效' : a.exhausted ? '额度耗尽' : inCooldown ? `冷却 ${a.cooldown_remaining_s || ''}s` : '就绪'}
+                                {a.enabled === false ? t('aiProxy.s202') : a.auto_disabled ? t('aiProxy.s203') : a.sessionInvalid ? t('aiProxy.s204') : a.exhausted ? t('aiProxy.s205') : inCooldown ? t('aiProxy.tpl.cooldownSec', { sec: a.cooldown_remaining_s || '' }) : t('aiProxy.s206')}
                               </Badge>
                               {inCooldown && a.cooldownUntil && (
-                                <span className="muted" style={{ fontSize: 11 }}>解封 {fmtTime(a.cooldownUntil)}</span>
+                                <span className="muted" style={{ fontSize: 11 }}>{t('aiProxy.s207')} {fmtTime(a.cooldownUntil)}</span>
                               )}
                             </div>
                           </td>
@@ -2016,12 +2061,12 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                             <div>7d: {u7 != null ? `${Math.round(u7 * 100)}%` : '-'}</div>
                           </td>
                           <td>
-                            <div>{fmtNum(a.requests_total ?? a.ok ?? a.stats?.ok ?? 0)} 次</div>
+                            <div>{fmtNum(a.requests_total ?? a.ok ?? a.stats?.ok ?? 0)} {t('aiProxy.s208')}</div>
                             <div className="muted" style={{ fontSize: 11 }}>{fmtNum(a.tokens_total ?? 0)} tok</div>
                           </td>
                           <td>
                             {kyc ? (
-                              <Badge tone={kyc.ok ? 'ok' : 'warn'}>{kyc.tier || kyc.status || (kyc.ok ? '正常' : '异常')}</Badge>
+                              <Badge tone={kyc.ok ? 'ok' : 'warn'}>{kyc.tier || kyc.status || (kyc.ok ? t('aiProxy.s209') : t('aiProxy.s210'))}</Badge>
                             ) : (
                               <span className="muted">-</span>
                             )}
@@ -2032,18 +2077,18 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                                 <Button
                                   size="sm"
                                   kind="ghost"
-                                  onClick={() => void handlePatchAccount(a.id, { enabled: a.enabled === false }, a.enabled === false ? '已启用账号' : '已禁用账号')}
+                                  onClick={() => void handlePatchAccount(a.id, { enabled: a.enabled === false }, a.enabled === false ? t('aiProxy.s211') : t('aiProxy.s212'))}
                                 >
-                                  {a.enabled === false ? '启用' : '禁用'}
+                                  {a.enabled === false ? t('aiProxy.s213') : t('aiProxy.s214')}
                                 </Button>
                               )}
-                              <Button size="sm" kind="ghost" onClick={() => void handleTestAccount(a.id, 'model')}>测活</Button>
-                              <Button size="sm" kind="ghost" onClick={() => void handleTestAccount(a.id, 'org')}>探测Org</Button>
-                              <Button size="sm" kind="ghost" onClick={() => void handleProbeQuota(a.id)}>查额度</Button>
+                              <Button size="sm" kind="ghost" onClick={() => void handleTestAccount(a.id, 'model')}>{t('aiProxy.s215')}</Button>
+                              <Button size="sm" kind="ghost" onClick={() => void handleTestAccount(a.id, 'org')}>{t('aiProxy.s216')}</Button>
+                              <Button size="sm" kind="ghost" onClick={() => void handleProbeQuota(a.id)}>{t('aiProxy.s217')}</Button>
                               {isAdmin && (
                                 <>
                                   {inCooldown && (
-                                    <Button size="sm" kind="ghost" onClick={() => void handlePatchAccount(a.id, { cooldownUntil: 0 }, '已清冷却')}>清冷却</Button>
+                                    <Button size="sm" kind="ghost" onClick={() => void handlePatchAccount(a.id, { cooldownUntil: 0 }, t('aiProxy.s218'))}>{t('aiProxy.s219')}</Button>
                                   )}
                                   <Button
                                     size="sm"
@@ -2056,11 +2101,11 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                                       setEditUa('')
                                     }}
                                   >
-                                    编辑
+                                    {t('aiProxy.s220')}
                                   </Button>
-                                  <Button size="sm" onClick={() => void handleSingleCfVerify(a.id)}>🛡️ 过CF</Button>
-                                  <Button size="sm" onClick={() => void handleOpenWeb(a.id)}>🌐 网页端</Button>
-                                  <Button size="sm" kind="danger" onClick={() => void handleDeleteAccount(a.id)}>删除</Button>
+                                  <Button size="sm" onClick={() => void handleSingleCfVerify(a.id)}>{t('aiProxy.s221')}</Button>
+                                  <Button size="sm" onClick={() => void handleOpenWeb(a.id)}>{t('aiProxy.s222')}</Button>
+                                  <Button size="sm" kind="danger" onClick={() => void handleDeleteAccount(a.id)}>{t('aiProxy.s223')}</Button>
                                 </>
                               )}
                             </div>
@@ -2075,74 +2120,74 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
           </Card>
 
           <Card
-            title="账号池调度、上下文裁剪与出站代理配置"
+            title={t('aiProxy.s224')}
             actions={
               isAdmin ? (
-                <Button size="sm" kind="primary" onClick={() => void handleSavePool()}>保存配置</Button>
+                <Button size="sm" kind="primary" onClick={() => void handleSavePool()}>{t('aiProxy.s225')}</Button>
               ) : (
-                <Badge tone="neutral">只读视图（仅管理员可修改）</Badge>
+                <Badge tone="neutral">{t('aiProxy.s226')}</Badge>
               )
             }
           >
             <Stack gap={12}>
               <div className="aip-grid-3">
-                <Field label="调度策略">
+                <Field label={t('aiProxy.s227')}>
                   <Select
                     value={pStrategy}
                     onChange={setPStrategy}
                     disabled={!isAdmin}
                     options={[
-                      { value: 'round-robin', label: 'round-robin (轮询)' },
-                      { value: 'least-used', label: 'least-used (最少使用)' },
-                      { value: 'quota-first', label: 'quota-first (剩余额度优先)' },
-                      { value: 'sticky', label: 'sticky (会话粘性优先)' },
+                      { value: 'round-robin', label: t('aiProxy.s228') },
+                      { value: 'least-used', label: t('aiProxy.s229') },
+                      { value: 'quota-first', label: t('aiProxy.s230') },
+                      { value: 'sticky', label: t('aiProxy.s231') },
                     ]}
                   />
                 </Field>
-                <Field label="单账号并发上限">
+                <Field label={t('aiProxy.s232')}>
                   <Input value={pConcurrency} onChange={setPConcurrency} disabled={!isAdmin} />
                 </Field>
-                <Field label="最低剩余额度阈值 (0~1)">
+                <Field label={t('aiProxy.s233')}>
                   <Input value={pMinQuota} onChange={setPMinQuota} disabled={!isAdmin} />
                 </Field>
-                <Field label="最大故障切换次数 (maxFailover)">
+                <Field label={t('aiProxy.s234')}>
                   <Input value={pMaxFailover} onChange={setPMaxFailover} disabled={!isAdmin} />
                 </Field>
-                <Field label="排队等待超时 (ms)">
+                <Field label={t('aiProxy.s235')}>
                   <Input value={pWaitMs} onChange={setPWaitMs} disabled={!isAdmin} />
                 </Field>
-                <Field label="默认推理强度 (defaultEffort)">
-                  <Input value={pEffort} onChange={setPEffort} disabled={!isAdmin} placeholder="留空 / low / medium / high" />
+                <Field label={t('aiProxy.s236')}>
+                  <Input value={pEffort} onChange={setPEffort} disabled={!isAdmin} placeholder={t('aiProxy.s237')} />
                 </Field>
-                <Field label="出站代理模式">
+                <Field label={t('aiProxy.s238')}>
                   <Select
                     value={pProxyMode}
                     onChange={setPProxyMode}
                     disabled={!isAdmin}
                     options={[
-                      { value: 'auto', label: 'auto (跟随系统/环境)' },
-                      { value: 'direct', label: 'direct (直连)' },
-                      { value: 'custom', label: 'custom (自定义代理 URL)' },
+                      { value: 'auto', label: t('aiProxy.s239') },
+                      { value: 'direct', label: t('aiProxy.s240') },
+                      { value: 'custom', label: t('aiProxy.s241') },
                     ]}
                   />
                 </Field>
-                <Field label="自定义出站代理 URL">
+                <Field label={t('aiProxy.s242')}>
                   <Input value={pProxyUrl} onChange={setPProxyUrl} disabled={!isAdmin} placeholder="http://127.0.0.1:7890" />
                 </Field>
-                <Field label="每百万 Token 参考单价 (¥)">
+                <Field label={t('aiProxy.s243')}>
                   <Input value={pPrice} onChange={setPPrice} disabled={!isAdmin} />
                 </Field>
               </div>
               <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap' }}>
-                <Toggle checked={pAffinity} onChange={setPAffinity} disabled={!isAdmin} label="启用会话亲和性 (sessionAffinity)" />
-                <Toggle checked={pPruneCtx} onChange={setPPruneCtx} disabled={!isAdmin} label="启用工具结果上下文裁剪 (pruneContext)" />
+                <Toggle checked={pAffinity} onChange={setPAffinity} disabled={!isAdmin} label={t('aiProxy.s244')} />
+                <Toggle checked={pPruneCtx} onChange={setPPruneCtx} disabled={!isAdmin} label={t('aiProxy.s245')} />
               </div>
-              <Field label="邮箱域名黑名单（每行一个域名）">
+              <Field label={t('aiProxy.s246')}>
                 <Textarea value={pBlacklist} onChange={setPBlacklist} disabled={!isAdmin} rows={2} placeholder="example.com" />
               </Field>
               {Boolean(poolCfg.upstream_proxy_effective) && (
                 <div className="muted" style={{ fontSize: 12 }}>
-                  当前生效出站代理：{JSON.stringify(poolCfg.upstream_proxy_effective)}
+                  {t('aiProxy.s247')}{JSON.stringify(poolCfg.upstream_proxy_effective)}
                 </div>
               )}
             </Stack>
@@ -2156,43 +2201,43 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
           {isAdmin && createdSecret && (
             <div className="aip-admin-banner">
               <div>
-                <strong>🔑 新创建的 API Key 明文（仅此一次展示，请妥善保存）：</strong>
+                <strong>{t('aiProxy.s248')}</strong>
                 <code style={{ marginLeft: 8 }}>{createdSecret}</code>
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
-                <CopyButton text={createdSecret} label="复制密钥" />
-                <Button size="sm" kind="ghost" onClick={() => setCreatedSecret('')}>关闭</Button>
+                <CopyButton text={createdSecret} label={t('aiProxy.s117')} />
+                <Button size="sm" kind="ghost" onClick={() => setCreatedSecret('')}>{t('aiProxy.s118')}</Button>
               </div>
             </div>
           )}
 
           {isAdmin && (
-            <Card title="新建 API Key">
+            <Card title={t('aiProxy.s249')}>
               <Stack gap={10}>
                 <div className="aip-grid-3">
-                  <Field label="名称">
-                    <Input value={newKeyName} onChange={setNewKeyName} placeholder="如：客户端调用 Key" />
+                  <Field label={t('aiProxy.s125')}>
+                    <Input value={newKeyName} onChange={setNewKeyName} placeholder={t('aiProxy.s250')} />
                   </Field>
-                  <Field label="Key 角色">
+                  <Field label={t('aiProxy.s251')}>
                     <Select<'inference' | 'admin'>
                       value={newKeyRole}
                       onChange={setNewKeyRole}
                       options={[
-                        { value: 'inference', label: 'inference (仅推理调用)' },
-                        { value: 'admin', label: 'admin (完整管理权限)' },
+                        { value: 'inference', label: t('aiProxy.s252') },
+                        { value: 'admin', label: t('aiProxy.s253') },
                       ]}
                     />
                   </Field>
-                  <Field label="允许模型（逗号分隔，空=全部）">
+                  <Field label={t('aiProxy.s254')}>
                     <Input value={newKeyModels} onChange={setNewKeyModels} placeholder="claude-sonnet-4-5,claude-opus-4-5" />
                   </Field>
-                  <Field label="RPM 限流 (0=不限)">
+                  <Field label={t('aiProxy.s255')}>
                     <Input value={newKeyRpm} onChange={setNewKeyRpm} />
                   </Field>
-                  <Field label="TPM 限流 (0=不限)">
+                  <Field label={t('aiProxy.s256')}>
                     <Input value={newKeyTpm} onChange={setNewKeyTpm} />
                   </Field>
-                  <Field label="总 Token 配额 / 请求配额 (0=不限)">
+                  <Field label={t('aiProxy.s257')}>
                     <div style={{ display: 'flex', gap: 6 }}>
                       <Input value={newKeyLimitTok} onChange={setNewKeyLimitTok} placeholder="Tokens" />
                       <Input value={newKeyLimitReq} onChange={setNewKeyLimitReq} placeholder="Requests" />
@@ -2201,35 +2246,35 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
                   <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap' }}>
-                    <Toggle checked={newKeyHosted} onChange={setNewKeyHosted} label="允许托管工具 (hostedTools)" />
-                    <Toggle checked={newKeyWebFetch} onChange={setNewKeyWebFetch} label="允许联网抓取 (webFetch)" />
+                    <Toggle checked={newKeyHosted} onChange={setNewKeyHosted} label={t('aiProxy.s258')} />
+                    <Toggle checked={newKeyWebFetch} onChange={setNewKeyWebFetch} label={t('aiProxy.s259')} />
                   </div>
-                  <Button kind="primary" size="sm" onClick={() => void handleCreateKey()}>+ 创建 Key</Button>
+                  <Button kind="primary" size="sm" onClick={() => void handleCreateKey()}>{t('aiProxy.s260')}</Button>
                 </div>
               </Stack>
             </Card>
           )}
 
           <Card
-            title="现有 API Key 列表"
-            actions={<Button size="sm" kind="ghost" busy={loadingKeys} onClick={() => void loadKeys()}>刷新</Button>}
+            title={t('aiProxy.s261')}
+            actions={<Button size="sm" kind="ghost" busy={loadingKeys} onClick={() => void loadKeys()}>{t('aiProxy.s121')}</Button>}
           >
             {!keysList.length ? (
               <Empty
-                label="暂无可见 API Key"
-                hint={isAdmin ? '上方表单创建一个调用 Key 后即可接入任意 OpenAI / Anthropic 客户端' : '请联系管理员分配可用的调用 API Key'}
+                label={t('aiProxy.s262')}
+                hint={isAdmin ? t('aiProxy.s263') : t('aiProxy.s264')}
               />
             ) : (
               <div className="aip-table-wrap">
                 <table className="aip-table">
                   <thead>
                     <tr>
-                      <th>名称 / 角色</th>
-                      <th>脱敏密钥</th>
-                      <th>状态</th>
-                      <th>工具权限</th>
-                      <th>限流 / 已用量</th>
-                      {isAdmin && <th>操作</th>}
+                      <th>{t('aiProxy.s265')}</th>
+                      <th>{t('aiProxy.s266')}</th>
+                      <th>{t('aiProxy.s127')}</th>
+                      <th>{t('aiProxy.s267')}</th>
+                      <th>{t('aiProxy.s268')}</th>
+                      {isAdmin && <th>{t('aiProxy.s200')}</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -2242,7 +2287,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                         <td><code>{k.key_masked || k.masked || k.key || k.id}</code></td>
                         <td>
                           <Badge tone={k.enabled === false ? 'neutral' : 'ok'}>
-                            {k.enabled === false ? '已停用' : '启用'}
+                            {k.enabled === false ? t('aiProxy.s130') : t('aiProxy.s213')}
                           </Badge>
                         </td>
                         <td>
@@ -2262,10 +2307,10 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                           ) : (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                               <Badge tone={k.hostedTools ? 'ok' : 'neutral'}>
-                                hostedTools: {k.hostedTools ? '开' : '关'}
+                                hostedTools: {k.hostedTools ? t('aiProxy.s269') : t('aiProxy.s270')}
                               </Badge>
                               <Badge tone={k.webFetch ? 'ok' : 'neutral'}>
-                                webFetch: {k.webFetch ? '开' : '关'}
+                                webFetch: {k.webFetch ? t('aiProxy.s269') : t('aiProxy.s270')}
                               </Badge>
                             </div>
                           )}
@@ -2273,7 +2318,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                         <td>
                           <div>RPM:{k.rpm || '∞'} / TPM:{k.tpm || '∞'}</div>
                           <div className="muted" style={{ fontSize: 11 }}>
-                            已用 {fmtNum(k.quota?.usedRequests ?? 0)} 次 · {fmtNum(k.quota?.usedTokens ?? 0)} tok
+                            {t('aiProxy.s271')} {fmtNum(k.quota?.usedRequests ?? 0)} {t('aiProxy.s272')} {fmtNum(k.quota?.usedTokens ?? 0)} tok
                           </div>
                         </td>
                         {isAdmin && (
@@ -2284,10 +2329,10 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                                 kind="ghost"
                                 onClick={() => void handlePatchKey(k.id, { enabled: k.enabled === false })}
                               >
-                                {k.enabled === false ? '启用' : '停用'}
+                                {k.enabled === false ? t('aiProxy.s213') : t('aiProxy.s273')}
                               </Button>
-                              <Button size="sm" kind="ghost" onClick={() => void handleResetKey(k.id)}>清零用量</Button>
-                              <Button size="sm" kind="danger" onClick={() => void handleDeleteKey(k.id)}>删除</Button>
+                              <Button size="sm" kind="ghost" onClick={() => void handleResetKey(k.id)}>{t('aiProxy.s274')}</Button>
+                              <Button size="sm" kind="danger" onClick={() => void handleDeleteKey(k.id)}>{t('aiProxy.s223')}</Button>
                             </div>
                           </td>
                         )}
@@ -2299,14 +2344,8 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
             )}
           </Card>
 
-          <Card title="客户端接入代码片段">
-            <div className="aip-code">{`# 1) OpenAI 兼容 (Python / NextChat / Cherry Studio / OpenWebUI)
-Base URL: ${status?.openai_base_url || `http://127.0.0.1:${portInput}/v1`}
-API Key:  <上面创建的 sk-... 密钥>
-
-# 2) Claude Code / Anthropic SDK 原生协议
-export ANTHROPIC_BASE_URL="${status?.anthropic_base_url || `http://127.0.0.1:${portInput}`}"
-export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
+          <Card title={t('aiProxy.s275')}>
+            <div className="aip-code">{t('aiProxy.tpl.claudeClientSnippet', { openaiUrl: status?.openai_base_url || `http://127.0.0.1:${portInput}/v1`, anthropicUrl: status?.anthropic_base_url || `http://127.0.0.1:${portInput}` })}</div>
           </Card>
         </Stack>
       )}
@@ -2318,12 +2357,12 @@ export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
             <div style={{ display: 'flex', gap: 6 }}>
               {(['today', '7d', '30d', 'all'] as const).map((r) => (
                 <Button key={r} size="sm" kind={usageRange === r ? 'primary' : 'default'} onClick={() => setUsageRange(r)}>
-                  {r === 'today' ? '今日' : r === '7d' ? '近 7 天' : r === '30d' ? '近 30 天' : '全量'}
+                  {r === 'today' ? t('aiProxy.s276') : r === '7d' ? t('aiProxy.s277') : r === '30d' ? t('aiProxy.s278') : t('aiProxy.s279')}
                 </Button>
               ))}
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
-              <Button size="sm" busy={loadingUsage} onClick={() => void loadUsage()}>刷新数据</Button>
+              <Button size="sm" busy={loadingUsage} onClick={() => void loadUsage()}>{t('aiProxy.s280')}</Button>
               {isAdmin && (
                 <Button
                   size="sm"
@@ -2332,14 +2371,14 @@ export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
                     if (!isAdmin) return
                     try {
                       await api.post('/api/ai_proxies/claude/v1/operations/clear', {})
-                      notify('已清空操作审计日志')
+                      notify(t('aiProxy.s281'))
                       void loadUsage()
                     } catch (e) {
                       setErr(e)
                     }
                   }}
                 >
-                  清空操作日志
+                  {t('aiProxy.s282')}
                 </Button>
               )}
             </div>
@@ -2347,43 +2386,43 @@ export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
 
           <StatRow>
             <StatTile
-              label="总请求数"
+              label={t('aiProxy.s283')}
               value={fmtNum(usageSummary?.total_requests ?? (usageSummary?.totals as Record<string, unknown>)?.requests ?? usageSummary?.requests ?? 0)}
-              hint={usageSummary?.ok_requests != null ? `成功 ${fmtNum(usageSummary.ok_requests)} 次` : undefined}
+              hint={usageSummary?.ok_requests != null ? t('aiProxy.tpl.okTimes', { count: fmtNum(usageSummary.ok_requests) }) : undefined}
             />
             <StatTile
-              label="总 Tokens"
+              label={t('aiProxy.s284')}
               value={fmtNum(usageSummary?.total_tokens ?? (usageSummary?.totals as Record<string, unknown>)?.total_tokens ?? 0)}
             />
             <StatTile
-              label="输入 Tokens"
+              label={t('aiProxy.s285')}
               value={fmtNum(usageSummary?.total_input_tokens ?? (usageSummary?.totals as Record<string, unknown>)?.input_tokens ?? usageSummary?.input_tokens ?? 0)}
             />
             <StatTile
-              label="输出 Tokens"
+              label={t('aiProxy.s286')}
               value={fmtNum(usageSummary?.total_output_tokens ?? (usageSummary?.totals as Record<string, unknown>)?.output_tokens ?? usageSummary?.output_tokens ?? 0)}
             />
             <StatTile
-              label="缓存命中 Tokens"
+              label={t('aiProxy.s287')}
               value={fmtNum(usageSummary?.cached_tokens ?? (usageSummary?.totals as Record<string, unknown>)?.cached_tokens ?? 0)}
-              hint={usageSummary?.cache_hit_rate != null ? `命中率 ${Math.round(Number(usageSummary.cache_hit_rate) * 100)}%` : undefined}
+              hint={usageSummary?.cache_hit_rate != null ? t('aiProxy.tpl.cacheHitRate', { pct: Math.round(Number(usageSummary.cache_hit_rate) * 100) }) : undefined}
             />
           </StatRow>
 
-          <Card title="最近推理请求流水 (/v1/usage/logs)">
+          <Card title={t('aiProxy.s288')}>
             {!usageLogs.length ? (
-              <Empty label="暂无推理请求记录" />
+              <Empty label={t('aiProxy.s289')} />
             ) : (
               <div className="aip-table-wrap">
                 <table className="aip-table">
                   <thead>
                     <tr>
-                      <th>时间</th>
-                      <th>模型</th>
-                      <th>账号</th>
-                      <th>状态</th>
-                      <th>Tokens (入/出/缓存)</th>
-                      <th>耗时</th>
+                      <th>{t('aiProxy.s290')}</th>
+                      <th>{t('aiProxy.s291')}</th>
+                      <th>{t('aiProxy.s61')}</th>
+                      <th>{t('aiProxy.s127')}</th>
+                      <th>{t('aiProxy.s292')}</th>
+                      <th>{t('aiProxy.s293')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2403,19 +2442,19 @@ export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
             )}
           </Card>
 
-          <Card title="操作审计日志 (/v1/operations)">
+          <Card title={t('aiProxy.s294')}>
             {!opLogs.length ? (
-              <Empty label="暂无操作日志" />
+              <Empty label={t('aiProxy.s295')} />
             ) : (
               <div className="aip-table-wrap">
                 <table className="aip-table">
                   <thead>
                     <tr>
-                      <th>时间</th>
-                      <th>分类 / 动作</th>
-                      <th>目标</th>
-                      <th>状态</th>
-                      <th>详情</th>
+                      <th>{t('aiProxy.s290')}</th>
+                      <th>{t('aiProxy.s296')}</th>
+                      <th>{t('aiProxy.s297')}</th>
+                      <th>{t('aiProxy.s127')}</th>
+                      <th>{t('aiProxy.s298')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2440,12 +2479,12 @@ export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
       {isAdmin && tab === 'admin_ops' && (
         <Stack gap={14}>
           <div className="aip-admin-banner">
-            <span>🛡️ <strong>系统管理员专属运维区</strong>：浏览器过 Cloudflare 验证辅助、GitHub 自动检查与热更新、本机旧目录数据迁移及底座同步均已施加后端 403 ADMIN_REQUIRED 双重门禁，普通用户完全不可见且无法调用。</span>
+            <span>🛡️ <strong>{t('aiProxy.s299')}</strong>{t('aiProxy.s300')}</span>
           </div>
 
           <Card
-            title="🛡️ 浏览器过 CF 验证辅助 (Batch / Single CF Verify)"
-            subtitle="在运行反代的宿主机拉起浏览器窗口协助完成 Cloudflare Turnstile 校验并自动回写 cf_clearance 与 UA"
+            title={t('aiProxy.s301')}
+            subtitle={t('aiProxy.s302')}
           >
             <Stack gap={10}>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
@@ -2453,7 +2492,7 @@ export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
                   size="sm"
                   onClick={() => setSelectedCfIds(accountsList.map((a) => a.id))}
                 >
-                  全选账号 ({accountsList.length})
+                  {t('aiProxy.s303')}{accountsList.length})
                 </Button>
                 <Button
                   size="sm"
@@ -2465,20 +2504,20 @@ export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
                     )
                   }
                 >
-                  仅选冷却/异常账号
+                  {t('aiProxy.s304')}
                 </Button>
-                <Button size="sm" kind="ghost" onClick={() => setSelectedCfIds([])}>清空选择</Button>
+                <Button size="sm" kind="ghost" onClick={() => setSelectedCfIds([])}>{t('aiProxy.s305')}</Button>
                 <Button
                   size="sm"
                   kind="primary"
                   disabled={!selectedCfIds.length}
                   onClick={() => void handleBatchCfVerify()}
                 >
-                  🚀 发起批量过 CF ({selectedCfIds.length})
+                  {t('aiProxy.s306')}{selectedCfIds.length})
                 </Button>
                 {activeFlowId && (
                   <Button size="sm" kind="danger" onClick={() => void handleCancelCf()}>
-                    取消当前流程
+                    {t('aiProxy.s307')}
                   </Button>
                 )}
               </div>
@@ -2524,27 +2563,27 @@ export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
           </Card>
 
           <Card
-            title="⬆️ GitHub 自动检查与热更新 (/v1/version/*)"
-            subtitle="直接对接 claude-free-proxy Release 渠道，检测新版本并在宿主机一键热替换重启 Sidecar"
+            title={t('aiProxy.s308')}
+            subtitle={t('aiProxy.s309')}
             actions={
               <div style={{ display: 'flex', gap: 8 }}>
-                <Button size="sm" busy={busyUpdate} onClick={() => void handleCheckUpdate()}>检查新版本</Button>
-                <Button size="sm" kind="primary" busy={busyUpdate} onClick={() => void handleInstallUpdate()}>下载并安装热更新</Button>
+                <Button size="sm" busy={busyUpdate} onClick={() => void handleCheckUpdate()}>{t('aiProxy.s310')}</Button>
+                <Button size="sm" kind="primary" busy={busyUpdate} onClick={() => void handleInstallUpdate()}>{t('aiProxy.s311')}</Button>
               </div>
             }
           >
             <div className="aip-terminal">
-              {versionInfo ? JSON.stringify(versionInfo, null, 2) : '点击「检查新版本」拉取当前版本与 GitHub Release 状态'}
+              {versionInfo ? JSON.stringify(versionInfo, null, 2) : t('aiProxy.s312')}
             </div>
           </Card>
 
-          <Card title="📂 宿主机历史目录迁移与控制台底座接入">
+          <Card title={t('aiProxy.s313')}>
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
               <Button size="sm" kind="primary" onClick={() => void handleSyncLlm()}>
-                🔗 一键同步至控制台 LLMRegistry
+                {t('aiProxy.s314')}
               </Button>
               <Button size="sm" onClick={() => setShowImportModal(true)}>
-                📂 从宿主机旧目录迁移 accounts.json / config.json
+                {t('aiProxy.s315')}
               </Button>
             </div>
           </Card>
@@ -2554,75 +2593,75 @@ export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
       {/* ==================== 弹窗 ==================== */}
       {isAdmin && (
         <>
-          <Modal open={showAddAcct} title="添加单个 Claude 账号" onClose={() => setShowAddAcct(false)}>
+          <Modal open={showAddAcct} title={t('aiProxy.s316')} onClose={() => setShowAddAcct(false)}>
             <Stack gap={10}>
-              <Field label="备注名（可选）">
-                <Input value={newAcctLabel} onChange={setNewAcctLabel} placeholder="如：主力 Pro 号" />
+              <Field label={t('aiProxy.s317')}>
+                <Input value={newAcctLabel} onChange={setNewAcctLabel} placeholder={t('aiProxy.s318')} />
               </Field>
-              <Field label="sessionKey（必填，sk-ant-sid01-...）">
+              <Field label={t('aiProxy.s319')}>
                 <Input value={newAcctSk} onChange={setNewAcctSk} placeholder="sk-ant-sid01-..." />
               </Field>
-              <Field label="组织 Org UUID（可选，留空自动发现）">
+              <Field label={t('aiProxy.s320')}>
                 <Input value={newAcctOrg} onChange={setNewAcctOrg} placeholder="xxxxxxxx-xxxx-..." />
               </Field>
-              <Field label="完整 Cookie（可选，含 cf_clearance）">
+              <Field label={t('aiProxy.s321')}>
                 <Textarea value={newAcctCookie} onChange={setNewAcctCookie} rows={3} placeholder="sessionKey=...; cf_clearance=..." />
               </Field>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                <Button onClick={() => setShowAddAcct(false)}>取消</Button>
-                <Button kind="primary" onClick={() => void handleAddAccount()}>确认添加</Button>
+                <Button onClick={() => setShowAddAcct(false)}>{t('aiProxy.s322')}</Button>
+                <Button kind="primary" onClick={() => void handleAddAccount()}>{t('aiProxy.s323')}</Button>
               </div>
             </Stack>
           </Modal>
 
-          <Modal open={showBatchImport} title="批量导入 Claude 凭据" onClose={() => setShowBatchImport(false)}>
+          <Modal open={showBatchImport} title={t('aiProxy.s324')} onClose={() => setShowBatchImport(false)}>
             <Stack gap={10}>
-              <Field label="凭据文本（每行一个 sessionKey，支持 label|sessionKey 或完整 Cookie）">
-                <Textarea value={batchText} onChange={setBatchText} rows={7} placeholder="sk-ant-sid01-...\n账号2|sk-ant-sid01-..." />
+              <Field label={t('aiProxy.s325')}>
+                <Textarea value={batchText} onChange={setBatchText} rows={7} placeholder={t('aiProxy.s326')} />
               </Field>
-              <Field label="重复账号冲突策略">
+              <Field label={t('aiProxy.s327')}>
                 <Select<'update' | 'skip'>
                   value={batchConflict}
                   onChange={setBatchConflict}
                   options={[
-                    { value: 'update', label: '覆盖更新 (update)' },
-                    { value: 'skip', label: '跳过已有 (skip)' },
+                    { value: 'update', label: t('aiProxy.s328') },
+                    { value: 'skip', label: t('aiProxy.s329') },
                   ]}
                 />
               </Field>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                <Button onClick={() => setShowBatchImport(false)}>取消</Button>
-                <Button kind="primary" onClick={() => void handleBatchImport()}>开始批量导入</Button>
+                <Button onClick={() => setShowBatchImport(false)}>{t('aiProxy.s322')}</Button>
+                <Button kind="primary" onClick={() => void handleBatchImport()}>{t('aiProxy.s330')}</Button>
               </div>
             </Stack>
           </Modal>
 
-          <Modal open={showLookup} title="sessionKey 凭据反查" onClose={() => setShowLookup(false)}>
+          <Modal open={showLookup} title={t('aiProxy.s331')} onClose={() => setShowLookup(false)}>
             <Stack gap={10}>
               <Field label="sessionKey">
                 <Input value={lookupSk} onChange={setLookupSk} placeholder="sk-ant-sid01-..." />
               </Field>
-              <Button kind="primary" size="sm" onClick={() => void handleLookup()}>立即反查</Button>
+              <Button kind="primary" size="sm" onClick={() => void handleLookup()}>{t('aiProxy.s332')}</Button>
               {lookupOut && <div className="aip-terminal">{lookupOut}</div>}
             </Stack>
           </Modal>
 
-          <Modal open={Boolean(editAcct)} title={`编辑账号：${editAcct?.label || editAcct?.id || ''}`} onClose={() => setEditAcct(null)}>
+          <Modal open={Boolean(editAcct)} title={t('aiProxy.tpl.editAcctTitle', { name: editAcct?.label || editAcct?.id || '' })} onClose={() => setEditAcct(null)}>
             <Stack gap={10}>
-              <Field label="备注名">
+              <Field label={t('aiProxy.s333')}>
                 <Input value={editLabel} onChange={setEditLabel} />
               </Field>
               <Field label="Org UUID">
                 <Input value={editOrg} onChange={setEditOrg} />
               </Field>
-              <Field label="更新 Cookie（留空不变）">
+              <Field label={t('aiProxy.s334')}>
                 <Textarea value={editCookie} onChange={setEditCookie} rows={3} />
               </Field>
-              <Field label="更新 User-Agent（留空不变）">
+              <Field label={t('aiProxy.s335')}>
                 <Input value={editUa} onChange={setEditUa} />
               </Field>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                <Button onClick={() => setEditAcct(null)}>取消</Button>
+                <Button onClick={() => setEditAcct(null)}>{t('aiProxy.s322')}</Button>
                 <Button
                   kind="primary"
                   onClick={async () => {
@@ -2630,11 +2669,11 @@ export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
                     const patch: Record<string, unknown> = { label: editLabel, org: editOrg }
                     if (editCookie.trim()) patch.cookie = editCookie.trim()
                     if (editUa.trim()) patch.ua = editUa.trim()
-                    await handlePatchAccount(editAcct.id, patch, '账号信息已更新')
+                    await handlePatchAccount(editAcct.id, patch, t('aiProxy.s336'))
                     setEditAcct(null)
                   }}
                 >
-                  保存
+                  {t('aiProxy.s337')}
                 </Button>
               </div>
             </Stack>
@@ -2645,23 +2684,23 @@ export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
       {tab === 'history' && (
         <ProxyTaskHistoryPanel
           provider="claude"
-          title="📜 Claude 反代 · 历史任务与详细过程"
-          subtitle="记录所有 Claude Chat / Responses / Messages / 联网搜索与抓取任务，点击可查逐阶段执行过程与原始输出"
+          title={t('aiProxy.s133')}
+          subtitle={t('aiProxy.s338')}
         />
       )}
 
       {isAdmin && (
-        <Modal open={showImportModal} title="从宿主机目录迁移 Claude 反代数据" onClose={() => setShowImportModal(false)}>
+        <Modal open={showImportModal} title={t('aiProxy.s339')} onClose={() => setShowImportModal(false)}>
           <Stack gap={10}>
             <div className="muted" style={{ fontSize: 12.5 }}>
-              将把源目录中的 <code>accounts.json</code> 与 <code>config.json</code> 复制到本插件隔离数据目录（自动备份旧文件并确保存在管理 Key），不会改动源目录文件。
+              {t('aiProxy.s340')} <code>accounts.json</code> {t('aiProxy.s341')} <code>config.json</code> {t('aiProxy.s342')}
             </div>
-            <Field label="源目录路径">
+            <Field label={t('aiProxy.s343')}>
               <Input value={importDir} onChange={setImportDir} placeholder="/path/to/claude-free-proxy" />
             </Field>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <Button onClick={() => setShowImportModal(false)}>取消</Button>
-              <Button kind="primary" busy={busyImport} disabled={!importDir.trim()} onClick={() => void handleImportLocal()}>开始迁移</Button>
+              <Button onClick={() => setShowImportModal(false)}>{t('aiProxy.s322')}</Button>
+              <Button kind="primary" busy={busyImport} disabled={!importDir.trim()} onClick={() => void handleImportLocal()}>{t('aiProxy.s344')}</Button>
             </div>
           </Stack>
         </Modal>
@@ -2673,11 +2712,11 @@ export ANTHROPIC_API_KEY="<上面创建的 sk-... 密钥>"`}</div>
   return (
     <Page
       fullWidth
-      title={showDetails ? '🧠 Claude 反代网关' : '🧠 Claude AI 助手'}
+      title={showDetails ? t('aiProxy.s345') : t('aiProxy.s346')}
       desc={
         showDetails
-          ? '多账号池调度、三协议 OpenAI/Responses/Anthropic 反代、API Key 与用量看板'
-          : '启动服务即可免费体验 Claude 对话，或复制密钥接入常用 AI 客户端'
+          ? t('aiProxy.s347')
+          : t('aiProxy.s348')
       }
     >
       {body}

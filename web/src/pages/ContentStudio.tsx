@@ -1,14 +1,11 @@
 import { useAuth } from '../AuthContext'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useState, useEffect } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { t } from '../i18n'
-import Parse from './Parse'
-import UserBatch from './UserBatch'
-import Library from './Library'
-import MyContent from './MyContent'
-import DouyinPublishPanel from '../components/DouyinPublishPanel'
-import MediaAssetLibrary from '../components/MediaAssetLibrary'
+import { t, useLang } from '../i18n'
+import { lazyWithRetry } from '../lib/lazyRetry'
+import { usePageActive } from '../app/PageActivityContext'
+import KeepAliveTab from '../components/KeepAliveTab'
+
 import { usePermissions } from '../hooks/usePermissions'
 import {
   ParseIcon,
@@ -17,17 +14,37 @@ import {
   MyContentIcon,
 } from '../components/Icons'
 
+const Parse = lazyWithRetry(() => import('./Parse'))
+const UserBatch = lazyWithRetry(() => import('./UserBatch'))
+const Library = lazyWithRetry(() => import('./Library'))
+const MyContent = lazyWithRetry(() => import('./MyContent'))
+const DouyinPublishPanel = lazyWithRetry(() => import('../components/DouyinPublishPanel'))
+const MediaAssetLibrary = lazyWithRetry(() => import('../components/MediaAssetLibrary'))
+
 type TabKey = 'parse' | 'publish' | 'assets' | 'user' | 'library' | 'me'
 const ALL_TABS: TabKey[] = ['parse', 'publish', 'assets', 'user', 'library', 'me']
 
 export default function ContentStudio(props: { defaultTab?: TabKey }) {
+  useLang()
   const { isAuthenticated } = useAuth()
+  const loc = useLocation()
   const navigate = useNavigate()
   const { can } = usePermissions()
+  const pageActive = usePageActive()
   const canBatch = isAuthenticated && can('batch_scrape')
 
   const [params, setParams] = useSearchParams()
   const qTab = params.get('tab') as TabKey | null
+  const pathTab: TabKey | null =
+    loc.pathname === '/parse'
+      ? 'parse'
+      : loc.pathname === '/user'
+        ? 'user'
+        : loc.pathname === '/library'
+          ? 'library'
+          : loc.pathname === '/me'
+            ? 'me'
+            : null
 
   const resolveAllowedTab = (cand: TabKey | null | undefined): TabKey => {
     const raw: TabKey = cand && ALL_TABS.includes(cand) ? cand : 'parse'
@@ -37,10 +54,10 @@ export default function ContentStudio(props: { defaultTab?: TabKey }) {
   }
 
   const [activeTab, setActiveTab] = useState<TabKey>(() =>
-    resolveAllowedTab(props.defaultTab || qTab),
+    resolveAllowedTab(qTab || pathTab || props.defaultTab),
   )
   const [visited, setVisited] = useState<Record<TabKey, boolean>>(() => {
-    const first = resolveAllowedTab(props.defaultTab || qTab)
+    const first = resolveAllowedTab(qTab || pathTab || props.defaultTab)
     return {
       parse: first === 'parse',
       publish: first === 'publish',
@@ -57,12 +74,15 @@ export default function ContentStudio(props: { defaultTab?: TabKey }) {
       setVisited({ parse: true, publish: false, assets: false, user: false, library: false, me: false })
       return
     }
-    if (qTab && ALL_TABS.includes(qTab)) {
-      const next = resolveAllowedTab(qTab)
+    // Other kept-alive workspaces share the router query; their tabs must not alter this draft.
+    if (!pageActive) return
+    const target = qTab && ALL_TABS.includes(qTab) ? qTab : pathTab
+    if (target) {
+      const next = resolveAllowedTab(target)
       setActiveTab(next)
       setVisited((prev) => (prev[next] ? prev : { ...prev, [next]: true }))
     }
-  }, [qTab, canBatch, isAuthenticated])
+  }, [qTab, pathTab, canBatch, isAuthenticated, pageActive])
 
   useEffect(() => {
     if (activeTab === 'user' && !canBatch) {
@@ -155,33 +175,35 @@ export default function ContentStudio(props: { defaultTab?: TabKey }) {
       </div>
 
       <div className="studio-content">
-        <div style={{ display: activeTab === 'parse' ? 'block' : 'none' }}>
-          <Parse />
-        </div>
+        {(visited.parse || activeTab === 'parse') && (
+          <KeepAliveTab active={activeTab === 'parse'}>
+            <Parse />
+          </KeepAliveTab>
+        )}
         {isAuthenticated && (visited.publish || activeTab === 'publish') && (
-          <div style={{ display: activeTab === 'publish' ? 'block' : 'none', padding: '14px 2px' }}>
+          <KeepAliveTab active={activeTab === 'publish'} style={{ padding: '14px 2px' }}>
             <DouyinPublishPanel />
-          </div>
+          </KeepAliveTab>
         )}
         {isAuthenticated && (visited.assets || activeTab === 'assets') && (
-          <div style={{ display: activeTab === 'assets' ? 'block' : 'none', padding: '14px 2px' }}>
+          <KeepAliveTab active={activeTab === 'assets'} style={{ padding: '14px 2px' }}>
             <MediaAssetLibrary sourcePlatform="douyin" uploadSource="douyin_upload" />
-          </div>
+          </KeepAliveTab>
         )}
         {canBatch && (visited.user || activeTab === 'user') && (
-          <div style={{ display: activeTab === 'user' ? 'block' : 'none' }}>
+          <KeepAliveTab active={activeTab === 'user'}>
             <UserBatch />
-          </div>
+          </KeepAliveTab>
         )}
         {isAuthenticated && (visited.library || activeTab === 'library') && (
-          <div style={{ display: activeTab === 'library' ? 'block' : 'none' }}>
+          <KeepAliveTab active={activeTab === 'library'}>
             <Library />
-          </div>
+          </KeepAliveTab>
         )}
         {isAuthenticated && (visited.me || activeTab === 'me') && (
-          <div style={{ display: activeTab === 'me' ? 'block' : 'none' }}>
+          <KeepAliveTab active={activeTab === 'me'}>
             <MyContent />
-          </div>
+          </KeepAliveTab>
         )}
       </div>
     </div>

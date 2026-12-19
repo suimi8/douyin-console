@@ -35,6 +35,58 @@ _WEB_RID_PATTERNS = (
 )
 _ANCHOR_RE = re.compile(r"[?&]anchor_id=(\d{6,25})")
 _ROOM_ID_Q_RE = re.compile(r"[?&]room_id=(\d{15,25})")
+# 手机端抖音分享短链（v.douyin.com/xxxx）及 302 跳转后的 reflow/share 直播页链接
+_SHORT_URL_RE = re.compile(r"https?://v\.douyin\.com/[A-Za-z0-9_-]+/?")
+_REFLOW_ROOM_RE = re.compile(r"(?:webcast/reflow|share/live|webcast/room)/(\d{15,25})")
+# 直播间推荐页 / 列表页把 web_rid 放在查询参数里, 路径是根路径 "/":
+#   https://live.douyin.com/?activity_name=&anchor_id=9397334925419
+#       &live_web_rid=566373024423&page_type=live_main_page
+# 上面按路径匹配的规则会整个漏掉, 必须单独识别 live_web_rid 参数。
+_LIVE_WEB_RID_Q_RE = re.compile(r"[?&]live_web_rid=(\d{6,15})")
+
+
+def expand_short_live_url(raw: str) -> str:
+    """将手机分享口令中的 ``https://v.douyin.com/xxxx/`` 极速 302 展开为真实跳转 URL（带缓存）。"""
+    m = _SHORT_URL_RE.search(str(raw or ""))
+    if not m:
+        return ""
+    short_url = m.group(0)
+    ckey = f"short:{short_url}"
+    cached = _CACHE.get(ckey)
+    if cached and time.time() - float(cached.get("at") or 0) < _CACHE_TTL_S:
+        return str(cached.get("target") or "")
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    target = ""
+    try:
+        ctx = ssl.create_default_context()
+        opener = urllib.request.build_opener(
+            urllib.request.HTTPSHandler(context=ctx),
+            _NoRedirect(),
+        )
+        req = urllib.request.Request(
+            short_url,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+                    "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
+                )
+            },
+        )
+        try:
+            with opener.open(req, timeout=6) as resp:
+                target = str(resp.geturl() or "")
+        except urllib.error.HTTPError as exc:
+            target = str(exc.headers.get("Location") or "")
+    except Exception:
+        target = ""
+
+    if target:
+        _CACHE[ckey] = {"target": target, "at": time.time()}
+    return target
 
 
 def web_rid_from_input(raw: str) -> str:
@@ -46,24 +98,42 @@ def web_rid_from_input(raw: str) -> str:
         m = pattern.search(s)
         if m:
             return m.group(1)
+    m = _LIVE_WEB_RID_Q_RE.search(s)
+    if m:
+        return m.group(1)
     if _WEB_RID_RE.match(s) and len(s) < 15:
         return s
     return ""
 
 
 def parse_live_url(raw: str) -> Dict[str, str]:
-    """解析直播间链接里的 web_rid / room_id / anchor_id（能拿到几个算几个）。"""
+    """解析直播间链接里的 web_rid / room_id / anchor_id（兼容 PC 链接、手机分享口令与 v.douyin.com 短链）。"""
     s = str(raw or "").strip()
     out = {"web_rid": "", "room_id": "", "anchor_id": ""}
     if not s:
         return out
-    out["web_rid"] = web_rid_from_input(s)
-    m = _ROOM_ID_Q_RE.search(s)
-    if m:
-        out["room_id"] = m.group(1)
-    m = _ANCHOR_RE.search(s)
-    if m:
-        out["anchor_id"] = m.group(1)
+
+    def _scan(text: str) -> None:
+        if not out["web_rid"]:
+            out["web_rid"] = web_rid_from_input(text)
+        if not out["room_id"]:
+            m_q = _ROOM_ID_Q_RE.search(text)
+            if m_q:
+                out["room_id"] = m_q.group(1)
+            else:
+                m_r = _REFLOW_ROOM_RE.search(text)
+                if m_r:
+                    out["room_id"] = m_r.group(1)
+        if not out["anchor_id"]:
+            m_a = _ANCHOR_RE.search(text)
+            if m_a:
+                out["anchor_id"] = m_a.group(1)
+
+    _scan(s)
+    if not out["room_id"] and not out["web_rid"] and _SHORT_URL_RE.search(s):
+        expanded = expand_short_live_url(s)
+        if expanded:
+            _scan(expanded)
     if s.isdigit():
         if len(s) >= 18:
             out["room_id"] = s
@@ -203,6 +273,46 @@ async def resolve_web_rid(web_rid: str, account_id: Optional[str] = None) -> Dic
         }
 
 
+async def _anchor_live_room(anchor_id: str, account_id: Optional[str] = None) -> Dict[str, Any]:
+    """用 anchor_id 查开播状态。
+
+    返回 ``{"room_id": str, "offline": bool, "title": str, "error": str}``：
+    · 在播 -> room_id 是 19 位真实房间号
+    · 未播 -> offline=True（抖音直播状态接口 user_live 为空）
+    """
+    out: Dict[str, Any] = {"room_id": "", "offline": False, "title": "", "error": ""}
+    aid = str(anchor_id or "").strip()
+    if not aid:
+        return out
+    try:
+        from .accounts import client_for
+        from .live import user_live_status
+
+        def _probe() -> Dict[str, Any]:
+            c, a = client_for(account_id)
+            return user_live_status(c, a, aid)
+
+        st = await asyncio.to_thread(_probe)
+        data = st.get("data")
+        groups = data if isinstance(data, list) else [data]
+        for grp in groups:
+            if not isinstance(grp, dict):
+                continue
+            for row in (grp.get("user_live") or []):
+                if not isinstance(row, dict):
+                    continue
+                rid = str(row.get("room_id") or row.get("room_id_str")
+                          or row.get("id_str") or "")
+                if rid.isdigit() and len(rid) >= 15:
+                    out["room_id"] = rid
+                    out["title"] = str(row.get("title") or "")
+                    return out
+        out["offline"] = True
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = "%s: %s" % (type(exc).__name__, str(exc)[:120])
+    return out
+
+
 async def resolve_any_live_input(raw: str, account_id: Optional[str] = None) -> Dict[str, Any]:
     """通用直播间入参智能归一解析器。
     
@@ -249,6 +359,28 @@ async def resolve_any_live_input(raw: str, account_id: Optional[str] = None) -> 
                 "error": "",
             }
         else:
+            # web_rid 解析失败时，用 anchor_id 判断"在播 / 未播"，
+            # 避免把"主播没开播"报成"无法解析链接"。
+            if anchor_id:
+                fb = await _anchor_live_room(anchor_id, account_id)
+                if fb.get("room_id"):
+                    return {
+                        "ok": True,
+                        "room_id": str(fb["room_id"]),
+                        "web_rid": web_rid,
+                        "anchor_id": anchor_id,
+                        "title": str(fb.get("title") or ""),
+                        "error": "",
+                    }
+                if fb.get("offline"):
+                    return {
+                        "ok": False,
+                        "room_id": "",
+                        "web_rid": web_rid,
+                        "anchor_id": anchor_id,
+                        "title": "",
+                        "error": "该主播当前未开播（抖音直播状态接口无数据），开播后重新抓取即可",
+                    }
             return {
                 "ok": False,
                 "room_id": "",

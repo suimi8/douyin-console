@@ -53,7 +53,14 @@ export async function getServerPublicKey(): Promise<CryptoKey | null> {
       } catch {}
 
       if (!spki) {
-        const res = await fetch('/api/security/public_key')
+        const ctl = new AbortController()
+        const timer = window.setTimeout(() => ctl.abort(), 8000)
+        let res: Response
+        try {
+          res = await fetch('/api/security/public_key', { signal: ctl.signal })
+        } finally {
+          window.clearTimeout(timer)
+        }
         if (!res.ok) return null
         const data: ServerPublicKeyResponse = await res.json()
         if (!data.spki) return null

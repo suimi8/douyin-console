@@ -1,0 +1,203 @@
+/* ============================================================
+   抖音采集分析控制台 · 现代前沿设计系统 (Design System)
+   Inspired by Linear, Raycast & Vercel Design Language
+   ------------------------------------------------------------
+   版式约定
+   - .shell  : 页面容器，统一 max-width + 居中
+   - .stack  : 纵向排布，统一 gap
+   - .grid-* : 栅格，列宽有上限，避免某列撑爆
+   - .card-bd: 内部纵向节奏由 --bd-gap 控制
+   断点：1440 / 1400 / 1180 / 1024 / 820 / 680
+   ============================================================ */
+
+/* ------------------------------------------------------------
+   色彩与设计令牌 (Design Tokens)
+   暗黑主题 (Dark Mode) - 默认：深邃沉稳暗蓝黑与锌黑体系
+   ------------------------------------------------------------ */
+:root {
+  /* 背景层级体系 */
+  --bg: #0b0f17;
+  --bg2: #111827;
+  --bg3: #1e293b;
+  --bg4: #283548;
+
+  /* 边框体系 (细腻高光与半透明分隔线) */
+  --line: rgba(255, 255, 255, 0.08);
+  --line-soft: rgba(255, 255, 255, 0.04);
+  --line-strong: rgba(255, 255, 255, 0.16);
+
+  /* 文字层级 (高对比、清晰字重) */
+  --fg: #f8fafc;
+  --fg2: #94a3b8;
+  --fg3: #64748b;
+
+  /* 语义与状态色 (Emerald / Amber / Rose / Sky) */
+  --ok: #10b981;
+  --ok-bg: rgba(16, 185, 129, 0.12);
+  --ok-line: rgba(16, 185, 129, 0.28);
+
+  --warn: #f59e0b;
+  --warn-bg: rgba(245, 158, 11, 0.12);
+  --warn-line: rgba(245, 158, 11, 0.28);
+
+  --bad: #f43f5e;
+  --err-bg: rgba(244, 63, 94, 0.12);
+  --err-line: rgba(244, 63, 94, 0.28);
+  --err-fg: #fda4af;
+
+  --info: #0ea5e9;
+  --info-bg: rgba(14, 165, 233, 0.12);
+  --info-line: rgba(14, 165, 233, 0.28);
+
+  /* 核心强调色与科技蓝渐变 (Electric Blue) */
+  --accent: #60a5fa;
+  --accent-solid: #3b82f6;
+  --accent-gradient: linear-gradient(135deg, #3b82f6 0%, #60a5fa 100%);
+  --accent-glow: 0 0 20px -3px rgba(59, 130, 246, 0.35);
+
+  /* 导航高亮 */
+  --nav-on-bg: rgba(59, 130, 246, 0.12);
+  --nav-on-fg: #93c5fd;
+
+  /* 圆角与阴影 */
+  --radius: 10px;
+  --radius-sm: 6px;
+  --radius-lg: 14px;
+  --shadow: 0 20px 50px -10px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-card: 0 4px 20px -2px rgba(0, 0, 0, 0.32);
+  --shadow-sm: 0 2px 8px -1px rgba(0, 0, 0, 0.25);
+
+  /* 细滑半透明滚动条 */
+  --scroll-thumb: rgba(148, 163, 184, 0.25);
+  --scroll-thumb-hover: rgba(148, 163, 184, 0.45);
+
+  /* 动效曲线与持续时间 */
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration: 0.2s;
+
+  /* 版式尺度 */
+  --shell-max: 1680px;
+  --gap: 16px;
+  --gap-sm: 10px;
+  --bd-gap: 12px;
+  --pad-x: 16px;
+  --nav-w: 224px;
+
+  /* 标准层级令牌 (Z-Index Scale) */
+  --z-sticky: 40;
+  --z-topbar: 60;
+  --z-drawer: 70;
+  --z-popover: 1200;
+  --z-modal: 1300;
+  --z-toast: 1400;
+
+  color-scheme: dark;
+
+  /* 语义别名支持 (全兼容深浅主题) */
+  --bg-primary: var(--bg);
+  --bg-secondary: var(--bg2);
+  --bg-elevated: var(--bg3);
+  --text-primary: var(--fg);
+  --text-secondary: var(--fg2);
+  --text-muted: var(--fg3);
+  --border-color: var(--line);
+  --primary: var(--accent);
+  --border: var(--line);
+  --panel: var(--bg2);
+  --muted: var(--fg3);
+  --bg-subtle: var(--bg3);
+  --bg-card: var(--bg2);
+  --text-main: var(--fg);
+  --text-subtle: var(--fg2);
+  --bg-2: var(--bg2);
+  --bg-3: var(--bg3);
+  --bg-success: var(--ok-bg);
+  --bg-warn: var(--warn-bg);
+  --text-warn: var(--warn);
+  --border-warn: var(--warn-line);
+  --bad-bg: var(--err-bg);
+  --err: var(--bad);
+  --accent-soft: var(--nav-on-bg);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --side-w: var(--nav-w);
+}
+
+/* ------------------------------------------------------------
+   明亮主题 (Light Mode) - 纯净通透暖白与浅灰体系
+   ------------------------------------------------------------ */
+[data-theme="light"] {
+  --bg: #f8fafc;
+  --bg2: #ffffff;
+  --bg3: #f1f5f9;
+  --bg4: #e2e8f0;
+
+  --line: rgba(15, 23, 42, 0.08);
+  --line-soft: rgba(15, 23, 42, 0.04);
+  --line-strong: rgba(15, 23, 42, 0.16);
+
+  --fg: #0f172a;
+  --fg2: #475569;
+  --fg3: #94a3b8;
+
+  --ok: #059669;
+  --ok-bg: #ecfdf5;
+  --ok-line: #a7f3d0;
+
+  --warn: #d97706;
+  --warn-bg: #fffbeb;
+  --warn-line: #fde68a;
+
+  --bad: #e11d48;
+  --err-bg: #fff1f2;
+  --err-line: #fecdd3;
+  --err-fg: #be123c;
+
+  --info: #0284c7;
+  --info-bg: #f0f9ff;
+  --info-line: #bae6fd;
+
+  --accent: #2563eb;
+  --accent-solid: #2563eb;
+  --accent-gradient: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%);
+  --accent-glow: 0 0 20px -3px rgba(37, 99, 235, 0.25);
+
+  --nav-on-bg: #eff6ff;
+  --nav-on-fg: #1d4ed8;
+
+  --scroll-thumb: rgba(15, 23, 42, 0.16);
+  --scroll-thumb-hover: rgba(15, 23, 42, 0.3);
+
+  --shadow: 0 16px 40px -6px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  --shadow-card: 0 2px 12px -1px rgba(15, 23, 42, 0.05), 0 0 0 1px rgba(15, 23, 42, 0.05);
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.04);
+  color-scheme: light;
+
+  /* 语义别名支持 (全兼容深浅主题) */
+  --bg-primary: var(--bg);
+  --bg-secondary: var(--bg2);
+  --bg-elevated: var(--bg3);
+  --text-primary: var(--fg);
+  --text-secondary: var(--fg2);
+  --text-muted: var(--fg3);
+  --border-color: var(--line);
+  --primary: var(--accent);
+  --border: var(--line);
+  --panel: var(--bg2);
+  --muted: var(--fg3);
+  --bg-subtle: var(--bg3);
+  --bg-card: var(--bg2);
+  --text-main: var(--fg);
+  --text-subtle: var(--fg2);
+  --bg-2: var(--bg2);
+  --bg-3: var(--bg3);
+  --bg-success: var(--ok-bg);
+  --bg-warn: var(--warn-bg);
+  --text-warn: var(--warn);
+  --border-warn: var(--warn-line);
+  --bad-bg: var(--err-bg);
+  --err: var(--bad);
+  --accent-soft: var(--nav-on-bg);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --side-w: var(--nav-w);
+}
+

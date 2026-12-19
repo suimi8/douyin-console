@@ -1,12 +1,16 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import { api, ApiError } from '../api'
+import { usePageActive } from '../app/PageActivityContext'
 import type { SaaSUser } from '../types'
 import { useAuth } from '../AuthContext'
 import PageSettings from '../components/settings/PageSettings'
 import { toast } from '../components/Toast'
+import { getLocaleTag, t, useLang } from '../i18n'
 
 export default function UserManagement() {
+  useLang()
+  const pageActive = usePageActive()
   const { user: currentUser } = useAuth()
   const [users, setUsers] = useState<SaaSUser[]>([])
   const [loading, setLoading] = useState(true)
@@ -54,6 +58,58 @@ export default function UserManagement() {
   const [batchResetTodayQuota, setBatchResetTodayQuota] = useState<boolean>(false)
   const [batchBusy, setBatchBusy] = useState(false)
 
+  // 行内「更多」操作下拉菜单状态（Portal 定位，避免被表格 overflow 裁切）
+  const [actionMenu, setActionMenu] = useState<{ user: SaaSUser; top: number; left: number; openUp: boolean } | null>(null)
+
+  const openRowActionMenu = (u: SaaSUser, anchorEl: HTMLButtonElement) => {
+    if (actionMenu?.user.id === u.id) {
+      setActionMenu(null)
+      return
+    }
+    const rect = anchorEl.getBoundingClientRect()
+    const menuWidth = 148
+    const menuHeight = 128
+    const openUp = rect.bottom + menuHeight + 12 > window.innerHeight && rect.top > menuHeight + 12
+    const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8))
+    const top = openUp ? rect.top - 6 : rect.bottom + 6
+    setActionMenu({ user: u, top, left, openUp })
+  }
+
+  useEffect(() => {
+    if (!actionMenu) return
+    const close = () => setActionMenu(null)
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('[data-user-action-menu="true"]')) return
+      setActionMenu(null)
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('resize', close)
+    window.addEventListener('scroll', close, true)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', close, true)
+    }
+  }, [actionMenu])
+
+  useEffect(() => {
+    if (!pageActive) {
+      setActionMenu(null)
+      return
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (actionMenu) setActionMenu(null)
+      else if (vipTargetUser && !vipBusy) setVipTargetUser(null)
+      else if (resetTargetUser && !resetBusy) setResetTargetUser(null)
+      else if (showCreateModal && !createBusy) setShowCreateModal(false)
+      else if (showBatchVipModal && !batchBusy) setShowBatchVipModal(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [pageActive, actionMenu, vipTargetUser, vipBusy, resetTargetUser, resetBusy, showCreateModal, createBusy, showBatchVipModal, batchBusy])
+
   const fetchUsers = useCallback(async () => {
     setLoading(true)
     setError(null)
@@ -66,7 +122,7 @@ export default function UserManagement() {
       if (err instanceof ApiError) {
         setError(err.message)
       } else {
-        setError('获取用户列表失败')
+        setError(t('acctOps.users.loadErr'))
       }
     } finally {
       setLoading(false)
@@ -151,12 +207,12 @@ export default function UserManagement() {
       const res = await api.post<{ ok: boolean; success_count: number }>('/api/admin/users/batch_vip', payload)
       setShowBatchVipModal(false)
       setSelectedUserIds(new Set())
-      setSuccess(`已成功为 ${res.success_count || selectedUserIds.size} 位用户批量调整会员等级！`)
+      setSuccess(t('acctOps.users.batchVipOk', { n: res.success_count || selectedUserIds.size }))
       setTimeout(() => setSuccess(null), 3500)
       fetchUsers()
     } catch (err) {
       if (err instanceof ApiError) setError(err.message)
-      else setError('批量更新会员等级失败')
+      else setError(t('acctOps.users.batchVipFail'))
     } finally {
       setBatchBusy(false)
     }
@@ -166,8 +222,8 @@ export default function UserManagement() {
   const handleBatchToggleStatus = async (status: 'active' | 'disabled') => {
     if (!selectedUserIds.size) return
     const count = selectedUserIds.size
-    const actionLabel = status === 'active' ? '启用' : '禁用'
-    if (!confirm(`确认要批量 [${actionLabel}] 选中的 ${count} 位用户吗？`)) return
+    const actionLabel = status === 'active' ? t('acctOps.users.actEnable') : t('acctOps.users.actDisable')
+    if (!confirm(t('acctOps.users.confirmBatchStatus', { action: actionLabel, n: count }))) return
 
     try {
       const res = await api.post<{ ok: boolean; success_count: number }>('/api/admin/users/batch_status', {
@@ -175,11 +231,11 @@ export default function UserManagement() {
         status,
       })
       setSelectedUserIds(new Set())
-      setSuccess(`已成功批量${actionLabel} ${res.success_count || count} 位用户！`)
+      setSuccess(t('acctOps.users.batchStatusOk', { action: actionLabel, n: res.success_count || count }))
       setTimeout(() => setSuccess(null), 3500)
       fetchUsers()
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : `批量${actionLabel}失败`)
+      toast.error(err instanceof ApiError ? err.message : t('acctOps.users.batchStatusFail', { action: actionLabel }))
     }
   }
 
@@ -187,17 +243,17 @@ export default function UserManagement() {
   const handleBatchResetQuota = async () => {
     if (!selectedUserIds.size) return
     const count = selectedUserIds.size
-    if (!confirm(`确认要将选中的 ${count} 位用户的今日已用配额清零吗？`)) return
+    if (!confirm(t('acctOps.users.confirmBatchQuota', { n: count }))) return
 
     try {
       const res = await api.post<{ ok: boolean; success_count: number }>('/api/admin/users/batch_reset_quota', {
         user_ids: Array.from(selectedUserIds),
       })
-      setSuccess(`已成功为 ${res.success_count || count} 位用户重置今日配额！`)
+      setSuccess(t('acctOps.users.batchQuotaOk', { n: res.success_count || count }))
       setTimeout(() => setSuccess(null), 3500)
       fetchUsers()
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '批量重置配额失败')
+      toast.error(err instanceof ApiError ? err.message : t('acctOps.users.batchQuotaFail'))
     }
   }
 
@@ -205,7 +261,7 @@ export default function UserManagement() {
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!newUsername.trim() || !newPassword.trim()) {
-      setError('用户名和密码不能为空')
+      setError(t('acctOps.users.emptyCreds'))
       return
     }
     setCreateBusy(true)
@@ -224,12 +280,12 @@ export default function UserManagement() {
       setNewPassword('')
       setNewNote('')
       setNewVipLevel(0)
-      setSuccess('租户用户及初始会员等级创建成功')
+      setSuccess(t('acctOps.users.createOk'))
       setTimeout(() => setSuccess(null), 3000)
       fetchUsers()
     } catch (err) {
       if (err instanceof ApiError) setError(err.message)
-      else setError('创建用户失败')
+      else setError(t('acctOps.users.createFail'))
     } finally {
       setCreateBusy(false)
     }
@@ -238,34 +294,34 @@ export default function UserManagement() {
   const handleToggleStatus = async (target: SaaSUser) => {
     const nextStatus = target.status === 'active' ? 'disabled' : 'active'
     if (target.username === 'admin' || target.id === 'admin') {
-      toast.warn('系统主管理员不能被禁用')
+      toast.warn(t('acctOps.users.adminNoDisable'))
       return
     }
-    if (!confirm(`确认要将用户 "${target.username}" 的状态改为 [${nextStatus === 'active' ? '正常' : '禁用'}] 吗？`)) {
+    if (!confirm(t('acctOps.users.confirmStatus', { name: target.username, status: nextStatus === 'active' ? t('acctOps.users.stActive') : t('acctOps.users.stDisabled') }))) {
       return
     }
     try {
       await api.patch(`/api/admin/users/${target.id}`, { status: nextStatus })
       fetchUsers()
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '更新用户状态失败')
+      toast.error(err instanceof ApiError ? err.message : t('acctOps.users.statusFail'))
     }
   }
 
   const handleToggleRole = async (target: SaaSUser) => {
     const nextRole = target.role === 'admin' ? 'user' : 'admin'
     if (target.username === 'admin' || target.id === 'admin') {
-      toast.warn('系统主管理员角色不可更改')
+      toast.warn(t('acctOps.users.adminNoRole'))
       return
     }
-    if (!confirm(`确认要将用户 "${target.username}" 的角色更改为 [${nextRole === 'admin' ? '管理员' : '普通会员'}] 吗？`)) {
+    if (!confirm(t('acctOps.users.confirmRole', { name: target.username, role: nextRole === 'admin' ? t('acctOps.auditLog.roleAdmin') : t('acctOps.users.roleNormal') }))) {
       return
     }
     try {
       await api.patch(`/api/admin/users/${target.id}`, { role: nextRole })
       fetchUsers()
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '更新用户角色失败')
+      toast.error(err instanceof ApiError ? err.message : t('acctOps.users.roleFail'))
     }
   }
 
@@ -277,10 +333,10 @@ export default function UserManagement() {
       await api.patch(`/api/admin/users/${resetTargetUser.id}`, { password: resetPassword.trim() })
       setResetTargetUser(null)
       setResetPassword('')
-      setSuccess(`已成功为 "${resetTargetUser.username}" 重置密码`)
+      setSuccess(t('acctOps.users.resetPwdOk', { name: resetTargetUser.username }))
       setTimeout(() => setSuccess(null), 3000)
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '重置密码失败')
+      toast.error(err instanceof ApiError ? err.message : t('acctOps.users.resetPwdFail'))
     } finally {
       setResetBusy(false)
     }
@@ -326,11 +382,11 @@ export default function UserManagement() {
 
       await api.patch(`/api/admin/users/${vipTargetUser.id}/vip`, payload)
       setVipTargetUser(null)
-      setSuccess(`用户 "${vipTargetUser.username}" 的会员特权与配额配置已更新`)
+      setSuccess(t('acctOps.users.vipUpdateOk', { name: vipTargetUser.username }))
       setTimeout(() => setSuccess(null), 3000)
       fetchUsers()
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '更新会员配置失败')
+      toast.error(err instanceof ApiError ? err.message : t('acctOps.users.vipUpdateFail'))
     } finally {
       setVipBusy(false)
     }
@@ -338,27 +394,27 @@ export default function UserManagement() {
 
   const handleDeleteUser = async (target: SaaSUser) => {
     if (target.username === 'admin' || target.id === 'admin') {
-      toast.warn('系统主管理员不可删除')
+      toast.warn(t('acctOps.users.adminNoDelete'))
       return
     }
-    if (!confirm(`危险操作！确认要彻底删除用户 "${target.username}" 吗？该用户名下的所有抖音账号数据也将被同步清理！`)) {
+    if (!confirm(t('acctOps.users.confirmDelete', { name: target.username }))) {
       return
     }
     try {
       await api.delete(`/api/admin/users/${target.id}`)
-      setSuccess(`用户 "${target.username}" 已被删除`)
+      setSuccess(t('acctOps.users.deleteOk', { name: target.username }))
       setTimeout(() => setSuccess(null), 3000)
       fetchUsers()
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '删除用户失败')
+      toast.error(err instanceof ApiError ? err.message : t('acctOps.users.deleteFail'))
     }
   }
 
   if (currentUser?.role !== 'admin') {
     return (
       <div className="card" style={{ padding: 32, textAlign: 'center' }}>
-        <h3>权限不足</h3>
-        <p style={{ color: 'var(--text-muted)' }}>只有系统管理员 (admin) 拥有权限访问租户会员管控后台。</p>
+        <h3>{t('acctOps.users.noPermTitle')}</h3>
+        <p style={{ color: 'var(--text-muted)' }}>{t('acctOps.users.noPermDesc')}</p>
       </div>
     )
   }
@@ -366,27 +422,38 @@ export default function UserManagement() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {/* Top Banner */}
-      <div className="card" style={{ padding: '20px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16 }}>
-        <div>
+      <div
+        className="card"
+        style={{
+          padding: '18px 24px',
+          display: 'flex',
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: 12,
+        }}
+      >
+        <div style={{ minWidth: 0 }}>
           <h2 style={{ margin: '0 0 6px', fontSize: 20, fontWeight: 700 }}>
-            SaaS 租户与会员管理
+            {t('acctOps.users.title')}
           </h2>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
-            严格多租户数据隔离 · 四级 VIP 会员体系与特权配额管控 · 支持批量改级、状态启停与配额重置
+            {t('acctOps.users.subtitle')}
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', flexShrink: 0 }}>
           <PageSettings
             prefixes={['guest.']}
-            buttonLabel="⚙️ 游客试用参数"
+            buttonLabel={t('acctOps.users.guestBtn')}
             buttonKind="default"
-            title="游客与试用模式设置"
+            title={t('acctOps.users.guestTitle')}
           />
           <button className="btn btn-secondary" onClick={fetchUsers} disabled={loading}>
-            {loading ? '刷新中...' : '刷新列表'}
+            {loading ? t('acctOps.adminAccts.refreshing') : t('acctOps.users.refreshBtn')}
           </button>
           <button className="btn btn-primary" onClick={() => setShowCreateModal(true)}>
-            + 新建租户用户
+            {t('acctOps.users.createBtn')}
           </button>
         </div>
       </div>
@@ -426,41 +493,41 @@ export default function UserManagement() {
               className="input"
               value={filterKeyword}
               onChange={(e) => setFilterKeyword(e.target.value)}
-              placeholder="🔍 搜索租户用户名、ID、备注..."
+              placeholder={t('acctOps.users.searchPh')}
               style={{ width: '100%', padding: '6px 12px', fontSize: 13 }}
             />
           </div>
 
           {/* 会员等级筛选 */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ fontSize: 12, color: 'var(--fg2)', whiteSpace: 'nowrap' }}>会员等级:</span>
+            <span style={{ fontSize: 12, color: 'var(--fg2)', whiteSpace: 'nowrap' }}>{t('acctOps.users.tierLabel')}</span>
             <select
               className="input"
               value={filterVipLevel}
               onChange={(e) => setFilterVipLevel(e.target.value)}
               style={{ padding: '5px 10px', fontSize: 12, minWidth: 140 }}
             >
-              <option value="all">全部会员等级</option>
-              <option value="0">🌱 VIP0 免费体验版</option>
-              <option value="1">⭐ VIP1 创作者专业版</option>
-              <option value="2">💎 VIP2 团队旗舰版</option>
-              <option value="3">👑 VIP3 企业独享版</option>
-              <option value="admin">🛡️ 系统主管理员</option>
+              <option value="all">{t('acctOps.users.allTiers')}</option>
+              <option value="0">{t('acctOps.users.optVip0')}</option>
+              <option value="1">{t('acctOps.users.optVip1')}</option>
+              <option value="2">{t('acctOps.users.optVip2')}</option>
+              <option value="3">{t('acctOps.users.optVip3')}</option>
+              <option value="admin">{t('acctOps.users.optAdmin')}</option>
             </select>
           </div>
 
           {/* 状态筛选 */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ fontSize: 12, color: 'var(--fg2)', whiteSpace: 'nowrap' }}>账号状态:</span>
+            <span style={{ fontSize: 12, color: 'var(--fg2)', whiteSpace: 'nowrap' }}>{t('acctOps.users.statusLabel')}</span>
             <select
               className="input"
               value={filterStatus}
               onChange={(e) => setFilterStatus(e.target.value)}
               style={{ padding: '5px 10px', fontSize: 12, minWidth: 110 }}
             >
-              <option value="all">全部状态</option>
-              <option value="active">正常 (active)</option>
-              <option value="disabled">已禁用 (disabled)</option>
+              <option value="all">{t('acctOps.myAudit.allStatuses')}</option>
+              <option value="active">{t('acctOps.users.optActive')}</option>
+              <option value="disabled">{t('acctOps.users.optDisabled')}</option>
             </select>
           </div>
 
@@ -475,13 +542,13 @@ export default function UserManagement() {
               }}
               style={{ fontSize: 12, padding: '4px 8px' }}
             >
-              重置筛选
+              {t('acctOps.users.resetFilter')}
             </button>
           )}
         </div>
 
         <div style={{ fontSize: 12, color: 'var(--fg2)', whiteSpace: 'nowrap' }}>
-          共 <strong>{users.length}</strong> 位租户，当前筛选出 <strong>{filteredUsers.length}</strong> 位
+          {t('acctOps.users.filterCount', { total: users.length, shown: filteredUsers.length })}
         </div>
       </div>
 
@@ -502,7 +569,7 @@ export default function UserManagement() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ fontSize: 16 }}>📋</span>
             <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--fg)' }}>
-              已选中 <span style={{ color: '#3b82f6', fontSize: 15 }}>{selectedUserIds.size}</span> 位租户用户
+              {t('acctOps.users.selectedCount', { n: selectedUserIds.size })}
             </span>
           </div>
 
@@ -513,7 +580,7 @@ export default function UserManagement() {
               onClick={() => setShowBatchVipModal(true)}
               style={{ fontSize: 12, padding: '5px 14px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
             >
-              ⭐ 批量配置会员等级
+              {t('acctOps.users.batchVipBtn')}
             </button>
 
             <button
@@ -522,7 +589,7 @@ export default function UserManagement() {
               onClick={() => handleBatchToggleStatus('active')}
               style={{ fontSize: 12, padding: '5px 12px', color: '#10b981' }}
             >
-              ✅ 批量启用
+              {t('acctOps.users.batchEnableBtn')}
             </button>
 
             <button
@@ -531,7 +598,7 @@ export default function UserManagement() {
               onClick={() => handleBatchToggleStatus('disabled')}
               style={{ fontSize: 12, padding: '5px 12px', color: '#ef4444' }}
             >
-              ⛔ 批量禁用
+              {t('acctOps.users.batchDisableBtn')}
             </button>
 
             <button
@@ -540,7 +607,7 @@ export default function UserManagement() {
               onClick={handleBatchResetQuota}
               style={{ fontSize: 12, padding: '5px 12px' }}
             >
-              🔄 批量重置配额
+              {t('acctOps.users.batchResetQuotaBtn')}
             </button>
 
             <button
@@ -549,7 +616,7 @@ export default function UserManagement() {
               onClick={() => setSelectedUserIds(new Set())}
               style={{ fontSize: 12, padding: '5px 10px', color: 'var(--fg3)' }}
             >
-              ✕ 取消全选
+              {t('acctOps.users.clearSelBtn')}
             </button>
           </div>
         </div>
@@ -557,285 +624,374 @@ export default function UserManagement() {
 
       {/* User Table */}
       <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: 13 }}>
-          <thead>
-            <tr style={{ background: 'var(--bg-secondary, rgba(0,0,0,0.03))', borderBottom: '1px solid var(--border-color)' }}>
-              {/* Checkbox Header */}
-              <th style={{ padding: '14px 12px 14px 18px', width: 40 }}>
-                <input
-                  type="checkbox"
-                  checked={isAllSelected}
-                  onChange={toggleSelectAll}
-                  disabled={selectableUsers.length === 0}
-                  title="全选/取消全选筛选结果 (排除管理员)"
-                  style={{ cursor: 'pointer' }}
-                />
-              </th>
-              <th style={{ padding: '14px 12px', fontWeight: 600 }}>用户名</th>
-              <th style={{ padding: '14px 12px', fontWeight: 600 }}>角色</th>
-              <th style={{ padding: '14px 12px', fontWeight: 600 }}>会员等级</th>
-              <th style={{ padding: '14px 12px', fontWeight: 600 }}>到期时间</th>
-              <th style={{ padding: '14px 12px', fontWeight: 600 }}>今日解析额度</th>
-              <th style={{ padding: '14px 12px', fontWeight: 600 }}>账号托管上限</th>
-              <th style={{ padding: '14px 12px', fontWeight: 600 }}>状态</th>
-              <th style={{ padding: '14px 18px', fontWeight: 600, textAlign: 'right' }}>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredUsers.map((u) => {
-              const isMainAdmin = u.username === 'admin' || u.id === 'admin'
-              const vipLvl = u.vip_level ?? 0
-              const badge = u.vip_badge || (u.role === 'admin' ? '👑 管理员' : 'VIP0 体验')
-              const isUnlimitedQuota = u.quota_daily_limit === -1 || u.role === 'admin'
-              const isSelected = selectedUserIds.has(u.id)
+        <div style={{ overflowX: 'auto', width: '100%' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: 13 }}>
+            <thead>
+              <tr style={{ background: 'var(--bg-secondary, rgba(0,0,0,0.03))', borderBottom: '1px solid var(--border-color)' }}>
+                {/* Checkbox Header */}
+                <th style={{ padding: '12px 8px 12px 16px', width: 38, whiteSpace: 'nowrap' }}>
+                  <input
+                    type="checkbox"
+                    checked={isAllSelected}
+                    onChange={toggleSelectAll}
+                    disabled={selectableUsers.length === 0}
+                    title={t('acctOps.users.selectAllTitle')}
+                    style={{ cursor: 'pointer' }}
+                  />
+                </th>
+                <th style={{ padding: '12px 10px', fontWeight: 600, whiteSpace: 'nowrap' }}>{t('acctOps.users.colUsername')}</th>
+                <th style={{ padding: '12px 10px', fontWeight: 600, whiteSpace: 'nowrap' }}>{t('acctOps.users.colRole')}</th>
+                <th style={{ padding: '12px 10px', fontWeight: 600, whiteSpace: 'nowrap' }}>{t('acctOps.users.colTier')}</th>
+                <th style={{ padding: '12px 10px', fontWeight: 600, whiteSpace: 'nowrap' }}>{t('acctOps.users.colExpire')}</th>
+                <th style={{ padding: '12px 10px', fontWeight: 600, whiteSpace: 'nowrap' }} title={t('acctOps.users.colQuotaTitle')}>{t('acctOps.users.colQuota')}</th>
+                <th style={{ padding: '12px 10px', fontWeight: 600, whiteSpace: 'nowrap' }} title={t('acctOps.users.colCapTitle')}>{t('acctOps.users.colCap')}</th>
+                <th style={{ padding: '12px 10px', fontWeight: 600, whiteSpace: 'nowrap' }}>{t('acctOps.adminAccts.colStatus')}</th>
+                <th style={{ padding: '12px 16px 12px 10px', fontWeight: 600, textAlign: 'right', whiteSpace: 'nowrap' }}>{t('acctOps.adminAccts.colActions')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredUsers.map((u) => {
+                const isMainAdmin = u.username === 'admin' || u.id === 'admin'
+                const vipLvl = u.vip_level ?? 0
+                const badge = u.vip_badge || (u.role === 'admin' ? t('acctOps.users.adminBadgeShort') : t('acctOps.pc.vip0Trial'))
+                const isUnlimitedQuota = u.quota_daily_limit === -1 || u.role === 'admin'
+                const isSelected = selectedUserIds.has(u.id)
 
-              return (
-                <tr
-                  key={u.id}
-                  style={{
-                    borderBottom: '1px solid var(--border-color)',
-                    background: isSelected ? 'rgba(59, 130, 246, 0.05)' : undefined
-                  }}
-                >
-                  {/* Checkbox per row */}
-                  <td style={{ padding: '14px 12px 14px 18px' }}>
-                    <input
-                      type="checkbox"
-                      checked={isSelected}
-                      onChange={() => toggleSelectUser(u.id)}
-                      disabled={isMainAdmin}
-                      style={{ cursor: isMainAdmin ? 'not-allowed' : 'pointer' }}
-                      title={isMainAdmin ? '主管理员账号不可批量操作' : '选择用户'}
-                    />
-                  </td>
+                return (
+                  <tr
+                    key={u.id}
+                    style={{
+                      borderBottom: '1px solid var(--border-color)',
+                      background: isSelected ? 'rgba(59, 130, 246, 0.05)' : undefined
+                    }}
+                  >
+                    {/* Checkbox per row */}
+                    <td style={{ padding: '12px 8px 12px 16px', whiteSpace: 'nowrap' }}>
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectUser(u.id)}
+                        disabled={isMainAdmin}
+                        style={{ cursor: isMainAdmin ? 'not-allowed' : 'pointer' }}
+                        title={isMainAdmin ? t('acctOps.users.mainAdminNoBatch') : t('acctOps.users.selectUserTitle')}
+                      />
+                    </td>
 
-                  {/* Username */}
-                  <td style={{ padding: '14px 12px', fontWeight: 600 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <div style={{
-                        width: 28,
-                        height: 28,
-                        borderRadius: '50%',
-                        background: u.role === 'admin' ? '#8b5cf6' : '#3b82f6',
-                        color: '#fff',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        fontSize: 12,
-                        fontWeight: 700
-                      }}>
-                        {u.username.slice(0, 1).toUpperCase()}
-                      </div>
-                      <div>
-                        {u.username}
-                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{u.id}</div>
-                      </div>
-                    </div>
-                  </td>
-
-                  {/* Role */}
-                  <td style={{ padding: '14px 12px' }}>
-                    <span style={{
-                      padding: '3px 8px',
-                      borderRadius: 12,
-                      fontSize: 12,
-                      fontWeight: 600,
-                      background: u.role === 'admin' ? 'rgba(139, 92, 246, 0.15)' : 'rgba(59, 130, 246, 0.15)',
-                      color: u.role === 'admin' ? '#8b5cf6' : '#3b82f6'
-                    }}>
-                      {u.role === 'admin' ? '系统管理员' : 'SaaS 会员'}
-                    </span>
-                  </td>
-
-                  {/* VIP Level */}
-                  <td style={{ padding: '14px 12px' }}>
-                    <span style={{
-                      padding: '3px 8px',
-                      borderRadius: 12,
-                      fontSize: 12,
-                      fontWeight: 700,
-                      background: u.role === 'admin'
-                        ? 'rgba(139, 92, 246, 0.12)'
-                        : vipLvl >= 3
-                        ? 'rgba(168, 85, 247, 0.12)'
-                        : vipLvl === 2
-                        ? 'rgba(245, 158, 11, 0.12)'
-                        : vipLvl === 1
-                        ? 'rgba(59, 130, 246, 0.12)'
-                        : 'rgba(100, 116, 139, 0.12)',
-                      color: u.role === 'admin'
-                        ? '#8b5cf6'
-                        : vipLvl >= 3
-                        ? '#9333ea'
-                        : vipLvl === 2
-                        ? '#d97706'
-                        : vipLvl === 1
-                        ? '#2563eb'
-                        : '#64748b'
-                    }}>
-                      {badge}
-                    </span>
-                  </td>
-
-                  {/* Expiration */}
-                  <td style={{ padding: '14px 12px', fontSize: 12, color: 'var(--fg2)' }}>
-                    {u.role === 'admin' ? (
-                      <span style={{ color: '#10b981', fontWeight: 600 }}>永久有效</span>
-                    ) : u.vip_expire_at ? (
-                      <div>
-                        <div>{new Date(u.vip_expire_at * 1000).toLocaleDateString()}</div>
-                        <div style={{ fontSize: 11, color: (u.days_left ?? 0) <= 3 ? '#ef4444' : 'var(--fg3)' }}>
-                          剩余 {u.days_left ?? 0} 天
-                        </div>
-                      </div>
-                    ) : (
-                      <span style={{ color: 'var(--fg3)' }}>永久体验</span>
-                    )}
-                  </td>
-
-                  {/* Quota */}
-                  <td style={{ padding: '14px 12px' }}>
-                    {isUnlimitedQuota ? (
-                      <span style={{ color: '#10b981', fontWeight: 600, fontSize: 12 }}>无限制</span>
-                    ) : (
-                      <div>
-                        <div style={{ fontSize: 12 }}>
-                          <span style={{ fontWeight: 700, color: (u.quota_daily_used ?? 0) >= (u.quota_daily_limit ?? 20) ? '#ef4444' : '#3b82f6' }}>
-                            {u.quota_daily_used ?? 0}
-                          </span>
-                          {' / '}
-                          {u.quota_daily_limit ?? 20} 次
-                        </div>
+                    {/* Username */}
+                    <td style={{ padding: '12px 10px', fontWeight: 600 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                         <div style={{
-                          width: 80,
-                          height: 4,
-                          borderRadius: 2,
-                          background: 'var(--line)',
-                          marginTop: 4,
-                          overflow: 'hidden'
+                          width: 28,
+                          height: 28,
+                          flexShrink: 0,
+                          borderRadius: '50%',
+                          background: u.role === 'admin' ? '#8b5cf6' : '#3b82f6',
+                          color: '#fff',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          fontSize: 12,
+                          fontWeight: 700
                         }}>
-                          <div style={{
-                            width: `${Math.min(100, Math.round(((u.quota_daily_used ?? 0) / (u.quota_daily_limit ?? 20)) * 100))}%`,
-                            height: '100%',
-                            background: (u.quota_daily_used ?? 0) >= (u.quota_daily_limit ?? 20) ? '#ef4444' : '#3b82f6'
-                          }} />
+                          {u.username.slice(0, 1).toUpperCase()}
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ maxWidth: 136, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={u.username}>
+                            {u.username}
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)', maxWidth: 136, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={u.id}>
+                            {u.id}
+                          </div>
                         </div>
                       </div>
-                    )}
-                  </td>
+                    </td>
 
-                  {/* Max Accounts */}
-                  <td style={{ padding: '14px 12px', fontSize: 12 }}>
-                    <strong>{u.role === 'admin' ? '无限制' : `${u.max_accounts ?? 1} 个`}</strong>
-                  </td>
+                    {/* Role */}
+                    <td style={{ padding: '12px 10px', whiteSpace: 'nowrap' }}>
+                      <span style={{
+                        display: 'inline-block',
+                        whiteSpace: 'nowrap',
+                        padding: '3px 8px',
+                        borderRadius: 12,
+                        fontSize: 12,
+                        fontWeight: 600,
+                        background: u.role === 'admin' ? 'rgba(139, 92, 246, 0.15)' : 'rgba(59, 130, 246, 0.15)',
+                        color: u.role === 'admin' ? '#8b5cf6' : '#3b82f6'
+                      }}>
+                        {u.role === 'admin' ? t('acctOps.users.sysAdminRole') : t('acctOps.users.saasMemberRole')}
+                      </span>
+                    </td>
 
-                  {/* Status */}
-                  <td style={{ padding: '14px 12px' }}>
-                    <span style={{
-                      padding: '3px 8px',
-                      borderRadius: 12,
-                      fontSize: 12,
-                      fontWeight: 600,
-                      background: u.status === 'active' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                      color: u.status === 'active' ? '#10b981' : '#ef4444'
-                    }}>
-                      {u.status === 'active' ? '正常' : '已禁用'}
-                    </span>
-                  </td>
+                    {/* VIP Level */}
+                    <td style={{ padding: '12px 10px', whiteSpace: 'nowrap' }}>
+                      <span style={{
+                        display: 'inline-block',
+                        whiteSpace: 'nowrap',
+                        padding: '3px 8px',
+                        borderRadius: 12,
+                        fontSize: 12,
+                        fontWeight: 700,
+                        background: u.role === 'admin'
+                          ? 'rgba(139, 92, 246, 0.12)'
+                          : vipLvl >= 3
+                          ? 'rgba(168, 85, 247, 0.12)'
+                          : vipLvl === 2
+                          ? 'rgba(245, 158, 11, 0.12)'
+                          : vipLvl === 1
+                          ? 'rgba(59, 130, 246, 0.12)'
+                          : 'rgba(100, 116, 139, 0.12)',
+                        color: u.role === 'admin'
+                          ? '#8b5cf6'
+                          : vipLvl >= 3
+                          ? '#9333ea'
+                          : vipLvl === 2
+                          ? '#d97706'
+                          : vipLvl === 1
+                          ? '#2563eb'
+                          : '#64748b'
+                      }}>
+                        {badge}
+                      </span>
+                    </td>
 
-                  {/* Actions */}
-                  <td style={{ padding: '14px 18px', textAlign: 'right' }}>
-                    <div style={{ display: 'inline-flex', gap: 6 }}>
-                      {!isMainAdmin && (
+                    {/* Expiration */}
+                    <td style={{ padding: '12px 10px', fontSize: 12, color: 'var(--fg2)', whiteSpace: 'nowrap' }}>
+                      {u.role === 'admin' ? (
+                        <span style={{ color: '#10b981', fontWeight: 600, whiteSpace: 'nowrap' }}>{t('acctOps.pc.permanent')}</span>
+                      ) : u.vip_expire_at ? (
+                        <div style={{ whiteSpace: 'nowrap' }}>
+                          <div>{new Date(u.vip_expire_at * 1000).toLocaleDateString(getLocaleTag())}</div>
+                          <div style={{ fontSize: 11, color: (u.days_left ?? 0) <= 3 ? '#ef4444' : 'var(--fg3)', whiteSpace: 'nowrap' }}>
+                            {t('acctOps.users.daysLeftShort', { n: u.days_left ?? 0 })}
+                          </div>
+                        </div>
+                      ) : (
+                        <span style={{ color: 'var(--fg3)', whiteSpace: 'nowrap' }}>{t('acctOps.users.permTrial')}</span>
+                      )}
+                    </td>
+
+                    {/* Quota */}
+                    <td style={{ padding: '12px 10px', whiteSpace: 'nowrap' }}>
+                      {isUnlimitedQuota ? (
+                        <span style={{ color: '#10b981', fontWeight: 600, fontSize: 12, whiteSpace: 'nowrap' }}>{t('acctOps.pc.unlimited')}</span>
+                      ) : (
+                        <div>
+                          <div style={{ fontSize: 12, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                            <span style={{ fontWeight: 700, color: (u.quota_daily_used ?? 0) >= (u.quota_daily_limit ?? 20) ? '#ef4444' : '#3b82f6' }}>
+                              {u.quota_daily_used ?? 0}
+                            </span>
+                            {' / '}
+                            {t('acctOps.myAudit.quotaTimes', { n: u.quota_daily_limit ?? 20 })}
+                          </div>
+                          <div style={{
+                            width: 72,
+                            height: 4,
+                            borderRadius: 2,
+                            background: 'var(--line)',
+                            marginTop: 4,
+                            overflow: 'hidden'
+                          }}>
+                            <div style={{
+                              width: `${Math.min(100, Math.round(((u.quota_daily_used ?? 0) / (u.quota_daily_limit ?? 20)) * 100))}%`,
+                              height: '100%',
+                              background: (u.quota_daily_used ?? 0) >= (u.quota_daily_limit ?? 20) ? '#ef4444' : '#3b82f6'
+                            }} />
+                          </div>
+                        </div>
+                      )}
+                    </td>
+
+                    {/* Max Accounts */}
+                    <td style={{ padding: '12px 10px', fontSize: 12, whiteSpace: 'nowrap' }}>
+                      <strong>{u.role === 'admin' ? t('acctOps.pc.unlimited') : t('acctOps.pc.countUnit', { n: u.max_accounts ?? 1 })}</strong>
+                    </td>
+
+                    {/* Status */}
+                    <td style={{ padding: '12px 10px', whiteSpace: 'nowrap' }}>
+                      <span style={{
+                        display: 'inline-block',
+                        whiteSpace: 'nowrap',
+                        padding: '3px 8px',
+                        borderRadius: 12,
+                        fontSize: 12,
+                        fontWeight: 600,
+                        background: u.status === 'active' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+                        color: u.status === 'active' ? '#10b981' : '#ef4444'
+                      }}>
+                        {u.status === 'active' ? t('acctOps.users.stActive') : t('acctOps.pc.statusDisabled')}
+                      </span>
+                    </td>
+
+                    {/* Actions */}
+                    <td style={{ padding: '12px 16px 12px 10px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap' }}>
+                        {!isMainAdmin && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => openVipModal(u)}
+                            style={{ fontSize: 12, padding: '3px 8px', whiteSpace: 'nowrap' }}
+                            title={t('acctOps.users.vipCfgTitle')}
+                          >
+                            {t('acctOps.users.vipCfgBtn')}
+                          </button>
+                        )}
+
                         <button
                           type="button"
-                          className="btn btn-secondary"
-                          onClick={() => openVipModal(u)}
-                          style={{ fontSize: 11, padding: '3px 8px' }}
-                          title="配置该用户的 VIP 等级、配额与到期时间"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => {
+                            setResetTargetUser(u)
+                            setResetPassword('')
+                          }}
+                          style={{ fontSize: 12, padding: '3px 8px', whiteSpace: 'nowrap' }}
+                          title={t('acctOps.users.resetPwdTitle')}
                         >
-                          💎 会员配置
+                          {t('acctOps.users.resetPwdBtn')}
                         </button>
-                      )}
 
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        onClick={() => {
-                          setResetTargetUser(u)
-                          setResetPassword('')
-                        }}
-                        style={{ fontSize: 11, padding: '3px 8px' }}
-                        title="为该用户重置密码"
-                      >
-                        🔑 重置密码
-                      </button>
-
-                      {!isMainAdmin && (
-                        <>
+                        {!isMainAdmin && (
                           <button
                             type="button"
-                            className="btn btn-secondary"
-                            onClick={() => handleToggleRole(u)}
-                            style={{ fontSize: 11, padding: '3px 8px' }}
-                            title="切换管理员/普通会员角色"
+                            data-user-action-menu="true"
+                            aria-haspopup="menu"
+                            aria-expanded={actionMenu?.user.id === u.id}
+                            className="btn btn-secondary btn-sm"
+                            onClick={(e) => openRowActionMenu(u, e.currentTarget)}
+                            style={{ fontSize: 12, padding: '3px 8px', whiteSpace: 'nowrap' }}
+                            title={t('acctOps.users.moreTitle')}
                           >
-                            {u.role === 'admin' ? '降为会员' : '设为管理'}
+                            {t('acctOps.acard.expandMore')}
                           </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
 
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            onClick={() => handleToggleStatus(u)}
-                            style={{
-                              fontSize: 11,
-                              padding: '3px 8px',
-                              color: u.status === 'active' ? '#ef4444' : '#10b981'
-                            }}
-                            title={u.status === 'active' ? '禁用该账号' : '恢复启用'}
-                          >
-                            {u.status === 'active' ? '禁用' : '启用'}
-                          </button>
-
-                          <button
-                            type="button"
-                            className="btn btn-danger"
-                            onClick={() => handleDeleteUser(u)}
-                            style={{ fontSize: 11, padding: '3px 8px' }}
-                            title="彻底删除该用户"
-                          >
-                            删除
-                          </button>
-                        </>
-                      )}
-                    </div>
+              {filteredUsers.length === 0 && (
+                <tr>
+                  <td colSpan={9} style={{ textAlign: 'center', padding: '36px 0', color: 'var(--text-muted)' }}>
+                    {t('acctOps.users.emptyList')}
                   </td>
                 </tr>
-              )
-            })}
-
-            {filteredUsers.length === 0 && (
-              <tr>
-                <td colSpan={9} style={{ textAlign: 'center', padding: '36px 0', color: 'var(--text-muted)' }}>
-                  没有找到符合条件的租户用户
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
+      {/* 行内更多操作下拉菜单 (Portal，不受表格横向滚动容器裁切) */}
+      {pageActive && actionMenu && createPortal(
+        <div
+          data-user-action-menu="true"
+          role="menu"
+          style={{
+            position: 'fixed',
+            top: actionMenu.top,
+            left: actionMenu.left,
+            transform: actionMenu.openUp ? 'translateY(-100%)' : undefined,
+            width: 148,
+            zIndex: 'var(--z-modal, 1300)' as React.CSSProperties['zIndex'],
+            background: 'var(--bg2)',
+            border: '1px solid var(--line-strong, var(--line))',
+            borderRadius: 8,
+            boxShadow: '0 10px 28px rgba(0, 0, 0, 0.28)',
+            padding: 4,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 2,
+          }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="btn btn-ghost btn-sm"
+            style={{ width: '100%', justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12 }}
+            onClick={() => {
+              const target = actionMenu.user
+              setActionMenu(null)
+              void handleToggleRole(target)
+            }}
+          >
+            {actionMenu.user.role === 'admin' ? t('acctOps.users.demoteBtn') : t('acctOps.users.promoteBtn')}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="btn btn-ghost btn-sm"
+            style={{
+              width: '100%',
+              justifyContent: 'flex-start',
+              padding: '6px 10px',
+              fontSize: 12,
+              color: actionMenu.user.status === 'active' ? '#f59e0b' : '#10b981',
+            }}
+            onClick={() => {
+              const target = actionMenu.user
+              setActionMenu(null)
+              void handleToggleStatus(target)
+            }}
+          >
+            {actionMenu.user.status === 'active' ? t('acctOps.users.disableBtn') : t('acctOps.users.enableBtn')}
+          </button>
+          <div style={{ height: 1, background: 'var(--line)', margin: '3px 6px' }} />
+          <button
+            type="button"
+            role="menuitem"
+            className="btn btn-ghost btn-sm"
+            style={{
+              width: '100%',
+              justifyContent: 'flex-start',
+              padding: '6px 10px',
+              fontSize: 12,
+              color: '#ef4444',
+            }}
+            onClick={() => {
+              const target = actionMenu.user
+              setActionMenu(null)
+              void handleDeleteUser(target)
+            }}
+          >
+            {t('acctOps.users.deleteBtn')}
+          </button>
+        </div>,
+        document.body
+      )}
+
       {/* Modal 1: 批量配置会员等级 (Batch VIP Modal) */}
-      {showBatchVipModal && createPortal(
-        <div style={{
-          position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
-          background: 'rgba(15, 23, 42, 0.65)', backdropFilter: 'blur(6px)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 999999
-        }}>
-          <div className="card" style={{ width: 500, padding: 24, background: 'var(--bg2)', border: '1px solid var(--line)' }}>
+      {pageActive && showBatchVipModal && createPortal(
+        <div
+          style={{
+            position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+            background: 'rgba(15, 23, 42, 0.65)', backdropFilter: 'blur(6px)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            padding: 16, zIndex: 'var(--z-modal, 1300)' as React.CSSProperties['zIndex']
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !batchBusy) setShowBatchVipModal(false)
+          }}
+        >
+          <div
+            className="card"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('acctOps.users.batchModalTitle')}
+            style={{
+              width: 500,
+              maxWidth: 'calc(100vw - 32px)',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              padding: 24,
+              background: 'var(--bg2)',
+              border: '1px solid var(--line)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
               <h3 style={{ margin: 0, fontSize: 17, display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span>⭐</span> 批量配置会员等级
+                <span>⭐</span> {t('acctOps.users.batchModalTitle')}
               </h3>
               <button
                 type="button"
@@ -847,14 +1003,14 @@ export default function UserManagement() {
             </div>
 
             <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 16 }}>
-              当前已选中 <strong style={{ color: '#3b82f6' }}>{selectedUserIds.size}</strong> 位租户用户，即将批量应用以下会员规则：
+              {t('acctOps.users.batchModalSub', { n: selectedUserIds.size })}
             </p>
 
             <form onSubmit={handleBatchSaveVip}>
               {/* VIP Level */}
               <div style={{ marginBottom: 14 }}>
                 <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>
-                  目标会员等级
+                  {t('acctOps.users.targetTier')}
                 </label>
                 <select
                   className="input"
@@ -870,26 +1026,26 @@ export default function UserManagement() {
                   style={{ width: '100%' }}
                   disabled={batchBusy}
                 >
-                  <option value={0}>🌱 免费体验版 (VIP0 · 20次/天 · 1号)</option>
-                  <option value={1}>⭐ 创作者专业版 (VIP1 · 200次/天 · 5号)</option>
-                  <option value={2}>💎 专业机构工作室版 (VIP2 · 1000次/天 · 20号)</option>
-                  <option value={3}>👑 企业旗舰独享版 (VIP3 · 10000次/天 · 100号)</option>
+                  <option value={0}>{t('acctOps.users.tierOpt0')}</option>
+                  <option value={1}>{t('acctOps.users.tierOpt1')}</option>
+                  <option value={2}>{t('acctOps.users.tierOpt2')}</option>
+                  <option value={3}>{t('acctOps.users.tierOpt3')}</option>
                 </select>
               </div>
 
               {/* Validity */}
               <div style={{ marginBottom: 14 }}>
                 <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>
-                  有效期设定
+                  {t('acctOps.users.durationLabel')}
                 </label>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8, marginBottom: 8 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 92px), 1fr))', gap: 8, marginBottom: 8 }}>
                   <button
                     type="button"
                     className="btn btn-secondary"
                     style={{ fontSize: 12, padding: '4px 0', background: batchDurationDays === 30 ? 'var(--bg3)' : undefined }}
                     onClick={() => setBatchDurationDays(30)}
                   >
-                    +30 天
+                    {t('acctOps.users.plus30d')}
                   </button>
                   <button
                     type="button"
@@ -897,7 +1053,7 @@ export default function UserManagement() {
                     style={{ fontSize: 12, padding: '4px 0', background: batchDurationDays === 90 ? 'var(--bg3)' : undefined }}
                     onClick={() => setBatchDurationDays(90)}
                   >
-                    +90 天
+                    {t('acctOps.users.plus90d')}
                   </button>
                   <button
                     type="button"
@@ -905,7 +1061,7 @@ export default function UserManagement() {
                     style={{ fontSize: 12, padding: '4px 0', background: batchDurationDays === 365 ? 'var(--bg3)' : undefined }}
                     onClick={() => setBatchDurationDays(365)}
                   >
-                    +1 年
+                    {t('acctOps.users.plus1y')}
                   </button>
                   <button
                     type="button"
@@ -913,42 +1069,42 @@ export default function UserManagement() {
                     style={{ fontSize: 12, padding: '4px 0', background: batchDurationDays === 0 ? 'var(--bg3)' : undefined }}
                     onClick={() => setBatchDurationDays(0)}
                   >
-                    永久有效
+                    {t('acctOps.pc.permanent')}
                   </button>
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                   {batchDurationDays === 0
-                    ? '将设为永久有效，无到期时间。'
-                    : `从当前时间顺延 ${batchDurationDays} 天。`}
+                    ? t('acctOps.users.permHint')
+                    : t('acctOps.users.extendDaysHint', { n: batchDurationDays })}
                 </div>
               </div>
 
               {/* Custom Quota & Max Accounts override */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 14 }}>
-                <div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))', gap: 12, marginBottom: 14 }}>
+                <div style={{ minWidth: 0 }}>
                   <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>
-                    自定义每日解析额度
+                    {t('acctOps.users.customDailyQuota')}
                   </label>
                   <input
                     type="number"
                     className="input"
                     value={batchCustomQuota}
                     onChange={(e) => setBatchCustomQuota(e.target.value)}
-                    placeholder="-1 表示无限次"
+                    placeholder={t('acctOps.users.neg1UnlimitedPh')}
                     style={{ width: '100%' }}
                     disabled={batchBusy}
                   />
                 </div>
-                <div>
+                <div style={{ minWidth: 0 }}>
                   <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>
-                    自定义账号托管上限
+                    {t('acctOps.users.customAcctCap')}
                   </label>
                   <input
                     type="number"
                     className="input"
                     value={batchCustomMaxAccounts}
                     onChange={(e) => setBatchCustomMaxAccounts(e.target.value)}
-                    placeholder="最大允许绑定账号数"
+                    placeholder={t('acctOps.users.maxAcctsPh')}
                     style={{ width: '100%' }}
                     disabled={batchBusy}
                   />
@@ -964,7 +1120,7 @@ export default function UserManagement() {
                     onChange={(e) => setBatchResetTodayQuota(e.target.checked)}
                     disabled={batchBusy}
                   />
-                  <span>同时将所选用户今日已消耗配额立即清零</span>
+                  <span>{t('acctOps.users.batchResetQuotaChk')}</span>
                 </label>
               </div>
 
@@ -975,10 +1131,10 @@ export default function UserManagement() {
                   onClick={() => setShowBatchVipModal(false)}
                   disabled={batchBusy}
                 >
-                  取消
+                  {t('acctOps.users.cancel')}
                 </button>
                 <button type="submit" className="btn btn-primary" disabled={batchBusy}>
-                  {batchBusy ? '批量应用中...' : `确认批量应用 (${selectedUserIds.size} 人)`}
+                  {batchBusy ? t('acctOps.users.batchApplying') : t('acctOps.users.batchApplyConfirm', { n: selectedUserIds.size })}
                 </button>
               </div>
             </form>
@@ -988,15 +1144,36 @@ export default function UserManagement() {
       )}
 
       {/* Modal 2: 新建用户 */}
-      {showCreateModal && createPortal(
-        <div style={{
-          position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
-          background: 'rgba(15, 23, 42, 0.65)', backdropFilter: 'blur(6px)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 999999
-        }}>
-          <div className="card" style={{ width: 440, padding: 24, background: 'var(--bg2)', border: '1px solid var(--line)' }}>
+      {pageActive && showCreateModal && createPortal(
+        <div
+          style={{
+            position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+            background: 'rgba(15, 23, 42, 0.65)', backdropFilter: 'blur(6px)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            padding: 16, zIndex: 'var(--z-modal, 1300)' as React.CSSProperties['zIndex']
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !createBusy) setShowCreateModal(false)
+          }}
+        >
+          <div
+            className="card"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('acctOps.users.createModalTitle')}
+            style={{
+              width: 440,
+              maxWidth: 'calc(100vw - 32px)',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              padding: 24,
+              background: 'var(--bg2)',
+              border: '1px solid var(--line)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-              <h3 style={{ margin: 0, fontSize: 17 }}>新建 SaaS 租户账号</h3>
+              <h3 style={{ margin: 0, fontSize: 17 }}>{t('acctOps.users.createModalTitle')}</h3>
               <button
                 type="button"
                 onClick={() => setShowCreateModal(false)}
@@ -1008,80 +1185,80 @@ export default function UserManagement() {
 
             <form onSubmit={handleCreateUser}>
               <div style={{ marginBottom: 14 }}>
-                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>用户名</label>
+                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>{t('acctOps.users.colUsername')}</label>
                 <input
                   type="text"
                   className="input"
                   value={newUsername}
                   onChange={(e) => setNewUsername(e.target.value)}
-                  placeholder="租户登录账号"
+                  placeholder={t('acctOps.users.usernamePh')}
                   required
                   style={{ width: '100%' }}
                 />
               </div>
 
               <div style={{ marginBottom: 14 }}>
-                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>初始密码</label>
+                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>{t('acctOps.users.initPwdLabel')}</label>
                 <input
                   type="password"
                   className="input"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="至少 6 位安全密码"
+                  placeholder={t('acctOps.users.initPwdPh')}
                   required
                   style={{ width: '100%' }}
                 />
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 14 }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>用户角色</label>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 160px), 1fr))', gap: 12, marginBottom: 14 }}>
+                <div style={{ minWidth: 0 }}>
+                  <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>{t('acctOps.users.userRoleLabel')}</label>
                   <select
                     className="input"
                     value={newRole}
                     onChange={(e) => setNewRole(e.target.value as any)}
                     style={{ width: '100%' }}
                   >
-                    <option value="user">SaaS 会员</option>
-                    <option value="admin">管理员 (Admin)</option>
+                    <option value="user">{t('acctOps.users.saasMemberRole')}</option>
+                    <option value="admin">{t('acctOps.users.roleAdminOpt')}</option>
                   </select>
                 </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>初始 VIP 等级</label>
+                <div style={{ minWidth: 0 }}>
+                  <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>{t('acctOps.users.initVipLabel')}</label>
                   <select
                     className="input"
                     value={newVipLevel}
                     onChange={(e) => setNewVipLevel(parseInt(e.target.value, 10))}
                     style={{ width: '100%' }}
                   >
-                    <option value={0}>VIP0 体验版</option>
-                    <option value={1}>VIP1 创作者专业版</option>
-                    <option value={2}>VIP2 团队旗舰版</option>
-                    <option value={3}>VIP3 企业独享版</option>
+                    <option value={0}>{t('acctOps.pc.vip0Edition')}</option>
+                    <option value={1}>{t('acctOps.users.vip1Short')}</option>
+                    <option value={2}>{t('acctOps.users.vip2Short')}</option>
+                    <option value={3}>{t('acctOps.users.vip3Short')}</option>
                   </select>
                 </div>
               </div>
 
               <div style={{ marginBottom: 14 }}>
-                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>VIP 有效期天数</label>
+                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>{t('acctOps.users.vipDaysLabel')}</label>
                 <input
                   type="number"
                   className="input"
                   value={newVipDays}
                   onChange={(e) => setNewVipDays(parseInt(e.target.value, 10) || 0)}
-                  placeholder="0 表示永久"
+                  placeholder={t('acctOps.users.zeroPermPh')}
                   style={{ width: '100%' }}
                 />
               </div>
 
               <div style={{ marginBottom: 20 }}>
-                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>备注说明</label>
+                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>{t('acctOps.users.noteLabel')}</label>
                 <input
                   type="text"
                   className="input"
                   value={newNote}
                   onChange={(e) => setNewNote(e.target.value)}
-                  placeholder="例如: 某某客户定制账号"
+                  placeholder={t('acctOps.users.notePh')}
                   style={{ width: '100%' }}
                 />
               </div>
@@ -1093,10 +1270,10 @@ export default function UserManagement() {
                   onClick={() => setShowCreateModal(false)}
                   disabled={createBusy}
                 >
-                  取消
+                  {t('acctOps.users.cancel')}
                 </button>
                 <button type="submit" className="btn btn-primary" disabled={createBusy}>
-                  {createBusy ? '创建中...' : '立即创建'}
+                  {createBusy ? t('acctOps.users.creating') : t('acctOps.users.createNow')}
                 </button>
               </div>
             </form>
@@ -1106,15 +1283,36 @@ export default function UserManagement() {
       )}
 
       {/* Modal 3: 单个用户重置密码 */}
-      {resetTargetUser && createPortal(
-        <div style={{
-          position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
-          background: 'rgba(15, 23, 42, 0.65)', backdropFilter: 'blur(6px)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 999999
-        }}>
-          <div className="card" style={{ width: 400, padding: 24, background: 'var(--bg2)', border: '1px solid var(--line)' }}>
+      {pageActive && resetTargetUser && createPortal(
+        <div
+          style={{
+            position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+            background: 'rgba(15, 23, 42, 0.65)', backdropFilter: 'blur(6px)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            padding: 16, zIndex: 'var(--z-modal, 1300)' as React.CSSProperties['zIndex']
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !resetBusy) setResetTargetUser(null)
+          }}
+        >
+          <div
+            className="card"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('acctOps.users.resetModalTitle')}
+            style={{
+              width: 400,
+              maxWidth: 'calc(100vw - 32px)',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              padding: 24,
+              background: 'var(--bg2)',
+              border: '1px solid var(--line)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-              <h3 style={{ margin: 0, fontSize: 17 }}>重置用户密码</h3>
+              <h3 style={{ margin: 0, fontSize: 17 }}>{t('acctOps.users.resetModalTitle')}</h3>
               <button
                 type="button"
                 onClick={() => setResetTargetUser(null)}
@@ -1125,18 +1323,18 @@ export default function UserManagement() {
             </div>
 
             <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 16 }}>
-              正在为租户 <strong>{resetTargetUser.username}</strong> 重置密码：
+              {t('acctOps.users.resetForTenant', { name: resetTargetUser.username })}
             </p>
 
             <form onSubmit={handleResetPassword}>
               <div style={{ marginBottom: 20 }}>
-                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>新密码</label>
+                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>{t('acctOps.users.newPwdLabel')}</label>
                 <input
                   type="password"
                   className="input"
                   value={resetPassword}
                   onChange={(e) => setResetPassword(e.target.value)}
-                  placeholder="输入不少于 6 位的新密码"
+                  placeholder={t('acctOps.users.newPwdPh')}
                   required
                   style={{ width: '100%' }}
                 />
@@ -1149,10 +1347,10 @@ export default function UserManagement() {
                   onClick={() => setResetTargetUser(null)}
                   disabled={resetBusy}
                 >
-                  取消
+                  {t('acctOps.users.cancel')}
                 </button>
                 <button type="submit" className="btn btn-primary" disabled={resetBusy}>
-                  {resetBusy ? '重置中...' : '确认重置'}
+                  {resetBusy ? t('acctOps.users.resetting') : t('acctOps.users.confirmReset')}
                 </button>
               </div>
             </form>
@@ -1162,16 +1360,37 @@ export default function UserManagement() {
       )}
 
       {/* Modal 4: 单个用户 VIP 配置 */}
-      {vipTargetUser && createPortal(
-        <div style={{
-          position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
-          background: 'rgba(15, 23, 42, 0.65)', backdropFilter: 'blur(6px)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 999999
-        }}>
-          <div className="card" style={{ width: 480, padding: 24, background: 'var(--bg2)', border: '1px solid var(--line)' }}>
+      {pageActive && vipTargetUser && createPortal(
+        <div
+          style={{
+            position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+            background: 'rgba(15, 23, 42, 0.65)', backdropFilter: 'blur(6px)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            padding: 16, zIndex: 'var(--z-modal, 1300)' as React.CSSProperties['zIndex']
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !vipBusy) setVipTargetUser(null)
+          }}
+        >
+          <div
+            className="card"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('acctOps.users.vipModalTitle')}
+            style={{
+              width: 480,
+              maxWidth: 'calc(100vw - 32px)',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              padding: 24,
+              background: 'var(--bg2)',
+              border: '1px solid var(--line)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
               <h3 style={{ margin: 0, fontSize: 17, display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span>💎</span> 会员特权与配额配置
+                <span>💎</span> {t('acctOps.users.vipModalTitle')}
               </h3>
               <button
                 type="button"
@@ -1183,14 +1402,14 @@ export default function UserManagement() {
             </div>
 
             <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 16 }}>
-              当前配置租户: <strong>{vipTargetUser.username}</strong> ({vipTargetUser.id})
+              {t('acctOps.users.currConfigTenant', { name: vipTargetUser.username, id: vipTargetUser.id })}
             </p>
 
             <form onSubmit={handleSaveVip}>
               {/* VIP Level selector */}
               <div style={{ marginBottom: 14 }}>
                 <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>
-                  会员等级
+                  {t('acctOps.users.colTier')}
                 </label>
                 <select
                   className="input"
@@ -1206,26 +1425,26 @@ export default function UserManagement() {
                   style={{ width: '100%' }}
                   disabled={vipBusy}
                 >
-                  <option value={0}>🌱 免费体验版 (VIP0 · 20次/天 · 1号)</option>
-                  <option value={1}>⭐ 创作者专业版 (VIP1 · 200次/天 · 5号)</option>
-                  <option value={2}>💎 专业机构工作室版 (VIP2 · 1000次/天 · 20号)</option>
-                  <option value={3}>👑 企业旗舰独享版 (VIP3 · 10000次/天 · 100号)</option>
+                  <option value={0}>{t('acctOps.users.tierOpt0')}</option>
+                  <option value={1}>{t('acctOps.users.tierOpt1')}</option>
+                  <option value={2}>{t('acctOps.users.tierOpt2')}</option>
+                  <option value={3}>{t('acctOps.users.tierOpt3')}</option>
                 </select>
               </div>
 
               {/* Quick Validity Extension */}
               <div style={{ marginBottom: 14 }}>
                 <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>
-                  有效期设定
+                  {t('acctOps.users.durationLabel')}
                 </label>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8, marginBottom: 8 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 92px), 1fr))', gap: 8, marginBottom: 8 }}>
                   <button
                     type="button"
                     className="btn btn-secondary"
                     style={{ fontSize: 12, padding: '4px 0', background: vipDurationDays === 30 ? 'var(--bg3)' : undefined }}
                     onClick={() => setVipDurationDays(30)}
                   >
-                    +30 天
+                    {t('acctOps.users.plus30d')}
                   </button>
                   <button
                     type="button"
@@ -1233,7 +1452,7 @@ export default function UserManagement() {
                     style={{ fontSize: 12, padding: '4px 0', background: vipDurationDays === 90 ? 'var(--bg3)' : undefined }}
                     onClick={() => setVipDurationDays(90)}
                   >
-                    +90 天
+                    {t('acctOps.users.plus90d')}
                   </button>
                   <button
                     type="button"
@@ -1241,7 +1460,7 @@ export default function UserManagement() {
                     style={{ fontSize: 12, padding: '4px 0', background: vipDurationDays === 365 ? 'var(--bg3)' : undefined }}
                     onClick={() => setVipDurationDays(365)}
                   >
-                    +1 年
+                    {t('acctOps.users.plus1y')}
                   </button>
                   <button
                     type="button"
@@ -1249,42 +1468,42 @@ export default function UserManagement() {
                     style={{ fontSize: 12, padding: '4px 0', background: vipDurationDays === 0 ? 'var(--bg3)' : undefined }}
                     onClick={() => setVipDurationDays(0)}
                   >
-                    永久有效
+                    {t('acctOps.pc.permanent')}
                   </button>
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                   {vipDurationDays === 0
-                    ? '将设为永久有效，无到期时间。'
-                    : `从当前时间顺延 ${vipDurationDays} 天。`}
+                    ? t('acctOps.users.permHint')
+                    : t('acctOps.users.extendDaysHint', { n: vipDurationDays })}
                 </div>
               </div>
 
               {/* Custom Quota & Max Accounts override */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 14 }}>
-                <div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))', gap: 12, marginBottom: 14 }}>
+                <div style={{ minWidth: 0 }}>
                   <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>
-                    自定义每日解析额度
+                    {t('acctOps.users.customDailyQuota')}
                   </label>
                   <input
                     type="number"
                     className="input"
                     value={customQuota}
                     onChange={(e) => setCustomQuota(e.target.value)}
-                    placeholder="-1 表示无限次"
+                    placeholder={t('acctOps.users.neg1UnlimitedPh')}
                     style={{ width: '100%' }}
                     disabled={vipBusy}
                   />
                 </div>
-                <div>
+                <div style={{ minWidth: 0 }}>
                   <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>
-                    自定义账号托管上限
+                    {t('acctOps.users.customAcctCap')}
                   </label>
                   <input
                     type="number"
                     className="input"
                     value={customMaxAccounts}
                     onChange={(e) => setCustomMaxAccounts(e.target.value)}
-                    placeholder="最大允许绑定账号数"
+                    placeholder={t('acctOps.users.maxAcctsPh')}
                     style={{ width: '100%' }}
                     disabled={vipBusy}
                   />
@@ -1300,7 +1519,7 @@ export default function UserManagement() {
                     onChange={(e) => setResetTodayQuota(e.target.checked)}
                     disabled={vipBusy}
                   />
-                  <span>立即将今日已用配额清零 (当前已用: {vipTargetUser.quota_daily_used ?? 0} 次)</span>
+                  <span>{t('acctOps.users.resetQuotaSingleChk', { used: vipTargetUser.quota_daily_used ?? 0 })}</span>
                 </label>
               </div>
 
@@ -1311,10 +1530,10 @@ export default function UserManagement() {
                   onClick={() => setVipTargetUser(null)}
                   disabled={vipBusy}
                 >
-                  取消
+                  {t('acctOps.users.cancel')}
                 </button>
                 <button type="submit" className="btn btn-primary" disabled={vipBusy}>
-                  {vipBusy ? '保存中...' : '保存会员配置'}
+                  {vipBusy ? t('acctOps.users.saving') : t('acctOps.users.saveVipCfg')}
                 </button>
               </div>
             </form>

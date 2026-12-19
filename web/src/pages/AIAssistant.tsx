@@ -5,9 +5,11 @@
 // 后端: POST /api/ai/chat, GET /api/ai/chat/history, POST /api/ai/chat/clear
 import { useEffect, useRef, useState } from 'react'
 import { api, useAction, useQuery } from '../api'
+import { useAuth } from '../AuthContext'
 import { t, useLang } from '../i18n'
 import { Markdown } from '../components/Markdown'
 import PageSettings from '../components/settings/PageSettings'
+import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
 import { safeExternalUrl } from '../lib/safeUrl'
 import {
   Badge,
@@ -180,18 +182,22 @@ function MessageBubble(props: { m: ChatMessage }) {
             {sources.length > 0 ? (
               <div>
                 <div>{t('aichat.sources')}</div>
-                {sources.map((u, i) => (
-                  <a
-                    key={i}
-                    href={u}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="clamp-1"
-                    style={{ display: 'block' }}
-                  >
-                    {i + 1}. {u}
-                  </a>
-                ))}
+                {sources.map((u, i) => {
+                  const safeHref = safeExternalUrl(u)
+                  if (!safeHref) return null
+                  return (
+                    <a
+                      key={i}
+                      href={safeHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="clamp-1"
+                      style={{ display: 'block' }}
+                    >
+                      {i + 1}. {safeHref}
+                    </a>
+                  )
+                })}
               </div>
             ) : null}
           </div>
@@ -223,12 +229,15 @@ function PendingBubble(props: { text: string }) {
   )
 }
 
-export default function AIAssistant() {
+export default function AIAssistant(props?: { embedded?: boolean }) {
   // 订阅语言切换：让 t() 的文案随中/EN 切换重渲染
   useLang()
+  const { user } = useAuth()
   const [userKey] = useState<string>(() => ensureUserKey())
   const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [input, setInput] = useState('')
+  const [input, setInput] = useState(() =>
+    readSessionDraft<string>(user?.id, 'ai.assistant.draft', ''),
+  )
   const [search, setSearch] = useState(true)
   const [pending, setPending] = useState<string | null>(null)
   const [confirmClear, setConfirmClear] = useState(false)
@@ -238,6 +247,14 @@ export default function AIAssistant() {
   const [savingPersona, setSavingPersona] = useState(false)
   const [personaSavedMsg, setPersonaSavedMsg] = useState('')
   const listRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    setInput(readSessionDraft<string>(user?.id, 'ai.assistant.draft', ''))
+  }, [user?.id])
+
+  useEffect(() => {
+    writeSessionDraft(user?.id, 'ai.assistant.draft', input)
+  }, [user?.id, input])
 
   const histQ = useQuery(
     () => api.get<ChatHistory>('/api/ai/chat/history', { user_key: userKey }),
@@ -260,11 +277,11 @@ export default function AIAssistant() {
     setPersonaSavedMsg('')
     try {
       await api.post('/api/ai/persona', { persona: draftPersona })
-      setPersonaSavedMsg('✓ 全局人设已保存并实时生效！')
+      setPersonaSavedMsg(t('opsEx.asst.personaSaved'))
       personaQ.reload()
       setTimeout(() => setPersonaSavedMsg(''), 4000)
     } catch (e: any) {
-      setPersonaSavedMsg('保存失败: ' + (e?.message || '操作异常'))
+      setPersonaSavedMsg(t('opsEx.asst.personaSaveFail', { msg: e?.message || t('opsEx.asst.opError') }))
     } finally {
       setSavingPersona(false)
     }
@@ -351,23 +368,12 @@ export default function AIAssistant() {
 
   const sessionTitle = histQ.data?.session?.title
 
-  return (
-    <Page
-      title={t('aichat.title')}
-      desc={t('aichat.desc')}
-      actions={
-        // R2: AI 分析全局域 (ai.*) + 助手用联网搜索 (websearch.*)
-        <PageSettings prefixes={['ai.', 'websearch.']} />
-      }
-    >
+  const content = (
+    <>
       <Stack>
         <Card
-          title={t('aichat.title')}
-          subtitle={
-            sessionTitle
-              ? `${sessionTitle} · ${t('aichat.turn_count', { n: messages.length })}`
-              : t('aichat.turn_count', { n: messages.length })
-          }
+          title={sessionTitle || t('aichat.session_title')}
+          subtitle={t('aichat.turn_count', { n: messages.length })}
           actions={
             <Row gap={8}>
               <Badge tone="info">
@@ -411,12 +417,12 @@ export default function AIAssistant() {
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                   <strong style={{ fontSize: 14, color: 'var(--fg)' }}>
-                    🤖 AI 助手全局人设配置
+                    {t('opsEx.asst.personaTitle')}
                   </strong>
                   {personaQ.data?.custom_persona ? (
-                    <Badge tone="ok">当前: 自定义人设生效中</Badge>
+                    <Badge tone="ok">{t('opsEx.asst.personaCustom')}</Badge>
                   ) : (
-                    <Badge tone="info">当前: 系统默认人设 (碎米)</Badge>
+                    <Badge tone="info">{t('opsEx.asst.personaDefault')}</Badge>
                   )}
                 </div>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -425,9 +431,9 @@ export default function AIAssistant() {
                     onClick={handleResetDefaultPersona}
                     className="btn btn-secondary"
                     style={{ fontSize: 12, padding: '3px 10px' }}
-                    title="恢复为系统预置的默认人设"
+                    title={t('opsEx.asst.resetTitle')}
                   >
-                    恢复默认人设
+                    {t('opsEx.asst.resetBtn')}
                   </button>
                   <button
                     type="button"
@@ -436,7 +442,7 @@ export default function AIAssistant() {
                     className="btn btn-primary"
                     style={{ fontSize: 12, padding: '3px 14px' }}
                   >
-                    {savingPersona ? '保存中...' : '💾 保存人设'}
+                    {savingPersona ? t('opsEx.asst.saving') : t('opsEx.asst.saveBtn')}
                   </button>
                 </div>
               </div>
@@ -444,7 +450,7 @@ export default function AIAssistant() {
               <textarea
                 value={draftPersona}
                 onChange={(e) => setDraftPersona(e.target.value)}
-                placeholder="请输入您希望 AI 助手扮演的角色、语气、性格或业务专长..."
+                placeholder={t('opsEx.asst.personaPlaceholder')}
                 rows={6}
                 className="input"
                 style={{
@@ -459,7 +465,7 @@ export default function AIAssistant() {
               />
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--fg2)' }}>
-                <span>💡 人设可自由定制机器人的名字、性格、沟通语气与专业方向。系统底层安全合规边界自动生效，无需额外书写。</span>
+                <span>{t('opsEx.asst.personaTip')}</span>
                 {personaSavedMsg && (
                   <strong style={{ color: personaSavedMsg.startsWith('✓') ? '#10b981' : '#ef4444' }}>
                     {personaSavedMsg}
@@ -563,6 +569,23 @@ export default function AIAssistant() {
           clearA.clear()
         }}
       />
+    </>
+  )
+
+  if (props?.embedded) {
+    return content
+  }
+
+  return (
+    <Page
+      title={t('aichat.title')}
+      desc={t('aichat.desc')}
+      actions={
+        // R2: AI 分析全局域 (ai.*) + 助手用联网搜索 (websearch.*)
+        <PageSettings prefixes={['ai.', 'websearch.']} />
+      }
+    >
+      {content}
     </Page>
   )
 }

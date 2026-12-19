@@ -6,7 +6,7 @@
 项目已经有一套完整的 Web 前端 (``web/`` React 18 + Vite, 1.2 万行) 和
 一套 FastAPI 后端 (115 个路由)。所以桌面端**不复写任何 UI**, 只是:
 
-1. 后台线程跑 uvicorn (绑 127.0.0.1, 随机空闲端口)
+1. 子进程通过 console.run 跑 uvicorn (绑 127.0.0.1, 随机空闲端口)
 2. 等 ``/api/health`` 就绪
 3. pywebview 开一个原生窗口加载它
 
@@ -47,6 +47,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -117,7 +118,7 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
-def acquire_lock() -> Optional[str]:
+def acquire_lock(port: Optional[int] = None) -> Optional[str]:
     """尝试拿单实例锁。
 
     :returns: ``None`` = 拿到锁 (可以启动);
@@ -128,7 +129,7 @@ def acquire_lock() -> Optional[str]:
     这个函数保留严格判定, 用于兜底 (万一停了还拿不到锁)。
     """
     global _LOCK_HANDLE
-    handle = _singleton.acquire(_LOCK_FILE)
+    handle = _singleton.acquire(_LOCK_FILE, port=port, launch_id=uuid.uuid4().hex)
     if not handle:
         port = handle.holder.get("port")
         return "http://127.0.0.1:%s/" % (port if port else "")
@@ -263,7 +264,11 @@ def stop_existing(verbose: bool = False) -> Dict[str, Any]:
     ports: List[int] = []
 
     # 锁文件布局见 console/singleton.py: 前 32 字节是锁区, JSON 在其后
-    info: Dict[str, Any] = _singleton.read_info(_LOCK_FILE)
+    # 已释放的文件仍有旧 PID/端口，不能据此结束进程。
+    info = (_singleton.locked_holder(_LOCK_FILE)
+            or _singleton.locked_holder(_singleton.backend_path(_LOCK_FILE)))
+    if not info:
+        return {"actions": [], "ports": [], "ok": True}
 
     # 1) 主进程
     pid = int(info.get("pid") or 0)
@@ -293,8 +298,7 @@ def stop_existing(verbose: bool = False) -> Dict[str, Any]:
             continue
         # ⚠ 只在「确认是我们的服务」时才动手。日志文件反推来的端口可能
         #   已被别的程序占用, 不做校验就会误杀别人的进程。
-        ours_known = (info.get("port") and int(info["port"]) == port)
-        if not ours_known and not _looks_like_our_backend(port):
+        if not _looks_like_our_backend(port):
             if verbose:
                 print("[desktop] 端口 %d 上的服务不是本项目的, 跳过" % port,
                       flush=True)
@@ -321,18 +325,6 @@ def stop_existing(verbose: bool = False) -> Dict[str, Any]:
 
     return {"actions": actions, "ports": ports,
             "ok": not any(port_in_use(p) for p in ports)}
-
-
-def publish_lock(port: int, token: str) -> None:
-    """后端就绪后把实例信息回填进锁 (供第二个实例提示用户)。
-
-    只写 ``{pid, port, started_at}``; token 不进锁文件 (会落盘, 不该留)。
-    """
-    try:
-        if _LOCK_HANDLE is not None:
-            _LOCK_HANDLE.update(port=port)
-    except Exception:
-        pass
 
 
 def release_lock() -> None:
@@ -381,12 +373,8 @@ def resolve_token(no_auth: bool = False) -> str:
     if no_auth:
         os.environ["DY_CONSOLE_AUTH"] = "0"
         return ""
-    env = os.environ.get("DY_CONSOLE_TOKEN", "").strip()
-    if env:
-        return env
     try:
         from console import auth as _auth
-        _auth.get_token()                 # 触发首次生成
         return _auth.get_token() or ""
     except Exception as e:
         print("[desktop] 读取 token 失败: %s" % e, file=sys.stderr)
@@ -425,7 +413,14 @@ class Backend:
         self._log_f = None
 
     def start(self) -> None:
+        if _LOCK_HANDLE is None or _LOCK_HANDLE.port != self.port:
+            raise RuntimeError("启动桌面后端前必须持有对应端口的主锁")
+        command = [sys.executable, "-m", "console.run", "--host", "127.0.0.1",
+                   "--port", str(self.port), "--desktop-instance", _LOCK_HANDLE.holder["launch_id"]]
+        if self.debug:
+            command.append("--debug")
         env = dict(os.environ)
+        env.pop("DY_DISABLE_SINGLETON_LOCK", None)
         # 子进程也必须绕过代理: httpx 的 trust_env=True 会读 http_proxy,
         # 打到 127.0.0.1 会被丢给 Clash。
         env.pop("http_proxy", None)
@@ -434,10 +429,6 @@ class Backend:
         env.pop("ALL_PROXY", None)
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUNBUFFERED"] = "1"
-        # ⚠ 用 info 而不是 warning: warning 级别会把 **access log 一起过滤掉**,
-        #   于是日志文件恒为 0 字节 —— 真出问题时打开一看是空的, 等于没有诊断手段。
-        #   info 下每请求一行, 配合 2 MB 轮转完全可控, 而且能看出「卡在哪个接口」。
-        log_lv = "debug" if self.debug else "info"
 
         # ⚠⚠ **绝对不要用 ``stderr=subprocess.PIPE`` 且不读取** ⚠⚠
         #
@@ -466,12 +457,7 @@ class Backend:
             stderr_arg = subprocess.STDOUT
 
         self.proc = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "console.api:app",
-             "--host", "127.0.0.1", "--port", str(self.port),
-             "--log-level", log_lv, "--no-proxy-headers",
-             # 打开访问日志: 否则 --log-level warning 下日志文件恒为 0 字节,
-             # 真出问题时打开一看是空的, 等于没有诊断手段。
-             "--access-log"],
+            command,
             cwd=str(ROOT), env=env,
             stdout=stdout_arg, stderr=stderr_arg,
             creationflags=int(getattr(subprocess, "DETACHED_PROCESS", 0)) if os.name == "nt" else 0,
@@ -490,7 +476,11 @@ class Backend:
     def wait(self, timeout: float = 40.0) -> bool:
         """等健康检查通过; 期间子进程若死掉会带上日志一起报。"""
         if wait_health(self.port, timeout):
-            return True
+            holder = _singleton.locked_holder(_singleton.backend_path(_LOCK_FILE))
+            if (holder and _LOCK_HANDLE and self.proc is not None and self.proc.poll() is None
+                    and holder.get("launch_id") == _LOCK_HANDLE.holder["launch_id"]):
+                return True
+            self._err.append("健康检查响应与本次启动的后端不匹配")
         if self.proc is not None and self.proc.poll() is not None:
             tail = self._tail_log()
             self._err.append("后端进程已退出 rc=%s\n%s"
@@ -619,6 +609,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-restart", action="store_true",
                     help="不自动停止已运行的实例 (默认会停掉再启动)")
     args = ap.parse_args(argv)
+    if not 0 <= args.port <= 65535:
+        ap.error("port must be in 0..65535")
 
     # ---- 启动前: 停掉已运行的实例 (双击 = 重启) ----
     #
@@ -643,20 +635,31 @@ def main(argv=None) -> int:
                   file=sys.stderr)
         print("[desktop] 正在重新启动…", file=sys.stderr)
 
-    existing = acquire_lock()
+    port = args.port or free_port()
+    existing = acquire_lock(port)
     if existing is not None:
         # 走到这里说明刚停过还是拿不到锁 —— 异常情况, 直说
         print("[desktop] 无法获取启动锁。", file=sys.stderr)
         if existing:
             print("  仍有实例在运行: %s" % existing, file=sys.stderr)
         print("  锁文件: %s" % _LOCK_FILE, file=sys.stderr)
-        print("  如果确认没有窗口开着, 手动删掉锁文件再试。", file=sys.stderr)
         return 3
 
-    token = resolve_token(no_auth=args.no_auth)
-    port = args.port or free_port()
-    backend = Backend(port, debug=args.debug)
-    backend.start()
+    try:
+        backend = Backend(port, debug=args.debug)
+        try:
+            if args.no_auth:
+                os.environ["DY_CONSOLE_AUTH"] = "0"
+            backend.start()
+            return _show_window(args, backend)
+        finally:
+            backend.stop()
+    finally:
+        release_lock()
+
+
+def _show_window(args, backend: Backend) -> int:
+    port = backend.port
 
     if not backend.wait():
         print("[desktop] 后端启动超时或失败:", file=sys.stderr)
@@ -665,12 +668,10 @@ def main(argv=None) -> int:
         print("  后端日志: %s" % backend.log_path, file=sys.stderr)
         print("  提示: 加 --debug 直接看终端日志, 或用 --url-only 只起后端。",
               file=sys.stderr)
-        backend.stop()
-        release_lock()
         return 1
 
-    publish_lock(port, token)
-
+    # 子进程先通过 prepare_app 完成鉴权初始化，再读取已经生成的 token。
+    token = resolve_token(no_auth=args.no_auth)
     url = build_url(port, token, args.path)
     if args.url_only:
         print(url, flush=True)
@@ -680,9 +681,6 @@ def main(argv=None) -> int:
                 pass
         except KeyboardInterrupt:
             pass
-        finally:
-            backend.stop()
-            release_lock()
         return 0
 
     if not HAVE_WEBVIEW:
@@ -691,8 +689,6 @@ def main(argv=None) -> int:
               "或直接用浏览器访问:\n    %s" % url, file=sys.stderr)
         if IMPORT_ERR:
             print("  (导入错误: %s)" % IMPORT_ERR, file=sys.stderr)
-        backend.stop()
-        release_lock()
         return 2
 
     print("[desktop] 控制台已就绪: %s" % url)
@@ -707,7 +703,7 @@ def main(argv=None) -> int:
     threading.Thread(target=_watch, name="backend-watch", daemon=True).start()
 
     try:
-        win = webview.create_window(
+        webview.create_window(
             "抖音数据采集分析控制台",
             url,
             width=args.width, height=args.height,
@@ -719,8 +715,6 @@ def main(argv=None) -> int:
         webview.start(debug=args.debug)
     finally:
         stop_watch.set()
-        backend.stop()
-        release_lock()
 
     if backend._watch_failed:
         print("[desktop] ⚠ 运行期间后端曾失效, 窗口已关闭。诊断信息:",

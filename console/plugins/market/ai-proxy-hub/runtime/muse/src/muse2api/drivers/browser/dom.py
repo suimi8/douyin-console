@@ -70,13 +70,20 @@ CHAT_STATE = f"""(() => {{
   scrollers.forEach(e => {{ e.scrollTop = e.scrollHeight; }});
   const bubbles = [...document.querySelectorAll({q(AGENT_BUBBLE)})];
   const last = bubbles.length ? (bubbles[bubbles.length - 1].innerText || '').trim() : '';
-  const atts = [...document.querySelectorAll({q(ATTACHMENT)})].map(a => {{
+  const atts = [...document.querySelectorAll({q(ATTACHMENT)})].map((a, idx) => {{
+    const tid = a.getAttribute('data-testid') || '';
     const v = a.querySelector('video'), i = a.querySelector('img');
+    const vSrc = v ? (v.currentSrc || v.src || (v.querySelector('source') && v.querySelector('source').src) || '') : '';
+    const iSrc = i ? (i.currentSrc || i.src || '') : '';
     const m = v || i;
+    const videoCard = tid.includes('video') && !vSrc && !!(a.querySelector('[data-hatch-video-wrapper], [role="button"], button'));
     return {{
-      tid: a.getAttribute('data-testid') || '',
-      kind: v ? 'video' : (i ? 'image' : 'unknown'),
-      src: m ? (m.currentSrc || m.src || '') : '',
+      idx,
+      tid,
+      kind: v ? 'video' : (videoCard ? 'video' : (i ? 'image' : 'unknown')),
+      src: v ? vSrc : (videoCard ? '' : iSrc),
+      clickableVideo: videoCard,
+      hasPoster: !!(iSrc || (a.querySelector('[data-hatch-video-poster]') && a.querySelector('[data-hatch-video-poster]').getAttribute('data-hatch-video-poster'))),
       w: m ? (m.videoWidth || m.naturalWidth || 0) : 0,
       h: m ? (m.videoHeight || m.naturalHeight || 0) : 0,
     }};
@@ -122,6 +129,27 @@ LAST_BUBBLE_MEDIA = f"""(() => {{
   const re = /https?:\\/\\/[^\\s)<>"']+/g;
   let mm; while ((mm = re.exec(text))) push(mm[0]);
   return {{ links: urls, html: (b.outerHTML || '').slice(0, 2000) }};
+}})()"""
+
+
+ALL_VIDEO_SRCS = """(() => [...document.querySelectorAll('video')].map(v => v.currentSrc || v.src || (v.querySelector('source') && v.querySelector('source').src) || '').filter(Boolean))()"""
+
+DIALOG_VIDEOS = """(() => [...document.querySelectorAll('video')].map(v => ({
+  src: v.currentSrc || v.src || (v.querySelector('source') && v.querySelector('source').src) || '',
+  w: v.videoWidth || 0,
+  h: v.videoHeight || 0,
+  inDialog: !!v.closest('[role="dialog"], [data-slot*="dialog"], [data-testid*="lightbox"], [data-testid*="modal"], [data-testid*="preview"]'),
+})).filter(v => !!v.src))()"""
+
+
+def click_video_attachment(index: int) -> str:
+    return f"""(() => {{
+  const cards = [...document.querySelectorAll({q(ATTACHMENT)})];
+  const card = cards[{int(index)}];
+  if (!card) return false;
+  const target = card.querySelector('[data-hatch-video-wrapper], [role="button"], button') || card;
+  target.click();
+  return true;
 }})()"""
 
 

@@ -261,10 +261,10 @@ class RoomCollector:
             name="ws-chat-%s" % self.room_id)
 
     def _stop_ws_task(self) -> None:
+        # 保留引用，直到子任务注销发布者并刷完缓存；不能二次取消其 finally。
         task = self._ws_task
-        self._ws_task = None
         self._ws_ready = False
-        if task is not None and not task.done():
+        if task is not None and not task.done() and not task.cancelling():
             task.cancel()
 
     async def _flush_ws_chats(self) -> None:
@@ -615,12 +615,14 @@ class RoomCollector:
                         "has_commerce_goods": d.get("has_commerce_goods"),
                     }
                     self.stats["samples"] += 1
-                    # like_count: room_info 的 like_count / stats.like_count 对
-                    # web 观众恒为 0 (实测服务端下调); 累计点赞只在
-                    # /webcast/room/enter/ 下发, 且随真实点赞实时递增。
-                    # ⚠ 该请求返回 ~72 KB, 房间多时用 room.capture_like 关掉。
+                    # like_count: /webcast/room/enter/ 需携带登录态，为防高频进房触发主号风控
+                    # (status_code=8)，严格节流为至少每 60 秒才调用一次（而非每轮 4~10 秒反复进房）。
+                    now_like = time.monotonic()
+                    last_like = float(getattr(self, "_last_like_enter_ts", 0.0) or 0.0)
                     if not out["room"].get("like_count") and \
-                            rc.get("capture_like", True):
+                            rc.get("capture_like", True) and \
+                            (now_like - last_like >= 60.0):
+                        self._last_like_enter_ts = now_like
                         try:
                             er = await wa.room_enter_by_room_id(room_id)
                             ec = (er.get("data") or {}).get("like_count")
@@ -864,6 +866,9 @@ class RoomCollector:
             await self._run_loop()
         finally:
             self._stop_ws_task()
+            if self._ws_task is not None:
+                await asyncio.gather(self._ws_task, return_exceptions=True)
+                self._ws_task = None
             await self._flush_ws_chats()
 
     async def _run_loop(self) -> None:
@@ -922,8 +927,8 @@ class RoomCollector:
             if self.offline_cycles >= 3:
                 interval = float(self._cfg().get("room.offline_poll_interval_s", 60.0) or 60.0)
             else:
-                interval = float(self._cfg().get("room.poll_interval_s", 10.0) or 10.0)
-            wait = max(1.0, interval - (time.monotonic() - t0))
+                interval = max(12.0, float(self._cfg().get("room.poll_interval_s", 15.0) or 15.0))
+            wait = max(3.0, interval - (time.monotonic() - t0))
             try:
                 await asyncio.wait_for(self.stop_event.wait(), timeout=wait)
                 return
@@ -1113,10 +1118,10 @@ class CollectorManager:
         rc.anchor_id = anchor_id
         rc.sec_anchor_id = sec_anchor_id
         rc.started_at = time.time()
-        self.rooms[room_id] = rc
         # 任务名统一带账号, 避免两个账号采同一房间时互相取消/覆盖。
         name = self._room_task_name(room_id)
         self.sup.spawn(name, rc.run)
+        self.rooms[room_id] = rc
         await self._persist_tasks()
         await self._log_event("collector.added", {"room_id": room_id},
                               room_id)
@@ -1145,11 +1150,11 @@ class CollectorManager:
             return {"ok": False, "error": "房间未在采集中"}
         rid = str(room_id)
         rc.stop()
-        await self.sup.stop_one(self._room_task_name(rid))
-        # 关键: 把任务行标成 stopped。否则 _persist_tasks 只覆盖仍在采的房间,
-        # 被移除的行永远停留在 running, 下次启动 restore() 会把它复活
-        # (默认监控里「移除的停掉」也就无法跨重启生效)。
-        await self._mark_tasks_stopped([rid])
+        try:
+            await self.sup.stop_one(self._room_task_name(rid))
+        finally:
+            # 即使等待任务退出时被取消，也要保留用户的移除意图。
+            await self._mark_tasks_stopped([rid])
         await self._persist_tasks()
         await self._log_event("collector.removed", {"room_id": room_id}, rid)
         # 移除监控 -> 停止该房间的录像 (手动录制的也停，避免无人看管)。
@@ -1171,7 +1176,8 @@ class CollectorManager:
         return {"ok": True, "room_id": room_id,
                 "account_id": self.account_id}
 
-    async def stop_all(self) -> int:
+    async def stop_all(self, *, preserve_tasks: bool = False) -> int:
+        """默认持久化用户停止意图；进程退出仅回收运行时，保留 running 供恢复。"""
         # 先摘掉快照再 await：add_room 可能在 await 期间往 self.rooms 里塞新房间，
         # 旧实现 await 后 clear() 会把它变成没人管的孤儿任务。
         items = list(self.rooms.items())
@@ -1181,14 +1187,16 @@ class CollectorManager:
         # 只停本账号的 room:<aid>:<rid> 任务; 绝不调用 sup.stop_all,
         # 否则会误停插件任务和其它账号的采集。
         stop_prefix = getattr(self.sup, "stop_prefix", None)
-        if stop_prefix is not None and self.account_id is not None:
-            await stop_prefix(self._task_prefix())
-        else:
-            # 未绑定账号时不能用 "room:" 前缀 (会误伤其它账号), 逐个停。
-            for rid, _rc in items:
-                await self.sup.stop_one(self._room_task_name(rid))
-        # 停止全部也要落状态, 否则重启后 restore() 会把它们全部拉回来。
-        await self._mark_tasks_stopped([rid for rid, _rc in items])
+        try:
+            if stop_prefix is not None and self.account_id is not None:
+                await stop_prefix(self._task_prefix())
+            else:
+                # 未绑定账号时不能用 "room:" 前缀 (会误伤其它账号), 逐个停。
+                for rid, _rc in items:
+                    await self.sup.stop_one(self._room_task_name(rid))
+        finally:
+            if not preserve_tasks:
+                await self._mark_tasks_stopped([rid for rid, _rc in items])
         try:
             from .live_recorder import get_recorder
             rec = get_recorder()
@@ -1205,17 +1213,24 @@ class CollectorManager:
         """把指定房间的持久化任务行标成 stopped (restore 只捞 running)。"""
         now = time.time()
         for rid in room_ids:
+            if rid in self.rooms:  # 等待旧任务退出期间用户已重新添加
+                continue
             try:
+                # 同步停掉同账号、同房间的旧 task_id，避免留下第二条 running。
                 await self.store.submit(
                     "UPDATE collection_tasks SET state='stopped', updated_at=? "
-                    "WHERE task_id=? AND account_id IS ?",
-                    (now, self._room_task_name(rid), self.account_id))
+                    "WHERE kind='room' AND ((task_id=? AND account_id IS ?) "
+                    "OR (target=? AND account_id IS ?))",
+                    (now, self._room_task_name(rid), self.account_id, rid, self.account_id))
             except Exception:                            # noqa: BLE001
                 pass
 
     async def _persist_tasks(self) -> None:
         now = time.time()
         for rid, rc in list(self.rooms.items()):
+            # 前一个 submit 可能让出执行权；关机/移除后不能再用旧快照覆盖任务状态。
+            if self.rooms.get(rid) is not rc:
+                continue
             await self.store.submit(
                 "INSERT OR REPLACE INTO collection_tasks"
                 "(task_id,kind,target,account_id,state,error,stats,started_at,updated_at)"
@@ -1241,27 +1256,27 @@ class CollectorManager:
         except Exception:                                # noqa: BLE001
             return None
 
-    async def restore(self) -> Dict[str, Any]:
-        """启动时只恢复本账号上次未停止的任务（已下播的房间跳过）。"""
+    def _saved_room_states(self) -> Dict[str, str]:
+        """同账号同房间只认一条意图；新任务名优先，避免旧 running 覆盖主动停止。"""
+        sql = "SELECT task_id,target,state FROM collection_tasks WHERE kind='room' AND "
         if self.account_id is None:
-            rows = self.store.query(
-                "SELECT * FROM collection_tasks WHERE kind='room' "
-                "AND state='running' AND account_id IS NULL")
+            rows = self.store.query(sql + "account_id IS NULL ORDER BY updated_at DESC")
         else:
-            rows = self.store.query(
-                "SELECT * FROM collection_tasks WHERE kind='room' "
-                "AND state='running' AND account_id=?",
-                (self.account_id,))
-        if not rows:
-            return {"restored": 0, "skipped_offline": 0}
+            rows = self.store.query(sql + "account_id=? ORDER BY updated_at DESC",
+                                    (self.account_id,))
+        states: Dict[str, str] = {}
+        for row in rows:
+            rid = str(row["target"])
+            if rid not in states or row.get("task_id") == self._room_task_name(rid):
+                states[rid] = row["state"]
+        return states
+
+    async def restore(self) -> Dict[str, Any]:
+        """恢复本账号仍需监控的房间；旧下播样本不能阻止常驻任务等待复播。"""
         ok = 0
-        skipped = 0
         errs: List[str] = []
-        for r in rows:
-            rid = r["target"]
-            st = self._latest_status(rid)
-            if st is not None and int(st) != 2:
-                skipped += 1
+        for rid, state in self._saved_room_states().items():
+            if state != "running" or rid in self.rooms:
                 continue
             try:
                 res = await self.add_room(rid)
@@ -1270,16 +1285,16 @@ class CollectorManager:
                     errs.append("%s:%s" % (rid, res.get("error")))
             except Exception as e:                        # noqa: BLE001
                 errs.append("%s:%s" % (rid, e))
-        return {"restored": ok, "skipped_offline": skipped, "errors": errs}
+        return {"restored": ok, "skipped_offline": 0, "errors": errs}
 
     async def apply_default_rooms(self, room_ids: Any,
                                   startup: bool = False,
                                   remove_missing: bool = True) -> Dict[str, Any]:
         """把 ``room.default_rooms`` 落到采集器。
 
-        * ``startup=True``: 只新增, 不摘掉 restore 恢复出来的其它房间。
+        * ``startup=True``: 只新增，不摘掉已恢复房间，也不重启用户已停止的任务。
         * ``remove_missing=True``: 保存默认列表时, 把不在列表里的在采房间停掉。
-        * 已下播的房间按 ``_latest_status`` 跳过 (与 restore 同一判断)。
+        * 新增默认房间按 ``_latest_status`` 跳过已下播的房间。
         """
         ids = normalize_room_ids(room_ids)
         res: Dict[str, Any] = {"room_ids": ids, "added": [], "removed": [],
@@ -1289,7 +1304,8 @@ class CollectorManager:
             res["error"] = "采集器未绑定账号"
             return res
 
-        if remove_missing:
+        saved = self._saved_room_states() if startup else {}
+        if remove_missing and not startup:
             for rid in list(self.rooms.keys()):
                 if rid in ids:
                     continue
@@ -1303,6 +1319,8 @@ class CollectorManager:
                     res["errors"].append("%s:%s" % (rid, e))
 
         for rid in ids:
+            if saved.get(rid) in ("stopped", "stopping"):
+                continue
             rc = self.rooms.get(rid)
             if rc is not None and not rc.stop_event.is_set():
                 continue

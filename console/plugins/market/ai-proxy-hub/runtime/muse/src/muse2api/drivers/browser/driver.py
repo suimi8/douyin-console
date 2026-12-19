@@ -54,7 +54,9 @@ log = logging.getLogger(__name__)
 
 POLL_INTERVAL = 0.15
 STABLE_POLLS_DONE = 4
-STABLE_POLLS_FORCE = 12
+# Keep waiting up to ~12s while the Stop button is still visible so long JSON
+# replies are not truncated mid-stream when muse.ai pauses between chunks.
+STABLE_POLLS_FORCE = 80
 # Past this many assistant bubbles the page gets slow and a new thread is cheaper.
 HOT_BUBBLE_LIMIT = 16
 # A new thread often shows "Connecting..." for 10-30s and then answers normally.
@@ -712,19 +714,85 @@ class BrowserDriver(MuseDriver):
             hints.append(f"aspect ratio {size}")
         if duration:
             hints.append(f"{duration} seconds long")
-        verb = "Generate an image" if kind == "image" else "Generate a video"
         suffix = f" ({', '.join(hints)})" if hints else ""
-        return f"{verb}{suffix}: {prompt}"
+        if kind == "video":
+            return (
+                f"Generate and attach an actual video file{suffix}. "
+                "Do NOT reply with plain text, scripts, storyboards, or still images only — "
+                f"you must invoke video generation and attach the rendered video directly in chat: {prompt}"
+            )
+        return (
+            f"Generate and attach an actual image file{suffix}. "
+            "Do NOT reply with plain text descriptions only — "
+            f"you must generate and attach the image directly in chat: {prompt}"
+        )
 
-    # muse.ai posts a completion sentence ("Here's your video…") a few seconds
-    # before the media attachment's blob src is ready, so a reply that is "text
-    # only" right now may still be finalising. Keep waiting this long for the
-    # attachment to appear/load before treating the reply as a refusal.
-    _MEDIA_GRACE = {"video": 90.0, "image": 8.0}
-    # The timeout is soft while muse.ai is visibly still working (stop button
-    # shown or attachment loading): giving up then threw away images that landed
-    # a minute later, and the failover started the whole generation over.
-    _OVERRUN_FACTOR = 2.5
+    # Once generation stops and no loading attachment node exists, wait briefly
+    # for blob src finalisation before rejecting a text-only / wrong-kind reply.
+    _MEDIA_GRACE = {"video": 18.0, "image": 8.0}
+    _HARD_REFUSAL_GRACE = 2.5
+    _MAX_MEDIA_FOLLOWUPS = 2
+    _HARD_REFUSAL_HINTS = (
+        "isn't available for your account",
+        "is not available for your account",
+        "country or region",
+        "not available in your region",
+        "video generation isn't available",
+        "video generation is not available",
+        "cannot generate video",
+        "can't generate video",
+        "unable to generate video",
+        "cannot generate image",
+        "can't generate image",
+        "unable to generate image",
+        "content policy",
+        "policy violation",
+        "当前地区不支持",
+        "不支持生成视频",
+        "无法生成视频",
+    )
+
+    @classmethod
+    def _is_hard_refusal(cls, text: str) -> bool:
+        low = (text or "").lower()
+        return any(h in low for h in cls._HARD_REFUSAL_HINTS)
+
+    @staticmethod
+    def _corrective_followup(kind: str, wrong_kinds: list[str], denied: bool, attempt: int) -> str:
+        if denied:
+            return f"Please attach the final {kind} file directly here in the chat instead of uploading it."
+        if wrong_kinds:
+            got = "/".join(wrong_kinds)
+            return (
+                f"I cannot accept {got} or plain text here because I specifically need a {kind}. "
+                f"Please generate an actual {kind} file now and attach it directly in this chat "
+                f"(or state clearly in one sentence if {kind} generation is unavailable for this account)."
+            )
+        if attempt == 0:
+            return (
+                f"Do NOT reply with plain text, scripts, or descriptions only — I cannot accept a text-only reply. "
+                f"Please actually generate the requested {kind} file now and attach it directly here in chat "
+                f"(or if your account/region cannot generate {kind}s, state the exact reason clearly in one sentence)."
+            )
+        return (
+            f"Still no {kind} file attachment was received. Do not reply with text only — "
+            f"generate and attach the {kind} file directly in chat now, or confirm explicitly if {kind} generation is unavailable."
+        )
+
+    # Hard-cap overrun at 1.15x (not 2.5x/25min) and detect stalled workspaces or
+    # frozen DOM (no text/attachment change for 180s) so tasks never hang silently.
+    _OVERRUN_FACTOR = 1.15
+    _MEDIA_STALL_CONNECT_S = 60.0
+    _MEDIA_NO_ACTIVITY_S = 180.0
+
+    @staticmethod
+    def _emit_progress(on_progress, pct: int, detail: str | None = None) -> None:
+        if not on_progress:
+            return
+        try:
+            on_progress(pct, detail)
+        except TypeError:
+            on_progress(pct)
 
     async def _wait_media(self, tab: _Tab, base: dict, kind: str, timeout: float,
                           on_progress, cancel: asyncio.Event | None) -> dict:
@@ -732,8 +800,12 @@ class BrowserDriver(MuseDriver):
         base_count = base.get("agentCount", 0)
         grace = self._MEDIA_GRACE.get(kind, 8.0)
         started = time.monotonic()
+        last_activity_at = started
+        last_sig: tuple[int, str, int, tuple[str, ...]] = (base_count, "", base_atts, ())
         text_done_at: float | None = None
-        denied = asked_to_attach = busy = False
+        denied = busy = False
+        followups = 0
+        last_text = ""
         while True:
             elapsed = time.monotonic() - started
             if elapsed >= timeout and not (busy and elapsed < timeout * self._OVERRUN_FACTOR):
@@ -745,55 +817,133 @@ class BrowserDriver(MuseDriver):
             if st.get("approval"):
                 await self._deny_approvals(tab)
                 denied, text_done_at = True, None
+                last_activity_at = time.monotonic()
+                self._emit_progress(on_progress, min(95, int(elapsed / timeout * 100)),
+                                    "已自动拒绝 Muse 外部上传确认框，要求直接附带文件")
                 continue
             new_atts = st.get("attachments", [])[base_atts:]
             fresh = [a for a in new_atts if a.get("src") and a.get("kind") == kind]
             if fresh:
                 return fresh[-1]
-            busy = bool(st.get("generating")) or any(kind in (a.get("tid") or "") for a in new_atts)
-            elapsed = time.monotonic() - started
-            if on_progress:
-                on_progress(min(95, int(elapsed / timeout * 100)))
-            # An attachment node for this kind is on the page but its (blob) src
-            # has not loaded yet -> media is still finalising, keep waiting.
-            if any(kind in (a.get("tid") or "") for a in new_atts):
+            if kind == "video":
+                clickable = [
+                    a for a in new_atts
+                    if a.get("clickableVideo") and (a.get("hasPoster") or not st.get("generating"))
+                ]
+                if clickable:
+                    self._emit_progress(on_progress, min(95, int(elapsed / timeout * 100)),
+                                        "检测到 Muse 已生成视频卡片，正在展开预览层提取 MP4 文件…")
+                    resolved = await self._resolve_clickable_video(tab, int(clickable[-1].get("idx", 0)))
+                    if resolved:
+                        return resolved
+            wrong_kinds = sorted({
+                str(a.get("kind")) for a in new_atts
+                if a.get("src") and a.get("kind") not in (kind, "unknown", "")
+            })
+            loading_target = any(kind in (a.get("tid") or "") for a in new_atts)
+            busy = bool(st.get("generating")) or loading_target
+            text = (st.get("lastText") or "").strip()
+            if text:
+                last_text = text
+            cur_sig = (
+                int(st.get("agentCount", 0)),
+                text,
+                len(new_atts),
+                tuple(str(a.get("src") or a.get("tid") or "") for a in new_atts),
+            )
+            now = time.monotonic()
+            if cur_sig != last_sig:
+                last_sig = cur_sig
+                last_activity_at = now
+            elapsed = now - started
+            idle_s = now - last_activity_at
+            pct = min(95, int(elapsed / timeout * 100))
+            tail = st.get("tail", "")
+            # Live diagnostic detail for callers/UI
+            if loading_target:
+                live_detail = f"检测到 Muse {kind} 附件节点正在加载中（已等待 {int(elapsed)}s）"
+            elif st.get("generating"):
+                snippet = f" · 最新输出：{text[-100:]}" if text else ""
+                live_detail = f"Muse 正在生成 {kind}（已耗时 {int(elapsed)}s，页面无变化 {int(idle_s)}s）{snippet}"
+            elif text:
+                live_detail = f"Muse 已停止输出但尚未出现 {kind} 附件 · 最新回复：{text[:120]}"
+            else:
+                live_detail = f"等待 Muse 响应 {kind} 任务（已耗时 {int(elapsed)}s）"
+            self._emit_progress(on_progress, pct, live_detail)
+
+            if elapsed > self._MEDIA_STALL_CONNECT_S and not text and not new_atts and any(h in tail for h in dom.STALL_HINTS):
+                raise UpstreamTimeout(f"upstream workspace stuck connecting ({tail[-120:].strip()})")
+
+            if idle_s >= self._MEDIA_NO_ACTIVITY_S:
+                probe = await tab.session.evaluate(dom.LAST_BUBBLE_MEDIA) or {}
+                url = self._pick_media_url(probe.get("links", []), kind)
+                if url:
+                    log.info("%s recovered from bubble link after idle %.0fs: %s", kind, idle_s, url)
+                    return {"src": url, "kind": kind}
+                if text and not self._is_hard_refusal(text) and followups == 0:
+                    msg = self._corrective_followup(kind, wrong_kinds, denied, followups)
+                    await self._send(tab, msg)
+                    followups += 1
+                    last_activity_at = time.monotonic()
+                    text_done_at = None
+                    base_count = st.get("agentCount", 0)
+                    base_atts = len(st.get("attachments", []))
+                    self._emit_progress(on_progress, pct, f"页面长时间无变化，已向 Muse 发送第 {followups} 次纠偏催促")
+                    continue
+                raise UpstreamTimeout(
+                    f"{kind} generation stalled with no page activity for {int(idle_s)}s"
+                    + (f" (last reply: {last_text[:280]})" if last_text else "")
+                )
+
+            if loading_target:
                 text_done_at = None
                 continue
-            # No attachment yet. The reply may be genuinely text-only (a refusal),
-            # or the attachment may simply lag the completion sentence.
-            text = st.get("lastText", "")
-            if st.get("agentCount", 0) > base_count and text and not st.get("generating"):
+            has_non_target_reply = (
+                (st.get("agentCount", 0) > base_count and bool(text)) or bool(wrong_kinds)
+            ) and not st.get("generating")
+            if has_non_target_reply:
                 if text_done_at is None:
-                    text_done_at = time.monotonic()
-                elif time.monotonic() - text_done_at >= grace:
-                    if not asked_to_attach:
-                        # The agent often finishes with the file only in its workspace:
-                        # after a denied upload, after post-processing that it shows as
-                        # an image gallery (raw, QC crops and final mixed together), or
-                        # when it recognises a repeat request and points at the earlier
-                        # file. Asking once gets the final file attached in chat.
-                        log.info("%s not attached (%s); asking for it in chat: %.120s", kind,
-                                 "denied approval" if denied else "text-only reply", text)
-                        await self._send(tab, f"Please attach the final {kind} file here in "
-                                              "the chat" + (" instead of uploading it." if denied
-                                                            else ", as a single attachment."))
-                        asked_to_attach, text_done_at = True, None
-                        base_count = st.get("agentCount", 0)
-                        continue
-                    # Last resort: media delivered as a link in the text bubble.
-                    probe = await tab.session.evaluate(dom.LAST_BUBBLE_MEDIA) or {}
-                    url = self._pick_media_url(probe.get("links", []), kind)
-                    if url:
-                        log.info("%s delivered as link in text bubble: %s", kind, url)
-                        return {"src": url, "kind": kind}
-                    log.info("%s: no media after %.0fs grace; links=%s html=%.300s",
-                             kind, grace, probe.get("links", []), probe.get("html", ""))
-                    raise UpstreamRefused(f"upstream replied with text only: {text[:200]}")
+                    text_done_at = now
+                    continue
+                hard_refusal = self._is_hard_refusal(text)
+                wait_need = self._HARD_REFUSAL_GRACE if hard_refusal else grace
+                if now - text_done_at < wait_need:
+                    continue
+                probe = await tab.session.evaluate(dom.LAST_BUBBLE_MEDIA) or {}
+                url = self._pick_media_url(probe.get("links", []), kind)
+                if url:
+                    log.info("%s delivered as link in text bubble: %s", kind, url)
+                    return {"src": url, "kind": kind}
+                if not hard_refusal and followups < self._MAX_MEDIA_FOLLOWUPS:
+                    msg = self._corrective_followup(kind, wrong_kinds, denied, followups)
+                    log.info("%s missing (wrong=%s, attempt=%d/%d); rejecting non-%s reply and instructing muse: %.160s",
+                             kind, wrong_kinds, followups + 1, self._MAX_MEDIA_FOLLOWUPS, kind, text)
+                    await self._send(tab, msg)
+                    followups += 1
+                    denied = False
+                    text_done_at = None
+                    last_activity_at = time.monotonic()
+                    base_count = st.get("agentCount", 0)
+                    base_atts = len(st.get("attachments", []))
+                    self._emit_progress(on_progress, pct, f"已拒收纯文本/错类型回复，第 {followups} 次催促 Muse 生成 {kind}")
+                    continue
+                reason_tag = (
+                    f"upstream replied with {'/'.join(wrong_kinds)} instead of {kind}"
+                    if wrong_kinds
+                    else f"upstream replied with text only (no {kind} generated)"
+                )
+                log.info("%s refused after %d corrective followups (%s); links=%s reply=%.240s",
+                         kind, followups, reason_tag, probe.get("links", []), text)
+                snippet = text[:450] if text else f"(returned {'/'.join(wrong_kinds) or 'empty'} without text)"
+                raise UpstreamRefused(f"{reason_tag}: {snippet}")
             else:
                 text_done_at = None
         if busy:
             log.warning("%s still generating after %.0fs; giving up", kind, elapsed)
-        raise UpstreamTimeout(f"{kind} generation timed out")
+        raise UpstreamTimeout(
+            f"{kind} generation timed out after {int(elapsed)}s"
+            + (f" (last reply: {last_text[:280]})" if last_text else "")
+        )
 
     _VIDEO_EXT = (".mp4", ".webm", ".mov", ".m4v")
     _IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif")
@@ -822,6 +972,32 @@ class BrowserDriver(MuseDriver):
         cands.sort(key=score, reverse=True)
         return cands[0] if cands and score(cands[0]) > 0 else None
 
+    async def _resolve_clickable_video(self, tab: _Tab, att_idx: int) -> dict | None:
+        """Click a muse.ai poster-only video attachment card so its lightbox mounts the real <video> blob."""
+        before = set(await tab.session.evaluate(dom.ALL_VIDEO_SRCS) or [])
+        clicked = await tab.session.evaluate(dom.click_video_attachment(att_idx))
+        if not clicked:
+            return None
+        for _ in range(15):
+            await asyncio.sleep(0.8)
+            vids = await tab.session.evaluate(dom.DIALOG_VIDEOS) or []
+            dialog_hits = [v for v in vids if v.get("src") and v.get("inDialog") and v["src"] not in before]
+            any_hits = [v for v in vids if v.get("src") and v["src"] not in before]
+            hit = (dialog_hits or any_hits or [None])[0]
+            if hit:
+                log.info("resolved clickable video card #%d -> %s (%sx%s)",
+                         att_idx, str(hit["src"])[:80], hit.get("w"), hit.get("h"))
+                return {
+                    "src": hit["src"],
+                    "kind": "video",
+                    "w": hit.get("w") or 0,
+                    "h": hit.get("h") or 0,
+                    "_close_dialog": True,
+                }
+        with contextlib.suppress(Exception):
+            await self._escape(tab)
+        return None
+
     async def _download(self, tab: _Tab, att: dict, kind: str) -> MediaResult:
         res = await tab.session.evaluate(dom.fetch_as_base64(att["src"]), await_promise=True,
                                          timeout=300)
@@ -839,7 +1015,12 @@ class BrowserDriver(MuseDriver):
         try:
             base = await self._prepare(tab, prompt, images)
             att = await self._wait_media(tab, base, kind, timeout, on_progress, cancel)
-            return await self._download(tab, att, kind)
+            try:
+                return await self._download(tab, att, kind)
+            finally:
+                if att.get("_close_dialog"):
+                    with contextlib.suppress(Exception):
+                        await self._escape(tab)
         except CDPError as exc:
             await self._close_tab(tab)
             raise UpstreamError(f"browser error: {exc}") from exc

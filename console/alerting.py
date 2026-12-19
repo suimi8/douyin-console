@@ -11,10 +11,9 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from . import netguard
@@ -24,6 +23,166 @@ from .store import Store
 
 _log = logging.getLogger("console.alerting")
 SEVERITY_ORDER = {"critical": 0, "warn": 1, "info": 2}
+
+_FEISHU_COLORS = {
+    "critical": "red",
+    "bad": "red",
+    "error": "red",
+    "warn": "orange",
+    "warning": "orange",
+    "ok": "green",
+    "success": "green",
+    "resolved": "green",
+}
+
+
+def detect_webhook_channel(url: str) -> str:
+    """根据 Webhook URL 主机名识别通道类型：feishu / dingtalk / wecom / generic。"""
+    parsed = urlparse((url or "").strip())
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if host in ("open.feishu.cn", "open.larksuite.com"):
+        return "feishu"
+    if host == "oapi.dingtalk.com":
+        return "dingtalk"
+    if host == "qyapi.weixin.qq.com":
+        return "wecom"
+    return "generic"
+
+
+def _format_alert_fields(item: Dict[str, Any]) -> Dict[str, str]:
+    """提取告警条目的通用展示字段（标题、级别、时间、正文/指标详情）。"""
+    title = str(item.get("title") or item.get("label") or item.get("key") or "系统告警").strip()
+    sev = str(item.get("severity") or "info").strip().lower()
+    raw_ts = item.get("ts") or item.get("timestamp")
+    if isinstance(raw_ts, (int, float)) and raw_ts > 0:
+        ts_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(raw_ts)))
+    elif isinstance(raw_ts, str) and raw_ts.strip():
+        ts_str = raw_ts.strip()
+    else:
+        ts_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+
+    lines: List[str] = []
+    body_text = str(item.get("content") or item.get("message") or item.get("detail") or "").strip()
+    if body_text:
+        lines.append(body_text)
+    if item.get("room_id"):
+        lines.append(f"房间: {item['room_id']}")
+    if item.get("account_id"):
+        lines.append(f"账号: {item['account_id']}")
+    if item.get("value") is not None:
+        unit = f" {item['unit']}" if item.get("unit") else ""
+        thr = f" (阈值: {item['threshold']}{unit})" if item.get("threshold") is not None else ""
+        lines.append(f"指标值: {item['value']}{unit}{thr}")
+    summary = item.get("summary")
+    if isinstance(summary, dict):
+        scalar_parts = [
+            f"{k}={v}" for k, v in summary.items()
+            if not isinstance(v, (list, dict)) and v not in (None, "")
+        ]
+        if scalar_parts:
+            lines.append("摘要: " + ", ".join(scalar_parts[:8]))
+    detail = "\n".join(lines) if lines else title
+    return {"title": title, "severity": sev, "ts_str": ts_str, "detail": detail}
+
+
+def build_feishu_text_fallback(item: Dict[str, Any]) -> Dict[str, Any]:
+    """飞书卡片被拒时的纯文本降级载荷。"""
+    f = _format_alert_fields(item)
+    text = f"[{f['severity'].upper()}] {f['title']}\n时间: {f['ts_str']}\n{f['detail']}"
+    return {"msg_type": "text", "content": {"text": text}}
+
+
+def build_webhook_payload(channel: str, item: Dict[str, Any]) -> Dict[str, Any]:
+    """按通道构造 Webhook 请求体；generic 保持与历史 JSON 结构完全一致。"""
+    ch = (channel or "generic").strip().lower()
+    if ch == "feishu":
+        f = _format_alert_fields(item)
+        color = _FEISHU_COLORS.get(f["severity"], "blue")
+        md_content = (
+            f"**级别**: {f['severity'].upper()}\n"
+            f"**时间**: {f['ts_str']}\n"
+            f"**详情**:\n{f['detail']}"
+        )
+        return {
+            "msg_type": "interactive",
+            "card": {
+                "config": {"wide_screen_mode": True},
+                "header": {
+                    "template": color,
+                    "title": {"tag": "plain_text", "content": f["title"]},
+                },
+                "elements": [
+                    {"tag": "markdown", "content": md_content},
+                    {
+                        "tag": "note",
+                        "elements": [
+                            {"tag": "plain_text", "content": f"Severity: {f['severity'].upper()} | {f['ts_str']}"}
+                        ],
+                    },
+                ],
+            },
+        }
+    if ch == "dingtalk":
+        f = _format_alert_fields(item)
+        md_text = f"### [{f['severity'].upper()}] {f['title']}\n\n- **时间**: {f['ts_str']}\n\n{f['detail']}"
+        return {"msgtype": "markdown", "markdown": {"title": f["title"], "text": md_text}}
+    if ch == "wecom":
+        f = _format_alert_fields(item)
+        md_text = f"### [{f['severity'].upper()}] {f['title']}\n> 时间: {f['ts_str']}\n\n{f['detail']}"
+        return {"msgtype": "markdown", "markdown": {"content": md_text}}
+
+    payload = {k: v for k, v in item.items() if k != "summary"}
+    payload["summary"] = {
+        k: v for k, v in (item.get("summary") or {}).items()
+        if not isinstance(v, (list, dict))
+    }
+    return payload
+
+
+async def _validate_webhook_url(url: str) -> Tuple[bool, str]:
+    """执行 Webhook URL 协议检查与 netguard SSRF 双重校验。"""
+    parsed = urlparse((url or "").strip())
+    host = (parsed.hostname or "").strip()
+    if parsed.scheme.lower() not in ("http", "https") or not host:
+        return False, f"invalid url: {url!r}"
+    low = host.lower().rstrip(".")
+    if low == "localhost" or low.endswith((".localhost", ".local", ".internal")):
+        return False, f"禁止本机/内网域名: {host}"
+    lit = netguard.literal_ip_ok(host)
+    if lit is not None:
+        return lit
+    return await asyncio.to_thread(netguard.resolved_ips_ok, host)
+
+
+def _response_error_detail(channel: str, resp: Any) -> Tuple[bool, str]:
+    """检查上游响应是否失败；返回 ``(is_ok, detail)``。"""
+    status = int(getattr(resp, "status_code", 0) or 0)
+    data: Optional[Dict[str, Any]] = None
+    try:
+        parsed = resp.json()
+        if isinstance(parsed, dict):
+            data = parsed
+    except Exception:
+        data = None
+
+    if status < 200 or status >= 300:
+        msg = ""
+        if data:
+            msg = str(data.get("msg") or data.get("errmsg") or data.get("StatusMessage") or "")
+        return False, f"HTTP {status}" + (f": {msg}" if msg else "")
+
+    if channel == "feishu" and data is not None:
+        code = data.get("code")
+        sc = data.get("StatusCode")
+        if code not in (None, 0, "0"):
+            return False, f"feishu code={code}: {data.get('msg') or ''}".strip(": ")
+        if sc not in (None, 0, "0"):
+            return False, f"feishu StatusCode={sc}: {data.get('StatusMessage') or ''}".strip(": ")
+    elif channel in ("dingtalk", "wecom") and data is not None:
+        ec = data.get("errcode")
+        if ec not in (None, 0, "0"):
+            return False, f"{channel} errcode={ec}: {data.get('errmsg') or ''}".strip(": ")
+    return True, "ok"
 
 
 class Alerter:
@@ -62,33 +221,106 @@ class Alerter:
         return True
 
     # ------------------------------------------------------------ 投递
+    async def _send_webhook_request(
+        self, target_url: str, item: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """校验目标地址并投递格式化后的 Webhook（飞书卡片被拒时自动纯文本重试一次）。"""
+        url = (target_url or "").strip()
+        channel = detect_webhook_channel(url)
+        ok_url, why = await _validate_webhook_url(url)
+        if not ok_url:
+            return {
+                "ok": False,
+                "channel": channel,
+                "status_code": 0,
+                "latency_ms": 0,
+                "fallback_used": False,
+                "detail": f"SSRF/URL 拦截: {why}",
+            }
+
+        import httpx
+
+        payload = build_webhook_payload(channel, item)
+        fallback_used = False
+        t0 = time.monotonic()
+        try:
+            async with httpx.AsyncClient(
+                timeout=8.0, follow_redirects=False, trust_env=False
+            ) as cl:
+                resp = await cl.post(url, json=payload)
+                is_ok, detail = _response_error_detail(channel, resp)
+                status_code = int(getattr(resp, "status_code", 0) or 0)
+                if channel == "feishu" and not is_ok:
+                    fb_payload = build_feishu_text_fallback(item)
+                    fallback_used = True
+                    resp2 = await cl.post(url, json=fb_payload)
+                    is_ok, detail2 = _response_error_detail(channel, resp2)
+                    status_code = int(getattr(resp2, "status_code", 0) or 0)
+                    detail = detail2 if is_ok else f"卡片失败({detail}); 降级失败({detail2})"
+        except Exception as exc:                        # noqa: BLE001
+            latency_ms = int((time.monotonic() - t0) * 1000)
+            return {
+                "ok": False,
+                "channel": channel,
+                "status_code": 0,
+                "latency_ms": latency_ms,
+                "fallback_used": fallback_used,
+                "detail": f"请求异常 ({type(exc).__name__}): {str(exc)[:180]}",
+            }
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        return {
+            "ok": is_ok,
+            "channel": channel,
+            "status_code": status_code,
+            "latency_ms": latency_ms,
+            "fallback_used": fallback_used,
+            "detail": detail,
+        }
+
     async def _post_webhook(self, item: Dict[str, Any]) -> None:
         if not self.webhook_url:
             return
         try:
-            import httpx
-            parsed = urlparse(self.webhook_url)
-            host = (parsed.hostname or "").strip()
-            if parsed.scheme.lower() not in ("http", "https") or not host:
+            res = await self._send_webhook_request(self.webhook_url, item)
+            if not res.get("ok"):
                 self.errors += 1
-                _log.warning("alert webhook blocked: invalid url %r", self.webhook_url)
-                return
-            lit = netguard.literal_ip_ok(host)
-            if lit is not None:
-                ok, why = lit
-            else:
-                ok, why = await asyncio.to_thread(netguard.resolved_ips_ok, host)
-            if not ok:
-                self.errors += 1
-                _log.warning("alert webhook SSRF blocked (%s): %s", host, why)
-                return
-            payload = {k: v for k, v in item.items() if k != "summary"}
-            payload["summary"] = {k: v for k, v in (item.get("summary") or {}).items()
-                                  if not isinstance(v, (list, dict))}
-            async with httpx.AsyncClient(timeout=8.0, follow_redirects=False, trust_env=False) as cl:
-                await cl.post(self.webhook_url, json=payload)
+                _log.warning(
+                    "alert webhook failed (%s): %s",
+                    res.get("channel"),
+                    res.get("detail"),
+                )
         except Exception:                               # noqa: BLE001
             self.errors += 1
+
+    async def test_webhook(
+        self,
+        url: Optional[str] = None,
+        title: str = "",
+        content: str = "",
+    ) -> Dict[str, Any]:
+        """发送一条测试告警，走 netguard SSRF 校验并返回投递诊断结果。"""
+        target_url = (url or "").strip() or (self.webhook_url or "").strip()
+        if not target_url:
+            return {
+                "ok": False,
+                "channel": "generic",
+                "status_code": 0,
+                "latency_ms": 0,
+                "fallback_used": False,
+                "detail": "未配置 Webhook 地址",
+            }
+        t_str = (title or "").strip() or "告警通道连通性测试"
+        c_str = (content or "").strip() or "这是一条 Webhook 连通性测试消息，通道配置正常。"
+        test_item = {
+            "key": "webhook_test",
+            "label": t_str,
+            "title": t_str,
+            "severity": "ok",
+            "content": c_str,
+            "ts": time.time(),
+            "summary": {"source": "test_webhook"},
+        }
+        return await self._send_webhook_request(target_url, test_item)
 
     async def emit(self, item: Dict[str, Any]) -> bool:
         """投递一条告警。返回是否真正发出 (False = 被冷却抑制)。"""

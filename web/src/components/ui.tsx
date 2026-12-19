@@ -1,25 +1,77 @@
 // 共享 UI 原语。页面组件一律复用这里的组件, 不要各自造表格/徽标/弹窗。
-import type { CSSProperties, ReactNode } from 'react'
-import { useEffect, useState } from 'react'
+import type { AriaAttributes, CSSProperties, ReactElement, ReactNode } from 'react'
+import { Children, cloneElement, Fragment, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { ApiError } from '../api'
-import { t } from '../i18n'
+import { getLang, getLocaleTag, t, useLang } from '../i18n'
+import { nextModalOrder, registerModal } from '../lib/uiAccessibility'
+import { usePageActive } from '../app/PageActivityContext'
+import { HelpTipPopover } from './HelpTip'
+import '../styles/ui-accessibility.css'
+
+const CARD_GUIDANCE_RE =
+  /(?:GET|POST|PATCH|PUT|DELETE)\s+\/api\/|\u652f\u6301|\u70b9\u51fb|\u8bf7\u5728|\u8bf7\u5148|\u7528\u4e8e|\u786e\u8ba4|\u7cfb\u7edf\u5c06|\u6240\u6709\u5e73\u53f0|\u53ef\u5728\u6b64|\u7c98\u8d34|\u63a8\u8350\u4f7f\u7528|\u4f7f\u7528\u624b\u673a|\u76f4\u8fde|\u65e0\u9700|\b(?:supports?|click|please|paste|confirm|recommended|use\s+your)\b/i
+
+function isCardGuidanceSubtitle(subtitle: ReactNode): subtitle is string {
+  if (typeof subtitle !== 'string') return false
+  const text = subtitle.trim()
+  if (!text) return false
+  if (text.length >= 22) return true
+  return CARD_GUIDANCE_RE.test(text)
+}
 
 // ---------------------------------------------------------------- 容器
 export function Card(props: {
   title?: ReactNode
   subtitle?: ReactNode
+  help?: ReactNode
+  helpTitle?: string
   actions?: ReactNode
   children?: ReactNode
   className?: string
   bodyClass?: string
 }) {
+  useLang()
+  const collapseSubtitle = isCardGuidanceSubtitle(props.subtitle)
+  const inlineSubtitle = collapseSubtitle ? null : props.subtitle
+  const helpNodes = [
+    props.help,
+    collapseSubtitle ? props.subtitle : null,
+  ].filter(Boolean)
+  const helpContent =
+    helpNodes.length === 0
+      ? null
+      : helpNodes.length === 1
+        ? helpNodes[0]
+        : (
+          <div className="stack-sm">
+            {helpNodes.map((node, idx) => (
+              <div key={idx}>{node}</div>
+            ))}
+          </div>
+        )
+  const titleStr = typeof props.title === 'string' ? props.title.trim() : ''
+  const helpTitle = props.helpTitle || (titleStr ? t('shell.card.helpTitle', { title: titleStr }) : t('shell.help.defaultTitle'))
+  const showHeader = Boolean(props.title || props.actions || props.help)
+
   return (
     <section className={'card ' + (props.className ?? '')}>
-      {(props.title || props.actions) && (
+      {showHeader && (
         <header className="card-hd">
           <div>
-            {props.title && <h2>{props.title}</h2>}
-            {props.subtitle && <p className="muted">{props.subtitle}</p>}
+            {(props.title || helpContent) && (
+              <div className="card-hd-title-row">
+                {props.title && <h2>{props.title}</h2>}
+                {helpContent && (
+                  <HelpTipPopover
+                    size="sm"
+                    title={helpTitle}
+                    content={helpContent}
+                  />
+                )}
+              </div>
+            )}
+            {inlineSubtitle && <p className="muted">{inlineSubtitle}</p>}
           </div>
           {props.actions && <div className="card-actions">{props.actions}</div>}
         </header>
@@ -29,21 +81,47 @@ export function Card(props: {
   )
 }
 
-/** 页面骨架：统一 max-width 容器 + 纵向节奏。页头右侧可放操作区。 */
+/** 页面骨架：统一 max-width 容器 + 纵向节奏。页头右侧可放操作区，页面说明自动收敛至标题旁感叹号悬浮窗。 */
 export function Page(props: {
   title: ReactNode
   desc?: ReactNode
+  subtitle?: ReactNode
+  help?: ReactNode
+  helpTitle?: string
   actions?: ReactNode
   children?: ReactNode
   fullWidth?: boolean
   className?: string
 }) {
+  useLang()
+  const helpNodes = [props.desc, props.subtitle, props.help].filter(Boolean)
+  const helpContent =
+    helpNodes.length === 0
+      ? null
+      : helpNodes.length === 1
+        ? helpNodes[0]
+        : (
+          <div className="stack-sm">
+            {helpNodes.map((node, idx) => (
+              <div key={idx}>{node}</div>
+            ))}
+          </div>
+        )
+  const titleStr = typeof props.title === 'string' ? props.title.trim() : ''
+  const helpTitle = props.helpTitle || (titleStr ? t('shell.page.helpTitle', { title: titleStr }) : t('shell.page.defaultHelpTitle'))
+
   return (
     <div className={`shell ${props.fullWidth ? 'shell-fluid' : ''} ${props.className ?? ''}`.trim()}>
       <div className="page-hd">
-        <div>
+        <div className="page-hd-title-row">
           <h1>{props.title}</h1>
-          {props.desc && <p>{props.desc}</p>}
+          {helpContent && (
+            <HelpTipPopover
+              size="md"
+              title={helpTitle}
+              content={helpContent}
+            />
+          )}
         </div>
         {props.actions && <div className="card-actions">{props.actions}</div>}
       </div>
@@ -64,8 +142,8 @@ export function Stack(props: { children: ReactNode; gap?: number; className?: st
   )
 }
 
-/** 等宽等高栅格：n 列（响应式在 1400/1024/820 降级）。 */
-export function Cols(props: { n: 2 | 3 | 4; children: ReactNode; gap?: number }) {
+/** 等宽等高栅格：n 列（响应式在 1180/1024/820/680/560/420 降级）。 */
+export function Cols(props: { n: 2 | 3 | 4 | 5; children: ReactNode; gap?: number }) {
   return (
     <div
       className={'grid equal-' + props.n + ' dense'}
@@ -80,7 +158,7 @@ export function Cols(props: { n: 2 | 3 | 4; children: ReactNode; gap?: number })
 export function StatRow(props: { children: ReactNode; min?: number }) {
   return (
     <div
-      className={'grid tight stats ' + (props.min ? '' : '')}
+      className="grid tight stats"
       style={props.min ? { '--grid-min': props.min + 'px' } as CSSProperties : undefined}
     >
       {props.children}
@@ -105,10 +183,12 @@ export function Row(props: { children: ReactNode; gap?: number }) {
 
 // ---------------------------------------------------------------- 状态
 export function Loading(props: { label?: string }) {
-  return <div className="state muted">{props.label ?? t('common.loading')}</div>
+  useLang()
+  return <div className="state muted" role="status" aria-live="polite" aria-atomic="true">{props.label ?? t('common.loading')}</div>
 }
 
 export function Empty(props: { label?: string; hint?: ReactNode }) {
+  useLang()
   return (
     <div className="state">
       <div className="muted">{props.label ?? t('common.empty')}</div>
@@ -119,6 +199,7 @@ export function Empty(props: { label?: string; hint?: ReactNode }) {
 
 /** 错误展示。ApiError.errors 全部列出, 不只显示第一行。 */
 export function ErrorBox(props: { error: unknown; onRetry?: () => void; onClose?: () => void }) {
+  useLang()
   const [closed, setClosed] = useState(false)
   useEffect(() => {
     setClosed(false)
@@ -131,11 +212,11 @@ export function ErrorBox(props: { error: unknown; onRetry?: () => void; onClose?
   const offline = api?.kind === 'network'
   const isLocalClientError = Boolean(api && api.status === 0 && !offline)
   const heading = offline
-    ? `后端不可达 —— ${api?.message ?? ''}`
+    ? (api?.message ? t('shell.error.offline', { message: api.message }) : t('shell.error.offlineBare'))
     : isLocalClientError
-      ? (api?.message ? `操作提示 · ${api.message}` : t('common.error'))
+      ? (api?.message ? t('shell.error.clientTip', { message: api.message }) : t('common.error'))
       : api
-        ? `请求失败 (HTTP ${api.status})`
+        ? t('shell.error.httpFailed', { status: api.status })
         : t('common.error')
   // 避免 <strong> 与 <li> 重复展示同一句提示文案
   const list = rawList.filter((item) => {
@@ -151,11 +232,12 @@ export function ErrorBox(props: { error: unknown; onRetry?: () => void; onClose?
         <strong>{heading}</strong>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
           {props.onRetry && (
-            <button className="btn btn-ghost btn-sm" onClick={props.onRetry}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={props.onRetry}>
               {t('common.retry')}
             </button>
           )}
           <button
+            type="button"
             className="btn btn-ghost btn-sm"
             title={t('common.close')}
             aria-label={t('common.close')}
@@ -207,13 +289,16 @@ export function Button(props: {
   busy?: boolean
   title?: string
   type?: 'button' | 'submit'
+  ariaLabel?: string
 }) {
   return (
     <button
       type={props.type ?? 'button'}
-      className={`btn btn-${props.kind ?? 'default'} btn-${props.size ?? 'md'}`}
+      className={`btn ui-button btn-${props.kind ?? 'default'} btn-${props.size ?? 'md'}`}
       onClick={props.onClick}
       disabled={props.disabled || props.busy}
+      aria-busy={props.busy || undefined}
+      aria-label={props.ariaLabel}
       title={props.title}
     >
       {props.busy && <span className="spin" aria-hidden />}
@@ -236,10 +321,12 @@ export function Toggle(props: {
   hint?: ReactNode
   danger?: boolean
 }) {
+  const hintId = useId()
   return (
-    <label className={'toggle' + (props.danger ? ' toggle-danger' : '')}>
+    <label className={'toggle ui-toggle' + (props.danger ? ' toggle-danger' : '')}>
       <input
         type="checkbox"
+        aria-describedby={props.hint ? hintId : undefined}
         checked={props.checked}
         disabled={props.disabled}
         onChange={(e) => props.onChange(e.target.checked)}
@@ -249,10 +336,34 @@ export function Toggle(props: {
       </span>
       <span className="toggle-tx">
         {props.label && <span>{props.label}</span>}
-        {props.hint && <span className="muted hint">{props.hint}</span>}
+        {props.hint && <span id={hintId} className="muted hint">{props.hint}</span>}
       </span>
     </label>
   )
+}
+
+type FieldControlProps = AriaAttributes & { id?: string; type?: string; children?: ReactNode }
+
+// Only walk transparent containers. Never guess whether an opaque custom component
+// forwards IDs to a real control (or label an action button as the field's input).
+function mapFieldControls(children: ReactNode, map: (child: ReactElement<FieldControlProps>) => ReactNode): ReactNode {
+  return Children.map(children, (child) => {
+    if (!isValidElement<FieldControlProps>(child)) return child
+    const type = child.type
+    if ((type === 'input' && child.props.type !== 'hidden') || type === 'select' || type === 'textarea'
+      || type === Input || type === Select || type === Textarea) return map(child)
+    if (type === Fragment || type === Stack || type === Row || type === Grid || type === Cols
+      || (typeof type === 'string' && ['div', 'span', 'section', 'p'].includes(type))) {
+      return cloneElement(child, {}, mapFieldControls(child.props.children, map))
+    }
+    return child
+  })
+}
+
+function hasInteractiveLabel(children: ReactNode): boolean {
+  return Children.toArray(children).some((child) => isValidElement<{ children?: ReactNode }>(child)
+    && (typeof child.type !== 'string' || ['a', 'button', 'input', 'select', 'textarea', 'label'].includes(child.type)
+      || hasInteractiveLabel(child.props.children)))
 }
 
 export function Field(props: {
@@ -260,17 +371,48 @@ export function Field(props: {
   children: ReactNode
   hint?: ReactNode
   danger?: boolean
+  /** For an opaque custom control that explicitly forwards this ID. */
+  htmlFor?: string
 }) {
+  const id = useId()
+  const labelId = `${id}-label`
+  const hintId = `${id}-hint`
+  const controls: ReactElement<FieldControlProps>[] = []
+  mapFieldControls(props.children, (child) => { controls.push(child); return child })
+  const single = controls.length === 1 ? controls[0] : undefined
+  const controlId = props.htmlFor ?? (single ? single.props.id ?? `${id}-control` : undefined)
+  const interactiveLabel = hasInteractiveLabel(props.label)
+  const children = mapFieldControls(props.children, (child) => {
+    if (child !== single || (props.htmlFor && child.props.id !== props.htmlFor)) return child
+    return cloneElement(child, {
+      id: controlId,
+      'aria-labelledby': child.props['aria-labelledby'] ?? (interactiveLabel && !child.props['aria-label'] ? labelId : undefined),
+      'aria-describedby': [child.props['aria-describedby'], props.hint ? hintId : undefined].filter(Boolean).join(' ') || undefined,
+    })
+  })
+  const grouped = !controlId
   return (
-    <label className={'field' + (props.danger ? ' field-danger' : '')}>
-      <span className="field-lb">{props.label}</span>
-      {props.children}
-      {props.hint && <span className="muted hint">{props.hint}</span>}
-    </label>
+    <div className={'field' + (props.danger ? ' field-danger' : '')}
+      role={grouped ? 'group' : undefined}
+      aria-labelledby={grouped ? labelId : undefined}
+      aria-describedby={grouped && props.hint ? hintId : undefined}
+    >
+      {controlId && !interactiveLabel
+        ? <label id={labelId} className="field-lb" htmlFor={controlId}>{props.label}</label>
+        : <div id={labelId} className="field-lb">{props.label}</div>}
+      {children}
+      {props.hint && <span id={hintId} className="muted hint">{props.hint}</span>}
+    </div>
   )
 }
 
-export function Input(props: {
+interface ControlAccessibilityProps extends AriaAttributes {
+  id?: string
+  name?: string
+  required?: boolean
+}
+
+export function Input(props: ControlAccessibilityProps & {
   value: string
   onChange: (v: string) => void
   placeholder?: string
@@ -281,7 +423,8 @@ export function Input(props: {
 }) {
   return (
     <input
-      className="input"
+      {...props}
+      className="input ui-input"
       type={props.type ?? 'text'}
       value={props.value}
       placeholder={props.placeholder}
@@ -293,20 +436,24 @@ export function Input(props: {
   )
 }
 
-export function Select<T extends string>(props: {
+export function Select<T extends string>(props: ControlAccessibilityProps & {
   value: T
   onChange: (v: T) => void
   options: { value: T; label: string }[]
   disabled?: boolean
+  ariaLabel?: string
 }) {
+  const { options, ariaLabel, onChange, ...controlProps } = props
   return (
     <select
-      className="input"
+      {...controlProps}
+      aria-label={props['aria-label'] ?? ariaLabel}
+      className="input ui-input"
       value={props.value}
       disabled={props.disabled}
-      onChange={(e) => props.onChange(e.target.value as T)}
+      onChange={(e) => onChange(e.target.value as T)}
     >
-      {props.options.map((o) => (
+      {options.map((o) => (
         <option key={o.value} value={o.value}>
           {o.label}
         </option>
@@ -315,7 +462,7 @@ export function Select<T extends string>(props: {
   )
 }
 
-export function Textarea(props: {
+export function Textarea(props: ControlAccessibilityProps & {
   value: string
   onChange: (v: string) => void
   rows?: number
@@ -325,7 +472,8 @@ export function Textarea(props: {
 }) {
   return (
     <textarea
-      className="input"
+      {...props}
+      className="input ui-input"
       rows={props.rows ?? 4}
       value={props.value}
       placeholder={props.placeholder}
@@ -373,18 +521,36 @@ export function Table<T>(props: {
   rowKey: (row: T, i: number) => string
   onRowClick?: (row: T) => void
   empty?: ReactNode
+  ariaLabel?: string
 }) {
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const [overflowing, setOverflowing] = useState(false)
+  useEffect(() => {
+    const wrap = wrapRef.current
+    if (!wrap) return
+    const measure = () => setOverflowing(wrap.scrollWidth > wrap.clientWidth + 1)
+    measure()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(wrap)
+    if (wrap.firstElementChild) observer?.observe(wrap.firstElementChild)
+    window.addEventListener('resize', measure)
+    return () => { observer?.disconnect(); window.removeEventListener('resize', measure) }
+  }, [props.rows, props.columns])
   if (!props.rows.length) return <>{props.empty ?? <Empty />}</>
   return (
-    <div className="tablewrap">
-      <table className="tbl">
+    <div ref={wrapRef} className="tablewrap ui-tablewrap" tabIndex={overflowing ? 0 : undefined}
+      role={overflowing && props.ariaLabel ? 'region' : undefined}
+      aria-label={overflowing ? props.ariaLabel : undefined}
+    >
+      <table className="tbl" aria-label={props.ariaLabel}>
         <thead>
           <tr>
             {props.columns.map((c) => (
               <th
+                scope="col"
                 key={c.key}
                 className={[c.shrink ? 'shrink' : '', c.num ? 'num' : ''].join(' ').trim() || undefined}
-                style={c.width ? { width: c.width } : undefined}
+                style={c.width ? { width: c.width, minWidth: c.width } : undefined}
               >
                 {c.label}
               </th>
@@ -396,21 +562,39 @@ export function Table<T>(props: {
             <tr
               key={props.rowKey(r, i)}
               onClick={props.onRowClick ? () => props.onRowClick!(r) : undefined}
+              tabIndex={props.onRowClick ? 0 : undefined}
+              onKeyDown={props.onRowClick ? (event) => {
+                // Nested links/buttons retain their own keyboard behavior.
+                if (event.target !== event.currentTarget || event.repeat) return
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  props.onRowClick!(r)
+                }
+              } : undefined}
               className={props.onRowClick ? 'clickable' : undefined}
             >
-              {props.columns.map((c) => (
-                <td
-                  key={c.key}
-                  className={[c.shrink ? 'shrink' : '', c.num ? 'num' : '', c.clip ? 'clip' : ''].join(' ').trim() || undefined}
-                  style={c.clip && !c.render ? { maxWidth: c.clip + 'ch' } : undefined}
-                  title={c.clip && typeof (r as Record<string, unknown>)[c.key] === 'string'
-                    ? String((r as Record<string, unknown>)[c.key]) : undefined}
-                >
-                  {c.render
-                    ? c.render(r, i)
-                    : String((r as Record<string, unknown>)[c.key] ?? '')}
-                </td>
-              ))}
+              {props.columns.map((c) => {
+                const tdStyle: CSSProperties | undefined =
+                  c.width || c.clip
+                    ? {
+                        ...(c.width ? { width: c.width, minWidth: c.width } : null),
+                        ...(c.clip ? { maxWidth: c.clip + 'ch' } : null),
+                      }
+                    : undefined
+                return (
+                  <td
+                    key={c.key}
+                    className={[c.shrink ? 'shrink' : '', c.num ? 'num' : '', c.clip ? 'clip' : ''].join(' ').trim() || undefined}
+                    style={tdStyle}
+                    title={c.clip && typeof (r as Record<string, unknown>)[c.key] === 'string'
+                      ? String((r as Record<string, unknown>)[c.key]) : undefined}
+                  >
+                    {c.render
+                      ? c.render(r, i)
+                      : String((r as Record<string, unknown>)[c.key] ?? '')}
+                  </td>
+                )
+              })}
             </tr>
           ))}
         </tbody>
@@ -428,30 +612,51 @@ export function Modal(props: {
   footer?: ReactNode
   width?: number
 }) {
-  useEffect(() => {
-    if (!props.open) return
-    const h = (e: KeyboardEvent) => e.key === 'Escape' && props.onClose()
-    window.addEventListener('keydown', h)
-    return () => window.removeEventListener('keydown', h)
-  }, [props.open, props.onClose])
-  if (!props.open) return null
-  return (
-    <div className="modal-mask" onClick={props.onClose}>
+  useLang()
+  const pageActive = usePageActive()
+  const open = props.open && pageActive
+  const titleId = useId()
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const maskRef = useRef<HTMLDivElement>(null)
+  const closeRef = useRef(props.onClose)
+  const activationRef = useRef<{ open: boolean; opener: HTMLElement | null; order: number }>({ open: false, opener: null, order: 0 })
+  if (activationRef.current.open !== open) {
+    // Capture before commit: a child's React autoFocus runs before modal layout effects.
+    activationRef.current = { open, opener: open && document.activeElement instanceof HTMLElement ? document.activeElement : null, order: nextModalOrder() }
+  }
+  useLayoutEffect(() => { closeRef.current = props.onClose })
+  useLayoutEffect(() => {
+    if (!open || !dialogRef.current || !maskRef.current) return
+    return registerModal(dialogRef.current, maskRef.current, () => closeRef.current(), activationRef.current.opener, activationRef.current.order)
+  }, [open])
+  if (!open) return null
+  // A body portal avoids clipping/stacking contexts and the mobile menu's inert main.
+  return createPortal(
+    <div ref={maskRef} className="modal-mask ui-modal-mask" onClick={(event) => {
+      event.stopPropagation()
+      if (event.target === event.currentTarget) props.onClose()
+    }}>
       <div
-        className="modal"
-        style={props.width ? { width: props.width } : undefined}
+        ref={dialogRef}
+        className="modal ui-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        style={props.width ? { width: props.width, maxWidth: '100%' } : undefined}
         onClick={(e) => e.stopPropagation()}
       >
         <header className="modal-hd">
-          <h3>{props.title}</h3>
-          <button className="btn btn-ghost btn-sm" onClick={props.onClose} aria-label={t('common.close')}>
+          <h3 id={titleId}>{props.title}</h3>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={props.onClose} aria-label={t('common.close')}>
             ✕
           </button>
         </header>
         <div className="modal-bd">{props.children}</div>
         {props.footer && <footer className="modal-ft">{props.footer}</footer>}
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -466,6 +671,7 @@ export function Confirm(props: {
   onConfirm: () => void
   onCancel: () => void
 }) {
+  useLang()
   return (
     <Modal
       open={props.open}
@@ -475,7 +681,7 @@ export function Confirm(props: {
       footer={
         <>
           <Button onClick={props.onCancel} disabled={props.busy}>
-            取消
+            {t('common.cancel')}
           </Button>
           <Button kind={props.danger ? 'danger' : 'primary'} onClick={props.onConfirm} busy={props.busy}>
             {props.confirmLabel ?? t('common.confirm')}
@@ -513,6 +719,7 @@ export function Tabs(props: {
 }
 
 export function CopyButton(props: { text: string; label?: string }) {
+  useLang()
   const [done, setDone] = useState(false)
   return (
     <Button
@@ -548,9 +755,16 @@ export function fmtTime(v: unknown): string {
 export function fmtNum(v: unknown): string {
   const n = typeof v === 'number' ? v : Number(v)
   if (!Number.isFinite(n)) return String(v ?? '—')
-  if (Math.abs(n) >= 1e8) return (n / 1e8).toFixed(2) + ' 亿'
-  if (Math.abs(n) >= 1e4) return (n / 1e4).toFixed(2) + ' 万'
-  return n.toLocaleString('zh-CN')
+  const abs = Math.abs(n)
+  if (getLang() === 'en') {
+    if (abs >= 1e9) return t('shell.num.b', { n: (n / 1e9).toFixed(1) })
+    if (abs >= 1e6) return t('shell.num.m', { n: (n / 1e6).toFixed(1) })
+    if (abs >= 1e3) return t('shell.num.k', { n: (n / 1e3).toFixed(1) })
+    return n.toLocaleString(getLocaleTag())
+  }
+  if (abs >= 1e8) return t('shell.num.yi', { n: (n / 1e8).toFixed(2) })
+  if (abs >= 1e4) return t('shell.num.wan', { n: (n / 1e4).toFixed(2) })
+  return n.toLocaleString(getLocaleTag())
 }
 
 export function ago(v: unknown): string {
@@ -558,10 +772,10 @@ export function ago(v: unknown): string {
   const n = typeof v === 'number' ? (v < 1e11 ? v * 1000 : v) : Date.parse(String(v))
   if (Number.isNaN(n)) return String(v)
   const s = Math.max(0, (Date.now() - n) / 1000)
-  if (s < 60) return `${Math.floor(s)} 秒前`
-  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`
-  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`
-  return `${Math.floor(s / 86400)} 天前`
+  if (s < 60) return t('shell.time.secAgo', { n: Math.floor(s) })
+  if (s < 3600) return t('shell.time.minAgo', { n: Math.floor(s / 60) })
+  if (s < 86400) return t('shell.time.hourAgo', { n: Math.floor(s / 3600) })
+  return t('shell.time.dayAgo', { n: Math.floor(s / 86400) })
 }
 
 /** 简单复制文本按钮 + 单行省略。 */

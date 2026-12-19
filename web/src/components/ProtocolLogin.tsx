@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
-import { t } from '../i18n'
+import { t, useLang } from '../i18n'
 import { safeExternalUrl } from '../lib/safeUrl'
 import { Badge, Button, Card, ErrorBox, Input, Mono, Stack } from './ui'
 
@@ -31,6 +31,7 @@ export default function ProtocolLogin(props: { onImported?: () => void }) {
 
 /* ------------------------------------------------------------------ 手机号登录 */
 export function ProtocolSmsLogin(props: { onImported?: () => void }) {
+  useLang()
   const [mobile, setMobile] = useState('')
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
@@ -184,7 +185,7 @@ export function ProtocolSmsLogin(props: { onImported?: () => void }) {
   const openLive = async () => {
     setBusy(true); setErr(null)
     try {
-      await api.post('/api/auth/live/start', { timeout: 300, label: '强验证登录' }, undefined, 60000)
+      await api.post('/api/auth/live/start', { timeout: 300, label: t('acctOps.proto.strongVerifyLabel') }, undefined, 60000)
       setMsg(t('proto.open_live_hint'))
     } catch (e) { setErr(e) } finally { setBusy(false) }
   }
@@ -262,6 +263,7 @@ export function ProtocolSmsLogin(props: { onImported?: () => void }) {
 
 /* -------------------------------------------------------------------- 扫码登录 */
 export function ProtocolQrLogin(props: { onImported?: () => void }) {
+  useLang()
   const [key, setKey] = useState('')
   const [snap, setSnap] = useState<Snap | null>(null)
   const [busy, setBusy] = useState(false)

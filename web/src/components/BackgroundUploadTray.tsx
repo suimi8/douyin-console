@@ -3,7 +3,17 @@
 //   - 实时展示每个文件的哈希查重 / 上传百分比 / 传输速率 / 秒传去重复用 / 失败重试与取消控制；
 //   - 可最小化为紧凑胶囊，不遮挡正常创作操作。
 
+import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { useAuth } from '../AuthContext'
+import { t, useLang } from '../i18n'
 import { useMediaUpload, type MediaUploadTask } from '../MediaUploadContext'
+import {
+  clearFinishedBackgroundTasks,
+  removeBackgroundTask,
+  useBackgroundTasks,
+  type BackgroundTaskItem,
+} from '../lib/backgroundTaskStore'
 import { Badge, Button } from './ui'
 
 function fmtSize(bytes: number): string {
@@ -25,23 +35,39 @@ function statusMeta(task: MediaUploadTask): {
 } {
   switch (task.status) {
     case 'queued':
-      return { label: '排队等待', tone: 'neutral' }
+      return { label: t('chrome.uploadTray.statusQueued'), tone: 'neutral' }
     case 'hashing':
-      return { label: '哈希查重中…', tone: 'info' }
+      return { label: t('chrome.uploadTray.statusHashing'), tone: 'info' }
     case 'uploading':
-      return { label: `后台上传 ${task.progress}%`, tone: 'info' }
+      return { label: t('chrome.uploadTray.statusUploading', { pct: task.progress }), tone: 'info' }
     case 'deduplicated':
-      return { label: '⚡ 已存在 · 秒传去重', tone: 'ok' }
+      return { label: t('chrome.uploadTray.statusDedup'), tone: 'ok' }
     case 'done':
-      return { label: '✓ 已入库', tone: 'ok' }
+      return { label: t('chrome.uploadTray.statusDone'), tone: 'ok' }
     case 'error':
-      return { label: '上传失败', tone: 'bad' }
+      return { label: t('chrome.uploadTray.statusError'), tone: 'bad' }
     case 'canceled':
-      return { label: '已取消', tone: 'warn' }
+      return { label: t('chrome.uploadTray.statusCanceled'), tone: 'warn' }
+  }
+}
+
+function bgKindIcon(kind: BackgroundTaskItem['kind']): string {
+  switch (kind) {
+    case 'ai_generate':
+      return '✨'
+    case 'analysis':
+      return '📊'
+    case 'scrape':
+      return '📥'
+    default:
+      return '⚙️'
   }
 }
 
 export default function BackgroundUploadTray() {
+  useLang()
+  const { user } = useAuth()
+  const navigate = useNavigate()
   const {
     tasks,
     activeCount,
@@ -54,16 +80,42 @@ export default function BackgroundUploadTray() {
     removeTask,
     clearFinished,
   } = useMediaUpload()
+  const bgTasks = useBackgroundTasks(user?.id)
+  const [bgDismissed, setBgDismissed] = useState(false)
 
-  if (!trayOpen || tasks.length === 0) return null
+  const bgRunningCount = bgTasks.filter((t) => t.status === 'running').length
+  const bgDoneCount = bgTasks.filter((t) => t.status === 'done').length
+  const bgErrCount = bgTasks.filter((t) => t.status === 'error').length
 
+  useEffect(() => {
+    if (bgRunningCount > 0) setBgDismissed(false)
+  }, [bgRunningCount])
+
+  const hasUploadVisible = trayOpen && tasks.length > 0
+  const hasBgVisible = !bgDismissed && bgTasks.length > 0
+
+  if (!hasUploadVisible && !hasBgVisible) return null
+
+  const totalRunning = activeCount + bgRunningCount
   const doneCount = tasks.filter((t) => t.status === 'done' || t.status === 'deduplicated').length
   const dedupCount = tasks.filter((t) => t.status === 'deduplicated').length
-  const errCount = tasks.filter((t) => t.status === 'error').length
+  const errCount = tasks.filter((t) => t.status === 'error').length + bgErrCount
+  const totalCount = tasks.length + bgTasks.length
+  const totalDone = doneCount + bgDoneCount
   const avgPct =
     tasks.length > 0
       ? Math.round(tasks.reduce((acc, t) => acc + (t.progress || 0), 0) / tasks.length)
       : 0
+
+  const handleClearFinished = () => {
+    if (tasks.length > 0) clearFinished()
+    if (user?.id) clearFinishedBackgroundTasks(String(user.id))
+  }
+
+  const handleCloseTray = () => {
+    setTrayOpen(false)
+    setBgDismissed(true)
+  }
 
   if (trayMinimized) {
     return (
@@ -87,15 +139,19 @@ export default function BackgroundUploadTray() {
           color: 'var(--fg)',
         }}
         onClick={() => setTrayMinimized(false)}
-        title="点击展开后台上传队列"
+        title={t('chrome.uploadTray.expandTitle')}
       >
-        <span>{activeCount > 0 ? '📤' : errCount > 0 ? '⚠️' : '✅'}</span>
+        <span>{totalRunning > 0 ? '⚡' : errCount > 0 ? '⚠️' : '✅'}</span>
         <span>
-          {activeCount > 0
-            ? `后台上传中 ${doneCount}/${tasks.length} · ${avgPct}%`
-            : `上传完成 ${doneCount}/${tasks.length}${dedupCount > 0 ? `（去重 ${dedupCount}）` : ''}`}
+          {totalRunning > 0
+            ? activeCount > 0
+              ? t('chrome.uploadTray.pillRunningWithUpload', { count: totalRunning, pct: avgPct })
+              : t('chrome.uploadTray.pillRunning', { count: totalRunning })
+            : dedupCount > 0
+              ? t('chrome.uploadTray.pillDoneWithDedup', { done: totalDone, total: totalCount, dedup: dedupCount })
+              : t('chrome.uploadTray.pillDone', { done: totalDone, total: totalCount })}
         </span>
-        <span style={{ fontSize: 11, color: 'var(--accent, #6366f1)' }}>展开 ▲</span>
+        <span style={{ fontSize: 11, color: 'var(--accent, #6366f1)' }}>{t('chrome.uploadTray.expandBtn')}</span>
       </div>
     )
   }
@@ -107,9 +163,9 @@ export default function BackgroundUploadTray() {
         right: 20,
         bottom: 20,
         zIndex: 1200,
-        width: 390,
+        width: 396,
         maxWidth: 'calc(100vw - 28px)',
-        maxHeight: '62vh',
+        maxHeight: '64vh',
         display: 'flex',
         flexDirection: 'column',
         borderRadius: 14,
@@ -119,7 +175,8 @@ export default function BackgroundUploadTray() {
         overflow: 'hidden',
       }}
       role="region"
-      aria-label="后台素材上传管理器"
+      data-bg-upload-tray="expanded"
+      aria-label={t('chrome.uploadTray.regionAria')}
     >
       {/* 顶栏 */}
       <div
@@ -135,18 +192,18 @@ export default function BackgroundUploadTray() {
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
           <strong style={{ fontSize: 13 }}>
-            {activeCount > 0 ? '📤 后台异步上传中' : '✅ 后台上传任务'}
+            {totalRunning > 0 ? t('chrome.uploadTray.headerRunning') : t('chrome.uploadTray.headerIdle')}
           </strong>
-          <Badge tone={activeCount > 0 ? 'info' : errCount > 0 ? 'warn' : 'ok'}>
-            {doneCount}/{tasks.length}
+          <Badge tone={totalRunning > 0 ? 'info' : errCount > 0 ? 'warn' : 'ok'}>
+            {totalDone}/{totalCount}
           </Badge>
-          {dedupCount > 0 && <Badge tone="ok">去重 {dedupCount}</Badge>}
+          {dedupCount > 0 && <Badge tone="ok">{t('chrome.uploadTray.dedupBadge', { count: dedupCount })}</Badge>}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          {doneCount + errCount > 0 && (
+          {totalDone + errCount > 0 && (
             <button
               type="button"
-              onClick={clearFinished}
+              onClick={handleClearFinished}
               style={{
                 border: 'none',
                 background: 'transparent',
@@ -155,9 +212,9 @@ export default function BackgroundUploadTray() {
                 cursor: 'pointer',
                 padding: '2px 6px',
               }}
-              title="清除已完成和失败记录（不影响正在上传的任务）"
+              title={t('chrome.uploadTray.clearFinishedTitle')}
             >
-              清空已完成
+              {t('chrome.uploadTray.clearFinished')}
             </button>
           )}
           <button
@@ -171,14 +228,14 @@ export default function BackgroundUploadTray() {
               cursor: 'pointer',
               padding: '2px 6px',
             }}
-            title="最小化到后台胶囊"
+            title={t('chrome.uploadTray.minimizeTitle')}
           >
             ─
           </button>
-          {activeCount === 0 && (
+          {totalRunning === 0 && (
             <button
               type="button"
-              onClick={() => setTrayOpen(false)}
+              onClick={handleCloseTray}
               style={{
                 border: 'none',
                 background: 'transparent',
@@ -187,7 +244,7 @@ export default function BackgroundUploadTray() {
                 cursor: 'pointer',
                 padding: '2px 6px',
               }}
-              title="隐藏浮窗"
+              title={t('chrome.uploadTray.hideTitle')}
             >
               ✕
             </button>
@@ -196,7 +253,7 @@ export default function BackgroundUploadTray() {
       </div>
 
       {/* 后台运行提示条 */}
-      {activeCount > 0 && (
+      {totalRunning > 0 && (
         <div
           style={{
             padding: '5px 14px',
@@ -206,12 +263,84 @@ export default function BackgroundUploadTray() {
             borderBottom: '1px solid var(--line)',
           }}
         >
-          可随时切换页面或继续编辑文案，上传会在后台异步完成并自动去重入库。
+          {t('chrome.uploadTray.keepAliveNotice')}
         </div>
       )}
 
       {/* 任务列表 */}
       <div style={{ overflowY: 'auto', padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+        {bgTasks.map((bt) => {
+          const isRunning = bt.status === 'running'
+          const tone = bt.status === 'done' ? 'ok' : bt.status === 'error' ? 'bad' : 'info'
+          const label =
+            bt.status === 'done'
+              ? t('chrome.uploadTray.bgDone')
+              : bt.status === 'error'
+                ? t('chrome.uploadTray.bgError')
+                : t('chrome.uploadTray.bgRunning')
+          return (
+            <div
+              key={bt.id}
+              style={{
+                padding: '8px 10px',
+                borderRadius: 10,
+                background: 'var(--bg2)',
+                border: '1px solid var(--line)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 5,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    color: 'var(--fg)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    flex: 1,
+                    minWidth: 0,
+                  }}
+                  title={bt.title}
+                >
+                  {bgKindIcon(bt.kind)} {bt.title}
+                </div>
+                <Badge tone={tone}>{label}</Badge>
+              </div>
+              {bt.detail && (
+                <div style={{ fontSize: 11.5, color: bt.status === 'error' ? '#ef4444' : 'var(--fg3)', lineHeight: 1.4 }}>
+                  {bt.detail}
+                </div>
+              )}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
+                {bt.route && (
+                  <Button size="sm" kind="ghost" onClick={() => navigate(bt.route!)}>
+                    {t('chrome.uploadTray.viewRoute')}
+                  </Button>
+                )}
+                {!isRunning && (
+                  <button
+                    type="button"
+                    onClick={() => removeBackgroundTask(bt.id)}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'var(--fg3)',
+                      cursor: 'pointer',
+                      fontSize: 11.5,
+                      padding: '1px 4px',
+                    }}
+                    title={t('chrome.uploadTray.removeTitle')}
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            </div>
+          )
+        })}
         {tasks.map((task) => {
           const st = statusMeta(task)
           const isRunning =
@@ -291,12 +420,12 @@ export default function BackgroundUploadTray() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                   {isRunning && (
                     <Button size="sm" kind="ghost" onClick={() => cancelTask(task.id)}>
-                      取消
+                      {t('common.cancel')}
                     </Button>
                   )}
                   {(task.status === 'error' || task.status === 'canceled') && (
                     <Button size="sm" kind="ghost" onClick={() => retryTask(task.id)}>
-                      重试
+                      {t('common.retry')}
                     </Button>
                   )}
                   {!isRunning && (
@@ -311,7 +440,7 @@ export default function BackgroundUploadTray() {
                         fontSize: 11.5,
                         padding: '1px 4px',
                       }}
-                      title="移除此记录"
+                      title={t('chrome.uploadTray.removeTitle')}
                     >
                       ✕
                     </button>

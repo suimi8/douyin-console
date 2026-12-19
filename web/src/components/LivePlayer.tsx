@@ -1,3 +1,4 @@
+import { t, useLang } from '../i18n'
 // 多直播间播放器：FLV (mpegts.js) 优先，HLS (hls.js) 兜底。
 //
 // 为什么不用 <video src=flv>：Chrome 不原生播 FLV/HLS，必须走 MSE。
@@ -34,6 +35,7 @@ type LivePlayerProps = {
 }
 
 const LivePlayer = forwardRef<LivePlayerHandle, LivePlayerProps>(function LivePlayer(props, ref) {
+  useLang()
   const { roomId, accountId, quality, muted = false, maxHeight, forceMuted = false } = props
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const attachedRef = useRef<Attached | null>(null)
@@ -88,7 +90,7 @@ const LivePlayer = forwardRef<LivePlayerHandle, LivePlayerProps>(function LivePl
         const mod = await import('mpegts.js')
         const mpegts = mod.default
         const features = mpegts.getFeatureList()
-        if (!features.mseLivePlayback) throw new Error('浏览器不支持 MSE 直播')
+        if (!features.mseLivePlayback) throw new Error(t('liveStd.k0078'))
         const player = mpegts.createPlayer(
           { type: 'flv', isLive: true, url: r.flv },
           {
@@ -99,7 +101,7 @@ const LivePlayer = forwardRef<LivePlayerHandle, LivePlayerProps>(function LivePl
           } as never,
         )
         player.on(mpegts.Events.ERROR, (_t: string, detail: string) => {
-          scheduleRetry('FLV 播放错误: ' + String(detail || 'unknown'))
+          scheduleRetry(t('liveStd.k0077') + String(detail || 'unknown'))
         })
         player.attachMediaElement(video)
         player.load()
@@ -124,7 +126,7 @@ const LivePlayer = forwardRef<LivePlayerHandle, LivePlayerProps>(function LivePl
         if (Hls.isSupported()) {
           const hls = new Hls({ lowLatencyMode: true, liveSyncDurationCount: 2 })
           hls.on(Hls.Events.ERROR, (_evt: string, data: { fatal?: boolean; details?: string }) => {
-            if (data?.fatal) scheduleRetry('HLS 播放错误: ' + String(data.details || 'unknown'))
+            if (data?.fatal) scheduleRetry(t('liveStd.k0076') + String(data.details || 'unknown'))
           })
           hls.loadSource(r.hls)
           hls.attachMedia(video)
@@ -146,9 +148,9 @@ const LivePlayer = forwardRef<LivePlayerHandle, LivePlayerProps>(function LivePl
           attachedRef.current = { destroy: () => undefined }
           return
         }
-        throw new Error('浏览器不支持 HLS')
+        throw new Error(t('liveStd.k0075'))
       }
-      throw new Error('没有可用的拉流地址')
+      throw new Error(t('liveStd.k0074'))
     }
     const load = async () => {
       setState('loading')
@@ -163,7 +165,7 @@ const LivePlayer = forwardRef<LivePlayerHandle, LivePlayerProps>(function LivePl
         if (cancelled) return
         setInfo(r)
         if (!r.ok || (!r.flv && !r.hls)) {
-          throw new Error(r.error || (r.live ? '拉流地址为空' : '房间未开播'))
+          throw new Error(r.error || (r.live ? t('liveStd.k0073') : t('liveStd.k0072')))
         }
         await attach(r)
       } catch (e) {
@@ -245,15 +247,15 @@ const LivePlayer = forwardRef<LivePlayerHandle, LivePlayerProps>(function LivePl
           }}
         >
           {state === 'playing'
-            ? `直播中${info?.quality ? ' · ' + info.quality : ''}`
+            ? t('liveStd.k0071', { v0: info?.quality ? ' · ' + info.quality : '' })
             : state === 'loading'
-              ? '加载中…'
-              : '播放失败'}
+              ? t('liveStd.k0070')
+              : t('liveStd.k0063')}
         </span>
       </div>
       <button
         type="button"
-        title={forceMuted ? '主音源为鲸鱼娘，已强制静音' : quiet ? '开启声音' : '静音'}
+        title={forceMuted ? t('liveStd.k0069') : quiet ? t('liveStd.k0068') : t('liveStd.k0067')}
         disabled={forceMuted}
         onClick={toggleSound}
         style={{
@@ -271,10 +273,10 @@ const LivePlayer = forwardRef<LivePlayerHandle, LivePlayerProps>(function LivePl
         }}
       >
         {forceMuted
-          ? '🔇 主音源为鲸鱼娘，已强制静音'
+          ? t('liveStd.k0066')
           : quiet
-            ? '🔇 点击开启声音'
-            : '🔊 声音已开'}
+            ? t('liveStd.k0065')
+            : t('liveStd.k0064')}
       </button>
       {state === 'error' ? (
         <div
@@ -293,13 +295,13 @@ const LivePlayer = forwardRef<LivePlayerHandle, LivePlayerProps>(function LivePl
             textAlign: 'center',
           }}
         >
-          <div>{err || '播放失败'}</div>
+          <div>{err || t('liveStd.k0063')}</div>
           <button
             type="button"
             onClick={() => setAttempt((n) => n + 1)}
             style={{ padding: '3px 10px', borderRadius: 6, cursor: 'pointer' }}
           >
-            立即重试
+            {t('liveStd.k0062')}
           </button>
         </div>
       ) : null}

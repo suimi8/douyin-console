@@ -1,349 +1,70 @@
-import { Fragment, isValidElement, useEffect, useState, useMemo, useCallback, Suspense } from 'react'
-import { lazyWithRetry } from './lib/lazyRetry'
+import { useEffect, useState, useMemo } from 'react'
 import { Link, NavLink, Navigate, useLocation, useNavigate } from 'react-router-dom'
-import { TOKEN_CHANGED_EVENT, UNAUTHORIZED_EVENT, api } from './api'
+import { TOKEN_CHANGED_EVENT, UNAUTHORIZED_EVENT, api, assertOk, useQuery } from './api'
 import { useAccount } from './AccountContext'
-import { t, useLang, getLang } from './i18n'
-import ThemeSwitch from './components/ThemeSwitch'
-import LangSwitch from './components/LangSwitch'
+import { t, useLang } from './i18n'
+import TopbarTools from './components/TopbarTools'
+import CommandPalette from './components/CommandPalette'
 import AccountSwitcher from './components/AccountSwitcher'
 import PlatformSwitcher from './components/PlatformSwitcher'
 import UserNavPill from './components/UserNavPill'
 import { useAuth } from './AuthContext'
-import { usePlatform, pluginMatchesPlatform } from './PlatformContext'
-import { formatPluginSidebarLabel } from './lib/pluginRegistry'
+import { platformDisplayName, usePlatform } from './PlatformContext'
+import { pluginRoutes } from './lib/pluginRegistry'
+import type { InstalledPluginRecord } from './pages/PluginPageView'
+import { ErrorBox, Loading } from './components/ui'
 import { usePermissions } from './hooks/usePermissions'
-import { useViewMode } from './hooks/useViewMode'
 import Login from './pages/Login'
+import { ChevronRightIcon, MenuIcon, CloseIcon } from './components/Icons'
+import KeepAlivePages from './app/KeepAlivePages'
 import {
-  DashboardIcon,
-  RoomsIcon,
-  LiveIcon,
-  RecordingsIcon,
-  LiveRankIcon,
-  AnalyticsIcon,
-  RankIcon,
-  AlertsIcon,
-  DiscoverIcon,
-  ParseIcon,
-  UserBatchIcon,
-  LibraryIcon,
-  AIReportsIcon,
-  MyContentIcon,
-  AIAssistantIcon,
-  CommentAIIcon,
-  IMIcon,
-  RadarIcon,
-  PhoneBotIcon,
-  PluginsIcon,
-  AccountsIcon,
-  SettingsIcon,
-  CapabilityIcon,
-  RefreshIcon,
-  ChevronRightIcon,
-  MenuIcon,
-  CloseIcon,
-  ShoppingBagIcon,
-  type IconProps,
-} from './components/Icons'
-// 路由代码拆分 (Code Splitting / Lazy Loading) 极致压缩首屏体积；使用 lazyWithRetry 防止发版后旧哈希 chunk 报错
-const Dashboard = lazyWithRetry(() => import('./pages/Dashboard'))
-const Settings = lazyWithRetry(() => import('./pages/Settings'))
-const Plugins = lazyWithRetry(() => import('./pages/Plugins'))
-const PluginPageView = lazyWithRetry(() => import('./pages/PluginPageView'))
-const Capability = lazyWithRetry(() => import('./pages/Capability'))
-const Alerts = lazyWithRetry(() => import('./pages/Alerts'))
-const ContentStudio = lazyWithRetry(() => import('./pages/ContentStudio'))
-// const DiscoverHot = lazyWithRetry(() => import('./pages/DiscoverHot'))
-const LiveCenter = lazyWithRetry(() => import('./pages/LiveCenter'))
-const InteractionCenter = lazyWithRetry(() => import('./pages/InteractionCenter'))
-const UserManagement = lazyWithRetry(() => import('./pages/UserManagement'))
-const AdminAccounts = lazyWithRetry(() => import('./pages/AdminAccounts'))
-const AdminOverview = lazyWithRetry(() => import('./pages/AdminOverview'))
-const AdminAuditLogs = lazyWithRetry(() => import('./pages/AdminAuditLogs'))
-const PersonalCenter = lazyWithRetry(() => import('./pages/PersonalCenter'))
-const PromoteCenter = lazyWithRetry(() => import('./pages/PromoteCenter'))
-const PlatformWorkbench = lazyWithRetry(() => import('./pages/PlatformWorkbench'))
-
-export interface NavItem {
-  to: string
-  label: string
-  i18n?: string
-  icon?: React.ComponentType<IconProps>
-  el: React.ReactNode
-  subItems?: NavItem[]
-  badge?: string | number
-}
-
-export interface NavGrp {
-  title: string
-  i18n?: string
-  items: NavItem[]
-}
-
-// 1. 创作者工作台核心业务模块 (所有用户可见)
-const USER_NAV: NavGrp[] = [
-  {
-    title: '工作台',
-    i18n: 'nav.user_workbench',
-    items: [
-      { to: '/dashboard', label: '总览', i18n: 'nav.dashboard', icon: DashboardIcon, el: <Dashboard /> },
-      { to: '/content', label: '内容创作', i18n: 'nav.content_center', icon: ParseIcon, el: <ContentStudio /> },
-      { to: '/live', label: '直播监控', i18n: 'nav.live_center', icon: LiveIcon, el: <LiveCenter /> },
-      { to: '/interaction', label: '智能互动', i18n: 'nav.interaction', icon: IMIcon, el: <InteractionCenter /> },
-      { to: '/plugins', label: '插件功能', i18n: 'nav.plugins_features', icon: PluginsIcon, el: <Plugins /> },
-    ],
-  },
-]
-
-// 2. 个人管理面板 (所有登录用户可见 · 个人资料、会员特权、托管账号、操作审计与密码安全)
-const PERSONAL_NAV: NavGrp[] = [
-  {
-    title: '个人管理中心',
-    i18n: 'portal.personal_center',
-    items: [
-      { to: '/user/profile', label: '个人概况与资料', icon: DashboardIcon, el: <PersonalCenter defaultTab="profile" /> },
-      { to: '/user/vip', label: '我的会员与特权', icon: AnalyticsIcon, el: <PersonalCenter defaultTab="vip" /> },
-      { to: '/user/accounts', label: '托管账号', i18n: 'nav.personal_accounts', icon: AccountsIcon, el: <PersonalCenter defaultTab="accounts" /> },
-      { to: '/user/audit', label: '我的操作审计', icon: AlertsIcon, el: <PersonalCenter defaultTab="audit" /> },
-      { to: '/user/security', label: '账号安全与密码', icon: SettingsIcon, el: <PersonalCenter defaultTab="security" /> },
-    ],
-  },
-]
-
-// 3. 管理员面板 (SaaS 运营管控 · 仅管理员可见)
-const ADMIN_PANEL_NAV: NavGrp[] = [
-  {
-    title: 'SaaS 运营管控',
-    i18n: 'portal.admin_panel',
-    items: [
-      { to: '/admin/overview', label: '运营数据概览', i18n: 'nav.admin_overview', icon: AnalyticsIcon, el: <AdminOverview /> },
-      { to: '/admin/users', label: '租户与会员管理', i18n: 'nav.admin_users', icon: AccountsIcon, el: <UserManagement /> },
-      { to: '/admin/accounts', label: '租户账号看板', i18n: 'nav.admin_accounts', icon: AccountsIcon, el: <AdminAccounts /> },
-      { to: '/admin/audit', label: '操作审计日志', i18n: 'nav.admin_audit', icon: AlertsIcon, el: <AdminAuditLogs /> },
-    ],
-  },
-]
-
-// 4. 整个系统管理面板 (系统技术运维 · 仅管理员可见)
-const SYSTEM_NAV: NavGrp[] = [
-  {
-    title: '系统技术运维',
-    i18n: 'portal.system_console',
-    items: [
-      { to: '/admin/settings', label: '系统设置', i18n: 'nav.settings', icon: SettingsIcon, el: <Settings /> },
-      { to: '/admin/capability', label: '逆向探针', i18n: 'nav.capability', icon: CapabilityIcon, el: <Capability /> },
-      { to: '/admin/alerts', label: '监控告警', i18n: 'nav.alerts', icon: AlertsIcon, el: <Alerts /> },
-    ],
-  },
-]
-
-// 兼容所有历史旧路由映射，确保零断链
-const LEGACY_ROUTES: NavItem[] = [
-  { to: '/login', label: '登录', el: <Login /> },
-  { to: '/platform-hub', label: '平台工作台', icon: ParseIcon, el: <PlatformWorkbench /> },
-  { to: '/accounts', label: '托管账号', i18n: 'nav.accounts', icon: AccountsIcon, el: <Navigate to="/user/accounts" replace /> },
-  { to: '/admin/plugins', label: '插件功能', el: <Navigate to="/plugins" replace /> },
-  { to: '/mall', label: '自营优选', icon: ShoppingBagIcon, el: <PromoteCenter /> },
-  { to: '/commerce', label: '自营优选', icon: ShoppingBagIcon, el: <PromoteCenter /> },
-  { to: '/user/center', label: '个人管理中心', icon: DashboardIcon, el: <PersonalCenter defaultTab="profile" /> },
-  { to: '/user/deepseek', label: 'DeepSeek 反代网关', icon: AIAssistantIcon, el: <Navigate to="/plugins/ai.proxy.hub?tab=deepseek" replace /> },
-  { to: '/parse', label: '视频/图文解析', icon: ParseIcon, el: <ContentStudio defaultTab="parse" /> },
-  { to: '/user', label: '用户批量采集', icon: UserBatchIcon, el: <ContentStudio defaultTab="user" /> },
-  { to: '/library', label: '本地资料库', icon: LibraryIcon, el: <ContentStudio defaultTab="library" /> },
-  { to: '/me', label: '我的内容', icon: MyContentIcon, el: <ContentStudio defaultTab="me" /> },
-  { to: '/discover', label: '全网热点创作雷达', icon: DiscoverIcon, el: <Navigate to="/plugins/commerce.insights.suite?tab=discover" replace /> },
-  { to: '/rooms', label: '采集房间', icon: RoomsIcon, el: <LiveCenter /> },
-  { to: '/recordings', label: '直播自动录制', icon: RecordingsIcon, el: <Navigate to="/plugins/live.ops.suite?tab=recorder" replace /> },
-  { to: '/analytics', label: '小黄车数据分析', icon: AnalyticsIcon, el: <Navigate to="/plugins/commerce.insights.suite?tab=analytics" replace /> },
-  { to: '/live-rank', label: '直播人气榜', icon: LiveRankIcon, el: <Navigate to="/plugins/live.ops.suite?tab=rank" replace /> },
-  { to: '/rank', label: '横向大盘排行', icon: RankIcon, el: <Navigate to="/plugins/live.ops.suite?tab=rank" replace /> },
-  { to: '/im', label: '私信', icon: IMIcon, el: <InteractionCenter defaultTab="im" /> },
-  { to: '/comment-ai', label: '评论 AI', icon: CommentAIIcon, el: <Navigate to="/plugins/douyin.engagement.suite?tab=comment" replace /> },
-  { to: '/leads', label: '线索获客', i18n: 'nav.leads', icon: RadarIcon, el: <Navigate to="/plugins/growth.outbound.suite?tab=radar" replace /> },
-  { to: '/outbound', label: 'AI 外呼', i18n: 'nav.outbound', icon: PhoneBotIcon, el: <Navigate to="/plugins/growth.outbound.suite?tab=outbound" replace /> },
-  { to: '/assistant', label: 'AI 助手', icon: AIAssistantIcon, el: <InteractionCenter defaultTab="assistant" /> },
-  { to: '/ai', label: 'AI 带货复盘报告', icon: AIReportsIcon, el: <Navigate to="/plugins/commerce.insights.suite?tab=reports" replace /> },
-  { to: '/settings', label: '设置', icon: SettingsIcon, el: <Settings /> },
-  { to: '/capability', label: '能力总览', icon: CapabilityIcon, el: <Capability /> },
-  { to: '/alerts', label: '告警', icon: AlertsIcon, el: <Alerts /> },
-]
-
-
-function getNavLabel(it?: NavItem): string {
-  if (!it) return ''
-  const lang = getLang()
-  if (lang === 'en' && it.i18n) {
-    const text = t(it.i18n, undefined, it.label)
-    if (text && !text.includes('missing') && !text.includes('缺失')) {
-      return text
-    }
-  }
-  return it.label || (it.i18n ? t(it.i18n, undefined, '') : '')
-}
-
-function KeepAlivePages(props: { pluginItems?: NavItem[] }) {
-  const loc = useLocation()
-  const path = loc.pathname
-  const { can, isAdmin } = usePermissions()
-  const { isAuthenticated } = useAuth()
-  const [mounted, setMounted] = useState<string[]>([])
-  const [mountedDynamicPlugins, setMountedDynamicPlugins] = useState<string[]>([])
-  useLang()
-
-  const allPages = useMemo(() => {
-    const list: NavItem[] = [
-      ...USER_NAV.flatMap((g) => g.items),
-      ...PERSONAL_NAV.flatMap((g) => g.items),
-      ...ADMIN_PANEL_NAV.flatMap((g) => g.items),
-      ...SYSTEM_NAV.flatMap((g) => g.items),
-      ...LEGACY_ROUTES,
-      ...(props.pluginItems ?? []),
-    ]
-    // 严格按 to 路径去重，杜绝任何重复挂载渲染
-    return Array.from(new Map(list.map((it) => [it.to, it])).values())
-  }, [props.pluginItems])
-
-  const isPermitted = (to: string): boolean => {
-    if (!isAuthenticated) {
-      return ['/dashboard', '/content', '/parse', '/', '/login'].includes(to)
-    }
-    if (isAdmin) return true
-    if (to.startsWith('/plugins')) return true
-    if (to === '/live' || to === '/rooms' || to === '/recordings' || to === '/analytics') {
-      return can('live_monitor')
-    }
-    if (to === '/interaction' || to === '/im' || to === '/comment-ai' || to === '/assistant' || to === '/ai') {
-      return can('im_bot') || can('ai_copywriting')
-    }
-    if (to === '/leads' || to === '/outbound') {
-      return can('ai_copywriting')
-    }
-    if (to.startsWith('/admin') || to.startsWith('/system') || ['/settings', '/capability', '/alerts'].includes(to)) {
-      return isAdmin
-    }
-    return true
-  }
-
-  const isPluginSub = path.startsWith('/plugins/') && path.length > '/plugins/'.length
-  const isAccountSub = path.startsWith('/user/accounts/') && path.length > '/user/accounts/'.length
-  const matchedPage = allPages.find((it) => it.to === path)
-  const isRedirectPage = Boolean(matchedPage && isValidElement(matchedPage.el) && matchedPage.el.type === Navigate)
-  const valid = (Boolean(matchedPage) || isPluginSub || isAccountSub) && isPermitted(path)
-
-  useEffect(() => {
-    if (!valid || isRedirectPage) return
-    if (isPluginSub && !matchedPage) {
-      const pid = path.slice('/plugins/'.length)
-      if (pid) {
-        setMountedDynamicPlugins((prev) => (prev.includes(pid) ? prev : [...prev, pid]))
-      }
-      return
-    }
-    const slotKey = isAccountSub ? '/user/accounts' : path
-    setMounted((prev) => (prev.includes(slotKey) ? prev : [...prev, slotKey]))
-  }, [path, valid, isRedirectPage, isAccountSub, isPluginSub, matchedPage])
-
-  if (!valid) return <Navigate to="/dashboard" replace />
-
-  return (
-    <Suspense
-      fallback={
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '300px', color: 'var(--fg3)', fontSize: '13px' }}>
-          <span style={{ display: 'inline-block', marginRight: '8px' }}>⏳</span>
-          <span>加载中...</span>
-        </div>
-      }
-    >
-      {allPages.map((it) => {
-        if (!isPermitted(it.to)) return null
-        if (isValidElement(it.el) && it.el.type === Navigate) return null
-        const visible = path === it.to || (it.to === '/user/accounts' && isAccountSub)
-        return (
-          <div
-            key={it.to}
-            style={{ display: visible ? 'block' : 'none' }}
-          >
-            {mounted.includes(it.to) ? it.el : null}
-          </div>
-        )
-      })}
-      {isRedirectPage && matchedPage ? <Fragment key={path}>{matchedPage.el}</Fragment> : null}
-      {mountedDynamicPlugins.map((pid) => {
-        const pluginPath = `/plugins/${pid}`
-        if (allPages.some((p) => p.to === pluginPath)) return null
-        return (
-          <div key={pluginPath} style={{ display: path === pluginPath ? 'block' : 'none' }}>
-            <PluginPageView pluginId={pid} />
-          </div>
-        )
-      })}
-    </Suspense>
-  )
-}
-
+  ADMIN_PANEL_NAV,
+  LEGACY_ROUTES,
+  SYSTEM_NAV,
+  buildCreatorNavigation,
+  buildPersonalNavigation,
+  buildPluginPages,
+  getNavLabel,
+  getPortalMode,
+  type NavItem,
+} from './app/navigation'
+// Preserve the existing public type imports while their definitions live with navigation.
+export type { NavItem, NavGrp } from './app/navigation'
 export default function App() {
-  useLang()
+  const [lang] = useLang()
   const { isAuthenticated, loading, user } = useAuth()
   const isAdmin = user?.role === 'admin'
   const { can } = usePermissions()
-  const { previewAsUser, togglePreviewAsUser } = useViewMode()
   const { activePlatform, activePlatformMeta, platforms } = usePlatform()
-  const { activeAccount, allAccounts } = useAccount()
+  const { activeAccount, activeAccountId, allAccounts } = useAccount()
   const loc = useLocation()
   const navigate = useNavigate()
   const [navOpen, setNavOpen] = useState(false)
-  const [installedPlugins, setInstalledPlugins] = useState<any[]>([])
-  const fetchInstalledPlugins = useCallback(() => {
-    api
-      .get<{ ok?: boolean; plugins?: any[] }>('/api/plugins')
-      .then((res) => {
-        if (res && Array.isArray(res.plugins)) {
-          setInstalledPlugins(res.plugins)
-        }
-      })
-      .catch(() => {})
-  }, [])
-
+  // /api/plugins 是租户级目录。由侧栏与直达路由共享，避免两份安装态互相覆盖。
+  const owner = JSON.stringify([user?.id, user?.role])
+  const plugins = useQuery(async () => {
+    const res = assertOk(await api.get<{ plugins?: InstalledPluginRecord[] }>('/api/plugins'))
+    return { owner, items: Array.isArray(res?.plugins) ? res.plugins : [] }
+  }, [owner], { enabled: isAuthenticated })
   useEffect(() => {
-    setInstalledPlugins([])
-    if (!isAuthenticated) {
-      return
-    }
-    fetchInstalledPlugins()
-    const onPluginChanged = () => fetchInstalledPlugins()
-    window.addEventListener('plugin:changed', onPluginChanged)
-    return () => window.removeEventListener('plugin:changed', onPluginChanged)
-  }, [isAuthenticated, user?.id, user?.role, fetchInstalledPlugins])
+    if (!isAuthenticated) return
+    window.addEventListener('plugin:changed', plugins.reload)
+    return () => window.removeEventListener('plugin:changed', plugins.reload)
+  }, [isAuthenticated, plugins.reload])
+  const catalog = isAuthenticated && plugins.data?.owner === owner ? plugins.data.items : null
+  const routes = useMemo(() => catalog ? pluginRoutes(catalog, activePlatform) : [], [catalog, activePlatform])
+  const allPlatformRoutes = useMemo(() => catalog ? pluginRoutes(catalog, 'all') : [], [catalog])
 
+  // 规范化当前路由路径（去除非根路径尾斜杠），确保 portalMode 与导航激活态完全同步于 location.pathname
+  const currentPath = loc.pathname.length > 1 ? loc.pathname.replace(/\/+$/, '') : loc.pathname
 
   // 四大独立管理工作台：'creator' (创作者工作台) | 'personal' (个人管理面板) | 'admin' (管理员面板) | 'system' (系统管理面板)
-  const portalMode: 'creator' | 'personal' | 'admin' | 'system' = useMemo(() => {
-    const p = loc.pathname
-    if (p.startsWith('/user/')) {
-      return 'personal'
-    }
-    if (p.startsWith('/plugins')) {
-      return 'creator'
-    }
-    if (
-      p.startsWith('/system') ||
-      ['/admin/settings', '/admin/plugins', '/admin/capability', '/admin/alerts', '/settings', '/capability', '/alerts'].includes(p)
-    ) {
-      return 'system'
-    }
-    if (
-      ['/admin/users', '/admin/accounts', '/admin/overview', '/admin/audit'].includes(p)
-    ) {
-      return 'admin'
-    }
-    return 'creator'
-  }, [loc.pathname])
+  const portalMode = getPortalMode(currentPath)
 
   // 零信任路由拦截：无权限严禁进入未授权路由与面板
   useEffect(() => {
     if (loading || !isAuthenticated) return
-    const p = loc.pathname
+    const p = currentPath
     if (p === '/live' && !can('live_monitor')) {
       navigate('/dashboard', { replace: true })
     } else if (p === '/interaction' && !can('im_bot') && !can('ai_copywriting')) {
@@ -357,30 +78,47 @@ export default function App() {
     if (!isAdmin && (portalMode === 'admin' || portalMode === 'system')) {
       navigate('/dashboard', { replace: true })
     }
-  }, [can, isAdmin, portalMode, loc.pathname, navigate, loading, isAuthenticated])
+  }, [can, isAdmin, portalMode, currentPath, navigate, loading, isAuthenticated])
 
-  // 切换平台时自动对齐路由：切到非抖音子平台离开抖音专属页，切回抖音/全平台离开非抖音专属工作台
+  // 切换平台时自动对齐路由：切到非抖音子平台离开抖音专属页（含历史别名），切回抖音/全平台离开非抖音专属工作台
   useEffect(() => {
     if (loading || !isAuthenticated) return
-    const p = loc.pathname
-    const isDouyinOnlyRoute = p === '/content' || p === '/live' || p === '/interaction'
+    const p = currentPath
+    const isDouyinOnlyRoute =
+      p === '/content' ||
+      p === '/live' ||
+      p === '/interaction' ||
+      p === '/parse' ||
+      p === '/user' ||
+      p === '/library' ||
+      p === '/me' ||
+      p === '/rooms' ||
+      p === '/im' ||
+      p === '/assistant'
     if (activePlatform !== 'all' && activePlatform !== 'douyin' && isDouyinOnlyRoute) {
       navigate('/platform-hub', { replace: true })
     } else if ((activePlatform === 'all' || activePlatform === 'douyin') && p === '/platform-hub') {
       navigate('/dashboard', { replace: true })
     }
-  }, [activePlatform, loc.pathname, navigate, loading, isAuthenticated])
+  }, [activePlatform, currentPath, navigate, loading, isAuthenticated])
 
-  useEffect(() => { setNavOpen(false) }, [loc.pathname])
+  useEffect(() => { setNavOpen(false) }, [loc.pathname, loc.search])
   useEffect(() => {
     if (!navOpen) return
+    const desktop = window.matchMedia('(min-width: 821px)')
+    const close = () => setNavOpen(false)
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setNavOpen(false)
+      if (e.key === 'Escape') close()
     }
-    document.body.classList.add('nav-lock')
+    const main = document.querySelector<HTMLElement>('.app-main-wrap')
+    main?.setAttribute('inert', '')
+    document.querySelector<HTMLButtonElement>('.nav-close')?.focus()
+    desktop.addEventListener('change', close)
     window.addEventListener('keydown', onKey)
     return () => {
-      document.body.classList.remove('nav-lock')
+      main?.removeAttribute('inert')
+      main?.querySelector<HTMLButtonElement>('.topbar-menu-toggle')?.focus()
+      desktop.removeEventListener('change', close)
       window.removeEventListener('keydown', onKey)
     }
   }, [navOpen])
@@ -397,9 +135,11 @@ export default function App() {
     }
   }, [])
 
-  const activeId = activeAccount?.account_id ?? ''
+  const activeId = activeAccountId
   const activeAccountPlatform = String(activeAccount?.platform || 'douyin').toLowerCase()
-  const [loginWarn, setLoginWarn] = useState<{
+  const scope = JSON.stringify([owner, activePlatform, activeAccountPlatform, activeId])
+  const [warning, setLoginWarn] = useState<{
+    scope: string
     ok?: boolean
     status_code?: number | null
     hint?: string
@@ -407,8 +147,8 @@ export default function App() {
 
   useEffect(() => {
     // 网页登录态巡检仅针对抖音平台托管账号，非抖音平台不误报抖音登录态告警
+    setLoginWarn(null)
     if (!isAuthenticated || !user?.id || !activeId || activeAccountPlatform !== 'douyin') {
-      setLoginWarn(null)
       return
     }
     let cancelled = false
@@ -418,7 +158,7 @@ export default function App() {
           `/api/accounts/${encodeURIComponent(activeId)}/login_check`,
         )
         .then((r) => {
-          if (!cancelled) setLoginWarn(r && r.ok === false ? r : null)
+          if (!cancelled) setLoginWarn(r && r.ok === false ? { ...r, scope } : null)
         })
         .catch(() => {})
     }
@@ -428,88 +168,21 @@ export default function App() {
       cancelled = true
       window.clearInterval(iv)
     }
-  }, [isAuthenticated, user?.id, activeId, activeAccountPlatform])
+  }, [isAuthenticated, user?.id, activeId, activeAccountPlatform, scope])
+  const loginWarn = warning?.scope === scope ? warning : null
 
   // 动态零信任 + 多平台导航过滤：未登录、无权项与非当前平台模块/插件彻底裁剪
-  const filteredUserNav = useMemo(() => {
-    const isDouyinScope = activePlatform === 'all' || activePlatform === 'douyin'
-    const items: NavItem[] = [
-      { to: '/dashboard', label: '总览', i18n: 'nav.dashboard', icon: DashboardIcon, el: <Dashboard /> },
-    ]
-    if (isDouyinScope) {
-      items.push({ to: '/content', label: '内容创作', i18n: 'nav.content_center', icon: ParseIcon, el: <ContentStudio /> })
-    }
-    if (!isAuthenticated) {
-      return [{ title: '工作台', i18n: 'nav.user_workbench', items }]
-    }
-    if (!isDouyinScope) {
-      items.push({
-        to: '/platform-hub',
-        label: `${activePlatformMeta?.name || activePlatform}工作台`,
-        icon: ParseIcon,
-        el: <PlatformWorkbench />,
-      })
-    }
-    if (isDouyinScope && can('live_monitor')) {
-      items.push({ to: '/live', label: '直播监控', i18n: 'nav.live_center', icon: LiveIcon, el: <LiveCenter /> })
-    }
-    if (isDouyinScope && (can('im_bot') || can('ai_copywriting'))) {
-      items.push({ to: '/interaction', label: '智能互动', i18n: 'nav.interaction', icon: IMIcon, el: <InteractionCenter /> })
-    }
-    const pluginSubItems: NavItem[] = installedPlugins
-      .filter((p) => p && p.plugin_id && pluginMatchesPlatform(p, activePlatform))
-      .map((p) => ({
-        to: `/plugins/${p.plugin_id}`,
-        label: formatPluginSidebarLabel(p),
-        el: <PluginPageView pluginId={p.plugin_id} />,
-      }))
+  const filteredUserNav = useMemo(() => buildCreatorNavigation({
+    can, routes, isAuthenticated, activePlatform, activePlatformMeta,
+  }), [can, routes, isAuthenticated, activePlatform, activePlatformMeta, lang])
 
-    items.push({
-      to: '/plugins',
-      label: '插件功能',
-      i18n: 'nav.plugins_features',
-      icon: PluginsIcon,
-      el: <Plugins />,
-      subItems: pluginSubItems,
-    })
-    return [{ title: '工作台', i18n: 'nav.user_workbench', items }]
-  }, [can, installedPlugins, isAuthenticated, activePlatform, activePlatformMeta])
-
-  // 仅将已启用的插件路由传入 KeepAlivePages，切换标签页时保持页面实例存活
-  const pluginNavItems = useMemo<NavItem[]>(
-    () =>
-      installedPlugins
-        .filter((p) => p && p.plugin_id && p.enabled)
-        .map((p) => ({
-          to: `/plugins/${p.plugin_id}`,
-          label: p.name || p.plugin_id,
-          el: <PluginPageView pluginId={p.plugin_id} />,
-        })),
-    [installedPlugins],
-  )
+  // 没有动态兜底工作台：仅已校验平台的插件可挂载；停用项只展示管理操作。
+  const pluginNavItems = useMemo(() => buildPluginPages(routes), [routes])
+  // Rule 6: 全平台插件页用于保活已访问插件，切平台时仅隐藏不卸载，未访问页仍懒挂载。
+  const keepAlivePluginNavItems = useMemo(() => buildPluginPages(allPlatformRoutes), [allPlatformRoutes])
 
   // 个人管理面板导航：在「托管账号」下挂载与「插件功能」完全一致的各平台左侧二级子 Tab
-  const personalNavGroups = useMemo<NavGrp[]>(() => {
-    const accountSubItems: NavItem[] = platforms.map((pl) => {
-      const cnt = allAccounts.filter(
-        (a) => (String((a as { platform?: string }).platform || 'douyin').toLowerCase()) === pl.platform_id,
-      ).length
-      return {
-        to: `/user/accounts/${pl.platform_id}`,
-        label: `${pl.icon || '🔌'} ${pl.name}`,
-        el: <PersonalCenter defaultTab="accounts" />,
-        badge: cnt > 0 ? cnt : undefined,
-      }
-    })
-    return PERSONAL_NAV.map((g) => ({
-      ...g,
-      items: g.items.map((it) =>
-        it.to === '/user/accounts'
-          ? { ...it, subItems: accountSubItems }
-          : it,
-      ),
-    }))
-  }, [platforms, allAccounts])
+  const personalNavGroups = useMemo(() => buildPersonalNavigation(platforms, allAccounts), [platforms, allAccounts, lang])
 
   // 当前视图对应的导航组
   const currentNavGroups = useMemo(() => {
@@ -523,53 +196,78 @@ export default function App() {
   const portalMeta = useMemo(() => {
     if (portalMode === 'personal') {
       return {
-        badge: '个人管理',
-        title: '个人管理面板',
-        crumb: '个人中心 · 个人管理面板',
-        color: '#0ea5e9'
+        badge: t('chrome.portal.personalBadge'),
+        title: t('chrome.portal.personalTitle'),
+        crumb: t('chrome.portal.personalCrumb'),
+        color: '#0ea5e9',
       }
     }
     if (portalMode === 'admin') {
       return {
-        badge: 'SaaS 运营',
-        title: '管理员面板',
-        crumb: 'SaaS 运营中心 · 管理员面板',
-        color: '#8b5cf6'
+        badge: t('chrome.portal.adminBadge'),
+        title: t('chrome.portal.adminTitle'),
+        crumb: t('chrome.portal.adminCrumb'),
+        color: '#8b5cf6',
       }
     }
     if (portalMode === 'system') {
       return {
-        badge: '技术运维',
-        title: '系统管理面板',
-        crumb: '系统技术运维 · 管理后台',
-        color: '#3b82f6'
+        badge: t('chrome.portal.systemBadge'),
+        title: t('chrome.portal.systemTitle'),
+        crumb: t('chrome.portal.systemCrumb'),
+        color: '#3b82f6',
       }
     }
+    const platName = platformDisplayName(activePlatformMeta, lang) || t('chrome.portal.creatorFallback')
     return {
-      badge: activePlatform === 'all' ? '多平台聚合' : (activePlatformMeta?.name || '创作者'),
-      title: activePlatform === 'all' ? '多平台聚合工作台' : `${activePlatformMeta?.name || '创作者'}工作台`,
-      crumb: activePlatform === 'all' ? '多平台聚合工作台' : `聚合中台 · ${activePlatformMeta?.name || '创作者'}`,
-      color: activePlatformMeta?.color || '#10b981'
+      badge: activePlatform === 'all' ? t('chrome.portal.allBadge') : platName,
+      title: activePlatform === 'all' ? t('chrome.portal.allTitle') : t('chrome.portal.platformTitle', { name: platName }),
+      crumb: activePlatform === 'all' ? t('chrome.portal.allCrumb') : t('chrome.portal.platformCrumb', { name: platName }),
+      color: activePlatformMeta?.color || '#10b981',
     }
-  }, [portalMode, activePlatform, activePlatformMeta])
+  }, [portalMode, activePlatform, activePlatformMeta, lang])
+
+  // 实时派生侧栏路由匹配态，杜绝任何跨工作台跳转滞后或旧激活态残留
+  const isPathMatch = (target: string, exact = true): boolean => {
+    const norm = target.length > 1 ? target.replace(/\/+$/, '') : target
+    if (currentPath === norm) return true
+    if (!exact && norm !== '/' && currentPath.startsWith(`${norm}/`)) return true
+    return false
+  }
+
+  const isNavActive = (item: NavItem): boolean => {
+    if (isPathMatch(item.to, true)) return true
+    if (item.to === '/recordings' && isPathMatch('/plugins/live.ops.suite', true) && location.search.includes('tab=recorder')) return true
+    if (item.subItems?.some((s) => isPathMatch(s.to, false))) return true
+    if (item.to === '/plugins' && isPathMatch('/plugins', false) && !isPathMatch('/plugins/video.auto.editor', true) && !(isPathMatch('/plugins/live.ops.suite', true) && location.search.includes('tab=recorder'))) return true
+    if (item.to === '/user/accounts' && isPathMatch('/user/accounts', false)) return true
+    if (item.to === '/content' && ['/parse', '/user', '/library', '/me'].includes(currentPath)) return true
+    if (item.to === '/live' && currentPath === '/rooms') return true
+    if (item.to === '/interaction' && ['/im', '/assistant'].includes(currentPath)) return true
+    if (item.to === '/user/profile' && currentPath === '/user/center') return true
+    if (item.to === '/admin/settings' && currentPath === '/settings') return true
+    if (item.to === '/admin/capability' && currentPath === '/capability') return true
+    if (item.to === '/admin/alerts' && currentPath === '/alerts') return true
+    return false
+  }
 
   // 动态提取当前面包屑
   const { activeItem } = useMemo(() => {
     for (const g of currentNavGroups) {
       for (const item of g.items) {
-        if (item.to === loc.pathname) return { activeItem: item }
+        if (item.to === currentPath) return { activeItem: item }
         if (item.subItems) {
-          const sub = item.subItems.find((s) => s.to === loc.pathname)
+          const sub = item.subItems.find((s) => s.to === currentPath || currentPath.startsWith(`${s.to}/`))
           if (sub) return { activeItem: sub }
         }
       }
     }
-    const legacy = LEGACY_ROUTES.find((item) => item.to === loc.pathname)
+    const legacy = LEGACY_ROUTES.find((item) => item.to === currentPath)
     if (legacy) {
       return { activeItem: legacy }
     }
     return { activeItem: currentNavGroups[0]?.items[0] }
-  }, [currentNavGroups, loc.pathname])
+  }, [currentNavGroups, currentPath])
 
   const ActiveIcon = activeItem?.icon
 
@@ -584,37 +282,44 @@ export default function App() {
         color: 'var(--fg2)',
         fontSize: 14
       }}>
-        正在加载控制台配置...
+        {t('chrome.app.loadingConfig')}
       </div>
     )
   }
 
   if (loc.pathname === '/login') {
     if (isAuthenticated) {
-      return <Navigate to="/dashboard" replace />
+      const rawRedirect = new URLSearchParams(loc.search).get('redirect') || ''
+      const safeRedirect =
+        /^\/(?!\/)/.test(rawRedirect) && !rawRedirect.startsWith('/\\') && !rawRedirect.startsWith('/login')
+          ? rawRedirect
+          : '/dashboard'
+      return <Navigate to={safeRedirect} replace />
     }
     return <Login />
   }
 
   const isGuestAllowed = ['/dashboard', '/content', '/parse', '/', '/login'].includes(loc.pathname)
   if (!isAuthenticated && !isGuestAllowed) {
-    return <Navigate to={`/login?redirect=${encodeURIComponent(loc.pathname)}`} replace />
+    return <Navigate to={`/login?redirect=${encodeURIComponent(loc.pathname + loc.search)}`} replace />
   }
 
   return (
     <>
       {authFailed && (
         <div role="alert" className="topalert">
-          API 鉴权失败 (401): 登录已失效或无权访问，请重新登录。
+          {t('chrome.app.auth401')}
         </div>
       )}
       {isAuthenticated && loginWarn && (
         <div role="alert" className="topalert">
-          账号网页登录态已失效
-          {loginWarn.status_code ? ` (status_code=${loginWarn.status_code})` : ''}
-          ：小黄车、关注开播列表、私信、我的内容等依赖登录的能力都会失败。
-          <Link to="/user/accounts">去「托管账号」重新扫码登录</Link>
-          {loginWarn.hint ? <span className="muted"> · {loginWarn.hint}</span> : null}
+          {t('chrome.app.douyinExpired')}
+          <Link to="/user/accounts/douyin">{t('chrome.app.douyinReauthLink')}</Link>
+          {(loginWarn.hint || loginWarn.status_code) ? (
+            <span className="muted">
+              {' '}· {loginWarn.hint || t('chrome.app.diagCode', { code: loginWarn.status_code ?? '' })}
+            </span>
+          ) : null}
         </div>
       )}
 
@@ -626,11 +331,13 @@ export default function App() {
             onClick={() => setNavOpen(false)}
           />
         )}
-        <aside className="side">
+        <aside className="side" id="workspace-nav" onClick={event => {
+          if ((event.target as Element).closest('a')) setNavOpen(false)
+        }}>
           <div className="side-brand">
             <div className="side-brand-badge">
               <span className="side-logo-glow" aria-hidden />
-              <span className="side-logo">{activePlatform === 'all' ? '聚' : (activePlatformMeta?.icon || '聚')}</span>
+              <span className="side-logo">{activePlatform === 'all' ? t('chrome.brand.logoMark') : (activePlatformMeta?.icon || t('chrome.brand.logoMark'))}</span>
             </div>
             <div className="side-brand-meta">
               <span className="side-title">{portalMeta.title}</span>
@@ -641,7 +348,7 @@ export default function App() {
             <button
               type="button"
               className="nav-close"
-              aria-label="关闭导航"
+              aria-label={t('chrome.nav.closeMenu')}
               onClick={() => setNavOpen(false)}
             >
               <CloseIcon size={16} />
@@ -651,112 +358,71 @@ export default function App() {
           {/* 纯净导航菜单 (可自适应滚动) */}
           <div className="side-nav-scroll">
             {currentNavGroups.map((g) => (
-              <div key={g.title} className="side-grp">
+              <div key={g.i18n || g.title} className="side-grp">
                 <div className="grp">{g.i18n ? t(g.i18n, undefined, g.title) : g.title}</div>
                 {g.items.map((it) => {
                   const Icon = it.icon
+                  const hasSubItems = Boolean(it.subItems && it.subItems.length > 0)
+                  const navActive = isNavActive(it)
+                  const exactActive = isPathMatch(it.to, true)
+                  // 「托管账号」父项徽章显示实际已绑定账号总数（与子平台绑定数之和一致），而非支持平台数
+                  const parentBadge = hasSubItems
+                    ? it.badge !== undefined && it.badge !== ''
+                      ? it.badge
+                      : it.to === '/user/accounts'
+                        ? it.subItems!.reduce(
+                            (sum, sub) => sum + (typeof sub.badge === 'number' ? sub.badge : 0),
+                            0,
+                          )
+                        : it.subItems!.length
+                    : undefined
                   return (
                     <div key={it.to} className="nav-item-container">
                       <NavLink
                         to={it.to}
-                        end={Boolean(it.subItems && it.subItems.length > 0)}
+                        end={hasSubItems}
                         title={getNavLabel(it)}
-                        className={({ isActive }) => {
-                          const isChildActive = (it.subItems?.some((s) => s.to === loc.pathname)) ?? false
-                          return 'nav' + (isActive || isChildActive ? ' on' : '')
-                        }}
+                        aria-current={exactActive ? 'page' : undefined}
+                        className={() => 'nav' + (navActive ? ' on' : '')}
                       >
                         <span className="nav-icon-wrap" aria-hidden>
                           {Icon ? <Icon size={16} /> : <span className="dot" />}
                         </span>
                         <span className="nav-label">{getNavLabel(it)}</span>
-                        {it.subItems && it.subItems.length > 0 && (
+                        {hasSubItems && parentBadge !== undefined && (
                           <span
-                            style={{
-                              fontSize: 10,
-                              padding: '1px 6px',
-                              borderRadius: 10,
-                              background: 'rgba(59, 130, 246, 0.15)',
-                              color: 'var(--primary, #3b82f6)',
-                              fontWeight: 600,
-                              marginLeft: 'auto',
-                              marginRight: 6,
-                            }}
+                            className="nav-count-badge"
+                            title={it.to === '/user/accounts' ? t('chrome.nav.accountsBoundTitle', { count: parentBadge }) : undefined}
                           >
-                            {it.subItems.length}
+                            {parentBadge}
                           </span>
                         )}
                         <span className="nav-active-pill" aria-hidden />
                       </NavLink>
 
-                      {/* 插件已安装列表：左侧二级子 Tab */}
-                      {it.subItems && it.subItems.length > 0 && (
-                        <div
-                          className="nav-sub-list"
-                          style={{
-                            paddingLeft: 18,
-                            margin: '2px 0 6px',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 2,
-                          }}
-                        >
-                          {it.subItems.map((sub) => {
+                      {/* 左侧二级子 Tab（插件列表 / 托管账号平台树） */}
+                      {hasSubItems && (
+                        <div className="nav-sub-list">
+                          {it.subItems!.map((sub) => {
                             const SubIcon = sub.icon
+                            const subActive = isPathMatch(sub.to, false)
                             return (
                               <NavLink
                                 key={sub.to}
                                 to={sub.to}
                                 title={getNavLabel(sub)}
-                                className={({ isActive }) => 'nav nav-sub' + (isActive ? ' on' : '')}
-                                style={({ isActive }) => ({
-                                  fontSize: 12,
-                                  padding: '5px 8px',
-                                  borderRadius: 6,
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: 6,
-                                  background: isActive ? 'rgba(59, 130, 246, 0.15)' : 'transparent',
-                                  color: isActive ? 'var(--primary, #3b82f6)' : 'var(--text-secondary, #666)',
-                                  fontWeight: isActive ? 600 : 400,
-                                })}
+                                aria-current={subActive ? 'page' : undefined}
+                                className={() => 'nav nav-sub' + (subActive ? ' on' : '')}
                               >
                                 <span
-                                  className="nav-icon-wrap"
-                                  style={{
-                                    width: 14,
-                                    height: 14,
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                  }}
+                                  className={'nav-icon-wrap' + (SubIcon ? '' : ' is-dot')}
+                                  aria-hidden
                                 >
-                                  {SubIcon ? <SubIcon size={12} /> : <span className="dot" style={{ width: 4, height: 4, borderRadius: '50%', background: 'currentColor' }} />}
+                                  {SubIcon ? <SubIcon size={12} /> : <span className="dot" />}
                                 </span>
-                                <span
-                                  className="nav-label"
-                                  style={{
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                    whiteSpace: 'nowrap',
-                                  }}
-                                >
-                                  {getNavLabel(sub)}
-                                </span>
+                                <span className="nav-label">{getNavLabel(sub)}</span>
                                 {sub.badge !== undefined && sub.badge !== '' && (
-                                  <span
-                                    style={{
-                                      fontSize: 10,
-                                      padding: '0px 5px',
-                                      borderRadius: 9,
-                                      background: 'rgba(59, 130, 246, 0.14)',
-                                      color: 'var(--primary, #3b82f6)',
-                                      fontWeight: 600,
-                                      marginLeft: 'auto',
-                                    }}
-                                  >
-                                    {sub.badge}
-                                  </span>
+                                  <span className="nav-sub-badge">{sub.badge}</span>
                                 )}
                               </NavLink>
                             )
@@ -774,7 +440,7 @@ export default function App() {
           {isAuthenticated ? (
             <div className="side-workspace-bar">
               <div className="side-workspace-header">
-                <span>工作台矩阵</span>
+                <span>{t('chrome.workspace.matrix')}</span>
                 <span className="side-workspace-current-badge" style={{
                   color: portalMeta.color,
                   background: `color-mix(in srgb, ${portalMeta.color} 15%, transparent)`
@@ -789,21 +455,21 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => { setNavOpen(false); navigate('/dashboard') }}
-                  title="创作者工作台"
+                  title={t('chrome.workspace.creatorTitle')}
                   className={'side-workspace-tab creator' + (portalMode === 'creator' ? ' active' : '')}
                 >
                   <span className="tab-icon">🎨</span>
-                  <span className="tab-text">{isAdmin ? '创作' : '创作者工作台'}</span>
+                  <span className="tab-text">{isAdmin ? t('chrome.workspace.creatorShort') : t('chrome.workspace.creatorTitle')}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => { setNavOpen(false); navigate('/user/profile') }}
-                  title="个人管理面板"
+                  title={t('chrome.workspace.personalTitle')}
                   className={'side-workspace-tab personal' + (portalMode === 'personal' ? ' active' : '')}
                 >
                   <span className="tab-icon">👤</span>
-                  <span className="tab-text">{isAdmin ? '个人' : '个人管理面板'}</span>
+                  <span className="tab-text">{isAdmin ? t('chrome.workspace.personalShort') : t('chrome.workspace.personalTitle')}</span>
                 </button>
 
                 {isAdmin && (
@@ -811,21 +477,21 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => { setNavOpen(false); navigate('/admin/overview') }}
-                      title="管理员面板 (SaaS 运营)"
+                      title={t('chrome.workspace.adminTitle')}
                       className={'side-workspace-tab admin' + (portalMode === 'admin' ? ' active' : '')}
                     >
                       <span className="tab-icon">👥</span>
-                      <span className="tab-text">运营</span>
+                      <span className="tab-text">{t('chrome.workspace.adminShort')}</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => { setNavOpen(false); navigate('/admin/settings') }}
-                      title="系统管理面板 (技术运维)"
+                      title={t('chrome.workspace.systemTitle')}
                       className={'side-workspace-tab system' + (portalMode === 'system' ? ' active' : '')}
                     >
                       <span className="tab-icon">⚙️</span>
-                      <span className="tab-text">运维</span>
+                      <span className="tab-text">{t('chrome.workspace.systemShort')}</span>
                     </button>
                   </>
                 )}
@@ -852,10 +518,10 @@ export default function App() {
                   gap: 6
                 }}
               >
-                <span>🔑 登录 / 注册账号</span>
+                <span>🔑 {t('chrome.guest.loginBtn')}</span>
               </button>
               <div style={{ fontSize: 11, color: 'var(--fg3)', textAlign: 'center', marginTop: 6 }}>
-                游客体验中 · 每日免登视频解析
+                {t('chrome.guest.hint')}
               </div>
             </div>
           )}
@@ -871,7 +537,7 @@ export default function App() {
             justifyContent: 'space-between',
             flexShrink: 0,
           }}>
-            <span className="side-footer-label">控制台矩阵系统</span>
+            <span className="side-footer-label">{t('chrome.footer.systemName')}</span>
             <span style={{
               fontSize: 10,
               padding: '1px 5px',
@@ -888,7 +554,8 @@ export default function App() {
               <button
                 type="button"
                 className="topbar-menu-toggle"
-                aria-label="打开导航"
+                aria-label={t('chrome.nav.openMenu')}
+                aria-controls="workspace-nav"
                 aria-expanded={navOpen}
                 onClick={() => setNavOpen(true)}
               >
@@ -908,42 +575,15 @@ export default function App() {
 
             {/* 顶栏右侧：功能工具与统一用户中心 (极简清爽，工作台切换收敛于用户中心) */}
             <div className="topbar-right">
-              {isAdmin && (
-                <button
-                  type="button"
-                  className={`topbar-viewmode-btn ${previewAsUser ? 'is-simple' : 'is-admin'}`}
-                  onClick={togglePreviewAsUser}
-                  title={
-                    previewAsUser
-                      ? '当前正在模拟普通用户的极简界面，点击恢复管理员完整详情视图'
-                      : '当前为管理员完整详情视图，点击可一键切换预览普通用户的极简界面'
-                  }
-                >
-                  <span>{previewAsUser ? '✨ 用户极简视图' : '👑 管理员完整视图'}</span>
-                </button>
-              )}
               {isAuthenticated && portalMode === 'creator' && (
-                <>
+                <div className="topbar-scope">
                   <PlatformSwitcher compact />
                   <div className="topbar-account">
                     <AccountSwitcher compact />
                   </div>
-                </>
+                </div>
               )}
-              {isAuthenticated && (isAdmin || portalMode === 'creator') && (
-                <div className="topbar-divider" />
-              )}
-              <button
-                type="button"
-                className="topbar-btn"
-                title={t('common.refresh')}
-                aria-label={t('common.refresh')}
-                onClick={() => window.location.reload()}
-              >
-                <RefreshIcon size={15} />
-              </button>
-              <ThemeSwitch compact />
-              <LangSwitch />
+              <TopbarTools isAdmin={isAdmin} />
               {isAuthenticated ? (
                 <UserNavPill />
               ) : (
@@ -952,6 +592,8 @@ export default function App() {
                   className="topbar-btn"
                   onClick={() => navigate('/login')}
                   style={{
+                    width: 'auto',
+                    whiteSpace: 'nowrap',
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: 6,
@@ -966,21 +608,25 @@ export default function App() {
                     marginLeft: 6
                   }}
                 >
-                  登录 / 注册
+                  {t('chrome.guest.topbarLogin')}
                 </button>
               )}
             </div>
           </header>
 
           <main className="main">
-            {/* 仅在切换登录租户 (user.id) 时重建页面树；切平台/切账号/切 Tab 全部保活，绝不清空正在生成或编辑的状态 */}
+            {/* Rule 6: 仅在切换登录租户时重置页面树；切换平台或托管账号绝不卸载正在编辑或生成中的页面。 */}
             <KeepAlivePages
               key={user?.id || 'guest'}
-              pluginItems={isAuthenticated ? pluginNavItems : []}
+              scope={owner}
+              pluginItems={pluginNavItems}
+              keepAlivePluginItems={keepAlivePluginNavItems}
+              pluginStatus={plugins.error ? <ErrorBox error={plugins.error} onRetry={plugins.reload} /> : !catalog ? <Loading /> : null}
             />
           </main>
         </div>
       </div>
+      <CommandPalette routes={routes} />
     </>
   )
 }

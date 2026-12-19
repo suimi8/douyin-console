@@ -1,17 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ApiError, api } from '../api'
+import { usePageActive } from '../app/PageActivityContext'
 import { downloadFileToLocal } from '../utils/download'
 import { csvEscapeCell } from '../lib/csv'
 import { safeExternalUrl } from '../lib/safeUrl'
 import { useAccount } from '../AccountContext'
 import { useAuth } from '../AuthContext'
-import { useViewMode, SimpleGuideBox } from '../hooks/useViewMode'
-import { t , useLang } from '../i18n'
+import { useViewMode } from '../hooks/useViewMode'
+import { getLocaleTag, t, useLang } from '../i18n'
 import PageSettings from '../components/settings/PageSettings'
 import VIPCompareModal from '../components/VIPCompareModal'
+import { HelpTipPopover } from '../components/HelpTip'
 import {
-  StepStageBanner,
   StepWizardBar,
   StepWizardFooter,
   type WizardStepDef,
@@ -1011,7 +1012,7 @@ function UserViewPanel(props: { job: Job; taskId?: string; onClose: () => void }
           {
             key: 'digg',
             label: t('ub.stat.like'),
-            width: 74,
+            width: 64,
             num: true,
             shrink: true,
             render: (a) => <span>{fmtNum(statsOf(a).digg_count)}</span>,
@@ -1019,7 +1020,7 @@ function UserViewPanel(props: { job: Job; taskId?: string; onClose: () => void }
           {
             key: 'comment',
             label: t('ub.stat.comment'),
-            width: 74,
+            width: 64,
             num: true,
             shrink: true,
             render: (a) => <span>{fmtNum(statsOf(a).comment_count)}</span>,
@@ -1027,7 +1028,7 @@ function UserViewPanel(props: { job: Job; taskId?: string; onClose: () => void }
           {
             key: 'collect',
             label: t('ub.stat.collect'),
-            width: 74,
+            width: 64,
             num: true,
             shrink: true,
             render: (a) => <span>{fmtNum(statsOf(a).collect_count)}</span>,
@@ -1035,7 +1036,7 @@ function UserViewPanel(props: { job: Job; taskId?: string; onClose: () => void }
           {
             key: 'share',
             label: t('ub.stat.share'),
-            width: 74,
+            width: 64,
             num: true,
             shrink: true,
             render: (a) => (
@@ -1045,7 +1046,7 @@ function UserViewPanel(props: { job: Job; taskId?: string; onClose: () => void }
           {
             key: 'time',
             label: t('ub.col.published'),
-            width: 104,
+            width: 96,
             shrink: true,
             render: (a) => (
               <span className="muted" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
@@ -1056,7 +1057,7 @@ function UserViewPanel(props: { job: Job; taskId?: string; onClose: () => void }
           {
             key: 'dl',
             label: t('ub.col.download'),
-            width: 270,
+            width: 186,
             shrink: true,
             render: (a) =>
               a.aweme_id ? (
@@ -1300,19 +1301,37 @@ function UserViewPanel(props: { job: Job; taskId?: string; onClose: () => void }
 
 export default function UserBatch() {
   // 订阅语言切换：让 t() 的文案随中/EN 切换重渲染
-  useLang()
+  const [lang] = useLang()
   const { user } = useAuth()
   const { showDetails } = useViewMode()
   const isAdmin = user?.role === 'admin'
   const isVip0 = !isAdmin && (user?.vip_level ?? 0) < 1
   const [showVipModal, setShowVipModal] = useState(false)
 
+  const pageActive = usePageActive()
   const { activeAccountId: accountId } = useAccount()
   const [raw, setRaw] = useState('')
-  // 分区态与选中态放 URL: 刷新/返回后仍能恢复（ADR-7）。
+  // 分区态与选中态放 URL（使用 ub_tab 避免与 ContentStudio 的 ?tab=user 冲突）: 刷新/返回后仍能恢复（ADR-7）。
   const [params, setParams] = useSearchParams()
-  const taskParam = params.get('task') || ''
-  const rawTab = params.get('tab')
+  const [cachedParams, setCachedParams] = useState(() => ({
+    taskParam: params.get('task') || '',
+    rawTab: params.get('ub_tab') || '',
+    taskFilter: params.get('task_id') || '',
+    secFilter: params.get('sec_uid') || '',
+    hoursFilter: params.get('hours') || '',
+  }))
+  useEffect(() => {
+    if (!pageActive) return
+    setCachedParams({
+      taskParam: params.get('task') || '',
+      rawTab: params.get('ub_tab') || '',
+      taskFilter: params.get('task_id') || '',
+      secFilter: params.get('sec_uid') || '',
+      hoursFilter: params.get('hours') || '',
+    })
+  }, [params, pageActive])
+  const taskParam = pageActive ? (params.get('task') || '') : cachedParams.taskParam
+  const rawTab = pageActive ? (params.get('ub_tab') || '') : cachedParams.rawTab
   const sec: BatchStep =
     rawTab === 'result' || Boolean(taskParam)
       ? 'result'
@@ -1320,9 +1339,9 @@ export default function UserBatch() {
         ? 'collect'
         : 'resolve'
   // 检索条件同样放 URL: 输入即生效, 刷新/切分区后仍保留（spec 5.1.1.4）。
-  const taskFilter = params.get('task_id') || ''
-  const secFilter = params.get('sec_uid') || ''
-  const hoursFilter = params.get('hours') || ''
+  const taskFilter = pageActive ? (params.get('task_id') || '') : cachedParams.taskFilter
+  const secFilter = pageActive ? (params.get('sec_uid') || '') : cachedParams.secFilter
+  const hoursFilter = pageActive ? (params.get('hours') || '') : cachedParams.hoursFilter
   const hoursNum = Number(hoursFilter)
   const hoursValue = hoursFilter && Number.isFinite(hoursNum) && hoursNum > 0 ? hoursNum : 0
   const hasFilter = Boolean(taskFilter || secFilter || hoursValue)
@@ -1332,6 +1351,7 @@ export default function UserBatch() {
     hoursValue ? t('ub.filter.cond_hours', { v: hoursValue }) : '',
   ].filter(Boolean).join(' · ')
   const setFilter = (key: 'task_id' | 'sec_uid' | 'hours', value: string) => {
+    if (!pageActive) return
     const next = new URLSearchParams(params)
     const v = value.trim()
     if (v) next.set(key, v)
@@ -1339,15 +1359,17 @@ export default function UserBatch() {
     setParams(next, { replace: true })
   }
   const setSec = (k: BatchStep) => {
+    if (!pageActive) return
     const next = new URLSearchParams(params)
-    next.set('tab', k)
+    next.set('ub_tab', k)
     if (k !== 'result') next.delete('task')
     setParams(next, { replace: true })
   }
   const setTask = (tid: string | null) => {
+    if (!pageActive) return
     const next = new URLSearchParams(params)
     if (tid) {
-      next.set('tab', 'result')
+      next.set('ub_tab', 'result')
       next.set('task', tid)
     } else {
       next.delete('task')
@@ -1479,7 +1501,7 @@ export default function UserBatch() {
     if (resolving) return
     const list = extractTargets(raw)
     if (!list.length) {
-      setResolveError('请先输入至少一个抖音博主主页链接、分享文案或 sec_uid')
+      setResolveError(t('opsEx.ub.errEmptyInput'))
       return
     }
     const mySeq = ++resolveSeqRef.current
@@ -1507,7 +1529,7 @@ export default function UserBatch() {
       found.push({
         target,
         secUid,
-        nickname: p.nickname || pf?.identity?.nickname || '未知博主',
+        nickname: p.nickname || pf?.identity?.nickname || t('opsEx.ub.unknownCreator'),
         displayId: p.display_id,
         avatar: p.avatar,
         follower: p.follower_count,
@@ -1519,9 +1541,9 @@ export default function UserBatch() {
     if (mySeq !== resolveSeqRef.current) return
     setResolvedProfiles(found)
     if (!found.length) {
-      setResolveError(errs[0] || '未能识别到有效的博主主页，请检查链接格式或登录态')
+      setResolveError(errs[0] || t('opsEx.ub.errResolveFail'))
     } else if (errs.length) {
-      setResolveError(`已识别 ${found.length} 位博主，另有 ${errs.length} 个目标解析失败：${errs[0]}`)
+      setResolveError(t('opsEx.ub.errResolvePartial', { ok: found.length, err: errs.length, first: errs[0] }))
     }
     setResolving(false)
   }
@@ -1565,10 +1587,10 @@ export default function UserBatch() {
         patchJob(id, { taskId })
         const res = await ubPostTasks([{ ...payload, task_id: taskId,
                                          batch_id: batchId, target }])
-        patchJob(id, { regError: '结果登记已换新 ID 重试' })
+        patchJob(id, { regError: t('opsEx.ub.regRetry') })
         return res.tasks?.[0] || null
       } catch (e2) {
-        patchJob(id, { regError: `结果登记失败：${errMsg(e2)}` })
+        patchJob(id, { regError: t('opsEx.ub.regFail', { err: errMsg(e2) }) })
         return null
       }
     }
@@ -1882,39 +1904,39 @@ export default function UserBatch() {
   const wizardSteps = useMemo<WizardStepDef<BatchStep>[]>(() => [
     {
       id: 'resolve',
-      title: '解析博主主页',
-      desc: '输入博主主页链接、分享文案或 sec_uid 并识别档案信息',
+      title: t('opsEx.ub.s1Title'),
+      desc: t('opsEx.ub.s1Desc'),
       done: step1Done,
       badge: resolvedProfile
         ? resolvedProfiles.length > 1
-          ? `已识别 ${resolvedProfiles.length} 位`
-          : '已识别'
+          ? t('opsEx.ub.badgeResolvedN', { n: resolvedProfiles.length })
+          : t('opsEx.ub.badgeResolved')
         : batchConfirmed
-          ? `已确认 ${targets.length} 个`
-          : '待输入',
+          ? t('opsEx.ub.badgeConfirmedN', { n: targets.length })
+          : t('opsEx.ub.badgeInput'),
     },
     {
       id: 'collect',
-      title: '选择范围并启动采集',
-      desc: '勾选作品 / 喜欢 / 合集范围、抓取条数上限与并发数，启动采集任务',
+      title: t('opsEx.ub.s2Title'),
+      desc: t('opsEx.ub.s2Desc'),
       done: hasJobsOrResults,
-      lockReason: '请先在第 1 步输入并解析目标博主主页',
+      lockReason: t('opsEx.ub.s2Lock'),
       badge: running
-        ? `采集中 ${doneCount}/${jobs.length}`
+        ? t('opsEx.ub.badgeCollecting', { done: doneCount, total: jobs.length })
         : jobs.length > 0
-          ? `完成 ${doneCount}/${jobs.length}`
+          ? t('opsEx.ub.badgeCollected', { done: doneCount, total: jobs.length })
           : resultRows.length > 0
-            ? `历史 ${resultRows.length} 条`
+            ? t('opsEx.ub.badgeHistory', { n: resultRows.length })
             : undefined,
     },
     {
       id: 'result',
-      title: '查看采集结果与批量下载',
-      desc: '按条件筛选历史采集快照、展开作品列表并批量下载或导出 CSV',
+      title: t('opsEx.ub.s3Title'),
+      desc: t('opsEx.ub.s3Desc'),
       unlocked: hasJobsOrResults,
       done: hasResults,
-      lockReason: '请先在第 2 步启动采集任务获取作品列表',
-      badge: resultRows.length > 0 ? `${resultRows.length} 条记录` : undefined,
+      lockReason: t('opsEx.ub.s3Lock'),
+      badge: resultRows.length > 0 ? t('opsEx.ub.badgeRecords', { n: resultRows.length }) : undefined,
     },
   ], [
     step1Done,
@@ -1928,6 +1950,7 @@ export default function UserBatch() {
     jobs.length,
     resultRows.length,
     hasResults,
+    lang,
   ])
 
   const showElapsed = (j: Job): string => {
@@ -1940,34 +1963,43 @@ export default function UserBatch() {
 
   return (
     <Page
-        title={t('ub.title')}
-        desc={showDetails ? t('ub.desc') : '粘贴博主主页链接，一键批量抓取作品列表并下载或导出表格'}
+        title={
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span>{t('ub.title')}</span>
+            <HelpTipPopover
+              size="md"
+              title={t('opsEx.ub.helpTitle')}
+              content={showDetails ? t('ub.desc') : t('opsEx.ub.simpleDesc')}
+            />
+          </span>
+        }
         actions={
           showDetails ? <PageSettings prefixes={['collection.']} /> : undefined
         }
       >
-      <Stack>
+      <Stack gap={10}>
         {isVip0 && (
           <div style={{
-            padding: '12px 18px',
+            padding: '10px 14px',
             borderRadius: 10,
             background: 'color-mix(in srgb, #f59e0b 12%, var(--bg2))',
             border: '1px solid color-mix(in srgb, #f59e0b 35%, transparent)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: 12,
+            flexWrap: 'wrap',
+            gap: 10,
           }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span style={{ fontSize: 20 }}>💎</span>
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--fg)' }}>
-                  主页作品批量采集为 VIP1 创作者会员专属特权 (支持 50 条/次批量抓取)
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--fg2)', marginTop: 2 }}>
-                  当前为免费体验版 (VIP0)，支持基础单条视频/图文去水印解析。升级会员后即可解锁全主页批量采集与 CSV 导出！
-                </div>
-              </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 18 }}>💎</span>
+              <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--fg)' }}>
+                {t('opsEx.ub.vipGateTitle')}
+              </span>
+              <HelpTipPopover
+                size="sm"
+                title={t('opsEx.ub.vipTipTitle')}
+                content={t('opsEx.ub.vipTipContent')}
+              />
             </div>
             <button
               type="button"
@@ -1975,14 +2007,15 @@ export default function UserBatch() {
               className="btn btn-primary"
               style={{ padding: '6px 14px', fontSize: 12, whiteSpace: 'nowrap' }}
             >
-              升级 VIP1 创作者 →
+              {t('opsEx.ub.vipUpgrade')}
             </button>
           </div>
         )}
 
       {/* 3 步顺序向导：解析博主主页 → 选择范围并启动采集 → 查看采集结果与批量下载 */}
       <StepWizardBar
-        title="用户批量采集流程"
+        compact
+        title={t('opsEx.ub.wizTitle')}
         steps={wizardSteps}
         activeId={sec}
         onChange={setSec}
@@ -1990,36 +2023,32 @@ export default function UserBatch() {
 
       {sec === 'resolve' && (
       <div className="wiz-panel-stage">
-        <SimpleGuideBox
-          step={1}
-          title="粘贴你想采集的博主主页链接"
-          summary="每行贴一个抖音博主主页链接，点「解析博主主页」确认无误后进入下一步。"
-        />
-        {showDetails && (
-        <StepStageBanner
-          stepNumber={1}
-          title="解析博主主页"
-          subtitle="粘贴抖音博主主页链接、分享文案或 sec_uid（支持每行一个批量粘贴），先识别档案信息再进入采集配置"
+        <Card
+          title={
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span>{t('ub.targets.title')}</span>
+              <HelpTipPopover
+                size="sm"
+                title={t('opsEx.ub.inputHelpTitle')}
+                items={[
+                  t('ub.targets.subtitle', { n: Number(maxItemsLimit) || MAX_ITEMS }),
+                  t('opsEx.ub.inputHelpContent'),
+                  t('ub.field.targets_hint'),
+                ]}
+              />
+            </span>
+          }
           actions={
             resultRows.length > 0 ? (
               <Button size="sm" kind="ghost" onClick={() => setSec('result')}>
-                查看已有结果 ({resultRows.length}) →
+                {t('opsEx.ub.viewExisting', { n: resultRows.length })}
               </Button>
             ) : undefined
           }
-        />
-        )}
-
-        <Card
-          title={t('ub.targets.title')}
-          subtitle={t('ub.targets.subtitle', { n: Number(maxItemsLimit) || MAX_ITEMS })}
         >
           <div className="hstack" style={{ gap: 12, alignItems: 'flex-end' }}>
             <div style={{ flex: '1 1 420px', minWidth: 260 }}>
-              <Field
-                label={t('ub.field.targets_label')}
-                hint={t('ub.field.targets_hint')}
-              >
+              <Field label={t('ub.field.targets_label')}>
                 <div className="scroll" style={{ maxHeight: 220 }}>
                   <Textarea
                     value={raw}
@@ -2042,7 +2071,7 @@ export default function UserBatch() {
                 disabled={!targets.length || running}
                 onClick={() => void resolveTargets()}
               >
-                {resolving ? '解析中…' : targets.length > 1 ? `🔍 解析预览博主 (前 ${Math.min(targets.length, 5)} 位)` : '🔍 解析博主主页'}
+                {resolving ? t('opsEx.ub.resolving') : targets.length > 1 ? t('opsEx.ub.resolvePreview', { n: Math.min(targets.length, 5) }) : t('opsEx.ub.resolveSingle')}
               </Button>
               {targets.length > 1 ? (
                 <Button
@@ -2054,7 +2083,7 @@ export default function UserBatch() {
                     setSec('collect')
                   }}
                 >
-                  跳过预检，直接配置采集 ({targets.length} 个) →
+                  {t('opsEx.ub.skipPrecheck', { n: targets.length })}
                 </Button>
               ) : null}
               <Button
@@ -2070,7 +2099,7 @@ export default function UserBatch() {
 
           <span className="muted hint">
             {t('ub.detected_before')} <strong>{targets.length}</strong> {t('ub.detected_after')}
-            {resolvedProfiles.length ? ` · 已成功识别 ${resolvedProfiles.length} 位博主档案` : ''}
+            {resolvedProfiles.length ? t('opsEx.ub.resolvedCountSuffix', { n: resolvedProfiles.length }) : ''}
           </span>
 
           {resolveError ? (
@@ -2093,15 +2122,23 @@ export default function UserBatch() {
 
         {resolvedProfiles.length > 0 ? (
           <Card
-            title={`已识别博主档案 (${resolvedProfiles.length}${targets.length > resolvedProfiles.length ? ` / 共 ${targets.length} 个待采目标` : ''})`}
-            subtitle={
-              targets.length > resolvedProfiles.length
-                ? `已抽检前 ${resolvedProfiles.length} 位博主主页信息，其余 ${targets.length - resolvedProfiles.length} 个目标将在第 2 步批量队列中自动解析并采集`
-                : '确认博主信息无误后，进入第 2 步选择采集范围并启动抓取'
+            title={
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span>{t('opsEx.ub.resolvedProfiles', { n: resolvedProfiles.length, extra: targets.length > resolvedProfiles.length ? ` / ${targets.length}` : '' })}</span>
+                <HelpTipPopover
+                  size="sm"
+                  title={t('opsEx.ub.sampleTipTitle')}
+                  content={
+                    targets.length > resolvedProfiles.length
+                      ? t('opsEx.ub.sampleTipMany', { n: resolvedProfiles.length, rest: targets.length - resolvedProfiles.length })
+                      : t('opsEx.ub.sampleTipAll')
+                  }
+                />
+              </span>
             }
             actions={
               <Button size="sm" kind="primary" onClick={() => setSec('collect')}>
-                下一步：选择范围并启动采集 →
+                {t('opsEx.ub.nextStep2')}
               </Button>
             }
           >
@@ -2150,17 +2187,17 @@ export default function UserBatch() {
                         {p.nickname}
                       </div>
                       <div className="muted hint" style={{ fontSize: 11.5 }}>
-                        {p.displayId ? `抖音号 ${p.displayId}` : '已识别主页'}
+                        {p.displayId ? t('opsEx.ub.dyId', { id: p.displayId }) : t('opsEx.ub.profileResolved')}
                         {p.ipLocation ? ` · ${p.ipLocation}` : ''}
                       </div>
                     </div>
-                    <Badge tone="ok">已识别</Badge>
+                    <Badge tone="ok">{t('opsEx.ub.badgeResolved')}</Badge>
                   </div>
 
                   <StatRow min={72}>
-                    <StatTile label="粉丝" value={fmtNum(p.follower)} />
-                    <StatTile label="获赞" value={fmtNum(p.favorited)} />
-                    <StatTile label="作品" value={fmtNum(p.awemeCount)} />
+                    <StatTile label={t('opsEx.ub.statFollower')} value={fmtNum(p.follower)} />
+                    <StatTile label={t('opsEx.ub.statLiked')} value={fmtNum(p.favorited)} />
+                    <StatTile label={t('opsEx.ub.statWorks')} value={fmtNum(p.awemeCount)} />
                   </StatRow>
 
                   {showDetails && (
@@ -2168,7 +2205,7 @@ export default function UserBatch() {
                       <Mono title={p.secUid}>
                         {p.secUid.length > 26 ? `${p.secUid.slice(0, 26)}…` : p.secUid}
                       </Mono>
-                      <CopyButton text={p.secUid} label="复制 sec_uid" />
+                      <CopyButton text={p.secUid} label={t('opsEx.ub.copySecUid')} />
                     </div>
                   )}
                 </div>
@@ -2181,11 +2218,11 @@ export default function UserBatch() {
           steps={wizardSteps}
           activeId={sec}
           onChange={setSec}
-          pendingHint="在上方粘贴博主主页链接或 sec_uid，点击「解析博主主页」识别目标博主"
+          pendingHint={t('opsEx.ub.pendStep1')}
           readyHint={
             resolvedProfile
-              ? `已识别博主「${resolvedProfile.nickname}」${targets.length > 1 ? `等 ${targets.length} 个目标` : ''}，可进入第 2 步配置采集范围`
-              : `已确认 ${targets.length} 个待采集目标，可进入第 2 步启动采集`
+              ? t('opsEx.ub.readyStep1Profile', { name: resolvedProfile.nickname, more: targets.length > 1 ? t('opsEx.ub.readyStep1More', { n: targets.length }) : '' })
+              : t('opsEx.ub.readyStep1Targets', { n: targets.length })
           }
         />
       </div>
@@ -2193,55 +2230,50 @@ export default function UserBatch() {
 
       {sec === 'collect' && (
       <div className="wiz-panel-stage">
-        <SimpleGuideBox
-          step={2}
-          title="选好要采集的内容，点击开始"
-          summary="勾选你要抓取的内容（作品、喜欢或合集）和条数上限，点「开始采集」即可自动抓取。"
-        />
-        {showDetails && (
-        <StepStageBanner
-          stepNumber={2}
-          title="选择范围并启动采集"
-          subtitle={`已就绪 ${targets.length} 个目标博主 · 按需勾选作品 / 喜欢 / 合集范围及并发参数后即可启动抓取`}
-          actions={
-            <Button size="sm" kind="ghost" disabled={running} onClick={() => setSec('resolve')}>
-              ← 修改博主列表
-            </Button>
-          }
-        />
-        )}
-
       <Card
-        title="采集范围与并发配置"
-        subtitle={`当前待采目标 ${targets.length} 个 · 单类抓取上限 ${Number(maxItemsLimit) || MAX_ITEMS} 条`}
+        title={
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span>{t('opsEx.ub.scopeCardTitle')}</span>
+            <HelpTipPopover
+              size="sm"
+              title={t('opsEx.ub.scopeHelpTitle')}
+              content={t('opsEx.ub.scopeHelpContent', { n: targets.length, max: Number(maxItemsLimit) || MAX_ITEMS })}
+            />
+          </span>
+        }
+        actions={
+          <Button size="sm" kind="ghost" disabled={running} onClick={() => setSec('resolve')}>
+            {t('opsEx.ub.editList')}
+          </Button>
+        }
       >
         <Stack gap={12}>
           {resolvedProfiles.length > 0 ? (
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-              <span className="muted hint">已识别目标：</span>
+              <span className="muted hint">{t('opsEx.ub.resolvedTargets')}</span>
               {resolvedProfiles.map((p) => (
                 <Badge key={p.secUid} tone="ok">
-                  {p.nickname}{p.awemeCount !== undefined ? ` (${fmtNum(p.awemeCount)} 作品)` : ''}
+                  {p.nickname}{p.awemeCount !== undefined ? t('opsEx.ub.worksCount', { n: fmtNum(p.awemeCount) }) : ''}
                 </Badge>
               ))}
               {targets.length > resolvedProfiles.length ? (
-                <Badge tone="neutral">+{targets.length - resolvedProfiles.length} 个待批量解析</Badge>
+                <Badge tone="neutral">{t('opsEx.ub.moreBatchResolve', { n: targets.length - resolvedProfiles.length })}</Badge>
               ) : null}
             </div>
           ) : targets.length > 0 ? (
             <div className="muted hint">
-              待批量采集目标：<strong>{targets.length}</strong> 个（启动后将依次自动识别主页并抓取数据）
+              {t('opsEx.ub.pendingTargetsPre')}<strong>{targets.length}</strong>{t('opsEx.ub.pendingTargetsPost')}
             </div>
           ) : (
             <div className="muted hint">
-              尚未输入目标博主，请返回第 1 步粘贴主页链接或 sec_uid。
+              {t('opsEx.ub.noTargetsHint')}
             </div>
           )}
 
           <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'center' }}>
-            <Toggle checked={collectPosts} onChange={setCollectPosts} disabled={running} label="📹 采集发布作品 (Posts)" />
-            <Toggle checked={collectFavs} onChange={setCollectFavs} disabled={running} label="❤️ 采集喜欢列表 (Favorites)" />
-            <Toggle checked={collectMixes} onChange={setCollectMixes} disabled={running} label="📂 采集合集列表 (Mixes)" />
+            <Toggle checked={collectPosts} onChange={setCollectPosts} disabled={running} label={t('opsEx.ub.togglePosts')} />
+            <Toggle checked={collectFavs} onChange={setCollectFavs} disabled={running} label={t('opsEx.ub.toggleFavs')} />
+            <Toggle checked={collectMixes} onChange={setCollectMixes} disabled={running} label={t('opsEx.ub.toggleMixes')} />
           </div>
 
           <div
@@ -2249,16 +2281,16 @@ export default function UserBatch() {
             style={{ gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}
           >
             <div style={{ width: 136, flex: '0 0 auto' }}>
-              <Field label="单类抓取上限">
+              <Field label={t('opsEx.ub.maxItemsLabel')}>
                 <Select
                   value={maxItemsLimit}
                   onChange={setMaxItemsLimit}
                   disabled={running}
                   options={[
-                    { value: '20', label: '最多 20 条' },
-                    { value: '50', label: '最多 50 条' },
-                    { value: '100', label: '最多 100 条' },
-                    { value: '200', label: '最多 200 条' },
+                    { value: '20', label: t('opsEx.ub.maxN', { n: 20 }) },
+                    { value: '50', label: t('opsEx.ub.maxN', { n: 50 }) },
+                    { value: '100', label: t('opsEx.ub.maxN', { n: 100 }) },
+                    { value: '200', label: t('opsEx.ub.maxN', { n: 200 }) },
                   ]}
                 />
               </Field>
@@ -2296,7 +2328,7 @@ export default function UserBatch() {
 
           {!hasAnyScope ? (
             <div style={{ color: 'var(--warn, #d97706)', fontSize: 12 }}>
-              请至少勾选一项采集范围（作品、喜欢或合集）后再启动采集。
+              {t('opsEx.ub.needOneScope')}
             </div>
           ) : null}
 
@@ -2327,8 +2359,16 @@ export default function UserBatch() {
       ) : null}
 
       <Card
-        title={t('ub.progress.title')}
-        subtitle={running ? t('ub.progress.subtitle_running') : t('ub.progress.subtitle_idle')}
+        title={
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span>{t('ub.progress.title')}</span>
+            <HelpTipPopover
+              size="sm"
+              title={t('opsEx.ub.queueHelpTitle')}
+              content={running ? t('ub.progress.subtitle_running') : t('ub.progress.subtitle_idle')}
+            />
+          </span>
+        }
       >
         {jobs.length === 0 ? (
           <Empty label={t('ub.empty.no_targets')} hint={t('ub.empty.no_targets_hint')} />
@@ -2341,7 +2381,7 @@ export default function UserBatch() {
               {
                 key: 'target',
                 label: t('ub.col.target'),
-                width: 210,
+                width: 190,
                 clip: 34,
                 render: (r) => (
                   <span className="mono" style={{ fontSize: 12, wordBreak: 'break-all' }} title={r.target}>
@@ -2406,7 +2446,7 @@ export default function UserBatch() {
               {
                 key: 'mix',
                 label: t('ub.col.mix_count'),
-                width: 150,
+                width: 116,
                 num: true,
                 shrink: true,
                 render: (r) => (
@@ -2479,10 +2519,10 @@ export default function UserBatch() {
               {
                 key: 'act',
                 label: '',
-                width: 128,
+                width: 112,
                 shrink: true,
                 render: (r) => (
-                  <div className="row" style={{ gap: 6 }}>
+                  <div className="row" style={{ gap: 4 }}>
                     <Button
                       size="sm"
                       kind="ghost"
@@ -2504,11 +2544,11 @@ export default function UserBatch() {
         steps={wizardSteps}
         activeId={sec}
         onChange={setSec}
-        pendingHint="勾选需要采集的数据范围后点击「开始采集」，系统将抓取并落库作品列表"
+        pendingHint={t('opsEx.ub.pendStep2')}
         readyHint={
           running
-            ? `正在采集中（已完成 ${doneCount}/${jobs.length}），可随时进入第 3 步查看已落库结果`
-            : '采集任务已就绪，点击下一步进入第 3 步查看完整作品明细与批量下载'
+            ? t('opsEx.ub.badgeCollecting', { done: doneCount, total: jobs.length })
+            : t('opsEx.ub.readyStep2')
         }
       />
       </div>
@@ -2516,35 +2556,17 @@ export default function UserBatch() {
 
       {sec === 'result' ? (
       <div className="wiz-panel-stage">
-        <SimpleGuideBox
-          step={3}
-          title="查看采集好的作品并下载或导出"
-          summary="点击下方任意一位博主即可展开全部作品进行下载，也可以直接点「导出 CSV」保存表格。"
-        />
-        {showDetails && (
-        <StepStageBanner
-          stepNumber={3}
-          title="查看采集结果与批量下载"
-          subtitle="支持按 task_id、sec_uid、时间窗检索采集记录；点击任意任务行展开作品/喜欢/合集明细并一键批量下载"
-          actions={
-            <div className="row" style={{ gap: 6 }}>
-              <Button size="sm" kind="ghost" onClick={() => void refreshResults()}>
-                {t('common.refresh')}
-              </Button>
-              <Button
-                size="sm"
-                kind="primary"
-                disabled={!resultRows.length}
-                onClick={() => void exportCsv()}
-              >
-                {t('ub.btn.export_csv')}
-              </Button>
-            </div>
-          }
-        />
-        )}
         <Card
-          title={t('ub.result.title')}
+          title={
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span>{t('ub.result.title')}</span>
+              <HelpTipPopover
+                size="sm"
+                title={t('opsEx.ub.resHelpTitle')}
+                content={t('opsEx.ub.resHelpContent')}
+              />
+            </span>
+          }
           subtitle={resultMsg || undefined}
           actions={
             <div className="row" style={{ gap: 6 }}>
@@ -2664,7 +2686,7 @@ export default function UserBatch() {
                   ),
                 },
                 {
-                  key: 'diff', label: t('ub.res.diff'), width: 190,
+                  key: 'diff', label: t('ub.res.diff'), width: 156,
                   render: (r) => (
                     <span className="muted hint" title={diffText(r)}>
                       {diffText(r) || '—'}
@@ -2672,10 +2694,10 @@ export default function UserBatch() {
                   ),
                 },
                 {
-                  key: 'finished', label: t('ub.res.finished'), width: 132,
+                  key: 'finished', label: t('ub.res.finished'), width: 126,
                   render: (r) => (
                     <span className="muted">
-                      {r.finished_at ? new Date(r.finished_at * 1000).toLocaleString() : '—'}
+                      {r.finished_at ? new Date(r.finished_at * 1000).toLocaleString(getLocaleTag()) : '—'}
                     </span>
                   ),
                 },
@@ -2698,11 +2720,11 @@ export default function UserBatch() {
         steps={wizardSteps}
         activeId={sec}
         onChange={setSec}
-        pendingHint="暂无采集结果，请返回第 2 步启动采集任务获取作品列表"
-        readyHint={`当前共 ${resultRows.length} 条采集任务快照，点击任意行可展开作品列表与批量下载`}
+        pendingHint={t('opsEx.ub.pendStep3')}
+        readyHint={t('opsEx.ub.readyStep3', { n: resultRows.length })}
         finishAction={
           <Button size="sm" kind="primary" onClick={() => setSec('resolve')}>
-            采集新博主 →
+            {t('opsEx.ub.collectNew')}
           </Button>
         }
       />

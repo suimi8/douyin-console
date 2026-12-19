@@ -1,0 +1,84 @@
+{
+  "plugin_id": "video.auto.editor",
+  "name": "AI 自动剪辑工坊",
+  "version": "1.0.0",
+  "author": "Douyin Console Suite",
+  "description": "全平台 AI 自动剪辑工坊：整合媒体素材库与直播录像切片，支持本地/云端 ASR 语音识别与文字删减驱动剪辑、AI 爆款高光编排、横屏转 9:16 竖屏智能构图（高斯模糊背景 / 三段式带货横幅）、逐词高亮 ASS 卡拉 OK 字幕、BGM 混音与 Edge-TTS 旁白试听、540p 代理快审与 1080p GPU 硬件加速成片导出。",
+  "entrypoint": "plugin:VideoAutoEditorPlugin",
+  "platform": "global",
+  "platforms": [
+    "*"
+  ],
+  "permissions": [
+    "read:store",
+    "llm:call",
+    "settings:read",
+    "events:publish",
+    "ui:panel"
+  ],
+  "event_subscriptions": [],
+  "config": {
+    "default_mode": "highlight",
+    "default_reframe_mode": "blur_bg",
+    "default_platform": "douyin",
+    "prefer_gpu_encoder": true
+  },
+  "requires": {
+    "platform": "1.0.0"
+  },
+  "tags": [
+    "AI剪辑",
+    "自动切片",
+    "逐词字幕",
+    "横转竖",
+    "口播剪辑",
+    "视频渲染"
+  ],
+  "ui": [
+    {
+      "key": "overview",
+      "title": "AI 自动剪辑工坊总览",
+      "description": "剪辑工程规模、异步分析/渲染队列状态与本机 FFmpeg 硬件编码能力",
+      "refresh_interval_s": 15,
+      "components": [
+        {
+          "key": "kpi_projects",
+          "type": "card",
+          "title": "剪辑工程总数",
+          "data_source": "kpi_projects",
+          "refresh_interval_s": 15,
+          "props": {
+            "label": "工程数"
+          }
+        },
+        {
+          "key": "kpi_jobs",
+          "type": "card",
+          "title": "异步任务队列",
+          "data_source": "kpi_jobs",
+          "refresh_interval_s": 10,
+          "props": {
+            "label": "活跃任务"
+          }
+        },
+        {
+          "key": "kpi_encoder",
+          "type": "card",
+          "title": "视频编码加速",
+          "data_source": "kpi_encoder",
+          "refresh_interval_s": 60,
+          "props": {
+            "label": "首选编码器"
+          }
+        },
+        {
+          "key": "guide_markdown",
+          "type": "markdown",
+          "title": "工作流与全平台能力说明",
+          "data_source": "guide_markdown",
+          "refresh_interval_s": 0
+        }
+      ]
+    }
+  ]
+}

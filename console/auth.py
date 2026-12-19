@@ -29,6 +29,7 @@ from __future__ import annotations
 import hmac
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -96,9 +97,14 @@ _PUBLIC_API_PATHS = (
     "/api/media/download_file",
     "/api/media/proxy_stream",
     "/api/features",
-    "/api/collector/status",
-    "/api/alerts/status",
-    "/api/ai/stats",
+)
+
+# 短时效 HMAC 签名直链（仅限单素材或自动剪辑工程预览 GET/HEAD，无需在 URL 中暴露会话 Token）
+_SIGNED_MEDIA_ASSET_RE = re.compile(
+    r"^/api/media_assets/(ma_[a-f0-9]{12,24})/(file|poster)$"
+)
+_SIGNED_AUTO_EDIT_PREVIEW_RE = re.compile(
+    r"^/api/auto_edit/projects/([a-zA-Z0-9._-]{4,64})/preview$"
 )
 
 # API 结构泄露面: 虽不带 /api 前缀, 但暴露全部端点定义, 必须鉴权
@@ -215,13 +221,16 @@ def get_token() -> Optional[str]:
 
 
 def verify(token: Optional[str]) -> bool:
-    """校验请求方 token (管理员密钥常数时间校验, 或 SaaS 用户 Session Token 校验)。"""
+    """校验请求方 token (管理员密钥常数时间校验, 或 SaaS 用户 Session Token / Scoped PAT 校验)。"""
     cur = get_token()
     if cur and token and hmac.compare_digest(cur.encode("utf-8"), token.encode("utf-8")):
         return True
     if token and token.startswith("saas."):
         from .user_auth import verify_user_token
         return verify_user_token(token) is not None
+    if token and token.startswith("pat."):
+        from .user_auth import verify_pat
+        return verify_pat(token) is not None
     return False
 
 
@@ -280,6 +289,56 @@ def _extract_token(scope: dict) -> Optional[str]:
     return None
 
 
+def _try_verify_signed_media_request(
+    scope: dict, method: str, path: str
+) -> Optional[Dict[str, Any]]:
+    """校验短时效 HMAC 签名的单素材媒体访问链接 (GET/HEAD /api/media_assets/{id}/file|poster)。"""
+    if method not in ("GET", "HEAD"):
+        return None
+    m = _SIGNED_MEDIA_ASSET_RE.match(path)
+    m_ae = None if m else _SIGNED_AUTO_EDIT_PREVIEW_RE.match(path)
+    if not m and not m_ae:
+        return None
+    raw_qs = scope.get("query_string") or b""
+    if not raw_qs:
+        return None
+    from urllib.parse import parse_qsl
+    params = dict(parse_qsl(raw_qs.decode("latin-1", "replace"), keep_blank_values=False))
+    uid = (params.get("uid") or "").strip()
+    exp_raw = (params.get("exp") or "").strip()
+    sig = (params.get("sig") or "").strip()
+    if not uid or not exp_raw or not sig:
+        return None
+    try:
+        exp_int = int(exp_raw)
+    except (TypeError, ValueError):
+        return None
+    if m:
+        asset_id = m.group(1)
+        try:
+            from . import media_library
+            verify_fn = getattr(media_library, "verify_media_access", None)
+            if not callable(verify_fn):
+                return None
+            if verify_fn(uid, asset_id, exp_int, sig):
+                return {"id": uid, "username": uid, "role": "user", "status": "active"}
+        except Exception as exc:
+            logger.debug("[auth] signed media verify failed: %s", exc)
+        return None
+    if m_ae:
+        project_id = m_ae.group(1)
+        kind = (params.get("kind") or "proxy").strip().lower()
+        filename = (params.get("file") or "").strip()
+        try:
+            from .routes import auto_edit as ae_routes
+            verify_ae = getattr(ae_routes, "_verify_preview_token", None)
+            if callable(verify_ae) and verify_ae(uid, project_id, kind, filename, exp_int, sig):
+                return {"id": uid, "username": uid, "role": "user", "status": "active"}
+        except Exception as exc:
+            logger.debug("[auth] signed auto_edit preview verify failed: %s", exc)
+    return None
+
+
 def _warn_auth_off_once() -> None:
     """降级模式醒目警告, 整个进程只打一次 (避免每请求刷屏)。"""
     global _warned_auth_off
@@ -324,6 +383,17 @@ async def _send_forbidden(send, detail: str, code: str = "FORBIDDEN") -> None:
     await send({"type": "http.response.body", "body": body})
 
 
+def zero_trust_mode() -> str:
+    """Endpoint policy: audit preserves legacy fallback; enforce denies it."""
+    try:
+        from .api import _state
+        settings = _state.get("settings")
+        value = settings.get("security.zero_trust_mode", "audit") if settings else "audit"
+    except Exception:
+        value = "audit"
+    return str(value or "audit").strip().lower()
+
+
 def _verify_zero_trust_access(user_info: dict, method: str, path: str) -> tuple[bool, str, str]:
     """严格校验当前用户是否有权访问该端点。
     
@@ -356,7 +426,9 @@ def _verify_zero_trust_access(user_info: dict, method: str, path: str) -> tuple[
         "/api/ai/schedule",
         "/api/mstoken/refresh",
     )
-    if any(path.startswith(p) for p in admin_paths):
+    if any(path.startswith(p) for p in admin_paths) and not (
+        method == "GET" and path == "/api/alerts/status"
+    ):
         return False, "无权访问系统管理与运营面板，该模块仅对系统管理员开放", "ADMIN_REQUIRED"
 
     # 平台独立配置仅限系统管理员读写
@@ -412,8 +484,10 @@ def _verify_zero_trust_access(user_info: dict, method: str, path: str) -> tuple[
         "/api/download",
         "/api/features",
         "/api/collector/status",
+        "/api/alerts/status",
         "/api/stats",
-    ) or path.startswith(("/api/audit/", "/api/verify/slider/", "/api/platforms")):
+        "/api/overview",
+    ) or path.startswith(("/api/audit/", "/api/verify/slider/", "/api/platforms", "/api/insights/", "/api/manifest/", "/api/attribution/", "/api/demo/")):
         return True, "", ""
 
     # GET /api/accounts 或带有 account_id 的基础账号读操作放行
@@ -465,12 +539,14 @@ def _verify_zero_trust_access(user_info: dict, method: str, path: str) -> tuple[
     if path == "/api/comment_ai/config" and method in ("PATCH", "POST", "PUT"):
         return False, "无权修改评论AI全局配置，该操作仅对系统管理员开放", "ADMIN_REQUIRED"
 
-    # SEC-12: 大模型底座与供应商配置修改仅限管理员
+    # SEC-12: 大模型底座与供应商配置修改、链路及健康诊断仅限管理员
+    if path in ("/api/llm/chain", "/api/llm/health"):
+        return False, "大模型链路与健康诊断仅对系统管理员开放", "ADMIN_REQUIRED"
     if path.startswith(("/api/llm/providers", "/api/llm/models")) and method in ("POST", "PUT", "PATCH", "DELETE"):
         return False, "无权配置大模型底座与供应商，该操作仅对系统管理员开放", "ADMIN_REQUIRED"
 
     # 9. AI 创作与文案大模型特权 (只要用户登录即可使用内置 AI 反代模型、全平台素材库与作品发布)
-    if path.startswith(("/api/ai/", "/api/llm/", "/api/comment_ai/", "/api/leads/", "/api/outbound/", "/api/ai_proxies/", "/api/media_assets", "/api/platforms/douyin/publish", "/api/publish/")):
+    if path.startswith(("/api/ai/", "/api/llm/", "/api/comment_ai/", "/api/leads/", "/api/outbound/", "/api/ai_proxies/", "/api/media_assets", "/api/auto_edit", "/api/platforms/douyin/publish", "/api/publish/")):
         # 只要经过 TokenAuthMiddleware 认证的合法用户 (包括 VIP0/VIP1/VIP2/VIP3 及 Admin)，直接放行
         return True, "", ""
 
@@ -480,6 +556,20 @@ def _verify_zero_trust_access(user_info: dict, method: str, path: str) -> tuple[
     # 不可控, 已降级执行)。先把每次兜底放行记入审计流水 (含 path 与用户),
     # 为后续「默认拒绝」改造积累端点清单; 未来改默认拒绝需全端点权限档
     # 清单 + CI 端点归属检查作回归防线。
+    # In enforce mode, an endpoint missing from the explicit policy is denied.
+    if zero_trust_mode() == "enforce":
+        from .audit_log import record_audit
+        record_audit(
+            user_id=str(user_info.get("id") or "anonymous"),
+            username=str(user_info.get("username") or "anonymous"),
+            role=str(user_info.get("role") or "user"),
+            action_group="AUTH", action_name="ZERO_TRUST_FALLBACK_BLOCK",
+            target_res=path[:100], status="BLOCKED",
+            details={"method": method, "path": path,
+                     "note": "未列入零信任名单, enforce 模式拒绝"},
+        )
+        return False, "该 API 尚未完成零信任权限分类", "ZERO_TRUST_UNCLASSIFIED"
+
     from .audit_log import record_audit
     record_audit(
         user_id=str(user_info.get("id") or "anonymous"),
@@ -521,6 +611,20 @@ def _extract_referenced_account_ids(scope: dict, path: str) -> list[str]:
             pass
     return refs
 
+def _record_account_scope_audit(user_info: dict, path: str, action: str, error: str) -> None:
+    """Record account-scope failures without allowing audit failure to alter denial."""
+    try:
+        from .audit_log import record_audit
+        record_audit(
+            user_id=str(user_info.get("id") or "anonymous"),
+            username=str(user_info.get("username") or "anonymous"),
+            role=str(user_info.get("role") or "user"),
+            action_group="AUTH", action_name=action, target_res=path[:100],
+            status="BLOCKED", details={"path": path, "error": error[:300]},
+        )
+    except Exception as audit_exc:
+        logger.warning("[auth] account scope audit failed: %s", audit_exc)
+
 
 def _verify_account_scope_in_request(user_info: dict, scope: dict, path: str) -> tuple[bool, str, str]:
     """集中式零信任托管账号归属拦截：非管理员禁止在任何路由路径或 query 中越权引用其他租户的 account_id。"""
@@ -535,19 +639,105 @@ def _verify_account_scope_in_request(user_info: dict, scope: dict, path: str) ->
     try:
         from .accounts import store as _acct_store
         st = _acct_store()
-    except Exception:
-        return True, "", ""
+    except Exception as exc:
+        # 账号归属无法确认时必须拒绝，避免数据库/存储故障退化为越权放行。
+        logger.error("[auth] account scope lookup unavailable; denying request: %s", exc)
+        _record_account_scope_audit(user_info, path, "ACCOUNT_SCOPE_LOOKUP_ERROR", str(exc))
+        return False, "暂时无法确认账号归属，请稍后重试", "ACCOUNT_SCOPE_UNAVAILABLE"
     for aid in refs:
         try:
             acct = st.get(aid)
         except KeyError:
             # 不存在的 account_id 交由下游路由返回 404/409，避免泄露存在性
             continue
-        except Exception:
-            continue
+        except Exception as exc:
+            logger.error("[auth] account scope lookup failed for %s; denying request: %s", aid, exc)
+            _record_account_scope_audit(user_info, path, "ACCOUNT_SCOPE_LOOKUP_ERROR", str(exc))
+            return False, "暂时无法确认账号归属，请稍后重试", "ACCOUNT_SCOPE_UNAVAILABLE"
         acct_owner = (getattr(acct, "owner_id", "admin") or "admin").strip()
         if acct_owner != user_id:
             return False, "无权操作其他租户的账号", "ACCOUNT_FORBIDDEN"
+    return True, "", ""
+
+
+_PAT_FORBIDDEN_PREFIXES: tuple[str, ...] = (
+    "/api/admin",
+    "/api/settings",
+    "/api/alerts",
+    "/api/capability",
+    "/api/merchant/",
+    "/api/auth/pats",
+    "/api/auth/pc/",
+    "/api/auth/qr/",
+    "/api/auth/protocol/",
+    "/api/auth/official/",
+    "/api/auth/change_password",
+    "/api/auth/logout",
+    "/api/runtime/",
+    "/api/live_push/",
+    "/api/live_cast/",
+    "/api/ai/schedule",
+    "/api/mstoken/refresh",
+    "/api/accounts/import",
+    "/api/plugins/import",
+    "/api/plugins/scaffold",
+    "/api/plugins/install",
+    "/api/plugins/events",
+)
+
+
+def _required_pat_scope(method: str, path: str) -> Optional[str]:
+    """将 HTTP method + path 映射到所需的最小 PAT scope；返回 None 表示禁止 PAT 访问。"""
+    m = str(method or "GET").upper()
+    p = str(path or "/")
+    if p in _DOCS_PATHS:
+        return None
+    if any(p == pre or p.startswith(pre) for pre in _PAT_FORBIDDEN_PREFIXES):
+        if not (m in ("GET", "HEAD") and p == "/api/alerts/status"):
+            return None
+    if (
+        (p.startswith("/api/platforms/") and p.endswith("/settings"))
+        or p.endswith("/reveal")
+        or (p.startswith("/api/ai_proxies/") and "/admin" in p)
+        or (p.startswith("/api/plugins/") and (
+            "/admin/" in p or p.endswith(("/reload", "/upgrade", "/ai_review", "/config", "/health", "/check"))
+        ))
+        or p in ("/api/llm/chain", "/api/llm/health")
+    ):
+        return None
+    if m in ("GET", "HEAD"):
+        return "read:insights"
+    if p.startswith(("/api/self_products", "/api/ads/slots", "/api/mall/config", "/api/llm/providers", "/api/llm/models", "/api/llm/keys")):
+        return None
+    if p == "/api/comment_ai/config":
+        return None
+    if (
+        p in ("/api/publish/jobs/reconcile", "/api/demo/seed-sandbox", "/api/platforms/doctor", "/api/attribution/sample/run")
+        or p.startswith("/api/doctor/")
+        or (p.startswith("/api/publish/jobs/") and p.endswith("/verify"))
+    ):
+        return "doctor:run"
+    if (p.startswith("/api/accounts/") and p.endswith("/login_check")) or (p.startswith("/api/platforms/") and p.endswith("/check_account")):
+        return "doctor:run"
+    if p == "/api/manifest/compile" or p.startswith(("/api/insights/archive-notes/", "/api/publish/flow/", "/api/publish/plan", "/api/publish/preflight")):
+        return "publish:plan"
+    if p.startswith("/api/publish/") or (p.startswith("/api/platforms/") and "/publish" in p):
+        return "publish:submit"
+    if p.startswith(("/api/media_assets", "/api/auto_edit", "/api/platforms/xiaohongshu/media")):
+        return "media:write"
+    if p.startswith(("/api/ai/", "/api/llm/", "/api/ai_proxies/", "/api/creator/ai/", "/api/platforms/xiaohongshu/studio/", "/api/comment_ai/")):
+        return "ai:gen"
+    return None
+
+
+def _verify_pat_scope(user_info: dict, method: str, path: str) -> tuple[bool, str, str]:
+    """核验 Scoped PAT 是否具备当前路由所需的最小权限域（严格 fail-closed）。"""
+    req_scope = _required_pat_scope(method, path)
+    if req_scope is None:
+        return False, "该接口不支持使用 PAT 访问或仅限管理员会话操作", "PAT_ENDPOINT_FORBIDDEN"
+    scopes = user_info.get("pat_scopes") or []
+    if not isinstance(scopes, (list, tuple, set)) or req_scope not in scopes:
+        return False, f"PAT 缺少访问该接口所需的权限域: {req_scope}", "PAT_SCOPE_DENIED"
     return True, "", ""
 
 
@@ -597,8 +787,18 @@ class TokenAuthMiddleware:
         if _is_public_path(path, method):
             token_str = _extract_token(scope)
             if token_str:
-                from .user_auth import verify_user_token
-                user_info = verify_user_token(token_str)
+                from .user_auth import verify_pat, verify_user_token
+                user_info = None
+                if token_str.startswith("pat."):
+                    pat_u = verify_pat(token_str)
+                    if pat_u and _verify_pat_scope(pat_u, method, path)[0]:
+                        user_info = {
+                            **pat_u,
+                            "auth_via": "pat",
+                            "pat_scopes": list(pat_u.get("pat_scopes") or []),
+                        }
+                else:
+                    user_info = verify_user_token(token_str)
                 if not user_info:
                     cur = get_token()
                     # P2-1 (2026-11-06): 与主路径统一为常量时间比较 ——
@@ -619,11 +819,6 @@ class TokenAuthMiddleware:
                         await self.app(scope, receive, send)
                     finally:
                         current_user_var.reset(cv_tok)
-                    return
-            # 匿名请求若携带了 account_id 试图越权探查受保护状态端点，直接拒绝
-            if path in ("/api/collector/status", "/api/alerts/status", "/api/ai/stats"):
-                if _extract_referenced_account_ids(scope, path):
-                    await _send_forbidden(send, "未登录，无权查询指定账号数据", "AUTH_REQUIRED")
                     return
             # 匿名请求保持 current_user_var=None (符合 test_public_path_wrong_token_stays_anonymous 契约)，
             # 同时外层已置 in_http_request_var=True，下游 client_for 据此拒绝回退管理员账号。
@@ -651,6 +846,38 @@ class TokenAuthMiddleware:
             elif token_str.startswith("saas."):
                 from .user_auth import verify_user_token
                 user_info = verify_user_token(token_str)
+            elif token_str.startswith("pat."):
+                from .user_auth import verify_pat
+                pat_u = verify_pat(token_str)
+                if not pat_u:
+                    await _send_unauthorized(send)
+                    return
+                pat_ok, pat_err, pat_code = _verify_pat_scope(pat_u, method, path)
+                if not pat_ok:
+                    try:
+                        from .audit_log import record_audit
+                        record_audit(
+                            user_id=str(pat_u.get("id") or "anonymous"),
+                            username=str(pat_u.get("username") or "anonymous"),
+                            role=str(pat_u.get("role") or "user"),
+                            action_group="AUTH",
+                            action_name=f"GUARD_BLOCKED_{pat_code}",
+                            target_res=path[:100],
+                            status="BLOCKED",
+                            details={"reason": pat_err, "method": method, "path": path, "code": pat_code, "auth_via": "pat"},
+                            client_ip=scope.get("client", ["127.0.0.1"])[0] if scope.get("client") else "127.0.0.1",
+                        )
+                    except Exception:
+                        pass
+                    await _send_forbidden(send, pat_err, pat_code)
+                    return
+                user_info = {
+                    **pat_u,
+                    "auth_via": "pat",
+                    "pat_scopes": list(pat_u.get("pat_scopes") or []),
+                }
+        if not user_info:
+            user_info = _try_verify_signed_media_request(scope, method, path)
         if user_info:
             # 零信任分级权限端点拦截 (Zero-Trust Endpoint Guard)
             gate_ok, gate_err, gate_code = _verify_zero_trust_access(user_info, method, path)
@@ -732,7 +959,9 @@ def _dispatch_auto_audit(
         return
     if method == "GET" and path.startswith("/api/platforms/xiaohongshu/media/"):
         return
-    if method == "GET" and path.startswith("/api/media_assets/") and path.endswith("/file"):
+    if method in ("GET", "HEAD") and path.startswith("/api/media_assets/") and path.endswith(("/file", "/poster")):
+        return
+    if method in ("GET", "HEAD") and path.startswith("/api/auto_edit/projects/") and path.endswith("/preview"):
         return
 
     # 过滤常规只读轮询 GET 接口 (写操作 POST/PATCH/DELETE 100% 留存)

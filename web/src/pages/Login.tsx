@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../AuthContext'
 import ThemeSwitch from '../components/ThemeSwitch'
 import LangSwitch from '../components/LangSwitch'
 import { ApiError, clearAllAuthTokens, getConsoleToken } from '../api'
 import { toast } from '../components/Toast'
 import { Badge, Button } from '../components/ui'
+import { t, useLang } from '../i18n'
 import {
   StepStageBanner,
   StepWizardBar,
@@ -17,7 +19,14 @@ type LoginStep = 'mode' | 'credentials' | 'confirm'
 const FLOW_KEY = 'auth.saas_login'
 
 export default function Login() {
+  const [lang] = useLang()
   const { login, register } = useAuth()
+  const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const redirectTarget = useMemo(() => {
+    const raw = (searchParams.get('redirect') || '').trim()
+    return /^\/(?![/\\])/.test(raw) ? raw : '/dashboard'
+  }, [searchParams])
   const [tab, setTab] = useState<'login' | 'register'>('login')
   const [step, setStep] = useState<LoginStep>('mode')
   const [flowMode] = useStepFlowMode(FLOW_KEY)
@@ -41,36 +50,36 @@ export default function Login() {
     () => [
       {
         id: 'mode',
-        title: '选择认证方式',
-        desc: tab === 'login' ? '账号登录 · 进入已有租户空间' : '注册新租户 · 开通独立隔离空间',
+        title: t('login.step.mode.title'),
+        desc: tab === 'login' ? t('login.step.mode.desc_login') : t('login.step.mode.desc_register'),
         done: true,
-        badge: tab === 'login' ? '登录' : '注册',
+        badge: tab === 'login' ? t('login.step.mode.badge_login') : t('login.step.mode.badge_register'),
       },
       {
         id: 'credentials',
-        title: '填写并校验凭据',
-        desc: tab === 'register' ? '用户名≥3位、密码≥6位并确认一致' : '输入登录用户名与密码',
+        title: t('login.step.cred.title'),
+        desc: tab === 'register' ? t('login.step.cred.desc_register') : t('login.step.cred.desc_login'),
         done: credentialsReady,
-        badge: credentialsReady ? '已通过' : '待填写',
+        badge: credentialsReady ? t('login.step.cred.badge_ok') : t('login.step.cred.badge_pending'),
       },
       {
         id: 'confirm',
-        title: '确认进入工作台',
-        desc: tab === 'login' ? '核对信息并提交登录' : '核对信息并创建租户',
+        title: t('login.step.confirm.title'),
+        desc: tab === 'login' ? t('login.step.confirm.desc_login') : t('login.step.confirm.desc_register'),
         done: false,
         unlocked: credentialsReady,
-        lockReason: '请先在第 2 步完成凭据填写并通过规则校验',
-        badge: busy ? '提交中' : credentialsReady ? '可提交' : '待就绪',
+        lockReason: t('login.step.confirm.lock_reason'),
+        badge: busy ? t('login.step.confirm.badge_busy') : credentialsReady ? t('login.step.confirm.badge_ready') : t('login.step.confirm.badge_waiting'),
       },
     ],
-    [tab, credentialsReady, busy],
+    [tab, credentialsReady, busy, lang],
   )
 
   const handleClearCache = () => {
     clearAllAuthTokens()
     setHasLocalToken(false)
     setError(null)
-    toast.success('已清空本地全部残留会话与登录凭据，您可以输入账号密码登录。', { title: '清理完成' })
+    toast.success(t('login.toast.cache_cleared'), { title: t('login.toast.cache_cleared_title') })
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -80,24 +89,24 @@ export default function Login() {
     const u = username.trim()
     const p = password.trim()
     if (!u) {
-      setError('请输入用户名')
+      setError(t('login.err.empty_user'))
       return
     }
     if (!p) {
-      setError('请输入密码')
+      setError(t('login.err.empty_pass'))
       return
     }
     if (tab === 'register') {
       if (u.length < 3) {
-        setError('用户名长度至少为 3 个字符')
+        setError(t('login.err.short_user'))
         return
       }
       if (p.length < 6) {
-        setError('密码长度至少为 6 个字符')
+        setError(t('login.err.short_pass'))
         return
       }
       if (p !== confirmPassword.trim()) {
-        setError('两次输入的密码不一致')
+        setError(t('login.err.pass_mismatch'))
         return
       }
     }
@@ -109,13 +118,14 @@ export default function Login() {
       } else {
         await register(u, p)
       }
+      navigate(redirectTarget, { replace: true })
     } catch (err) {
       if (err instanceof ApiError) {
-        setError(err.message || '操作失败，请核对信息')
+        setError(err.message || t('login.err.op_failed'))
       } else if (err instanceof Error) {
         setError(err.message)
       } else {
-        setError('网络或服务异常，请稍后重试')
+        setError(t('login.err.net_error'))
       }
     } finally {
       setBusy(false)
@@ -146,7 +156,7 @@ export default function Login() {
           transition: 'all 0.2s',
         }}
       >
-        账号登录
+        {t('login.tab.login')}
       </button>
       <button
         type="button"
@@ -165,7 +175,7 @@ export default function Login() {
           transition: 'all 0.2s',
         }}
       >
-        注册新租户
+        {t('login.tab.register')}
       </button>
     </div>
   )
@@ -174,17 +184,17 @@ export default function Login() {
     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
       <Badge tone={userOk ? 'ok' : 'warn'}>
         {tab === 'register'
-          ? (userOk ? '✓ 用户名 ≥ 3 位' : '○ 用户名需 ≥ 3 位')
-          : (userOk ? '✓ 用户名已填写' : '○ 请输入用户名')}
+          ? (userOk ? t('login.pill.user_reg_ok') : t('login.pill.user_reg_todo'))
+          : (userOk ? t('login.pill.user_login_ok') : t('login.pill.user_login_todo'))}
       </Badge>
       <Badge tone={passOk ? 'ok' : 'warn'}>
         {tab === 'register'
-          ? (passOk ? '✓ 密码 ≥ 6 位' : '○ 密码需 ≥ 6 位')
-          : (passOk ? '✓ 密码已填写' : '○ 请输入密码')}
+          ? (passOk ? t('login.pill.pass_reg_ok') : t('login.pill.pass_reg_todo'))
+          : (passOk ? t('login.pill.pass_login_ok') : t('login.pill.pass_login_todo'))}
       </Badge>
       {tab === 'register' && (
         <Badge tone={confirmOk ? 'ok' : 'warn'}>
-          {confirmOk ? '✓ 两次密码一致' : '○ 请确认密码一致'}
+          {confirmOk ? t('login.pill.confirm_ok') : t('login.pill.confirm_todo')}
         </Badge>
       )}
     </div>
@@ -194,7 +204,7 @@ export default function Login() {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div>
         <label style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 6 }}>
-          用户名
+          {t('login.field.username')}
         </label>
         <input
           type="text"
@@ -202,7 +212,7 @@ export default function Login() {
           className="input"
           value={username}
           onChange={(e) => setUsername(e.target.value)}
-          placeholder={tab === 'register' ? '请输入新租户用户名 (至少 3 位)' : '请输入您的登录用户名'}
+          placeholder={tab === 'register' ? t('login.field.username_ph_reg') : t('login.field.username_ph_login')}
           style={{ width: '100%', boxSizing: 'border-box' }}
           disabled={busy}
         />
@@ -210,14 +220,14 @@ export default function Login() {
 
       <div>
         <label style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 6 }}>
-          密码
+          {t('login.field.password')}
         </label>
         <input
           type="password"
           className="input"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
-          placeholder="请输入密码 (至少 6 位)"
+          placeholder={t('login.field.password_ph')}
           style={{ width: '100%', boxSizing: 'border-box' }}
           disabled={busy}
         />
@@ -226,14 +236,14 @@ export default function Login() {
       {tab === 'register' && (
         <div>
           <label style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 6 }}>
-            确认密码
+            {t('login.field.confirm_password')}
           </label>
           <input
             type="password"
             className="input"
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
-            placeholder="请再次输入密码进行确认"
+            placeholder={t('login.field.confirm_password_ph')}
             style={{ width: '100%', boxSizing: 'border-box' }}
             disabled={busy}
           />
@@ -246,17 +256,17 @@ export default function Login() {
 
   const pendingHint =
     step === 'credentials'
-      ? (tab === 'register' ? '请满足用户名≥3位、密码≥6位且两次密码一致' : '请填写用户名与登录密码')
+      ? (tab === 'register' ? t('login.hint.pending_cred_reg') : t('login.hint.pending_cred_login'))
       : step === 'confirm'
-        ? (credentialsReady ? '核对信息无误后点击右侧提交或按 Enter 进入工作台' : '请先补齐必填凭据并通过校验')
-        : '已选定认证方式，点击下一步填写凭据'
+        ? (credentialsReady ? t('login.hint.pending_confirm_ok') : t('login.hint.pending_confirm_todo'))
+        : t('login.hint.pending_mode')
 
   const readyHint =
     step === 'mode'
-      ? `已选择「${tab === 'login' ? '账号登录' : '注册新租户'}」，可进入第 2 步填写凭据`
+      ? t('login.hint.ready_mode', { mode: tab === 'login' ? t('login.tab.login') : t('login.tab.register') })
       : step === 'credentials'
-        ? '凭据规则校验已全部通过，可进入确认提交（或直接按 Enter 提交）'
-        : '所有条件已就绪，点击提交进入工作台'
+        ? t('login.hint.ready_cred')
+        : t('login.hint.ready_confirm')
 
   return (
     <div className="login-container" style={{
@@ -299,20 +309,20 @@ export default function Login() {
             marginBottom: 12,
             boxShadow: '0 8px 16px -4px rgba(59, 130, 246, 0.4)',
           }}>
-            抖
+            {t('login.brand.mark')}
           </div>
           <h1 style={{ fontSize: 21, fontWeight: 700, margin: '0 0 6px', letterSpacing: '-0.02em' }}>
-            创作者工作台 · SaaS 云平台
+            {t('login.brand.title')}
           </h1>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted, #888)' }}>
-            严格多租户隔离 · 矩阵账号管控 · 智能自动化分析
+            {t('login.brand.subtitle')}
           </p>
         </div>
 
         <div className="wiz-shell">
           <StepWizardBar
             flowKey={FLOW_KEY}
-            title="SaaS 登录认证向导"
+            title={t('login.wizard.title')}
             compact
             steps={wizardSteps}
             activeId={step}
@@ -344,8 +354,8 @@ export default function Login() {
               <div className="wiz-panel-stage">
                 <StepStageBanner
                   stepNumber={1}
-                  title="选择认证方式"
-                  subtitle="切换「账号登录」或「注册新租户」，可同步检查本地会话缓存或以游客身份体验"
+                  title={t('login.stage1.title')}
+                  subtitle={t('login.stage1.subtitle')}
                 />
 
                 {renderModeSwitcher()}
@@ -365,20 +375,20 @@ export default function Login() {
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <Badge tone={hasLocalToken ? 'warn' : 'ok'}>
-                        {hasLocalToken ? '检测到本地残留会话 Token' : '本地会话状态洁净'}
+                        {hasLocalToken ? t('login.cache.has_token') : t('login.cache.clean')}
                       </Badge>
                       <span className="muted" style={{ fontSize: 12 }}>
-                        {hasLocalToken ? '切换租户账号前建议先一键清理残留凭据' : '无残留会话冲突，可放心登录'}
+                        {hasLocalToken ? t('login.cache.has_token_hint') : t('login.cache.clean_hint')}
                       </span>
                     </div>
                     <Button size="sm" kind="ghost" onClick={handleClearCache}>
-                      🧹 清理本地缓存
+                      {t('login.cache.clear_btn')}
                     </Button>
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', paddingTop: 8, borderTop: '1px dashed var(--line)' }}>
                     <span className="muted" style={{ fontSize: 12 }}>
-                      想先试用功能？支持免登录体验视频解析等基础能力
+                      {t('login.guest.hint')}
                     </span>
                     <a
                       href="/dashboard"
@@ -389,7 +399,7 @@ export default function Login() {
                         textDecoration: 'none',
                       }}
                     >
-                      免登录以游客身份体验 →
+                      {t('login.guest.link')}
                     </a>
                   </div>
                 </div>
@@ -408,8 +418,8 @@ export default function Login() {
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                      <strong style={{ fontSize: 12.5 }}>🎛️ 自定义操作 · 同屏直填凭据</strong>
-                      <span className="muted" style={{ fontSize: 11.5 }}>满足规则后可直接提交或切至任意步</span>
+                      <strong style={{ fontSize: 12.5 }}>{t('login.custom.inline_title')}</strong>
+                      <span className="muted" style={{ fontSize: 11.5 }}>{t('login.custom.inline_hint')}</span>
                     </div>
                     {renderCredentialInputs(false)}
                     <button
@@ -429,7 +439,7 @@ export default function Login() {
                         cursor: busy || !credentialsReady ? 'not-allowed' : 'pointer',
                       }}
                     >
-                      {busy ? '正在提交...' : tab === 'login' ? '立即登录' : '立即注册'}
+                      {busy ? t('login.btn.submitting') : tab === 'login' ? t('login.btn.login_now') : t('login.btn.register_now')}
                     </button>
                   </div>
                 )}
@@ -441,10 +451,10 @@ export default function Login() {
               <div className="wiz-panel-stage">
                 <StepStageBanner
                   stepNumber={2}
-                  title="填写并校验凭据"
-                  subtitle={tab === 'login' ? '填写您的 SaaS 账号用户名与密码，实时核验输入规则' : '填写新租户账号信息，满足长度与一致性校验后解锁下一步'}
+                  title={t('login.stage2.title')}
+                  subtitle={tab === 'login' ? t('login.stage2.sub_login') : t('login.stage2.sub_reg')}
                   actions={
-                    <Badge tone="info">{tab === 'login' ? '账号登录' : '注册新租户'}</Badge>
+                    <Badge tone="info">{tab === 'login' ? t('login.tab.login') : t('login.tab.register')}</Badge>
                   }
                 />
 
@@ -470,7 +480,7 @@ export default function Login() {
                       cursor: busy || !credentialsReady ? 'not-allowed' : 'pointer',
                     }}
                   >
-                    {busy ? '正在提交...' : tab === 'login' ? '立即登录' : '立即注册'}
+                    {busy ? t('login.btn.submitting') : tab === 'login' ? t('login.btn.login_now') : t('login.btn.register_now')}
                   </button>
                 )}
               </div>
@@ -481,8 +491,8 @@ export default function Login() {
               <div className="wiz-panel-stage">
                 <StepStageBanner
                   stepNumber={3}
-                  title="确认进入工作台"
-                  subtitle="确认认证方式与账号信息无误后提交，或直接按 Enter 键快速进入"
+                  title={t('login.stage3.title')}
+                  subtitle={t('login.stage3.subtitle')}
                 />
 
                 {/* 自定义模式前置未就绪提醒 + 一键跳回 / 同屏补填 */}
@@ -491,13 +501,13 @@ export default function Login() {
                     <div className="simple-guide-text">
                       <span className="simple-guide-icon">⚠️</span>
                       <div>
-                        <strong className="simple-guide-title">凭据尚未通过校验</strong>
-                        <div>请补齐必填用户名与密码规则后，提交按钮将自动解锁。</div>
+                        <strong className="simple-guide-title">{t('login.stage3.warn_title')}</strong>
+                        <div>{t('login.stage3.warn_desc')}</div>
                       </div>
                     </div>
                     <div className="simple-guide-action">
                       <Button size="sm" kind="default" onClick={() => setStep('credentials')}>
-                        ← 前往第 2 步填写凭据
+                        {t('login.stage3.back_to_cred')}
                       </Button>
                     </div>
                   </div>
@@ -517,20 +527,20 @@ export default function Login() {
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <span className="muted">认证方式</span>
+                    <span className="muted">{t('login.summary.mode')}</span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <strong>{tab === 'login' ? '账号登录' : '注册新租户'}</strong>
+                      <strong>{tab === 'login' ? t('login.tab.login') : t('login.tab.register')}</strong>
                       <Button size="sm" kind="ghost" onClick={() => setStep('mode')}>
-                        更改
+                        {t('login.summary.change')}
                       </Button>
                     </div>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <span className="muted">目标用户名</span>
+                    <span className="muted">{t('login.summary.target_user')}</span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <strong>{trimmedUser || '（未填写）'}</strong>
+                      <strong>{trimmedUser || t('login.summary.unset')}</strong>
                       <Button size="sm" kind="ghost" onClick={() => setStep('credentials')}>
-                        修改凭据
+                        {t('login.summary.edit_cred')}
                       </Button>
                     </div>
                   </div>
@@ -550,7 +560,7 @@ export default function Login() {
                     }}
                   >
                     <div className="muted" style={{ fontSize: 12, marginBottom: 10 }}>
-                      🎛️ 自定义模式 · 可在此直接补填凭据：
+                      {t('login.custom.fill_here')}
                     </div>
                     {renderCredentialInputs(false)}
                   </div>
@@ -573,7 +583,7 @@ export default function Login() {
                     cursor: busy || !credentialsReady ? 'not-allowed' : 'pointer',
                   }}
                 >
-                  {busy ? '正在提交...' : tab === 'login' ? '立即登录' : '立即注册'}
+                  {busy ? t('login.btn.submitting') : tab === 'login' ? t('login.btn.login_now') : t('login.btn.register_now')}
                 </button>
               </div>
             )}
@@ -592,9 +602,9 @@ export default function Login() {
                   kind="primary"
                   busy={busy}
                   disabled={busy || !credentialsReady}
-                  title={!credentialsReady ? '请先完成用户名与密码校验' : undefined}
+                  title={!credentialsReady ? t('login.footer.finish_tip') : undefined}
                 >
-                  {busy ? '正在提交...' : tab === 'login' ? '立即登录 →' : '立即注册 →'}
+                  {busy ? t('login.btn.submitting') : tab === 'login' ? t('login.btn.login_arrow') : t('login.btn.register_arrow')}
                 </Button>
               }
             />
@@ -611,7 +621,7 @@ export default function Login() {
           textAlign: 'center',
           lineHeight: 1.6,
         }}>
-          注册即可享受独立的抖音矩阵账号管理与数据空间
+          {t('login.footer.register_perk')}
         </div>
 
         {/* Always-accessible compact links when not on step 1 */}
@@ -621,7 +631,7 @@ export default function Login() {
               href="/dashboard"
               style={{ color: 'var(--accent, #6366f1)', textDecoration: 'none', fontWeight: 500 }}
             >
-              免登录以游客身份体验 →
+              {t('login.guest.link')}
             </a>
             <button
               type="button"
@@ -636,7 +646,7 @@ export default function Login() {
                 padding: 0,
               }}
             >
-              🧹 清理本地残留会话与缓存
+              {t('login.footer.clear_full')}
             </button>
           </div>
         )}

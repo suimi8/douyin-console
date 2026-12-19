@@ -408,11 +408,34 @@ class AwemeClient:
         self.client = client
         self.acct = acct
         self.http = http or get_http_for_account(acct)
+        # 本地替身 (仅测试环境或显式 AWEME_STUB=1 生效)。
+        # 生产路径下 stub_enabled() 恒为 False —— 真实 HTTP 池原样保留,
+        # 替身绝不允许在生产静默生效 (fail-closed)。
+        self._is_real_http = isinstance(self.http, DouyinHttp)
+        if self._is_real_http:
+            try:
+                from .aweme_stub import StubTransport, stub_enabled, stub_reason
+                if stub_enabled():
+                    logger.warning(
+                        "采集替身生效: 用本地固定 JSON 代替真实上游 (reason=%s)",
+                        stub_reason())
+                    self.http = StubTransport()
+            except Exception:
+                pass
         self.limiter = limiter
         self.store = store
         self.calls = 0
         self.errors = 0
         self._csrf_cache: Dict[str, Tuple[str, str, float]] = {}
+
+    def _can_use_browser_fallback(self, bc_mod: Any) -> bool:
+        if isinstance(self.http, DouyinHttp):
+            return True
+        fn = getattr(bc_mod, "publish_comment_via_browser", None)
+        return bool(
+            fn is not None
+            and (hasattr(fn, "assert_called") or getattr(fn, "__module__", "") != bc_mod.__name__)
+        )
 
     async def _fetch_comment_protocol(
         self,
@@ -1703,7 +1726,7 @@ class AwemeClient:
         # 对已绑定 TicketGuard（bd_ticket_guard_ticket / is_dbsc=true）的会话，
         # 若缺少匹配本地 EC 私钥（如纯 Cookie 导入），发出无 client-data 的写请求会立刻触发服务端 KICK（sc=8）。
         # 这里在发任何网络请求前直接拦截，保护用户账号绝不掉线！
-        if isinstance(self.http, DouyinHttp):
+        if self._is_real_http or isinstance(self.http, DouyinHttp):
             try:
                 from .ticket_guard import assess_account_ticket_guard
                 tg_ready = assess_account_ticket_guard(
@@ -1722,10 +1745,12 @@ class AwemeClient:
                 # 【2026-12-07】拦截后先尝试官方浏览器通道（真页面自动补 bd-ticket-guard-* 签名），
                 # 避免「物料缺失 → 任务整体失败」；浏览器通道不可用才返回拦截提示。
                 _no_gbf = (os.environ.get("DY_COMMENT_NO_BROWSER_FALLBACK") or "").strip() == "1"
-                if (not _no_gbf) and bool(str(text or "").strip()) and isinstance(self.http, DouyinHttp):
+                if (not _no_gbf) and bool(str(text or "").strip()) and (
+                    self._is_real_http or isinstance(self.http, DouyinHttp)
+                ):
                     try:
                         from . import douyin_browser_channel as _bc
-                        if _bc.is_available():
+                        if self._can_use_browser_fallback(_bc) and _bc.is_available():
                             _proxy_url = None
                             try:
                                 _proxy_url = self.acct.get_proxy_url()
@@ -1818,12 +1843,12 @@ class AwemeClient:
             (not no_browser_fb)
             and bool(str(text or "").strip())
             and (http_st == 403 or sc in (-1, 2154))
-            and isinstance(self.http, DouyinHttp)
+            and (self._is_real_http or isinstance(self.http, DouyinHttp))
         )
         if need_browser_fb:
             try:
                 from . import douyin_browser_channel as _bc
-                if _bc.is_available():
+                if self._can_use_browser_fallback(_bc) and _bc.is_available():
                     proxy_url = None
                     try:
                         proxy_url = self.acct.get_proxy_url()

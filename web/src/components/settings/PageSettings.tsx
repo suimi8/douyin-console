@@ -46,10 +46,8 @@ export const DOMAIN_ROUTES: Record<string, string> = {
 
 export interface DomainMeta {
   route: string
-  toolName: string
-  toolNameEn: string
-  desc: string
-  descEn: string
+  readonly toolName: string
+  readonly desc: string
   core?: boolean
 }
 
@@ -60,98 +58,72 @@ export interface DomainMeta {
 export const DOMAIN_META: Record<string, DomainMeta> = {
   security: {
     route: '/admin/settings',
-    toolName: '系统设置 · 安全边界',
-    toolNameEn: 'System Settings · Security Boundaries',
-    desc: '全局写库总闸、下单双重锁、全量审计与日志密钥脱敏',
-    descEn: 'Global write lock, order dual-lock, full audit & secret redaction',
+    get toolName() { return t('liveStd.k0187') },
+    get desc() { return t('liveStd.k0186') },
     core: true,
   },
   scheduler: {
     route: '/admin/settings',
-    toolName: '系统设置 · 并发与调度',
-    toolNameEn: 'System Settings · Concurrency & Scheduling',
-    desc: '房间并发上限、单账号 QPS 限流、任务队列与异常重启退避',
-    descEn: 'Room concurrency cap, per-account QPS, queue & restart backoff',
+    get toolName() { return t('liveStd.k0185') },
+    get desc() { return t('liveStd.k0184') },
     core: true,
   },
   retention: {
     route: '/admin/settings',
-    toolName: '系统设置 · 数据保留（亦可于内容创作资料库调整）',
-    toolNameEn: 'System Settings · Data Retention (also in Content Library)',
-    desc: '原始明细与聚合统计的 SQLite 留存天数、清理与汇总间隔',
-    descEn: 'Raw and aggregate SQLite retention days, prune & rollup intervals',
+    get toolName() { return t('liveStd.k0183') },
+    get desc() { return t('liveStd.k0182') },
     core: true,
   },
   guest: {
     route: '/admin/users',
-    toolName: '租户与会员管理 · 游客试用模式',
-    toolNameEn: 'Users & Tenants · Guest Trial Mode',
-    desc: '免登解析试用开关、单日综合/IP/设备指纹限额与防刷级别',
-    descEn: 'Guest trial toggle, daily/IP/fingerprint quotas & anti-abuse level',
+    get toolName() { return t('liveStd.k0181') },
+    get desc() { return t('liveStd.k0180') },
     core: true,
   },
   room: {
     route: '/live',
-    toolName: '直播监控 · 直播间采集',
-    toolNameEn: 'Live Monitor · Live Room Collection',
-    desc: 'HTTP 轮询间隔、弹幕/WS/礼物/榜单/福袋/点赞开关与自愈超时',
-    descEn: 'HTTP polling, danmaku/WS/gift/rank/lottery/like switches & self-healing',
+    get toolName() { return t('liveStd.k0179') },
+    get desc() { return t('liveStd.k0178') },
   },
   record: {
     route: '/plugins/live.ops.suite?tab=recorder',
-    toolName: '直播全能运维套件 · 自动录制切片',
-    toolNameEn: 'Live Ops Suite · Auto Recording & Segments',
-    desc: '自动开录、清晰度、分段时长、磁盘低水位保护与自动清理',
-    descEn: 'Auto record, quality, segments, low-disk guard & retention cleanup',
+    get toolName() { return t('liveStd.k0177') },
+    get desc() { return t('liveStd.k0176') },
   },
   collection: {
     route: '/content',
-    toolName: '内容创作 · 用户批量采集',
-    toolNameEn: 'Content Studio · Bulk User Collection',
-    desc: '单用户最大采集作品数、分页大小、游标续采、本地去重与 UA',
-    descEn: 'Max works per user, page size, cursor resume, dedupe & User-Agent',
+    get toolName() { return t('liveStd.k0175') },
+    get desc() { return t('liveStd.k0174') },
   },
   ai: {
     route: '/interaction',
-    toolName: '智能互动 · AI 助手 & 报告',
-    toolNameEn: 'Smart Interaction · AI Assistant & Reports',
-    desc: '模型预算、温度/超时、多模型兜底链、DeepSeek 会话池与定时分析',
-    descEn: 'Budgets, temperature/timeouts, failover chain, DeepSeek pool & schedules',
+    get toolName() { return t('liveStd.k0173') },
+    get desc() { return t('liveStd.k0172') },
   },
   im: {
     route: '/interaction',
-    toolName: '智能互动 · 私信自动回复',
-    toolNameEn: 'Smart Interaction · DM Auto-Reply',
-    desc: '回复模式、频控限额、AI 人设与提示词、白名单、注入防护与演练模式',
-    descEn: 'Reply mode, rate limits, persona/prompts, whitelist, guard & dry-run',
+    get toolName() { return t('liveStd.k0171') },
+    get desc() { return t('liveStd.k0170') },
   },
   comment_ai: {
     route: '/plugins/douyin.engagement.suite?tab=comment',
-    toolName: '抖音私域互动获客 · 评论 AI',
-    toolNameEn: 'Douyin Engagement Suite · Comment AI',
-    desc: '作品评论巡检频率、人设话术、楼中楼回复、人工审批与跳过词',
-    descEn: 'Comment scan cadence, persona, nested replies, approval & skip keywords',
+    get toolName() { return t('liveStd.k0169') },
+    get desc() { return t('liveStd.k0168') },
   },
   websearch: {
     route: '/interaction',
-    toolName: '智能互动 · AI 助手联网搜索',
-    toolNameEn: 'Smart Interaction · AI Web Search',
-    desc: '搜索引擎源、地区偏好、结果条数、缓存、正文抓取与安全搜索',
-    descEn: 'Search provider, region, max results, cache, page fetch & safe search',
+    get toolName() { return t('liveStd.k0167') },
+    get desc() { return t('liveStd.k0166') },
   },
   plugins: {
     route: '/plugins',
-    toolName: '插件功能 · 插件市场',
-    toolNameEn: 'Plugins · Plugin Marketplace',
-    desc: '市场/安装目录、AI 安全研判、子进程沙箱、钩子超时与重启退避',
-    descEn: 'Market/install dirs, AI review, subprocess sandbox, hooks & restarts',
+    get toolName() { return t('liveStd.k0165') },
+    get desc() { return t('liveStd.k0164') },
   },
   alerts: {
     route: '/admin/alerts',
-    toolName: '监控告警',
-    toolNameEn: 'Monitoring & Alerts',
-    desc: '扫描窗口、Webhook 推送与弹幕/礼物/在线暴涨骤降触发阈值',
-    descEn: 'Scan window, Webhook push & danmaku/gift/online anomaly thresholds',
+    get toolName() { return t('liveStd.k0163') },
+    get desc() { return t('liveStd.k0162') },
   },
 }
 
@@ -203,7 +175,6 @@ export default function PageSettings(props: {
   onSaved?: () => void
 }) {
   useLang()
-  const en = getLang() === 'en'
   const { isAdmin } = usePermissions()
   const { showDetails } = useViewMode()
   const prefixes = props.prefixes
@@ -312,7 +283,7 @@ export default function PageSettings(props: {
 
   const pendingStyle: CSSProperties = { marginTop: 8 }
 
-  const defaultButtonContent = en ? '⚙️ Page Settings' : '⚙️ 本页参数设置'
+  const defaultButtonContent = t('liveStd.k0161')
   const buttonContent =
     props.buttonLabel !== undefined
       ? typeof props.buttonLabel === 'string' && /^[\u2699⚙]/.test(props.buttonLabel.trim())
@@ -387,9 +358,7 @@ export default function PageSettings(props: {
           <div className="muted hint" style={{ marginBottom: 8 }}>
             {t('setp.hint')}
             {' · '}
-            {en
-              ? 'Hover any ? icon beside a setting to see its exact effect.'
-              : '将鼠标悬停在任意参数旁的 ? 图标上可查看具体修改作用。'}
+            {t('liveStd.k0160')}
             <br />
             <Mono>{t('setp.prefixShown', { list: pk || '—' })}</Mono>
           </div>
@@ -529,6 +498,7 @@ function GroupCard(props: {
   onReset?: () => void
   resetting: boolean
 }) {
+  useLang()
   const { cat } = props.group
   const en = getLang() === 'en'
   const label = (en ? (cat.label_en ?? cat.label) : cat.label) || cat.key

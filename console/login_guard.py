@@ -16,6 +16,7 @@ README 明令禁止多 worker 部署 (单进程单 worker), 内存级状态即�
 from __future__ import annotations
 
 import math
+import os
 import threading
 import time
 from collections import OrderedDict
@@ -31,7 +32,7 @@ REG_WINDOW_SECONDS = 3600          # 注册配额窗口: 1 小时
 REG_MAX_PER_WINDOW = 3             # 每窗口每 IP 最多 3 次注册尝试
 MAX_ENTRIES = 10000                # LRU 上限, 防内存被海量假 IP 撑爆
 
-SEED_DEFAULT_PASSWORD = "admin123456"   # 与 user_auth.init_user_db 播种值一致
+SEED_DEFAULT_PASSWORD = os.environ.get("DY_ADMIN_INITIAL_PASSWORD", "")
 
 # 值结构: [fail_count, lock_until_epoch]; lock_until<=now 表示未在锁定期
 _FAIL_STORE: "OrderedDict[Tuple[str, str], List[float]]" = OrderedDict()
@@ -133,7 +134,7 @@ def register_quota_consume(ip: str) -> Optional[int]:
 def is_default_seed_password(username: str) -> bool:
     """用户当前密码是否仍是首启播种的默认口令 (提示用, 不阻断)。"""
     uname = _norm_username(username)
-    if uname != "admin":
+    if uname != "admin" or not SEED_DEFAULT_PASSWORD:
         return False
     try:
         from .user_auth import get_user_by_username, verify_password

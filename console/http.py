@@ -353,10 +353,34 @@ def _global_ua() -> str:
     return DEFAULT_UA
 
 
+# 公开直播/开播探测/弹幕拉取等高频只读接口禁止携带主号敏感登录态，避免单号被风控踢线 (status_code=8)
+SENSITIVE_LOGIN_COOKIE_KEYS = frozenset({
+    "sessionid", "sessionid_ss", "sid_tt", "sid_guard", "sid_ucp_v1", "ssid_ucp_v1",
+    "uid_tt", "uid_tt_ss", "passport_csrf_token", "passport_csrf_token_default",
+    "passport_auth_status", "passport_auth_status_ss", "passport_fe_beating_status",
+    "login_time", "store-region", "store-region-src", "d_ticket", "odin_tt",
+    "n_mh", "sso_uid_tt", "sso_uid_tt_ss", "toutiao_sso_user", "toutiao_sso_user_ss",
+    "passport_assist_user", "is_staff_user", "bd_ticket_guard_client_data",
+    "bd_ticket_guard_client_web_domain",
+})
+
+
+def strip_login_cookies(cookies: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """剔除账号登录凭证（sessionid 等），仅保留匿名游客身份（ttwid / msToken 等）。"""
+    if not cookies:
+        return {}
+    return {
+        k: v for k, v in cookies.items()
+        if str(k or "").strip().lower() not in SENSITIVE_LOGIN_COOKIE_KEYS
+    }
+
+
 def web_headers(cookies: Mapping[str, Any], sig_headers: Mapping[str, str],
-                referer: str, ua: Optional[str] = None) -> Dict[str, str]:
+                referer: str, ua: Optional[str] = None,
+                *, guest: bool = False) -> Dict[str, str]:
+    eff_cookies = strip_login_cookies(cookies) if guest else cookies
     h = {"User-Agent": ua or _global_ua(), "Referer": referer,
-         "Cookie": cookie_header(cookies),
+         "Cookie": cookie_header(eff_cookies),
          "Accept": "application/json, text/plain, */*"}
     h.update(sig_headers)
     return h

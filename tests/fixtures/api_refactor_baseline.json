@@ -1,0 +1,5519 @@
+{
+  "route_count": 664,
+  "routes": [
+    {
+      "path": "/openapi.json",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "endpoint": "openapi"
+    },
+    {
+      "path": "/docs",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "endpoint": "swagger_ui_html"
+    },
+    {
+      "path": "/docs/oauth2-redirect",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "endpoint": "swagger_ui_redirect"
+    },
+    {
+      "path": "/redoc",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "endpoint": "redoc_html"
+    },
+    {
+      "path": "/api/security/public_key",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "security_public_key"
+    },
+    {
+      "path": "/api/auth/qr/start",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_qr_start"
+    },
+    {
+      "path": "/api/auth/protocol/start",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_protocol_start"
+    },
+    {
+      "path": "/api/auth/protocol/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "auth_protocol_status"
+    },
+    {
+      "path": "/api/auth/protocol/sessions",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "auth_protocol_sessions"
+    },
+    {
+      "path": "/api/auth/protocol/mfa/send",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_protocol_mfa_send"
+    },
+    {
+      "path": "/api/auth/protocol/mfa/verify",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_protocol_mfa_verify"
+    },
+    {
+      "path": "/api/auth/protocol/import",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_protocol_import"
+    },
+    {
+      "path": "/api/auth/protocol/sms/start",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_protocol_sms_start"
+    },
+    {
+      "path": "/api/auth/protocol/sms/send",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_protocol_sms_send"
+    },
+    {
+      "path": "/api/auth/protocol/sms/login",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_protocol_sms_login"
+    },
+    {
+      "path": "/api/auth/protocol/sms/mfa/send",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_protocol_sms_mfa_send"
+    },
+    {
+      "path": "/api/auth/protocol/sms/mfa/verify",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_protocol_sms_mfa_verify"
+    },
+    {
+      "path": "/api/auth/protocol/sms/verify/qr/start",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_protocol_sms_verify_qr_start"
+    },
+    {
+      "path": "/api/auth/protocol/sms/verify/qr/poll",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_protocol_sms_verify_qr_poll"
+    },
+    {
+      "path": "/api/auth/protocol/sms/mfa/official/start",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_official_start"
+    },
+    {
+      "path": "/api/auth/protocol/sms/mfa/official/poll",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_official_poll"
+    },
+    {
+      "path": "/api/auth/protocol/sms/mfa/official/cancel",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_official_cancel"
+    },
+    {
+      "path": "/api/auth/protocol/sms/retry",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_protocol_sms_retry"
+    },
+    {
+      "path": "/api/auth/protocol/nudge",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_protocol_nudge"
+    },
+    {
+      "path": "/api/auth/protocol/cancel",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_protocol_cancel"
+    },
+    {
+      "path": "/api/auth/qr/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "auth_qr_status"
+    },
+    {
+      "path": "/api/auth/qr/cancel",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_qr_cancel"
+    },
+    {
+      "path": "/api/auth/qr/import",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_qr_import"
+    },
+    {
+      "path": "/api/auth/live/start",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_live_start"
+    },
+    {
+      "path": "/api/auth/live/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "auth_live_status"
+    },
+    {
+      "path": "/api/auth/live/cancel",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_live_cancel"
+    },
+    {
+      "path": "/api/auth/login",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_login"
+    },
+    {
+      "path": "/api/auth/register",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_register"
+    },
+    {
+      "path": "/api/auth/me",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "auth_me"
+    },
+    {
+      "path": "/api/auth/change_password",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_change_password"
+    },
+    {
+      "path": "/api/auth/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "auth_status"
+    },
+    {
+      "path": "/api/admin/users",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "admin_list_users"
+    },
+    {
+      "path": "/api/admin/users",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "admin_create_user"
+    },
+    {
+      "path": "/api/admin/users/{user_id}",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "admin_update_user"
+    },
+    {
+      "path": "/api/admin/users/{user_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "admin_delete_user"
+    },
+    {
+      "path": "/api/user/vip",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_user_vip_api"
+    },
+    {
+      "path": "/api/admin/users/{user_id}/vip",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "admin_set_user_vip_api"
+    },
+    {
+      "path": "/api/admin/users/batch_vip",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "admin_batch_set_user_vip_api"
+    },
+    {
+      "path": "/api/admin/users/batch_status",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "admin_batch_set_user_status_api"
+    },
+    {
+      "path": "/api/admin/users/batch_reset_quota",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "admin_batch_reset_quota_api"
+    },
+    {
+      "path": "/api/auth/pc/probe",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_pc_probe"
+    },
+    {
+      "path": "/api/auth/pc/import",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "auth_pc_import"
+    },
+    {
+      "path": "/api/im/accounts",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "im_accounts"
+    },
+    {
+      "path": "/api/im/conversations",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "im_conversations"
+    },
+    {
+      "path": "/api/im/conversations/pin",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "im_conversation_pin"
+    },
+    {
+      "path": "/api/im/conversations/delete",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "im_conversation_delete"
+    },
+    {
+      "path": "/api/im/sync_conversation",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "im_sync_conversation"
+    },
+    {
+      "path": "/api/im/messages",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "im_messages"
+    },
+    {
+      "path": "/api/im/sync",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "im_sync"
+    },
+    {
+      "path": "/api/im/auto_reply",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "im_auto_reply"
+    },
+    {
+      "path": "/api/im/auto_reply",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "im_auto_reply_set"
+    },
+    {
+      "path": "/api/im/auto_reply/pending",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "im_auto_reply_pending"
+    },
+    {
+      "path": "/api/im/auto_reply/run",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "im_auto_reply_run"
+    },
+    {
+      "path": "/api/im/auto_reply/dry_run",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "im_auto_reply_dry_run"
+    },
+    {
+      "path": "/api/im/auto_reply/pending/{rid}/resolve",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "im_auto_reply_resolve"
+    },
+    {
+      "path": "/api/im/send",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "im_send"
+    },
+    {
+      "path": "/api/im/dm_stats",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "im_dm_stats"
+    },
+    {
+      "path": "/api/im/resolve_peers",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "im_resolve_peers"
+    },
+    {
+      "path": "/api/im/send_to_uid",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "im_send_to_uid"
+    },
+    {
+      "path": "/api/im/stranger/create_probe",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "im_stranger_create_probe"
+    },
+    {
+      "path": "/api/im/send_bulk",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "im_send_bulk"
+    },
+    {
+      "path": "/api/im/send/gates",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "im_send_gates"
+    },
+    {
+      "path": "/api/im/ws/start",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "im_ws_start"
+    },
+    {
+      "path": "/api/im/ws/stop",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "im_ws_stop"
+    },
+    {
+      "path": "/api/im/ws/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "im_ws_status"
+    },
+    {
+      "path": "/api/im/session_import",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "im_session_import_any"
+    },
+    {
+      "path": "/api/live/resolve_room",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_resolve_room"
+    },
+    {
+      "path": "/api/live/follow_feed",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_follow_feed"
+    },
+    {
+      "path": "/api/live/room_info",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_room_info"
+    },
+    {
+      "path": "/api/live/user_status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_user_status"
+    },
+    {
+      "path": "/api/live/setting",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_setting"
+    },
+    {
+      "path": "/api/live/gift_catalog",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_gift_catalog"
+    },
+    {
+      "path": "/api/live/paygrade_seats",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_paygrade_seats"
+    },
+    {
+      "path": "/api/live/interaction_info",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_interaction_info"
+    },
+    {
+      "path": "/api/live/audience_rank",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_audience_rank"
+    },
+    {
+      "path": "/api/live_rank/cast/start",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_rank_cast_start"
+    },
+    {
+      "path": "/api/live_rank/cast/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_rank_cast_status"
+    },
+    {
+      "path": "/api/live_rank/cast/stop",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_rank_cast_stop"
+    },
+    {
+      "path": "/api/live/lottery",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_lottery"
+    },
+    {
+      "path": "/api/live/lottery/auto",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_lottery_auto"
+    },
+    {
+      "path": "/api/live/lottery/join",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_lottery_join"
+    },
+    {
+      "path": "/api/live/lottery/info",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_lottery_info"
+    },
+    {
+      "path": "/api/live/wish/list",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_wish_list"
+    },
+    {
+      "path": "/api/live/dress_list",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_dress_list"
+    },
+    {
+      "path": "/api/live/share_info",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_share_info"
+    },
+    {
+      "path": "/api/live/thumb/{room_id}/start",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_thumb_start"
+    },
+    {
+      "path": "/api/live/thumb/{room_id}/stop",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_thumb_stop"
+    },
+    {
+      "path": "/api/live/thumb/{room_id}/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_thumb_status"
+    },
+    {
+      "path": "/api/live/thumb/{room_id}/frames",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_thumb_frames"
+    },
+    {
+      "path": "/api/live/speakers",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_speakers"
+    },
+    {
+      "path": "/api/live/speakers/analyze",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_speakers_analyze"
+    },
+    {
+      "path": "/api/live/cart",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_cart"
+    },
+    {
+      "path": "/api/live/product",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_product"
+    },
+    {
+      "path": "/api/live/cart/analytics",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_cart_analytics"
+    },
+    {
+      "path": "/api/live/cart/export",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_cart_export"
+    },
+    {
+      "path": "/api/live/record/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_record_status"
+    },
+    {
+      "path": "/api/live/record/start",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_record_start"
+    },
+    {
+      "path": "/api/live/record/stop",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_record_stop"
+    },
+    {
+      "path": "/api/live/record/files",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_record_files"
+    },
+    {
+      "path": "/api/live/record/file",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_record_file"
+    },
+    {
+      "path": "/api/live/record/delete",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_record_delete"
+    },
+    {
+      "path": "/api/live/record/cleanup",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_record_cleanup"
+    },
+    {
+      "path": "/api/live/record/sessions",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_record_sessions"
+    },
+    {
+      "path": "/api/live/record/merge",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_record_merge"
+    },
+    {
+      "path": "/api/live/follow/list",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_follow_list"
+    },
+    {
+      "path": "/api/live/follow/add",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_follow_add"
+    },
+    {
+      "path": "/api/live/follow/remove",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_follow_remove"
+    },
+    {
+      "path": "/api/live/follow/update",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "live_follow_update"
+    },
+    {
+      "path": "/api/live/follow/check",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_follow_check"
+    },
+    {
+      "path": "/api/live/follow/import",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_follow_import"
+    },
+    {
+      "path": "/api/live/follow/history",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_follow_history"
+    },
+    {
+      "path": "/api/live/library",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_library"
+    },
+    {
+      "path": "/api/live/library/add",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_library_add"
+    },
+    {
+      "path": "/api/live/library/update",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "live_library_update"
+    },
+    {
+      "path": "/api/live/library/remove",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_library_remove"
+    },
+    {
+      "path": "/api/live/library/import",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_library_import"
+    },
+    {
+      "path": "/api/live/library/start",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_library_start"
+    },
+    {
+      "path": "/api/live/play_url",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_play_url"
+    },
+    {
+      "path": "/api/live/chat",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_chat"
+    },
+    {
+      "path": "/api/live/chat_stream",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "live_chat_stream"
+    },
+    {
+      "path": "/api/live/moderators",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "le_live_moderators"
+    },
+    {
+      "path": "/api/live/gifts",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "le_live_gifts"
+    },
+    {
+      "path": "/api/live/auto_dm",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "le_auto_dm_get"
+    },
+    {
+      "path": "/api/live/auto_dm",
+      "methods": [
+        "PUT"
+      ],
+      "endpoint": "le_auto_dm_put"
+    },
+    {
+      "path": "/api/live/auto_dm/dry_run",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "le_auto_dm_dry_run"
+    },
+    {
+      "path": "/api/live/lottery_log",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "le_lottery_log"
+    },
+    {
+      "path": "/api/live/lottery/auto/evaluate",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "le_lottery_evaluate"
+    },
+    {
+      "path": "/api/live/engine/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "le_engine_status"
+    },
+    {
+      "path": "/api/live/lottery/auto",
+      "methods": [
+        "PUT"
+      ],
+      "endpoint": "le_lottery_auto_put"
+    },
+    {
+      "path": "/api/live/chat/send",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "live_chat_send"
+    },
+    {
+      "path": "/healthz",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "healthz"
+    },
+    {
+      "path": "/api/health",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "health"
+    },
+    {
+      "path": "/api/features",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "features"
+    },
+    {
+      "path": "/api/audit/logs",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_audit_logs_api"
+    },
+    {
+      "path": "/api/audit/stats",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_audit_stats_api"
+    },
+    {
+      "path": "/api/audit/export",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "export_audit_csv_api"
+    },
+    {
+      "path": "/api/export/{kind}.{fmt}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "export_data"
+    },
+    {
+      "path": "/api/mall/config",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_mall_config"
+    },
+    {
+      "path": "/api/mall/config",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "set_mall_config"
+    },
+    {
+      "path": "/api/ads/slots",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_ad_slots"
+    },
+    {
+      "path": "/api/ads/slots/{slot_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_ad_slot"
+    },
+    {
+      "path": "/api/ads/slots",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "upsert_ad_slot"
+    },
+    {
+      "path": "/api/ads/slots/{slot_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "delete_ad_slot"
+    },
+    {
+      "path": "/api/self_products",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_self_products"
+    },
+    {
+      "path": "/api/self_products/{product_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_self_product"
+    },
+    {
+      "path": "/api/self_products",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "upsert_self_product"
+    },
+    {
+      "path": "/api/self_products/{product_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "delete_self_product"
+    },
+    {
+      "path": "/api/merchant/16688/config",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_16688_config"
+    },
+    {
+      "path": "/api/merchant/16688/config",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "save_16688_config"
+    },
+    {
+      "path": "/api/merchant/16688/test",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "test_16688_connection"
+    },
+    {
+      "path": "/api/merchant/16688/balance",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_16688_balance"
+    },
+    {
+      "path": "/api/merchant/16688/goods",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_16688_goods"
+    },
+    {
+      "path": "/api/merchant/16688/sync_to_mall",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "sync_16688_to_mall"
+    },
+    {
+      "path": "/verify-official/",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "verify_official_page_html"
+    },
+    {
+      "path": "/verify-official",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "verify_official_page_html"
+    },
+    {
+      "path": "/verify-official/__ucall",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "verify_official_ucall_api"
+    },
+    {
+      "path": "/__ucall",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "verify_official_ucall_api"
+    },
+    {
+      "path": "/verify-official/__complete",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "verify_official_complete_api"
+    },
+    {
+      "path": "/__complete",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "verify_official_complete_api"
+    },
+    {
+      "path": "/verify-official/__cancel",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "verify_official_cancel_api"
+    },
+    {
+      "path": "/__cancel",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "verify_official_cancel_api"
+    },
+    {
+      "path": "/verify-official/assets/{name:path}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "verify_official_asset"
+    },
+    {
+      "path": "/api/verify/slider/start",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "verify_slider_start"
+    },
+    {
+      "path": "/api/verify/slider/poll",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "verify_slider_poll"
+    },
+    {
+      "path": "/api/verify/slider/complete",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "verify_slider_complete"
+    },
+    {
+      "path": "/api/analytics/series",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "analytics_series"
+    },
+    {
+      "path": "/api/rank/cross_room",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "rank_cross_room"
+    },
+    {
+      "path": "/api/rank/room",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "rank_room"
+    },
+    {
+      "path": "/api/rank/probe",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "rank_probe"
+    },
+    {
+      "path": "/api/analytics/summary",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "analytics_summary"
+    },
+    {
+      "path": "/api/analytics/rank_diff",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "analytics_rank_diff"
+    },
+    {
+      "path": "/api/analytics/top_speakers",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "analytics_top_speakers"
+    },
+    {
+      "path": "/api/analytics/top_gifts",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "analytics_top_gifts"
+    },
+    {
+      "path": "/api/rank/gifts",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "rank_gifts"
+    },
+    {
+      "path": "/api/analytics/growth",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "analytics_growth"
+    },
+    {
+      "path": "/api/alerts/rules",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "alerts_rules"
+    },
+    {
+      "path": "/api/alerts/rules",
+      "methods": [
+        "PUT"
+      ],
+      "endpoint": "alerts_set_rules"
+    },
+    {
+      "path": "/api/alerts/sync_defaults",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "alerts_sync_defaults"
+    },
+    {
+      "path": "/api/alerts/scan",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "alerts_scan"
+    },
+    {
+      "path": "/api/alerts/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "alerts_status"
+    },
+    {
+      "path": "/api/alerts/recent",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "alerts_recent"
+    },
+    {
+      "path": "/api/async/room_info",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "async_room_info"
+    },
+    {
+      "path": "/api/async/rooms",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "async_rooms"
+    },
+    {
+      "path": "/api/async/chat_batch",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "async_chat_batch"
+    },
+    {
+      "path": "/api/runtime/http",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "runtime_http"
+    },
+    {
+      "path": "/api/settings/panel",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "settings_panel"
+    },
+    {
+      "path": "/api/settings",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "settings_get"
+    },
+    {
+      "path": "/api/settings",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "settings_patch"
+    },
+    {
+      "path": "/api/settings/reset/{category}",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "settings_reset"
+    },
+    {
+      "path": "/api/runtime/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "runtime_status"
+    },
+    {
+      "path": "/api/runtime/queue",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "runtime_queue"
+    },
+    {
+      "path": "/api/runtime/limiters",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "runtime_limiters"
+    },
+    {
+      "path": "/api/events",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "events"
+    },
+    {
+      "path": "/api/events/coverage",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "events_coverage"
+    },
+    {
+      "path": "/api/collector/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "collector_status"
+    },
+    {
+      "path": "/api/collector/rooms",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "collector_rooms"
+    },
+    {
+      "path": "/api/collector/rooms",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "collector_add"
+    },
+    {
+      "path": "/api/collector/rooms/{room_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "collector_del"
+    },
+    {
+      "path": "/api/collector/default_rooms",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "collector_default_rooms"
+    },
+    {
+      "path": "/api/collector/default_rooms",
+      "methods": [
+        "PUT"
+      ],
+      "endpoint": "collector_set_default_rooms"
+    },
+    {
+      "path": "/api/collector/healthcheck",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "collector_healthcheck"
+    },
+    {
+      "path": "/api/collector/start_feed",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "collector_start_feed"
+    },
+    {
+      "path": "/api/collector/stop_all",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "collector_stop_all"
+    },
+    {
+      "path": "/api/collector/purge_offline",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "collector_purge_offline"
+    },
+    {
+      "path": "/api/schedule",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "schedule_status"
+    },
+    {
+      "path": "/api/schedule",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "schedule_set"
+    },
+    {
+      "path": "/api/schedule/run_now",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "schedule_run_now"
+    },
+    {
+      "path": "/api/feed",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "feed"
+    },
+    {
+      "path": "/api/search",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "search"
+    },
+    {
+      "path": "/api/hot_search",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "hot_search"
+    },
+    {
+      "path": "/api/aweme/comments",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "aweme_comments"
+    },
+    {
+      "path": "/api/me/identity",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "me_identity"
+    },
+    {
+      "path": "/api/me/content",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "me_content"
+    },
+    {
+      "path": "/api/capability/live",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "capability_live"
+    },
+    {
+      "path": "/api/capability/probe",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "capability_probe_run"
+    },
+    {
+      "path": "/api/me/cached",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "me_cached"
+    },
+    {
+      "path": "/api/user/resolve",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "user_resolve"
+    },
+    {
+      "path": "/api/user/profile",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "user_profile"
+    },
+    {
+      "path": "/api/creator/history",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "creator_history_api"
+    },
+    {
+      "path": "/api/user/posts",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "user_posts"
+    },
+    {
+      "path": "/api/user/favorites",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "user_favorites"
+    },
+    {
+      "path": "/api/user/mixes",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "user_mixes"
+    },
+    {
+      "path": "/api/user/batch/tasks",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "user_batch_tasks_upsert"
+    },
+    {
+      "path": "/api/user/batch/tasks",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "user_batch_tasks_query"
+    },
+    {
+      "path": "/api/user/batch/tasks/{task_id}/items",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "user_batch_task_items"
+    },
+    {
+      "path": "/api/probe/live",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "probe_live"
+    },
+    {
+      "path": "/api/guest/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "guest_status"
+    },
+    {
+      "path": "/api/video/detail",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "video_detail"
+    },
+    {
+      "path": "/api/video/batch_parse",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "video_batch_parse"
+    },
+    {
+      "path": "/api/image_text/detail",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "image_text_detail"
+    },
+    {
+      "path": "/api/download",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "download_media"
+    },
+    {
+      "path": "/api/media/download_file",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "media_download_file"
+    },
+    {
+      "path": "/api/media/proxy_stream",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "media_proxy_stream"
+    },
+    {
+      "path": "/api/library/stats",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "library_stats"
+    },
+    {
+      "path": "/api/library",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "library_list"
+    },
+    {
+      "path": "/api/library/export",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "library_export"
+    },
+    {
+      "path": "/api/library/import",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "library_import"
+    },
+    {
+      "path": "/api/library/clear",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "library_clear"
+    },
+    {
+      "path": "/api/library/save",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "library_save"
+    },
+    {
+      "path": "/api/library/{rid}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "library_get"
+    },
+    {
+      "path": "/api/library/{rid}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "library_delete"
+    },
+    {
+      "path": "/api/comment_ai/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "comment_ai_status"
+    },
+    {
+      "path": "/api/comment_ai/config",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "comment_ai_config"
+    },
+    {
+      "path": "/api/comment_ai/scan",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "comment_ai_scan"
+    },
+    {
+      "path": "/api/comment_ai/discover",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "comment_ai_discover"
+    },
+    {
+      "path": "/api/comment_ai/targets/{aweme_id}/toggle",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "comment_ai_target_toggle"
+    },
+    {
+      "path": "/api/comment_ai/recognize_video",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "comment_ai_recognize_video"
+    },
+    {
+      "path": "/api/comment_ai/other_videos/search",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "comment_ai_other_videos_search"
+    },
+    {
+      "path": "/api/comment_ai/other_videos/preview_batch",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "comment_ai_other_videos_preview_batch"
+    },
+    {
+      "path": "/api/comment_ai/other_videos/publish_batch",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "comment_ai_other_videos_publish_batch"
+    },
+    {
+      "path": "/api/comment_ai/preview",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "comment_ai_preview"
+    },
+    {
+      "path": "/api/comment_ai/pending",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "comment_ai_pending"
+    },
+    {
+      "path": "/api/comment_ai/pending/{rid}/resolve",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "comment_ai_resolve"
+    },
+    {
+      "path": "/api/ai/persona",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "ai_persona"
+    },
+    {
+      "path": "/api/ai/persona",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "ai_set_persona"
+    },
+    {
+      "path": "/api/ai/chat",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "ai_chat"
+    },
+    {
+      "path": "/api/ai/chat/history",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "ai_chat_history"
+    },
+    {
+      "path": "/api/ai/chat/clear",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "ai_chat_clear"
+    },
+    {
+      "path": "/api/ai/chat/sessions",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "ai_chat_sessions"
+    },
+    {
+      "path": "/api/websearch",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "websearch_api"
+    },
+    {
+      "path": "/api/llm/providers",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "llm_providers"
+    },
+    {
+      "path": "/api/llm/providers",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "llm_add_provider"
+    },
+    {
+      "path": "/api/llm/providers/{pid}",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "llm_update_provider"
+    },
+    {
+      "path": "/api/llm/providers/{pid}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "llm_delete_provider"
+    },
+    {
+      "path": "/api/llm/providers/{pid}/models",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "llm_add_model"
+    },
+    {
+      "path": "/api/llm/models/{mid}",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "llm_update_model"
+    },
+    {
+      "path": "/api/llm/models/{mid}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "llm_delete_model"
+    },
+    {
+      "path": "/api/llm/providers/{pid}/keys",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "llm_add_key"
+    },
+    {
+      "path": "/api/llm/keys",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "llm_keys"
+    },
+    {
+      "path": "/api/llm/keys/{cid}/reveal",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "llm_reveal_key"
+    },
+    {
+      "path": "/api/llm/keys/{cid}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "llm_delete_key"
+    },
+    {
+      "path": "/api/llm/keys/{cid}/state",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "llm_set_key_state"
+    },
+    {
+      "path": "/api/llm/keys/{cid}/probe",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "llm_probe_key"
+    },
+    {
+      "path": "/api/llm/providers/{pid}/probe",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "llm_probe_provider"
+    },
+    {
+      "path": "/api/llm/probe_all",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "llm_probe_all"
+    },
+    {
+      "path": "/api/llm/chain",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "llm_chain"
+    },
+    {
+      "path": "/api/llm/health",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "llm_health"
+    },
+    {
+      "path": "/api/llm/probe_log",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "llm_clear_probe_log"
+    },
+    {
+      "path": "/api/llm/chat",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "llm_chat"
+    },
+    {
+      "path": "/api/llm/chat_json",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "llm_chat_json"
+    },
+    {
+      "path": "/api/llm/deepseek/sms/send",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "deepseek_sms_send"
+    },
+    {
+      "path": "/api/llm/deepseek/sms/login",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "deepseek_sms_login"
+    },
+    {
+      "path": "/api/llm/deepseek/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "deepseek_status"
+    },
+    {
+      "path": "/api/llm/deepseek/token",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "deepseek_add_token"
+    },
+    {
+      "path": "/api/llm/deepseek/login",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "deepseek_login"
+    },
+    {
+      "path": "/api/llm/deepseek/models",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "deepseek_fetch_models"
+    },
+    {
+      "path": "/api/llm/deepseek/sessions",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "deepseek_sessions"
+    },
+    {
+      "path": "/api/llm/deepseek/sessions",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "deepseek_session_delete"
+    },
+    {
+      "path": "/api/mstoken/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mstoken_status"
+    },
+    {
+      "path": "/api/mstoken/refresh",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mstoken_refresh"
+    },
+    {
+      "path": "/api/ai/analyze/tasks",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "ai_tasks"
+    },
+    {
+      "path": "/api/ai/analyze",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "ai_analyze"
+    },
+    {
+      "path": "/api/ai/analyze/custom",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "ai_analyze_custom"
+    },
+    {
+      "path": "/api/ai/reports",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "ai_reports"
+    },
+    {
+      "path": "/api/ai/reports/{report_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "ai_report"
+    },
+    {
+      "path": "/api/ai/reports/{report_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "ai_report_del"
+    },
+    {
+      "path": "/api/ai/stats",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "ai_stats"
+    },
+    {
+      "path": "/api/ai/schedule",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "ai_schedule"
+    },
+    {
+      "path": "/api/accounts/matrix/summary",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_matrix_summary"
+    },
+    {
+      "path": "/api/accounts/matrix/dispatch",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "dispatch_matrix_tasks"
+    },
+    {
+      "path": "/api/accounts",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_accounts"
+    },
+    {
+      "path": "/api/accounts",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "add_account"
+    },
+    {
+      "path": "/api/accounts/import",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "import_account"
+    },
+    {
+      "path": "/api/accounts/{account_id}",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "patch_account"
+    },
+    {
+      "path": "/api/accounts/{account_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "delete_account"
+    },
+    {
+      "path": "/api/accounts/{account_id}/default",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "set_default_account"
+    },
+    {
+      "path": "/api/accounts/{account_id}/tasks",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "account_tasks"
+    },
+    {
+      "path": "/api/accounts/{account_id}/tasks/sync",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "account_tasks_sync"
+    },
+    {
+      "path": "/api/accounts/fingerprints",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_account_fingerprints"
+    },
+    {
+      "path": "/api/accounts/{account_id}/fingerprint",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "set_account_fingerprint"
+    },
+    {
+      "path": "/api/accounts/{account_id}/material",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "account_material"
+    },
+    {
+      "path": "/api/accounts/{account_id}/proxy_check",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "account_proxy_check"
+    },
+    {
+      "path": "/api/accounts/{account_id}/refresh_profile",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "account_refresh_profile"
+    },
+    {
+      "path": "/api/accounts/{account_id}/login_check",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "account_login_check"
+    },
+    {
+      "path": "/api/accounts/{account_id}/im_check",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "account_im_check"
+    },
+    {
+      "path": "/api/accounts/{account_id}/im_session_diag",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "account_im_session_diag"
+    },
+    {
+      "path": "/api/accounts/{account_id}/im_session_clear",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "account_im_session_clear"
+    },
+    {
+      "path": "/api/accounts/{account_id}/im_session_import",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "account_im_session_import"
+    },
+    {
+      "path": "/api/accounts/{account_id}/reveal",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "reveal_account"
+    },
+    {
+      "path": "/api/plugins",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "plugins_list"
+    },
+    {
+      "path": "/api/plugins/events",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "plugins_events"
+    },
+    {
+      "path": "/api/plugins/catalog",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "plugins_catalog"
+    },
+    {
+      "path": "/api/plugins/market",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "plugins_market"
+    },
+    {
+      "path": "/api/plugins/market/{plugin_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "plugins_market_one"
+    },
+    {
+      "path": "/api/plugins/market/{plugin_id}/check",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "plugins_market_check"
+    },
+    {
+      "path": "/api/plugins/market/{plugin_id}/ai_review",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "plugins_market_ai"
+    },
+    {
+      "path": "/api/plugins/market/install",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "plugins_market_install"
+    },
+    {
+      "path": "/api/plugins/import/local",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "plugins_import_local"
+    },
+    {
+      "path": "/api/plugins/import/github",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "plugins_import_github"
+    },
+    {
+      "path": "/api/plugins/scaffold",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "plugins_scaffold"
+    },
+    {
+      "path": "/api/plugins/install",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "plugins_install"
+    },
+    {
+      "path": "/api/plugins/{plugin_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "plugins_get"
+    },
+    {
+      "path": "/api/plugins/{plugin_id}/admin/policy",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "plugins_admin_policy"
+    },
+    {
+      "path": "/api/plugins/{plugin_id}/enable",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "plugins_enable"
+    },
+    {
+      "path": "/api/plugins/{plugin_id}/disable",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "plugins_disable"
+    },
+    {
+      "path": "/api/plugins/{plugin_id}/reload",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "plugins_reload"
+    },
+    {
+      "path": "/api/plugins/{plugin_id}/uninstall",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "plugins_uninstall"
+    },
+    {
+      "path": "/api/plugins/{plugin_id}/health",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "plugins_health"
+    },
+    {
+      "path": "/api/plugins/{plugin_id}/ui",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "plugins_ui"
+    },
+    {
+      "path": "/api/plugins/{plugin_id}/ui/{panel_key}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "plugins_ui_panel"
+    },
+    {
+      "path": "/api/plugins/{plugin_id}/config",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "plugins_set_config"
+    },
+    {
+      "path": "/api/plugins/{plugin_id}/upgrade",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "plugins_upgrade"
+    },
+    {
+      "path": "/api/plugins/{plugin_id}/action/{action_name}",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "plugins_action"
+    },
+    {
+      "path": "/api/leads/presets",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "leads_presets"
+    },
+    {
+      "path": "/api/leads/campaigns",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "leads_list_campaigns"
+    },
+    {
+      "path": "/api/leads/campaigns",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "leads_create_campaign"
+    },
+    {
+      "path": "/api/leads/campaigns/{cid}",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "leads_update_campaign"
+    },
+    {
+      "path": "/api/leads/campaigns/{cid}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "leads_delete_campaign"
+    },
+    {
+      "path": "/api/leads/videos/discover",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "leads_discover_videos"
+    },
+    {
+      "path": "/api/leads/videos/batch-comment",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "leads_batch_comment_videos"
+    },
+    {
+      "path": "/api/leads/campaigns/{cid}/scan",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "leads_scan_campaign"
+    },
+    {
+      "path": "/api/leads/items",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "leads_list_items"
+    },
+    {
+      "path": "/api/leads/generate-drafts",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "leads_generate_drafts"
+    },
+    {
+      "path": "/api/leads/publish",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "leads_publish"
+    },
+    {
+      "path": "/api/leads/items/{lead_id}/status",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "leads_update_item_status"
+    },
+    {
+      "path": "/api/leads/profile-hook/generate",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "leads_generate_profile_hook"
+    },
+    {
+      "path": "/api/leads/sync-im-persona",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "leads_sync_im_persona"
+    },
+    {
+      "path": "/api/leads/funnel",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "leads_funnel"
+    },
+    {
+      "path": "/api/outbound/presets",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "outbound_presets"
+    },
+    {
+      "path": "/api/outbound/drivers",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "outbound_drivers_list"
+    },
+    {
+      "path": "/api/outbound/drivers",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "outbound_drivers_create"
+    },
+    {
+      "path": "/api/outbound/drivers/import",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "outbound_drivers_import"
+    },
+    {
+      "path": "/api/outbound/drivers/import_file",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "outbound_drivers_import_file"
+    },
+    {
+      "path": "/api/outbound/drivers/template.csv",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "outbound_drivers_template_csv"
+    },
+    {
+      "path": "/api/outbound/drivers/{driver_id}",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "outbound_drivers_update"
+    },
+    {
+      "path": "/api/outbound/drivers/{driver_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "outbound_drivers_delete"
+    },
+    {
+      "path": "/api/outbound/campaigns",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "outbound_campaigns_list"
+    },
+    {
+      "path": "/api/outbound/campaigns",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "outbound_campaigns_create"
+    },
+    {
+      "path": "/api/outbound/campaigns/{cid}",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "outbound_campaigns_update"
+    },
+    {
+      "path": "/api/outbound/campaigns/{cid}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "outbound_campaigns_delete"
+    },
+    {
+      "path": "/api/outbound/campaigns/{cid}/dispatch",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "outbound_campaigns_dispatch"
+    },
+    {
+      "path": "/api/outbound/sim/start",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "outbound_sim_start"
+    },
+    {
+      "path": "/api/outbound/sim/turn",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "outbound_sim_turn"
+    },
+    {
+      "path": "/api/outbound/sim/end",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "outbound_sim_end"
+    },
+    {
+      "path": "/api/outbound/webhook/turn",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "outbound_webhook_turn"
+    },
+    {
+      "path": "/api/outbound/calls",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "outbound_calls_list"
+    },
+    {
+      "path": "/api/outbound/stats",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "outbound_stats"
+    },
+    {
+      "path": "/api/ai_proxies/tasks",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "ai_proxy_tasks_list"
+    },
+    {
+      "path": "/api/ai_proxies/tasks/{task_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "ai_proxy_task_detail"
+    },
+    {
+      "path": "/api/ai_proxies/tasks/{task_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "ai_proxy_task_delete"
+    },
+    {
+      "path": "/api/ai_proxies/tasks/clear",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "ai_proxy_tasks_clear"
+    },
+    {
+      "path": "/api/ai_proxies/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "proxies_overview_status"
+    },
+    {
+      "path": "/api/ai_proxies/unified/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "unified_outlet_status"
+    },
+    {
+      "path": "/api/ai_proxies/unified/start-all",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "unified_outlet_start_all"
+    },
+    {
+      "path": "/api/ai_proxies/unified/v1/models",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "unified_outlet_models"
+    },
+    {
+      "path": "/api/ai_proxies/unified/v1/tools/search",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "unified_outlet_tools_search"
+    },
+    {
+      "path": "/api/ai_proxies/unified/v1/chat/completions",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "unified_outlet_chat_completions"
+    },
+    {
+      "path": "/api/ai_proxies/unified/admin/activate",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "unified_outlet_admin_activate"
+    },
+    {
+      "path": "/api/ai_proxies/claude/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "claude_status"
+    },
+    {
+      "path": "/api/ai_proxies/claude/start",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_start"
+    },
+    {
+      "path": "/api/ai_proxies/claude/stop",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_stop"
+    },
+    {
+      "path": "/api/ai_proxies/claude/restart",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_restart"
+    },
+    {
+      "path": "/api/ai_proxies/claude/readyz",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "claude_readyz"
+    },
+    {
+      "path": "/api/ai_proxies/claude/healthz",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "claude_healthz"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/models",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "claude_models"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/chat/completions",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_chat_completions"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/responses",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_responses"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/messages",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_messages"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/messages/count_tokens",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_count_tokens"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/tools/search",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_tools_search"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/tools/fetch",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_tools_fetch"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/accounts",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "claude_list_accounts"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/accounts",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_add_account"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/accounts/batch-import",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_batch_import_accounts"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/accounts/lookup",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_lookup_account"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/accounts/clear-cooldowns",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_clear_cooldowns"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/accounts/{account_id}",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "claude_patch_account"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/accounts/{account_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "claude_delete_account"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/accounts/{account_id}/test",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "claude_test_account"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/accounts/{account_id}/{action}",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_account_action"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/kyc",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "claude_kyc"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/pool",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "claude_get_pool"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/pool",
+      "methods": [
+        "PATCH",
+        "POST"
+      ],
+      "endpoint": "claude_update_pool"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/keys",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "claude_list_keys"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/keys",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_create_key"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/keys/{key_id}",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "claude_update_key"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/keys/{key_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "claude_delete_key"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/keys/{key_id}/reset",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_reset_key_usage"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/usage",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "claude_usage"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/usage/logs",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "claude_usage_logs"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/operations",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "claude_operations"
+    },
+    {
+      "path": "/api/ai_proxies/claude/v1/operations/clear",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_operations_clear"
+    },
+    {
+      "path": "/api/ai_proxies/claude/admin/version",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "claude_admin_version"
+    },
+    {
+      "path": "/api/ai_proxies/claude/admin/version/check",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_admin_version_check"
+    },
+    {
+      "path": "/api/ai_proxies/claude/admin/version/install",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_admin_version_install"
+    },
+    {
+      "path": "/api/ai_proxies/claude/admin/cfverify/batch",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_admin_cfverify_batch"
+    },
+    {
+      "path": "/api/ai_proxies/claude/admin/cfverify/{flow_id}/state",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "claude_admin_cfverify_state"
+    },
+    {
+      "path": "/api/ai_proxies/claude/admin/cfverify/{flow_id}/cancel",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_admin_cfverify_cancel"
+    },
+    {
+      "path": "/api/ai_proxies/claude/admin/accounts/{account_id}/cfverify",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_admin_account_cfverify"
+    },
+    {
+      "path": "/api/ai_proxies/claude/admin/accounts/{account_id}/cf-verify",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_admin_account_cfverify"
+    },
+    {
+      "path": "/api/ai_proxies/claude/admin/accounts/{account_id}/open-web",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_admin_account_open_web"
+    },
+    {
+      "path": "/api/ai_proxies/claude/admin/sync-llm",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_admin_sync_llm"
+    },
+    {
+      "path": "/api/ai_proxies/claude/admin/import-local",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "claude_admin_import_local"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_status"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/start",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_start"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/stop",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_stop"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/restart",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_restart"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/v1/models",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_models"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/v1/chat/completions",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_chat_completions"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/v1/tools/search",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_tools_search"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/pool",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_get_pool"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/pool/reload",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_reload_pool"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/pool/strategy",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_get_strategy"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/pool/strategy",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_set_strategy"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/proxy/key",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_get_proxy_key"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/proxy/key",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_save_proxy_key"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/proxy/profile",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_get_profile"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/proxy/profile",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_save_profile"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/accounts",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_list_accounts"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/accounts/import",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_import_accounts"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/vibe",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_vibe_status"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/inspect/report",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_inspect_report"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/usage",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_usage"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/overview",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_overview"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/cards",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_admin_get_cards"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/cards",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_admin_save_cards"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/mail/tokens",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_admin_get_tokens"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/mail/tokens",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_admin_save_tokens"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/mail/tokens/test",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_admin_test_tokens"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/register",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_admin_list_register"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/register",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_admin_start_register"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/register/{job_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_admin_get_register"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/register/{job_id}/stop",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_admin_stop_register"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/run",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_admin_run_task"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/tasks",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_admin_tasks"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/tasks/{task_id}/stream",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_admin_task_stream"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/tasks/{task_id}/stop",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_admin_task_stop"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/results",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_admin_results"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/logs",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_admin_logs"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/logs/{name}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_admin_log_detail"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/configs",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_admin_configs"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/config/detail",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "mistral_admin_config_detail"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/config/save",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_admin_config_save"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/mcp",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_admin_mcp"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/sync-llm",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_admin_sync_llm"
+    },
+    {
+      "path": "/api/ai_proxies/mistral/admin/import-local",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mistral_admin_import_local"
+    },
+    {
+      "path": "/api/ai_proxies/deepseek/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "deepseek_plugin_status"
+    },
+    {
+      "path": "/api/ai_proxies/deepseek/v1/models",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "deepseek_plugin_models"
+    },
+    {
+      "path": "/api/ai_proxies/deepseek/v1/tools/search",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "deepseek_plugin_tools_search"
+    },
+    {
+      "path": "/api/ai_proxies/deepseek/v1/chat/completions",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "deepseek_plugin_chat_completions"
+    },
+    {
+      "path": "/api/ai_proxies/deepseek/credentials/{cid}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "deepseek_plugin_delete_credential"
+    },
+    {
+      "path": "/api/ai_proxies/deepseek/credentials/{cid}/probe",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "deepseek_plugin_probe_credential"
+    },
+    {
+      "path": "/api/ai_proxies/deepseek/admin/proxy-config",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "deepseek_admin_proxy_config"
+    },
+    {
+      "path": "/api/ai_proxies/deepseek/admin/sync-llm",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "deepseek_admin_sync_llm"
+    },
+    {
+      "path": "/api/ai_proxies/muse/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "muse_status"
+    },
+    {
+      "path": "/api/ai_proxies/muse/start",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "muse_start"
+    },
+    {
+      "path": "/api/ai_proxies/muse/stop",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "muse_stop"
+    },
+    {
+      "path": "/api/ai_proxies/muse/restart",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "muse_restart"
+    },
+    {
+      "path": "/api/ai_proxies/muse/v1/models",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "muse_models"
+    },
+    {
+      "path": "/api/ai_proxies/muse/v1/tools/search",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "muse_tools_search"
+    },
+    {
+      "path": "/api/ai_proxies/muse/v1/chat/completions",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "muse_chat_completions"
+    },
+    {
+      "path": "/api/ai_proxies/muse/v1/images/generations",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "muse_images_generations"
+    },
+    {
+      "path": "/api/ai_proxies/muse/v1/images/generations/{task_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "muse_images_task"
+    },
+    {
+      "path": "/api/ai_proxies/muse/v1/videos",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "muse_videos_create"
+    },
+    {
+      "path": "/api/ai_proxies/muse/v1/videos/{task_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "muse_videos_task"
+    },
+    {
+      "path": "/api/ai_proxies/muse/v1/media/{name}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "muse_media_proxy"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/config",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "muse_admin_config_get"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/config",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "muse_admin_config_save"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "muse_admin_status"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/accounts",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "muse_admin_accounts_list"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/accounts",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "muse_admin_accounts_create"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/accounts/import",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "muse_admin_accounts_import"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/accounts/{account_id}",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "muse_admin_accounts_update"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/accounts/{account_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "muse_admin_accounts_delete"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/accounts/{account_id}/reset",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "muse_admin_accounts_reset"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/accounts/{account_id}/renew",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "muse_admin_accounts_renew"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/accounts/{account_id}/quota",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "muse_admin_accounts_quota"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/keys",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "muse_admin_keys_list"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/keys",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "muse_admin_keys_create"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/keys/{key_id}",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "muse_admin_keys_update"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/keys/{key_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "muse_admin_keys_delete"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/tasks",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "muse_admin_tasks_list"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/tasks/{task_id}/cancel",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "muse_admin_tasks_cancel"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/requests",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "muse_admin_requests_list"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/stats",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "muse_admin_stats"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/extension.zip",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "muse_admin_extension_zip"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/sync-llm",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "muse_admin_sync_llm"
+    },
+    {
+      "path": "/api/ai_proxies/muse/admin/import-local",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "muse_admin_import_local"
+    },
+    {
+      "path": "/api/alerts/test-webhook",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "alerts_test_webhook"
+    },
+    {
+      "path": "/api/platforms/doctor",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "platforms_doctor"
+    },
+    {
+      "path": "/api/attribution/episodes",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_episodes_route"
+    },
+    {
+      "path": "/api/attribution/episodes",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "create_episode_route"
+    },
+    {
+      "path": "/api/attribution/publications",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "upsert_publication_route"
+    },
+    {
+      "path": "/api/attribution/samples",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "record_metric_sample_route"
+    },
+    {
+      "path": "/api/attribution/events",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "record_attribution_event_route"
+    },
+    {
+      "path": "/api/attribution/funnel",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_attribution_funnel_route"
+    },
+    {
+      "path": "/api/attribution/sync-legacy",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "sync_legacy_data_route"
+    },
+    {
+      "path": "/api/attribution/sample/run",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "run_metrics_sample_route"
+    },
+    {
+      "path": "/api/attribution/sample/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_metrics_sample_status_route"
+    },
+    {
+      "path": "/api/auto_edit/capabilities",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "auto_edit_capabilities"
+    },
+    {
+      "path": "/api/auto_edit/concat/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "auto_edit_concat_status"
+    },
+    {
+      "path": "/api/auto_edit/concat/effects",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "auto_edit_concat_effects"
+    },
+    {
+      "path": "/api/auto_edit/sources",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "auto_edit_sources"
+    },
+    {
+      "path": "/api/auto_edit/projects",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_projects"
+    },
+    {
+      "path": "/api/auto_edit/projects",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "create_project"
+    },
+    {
+      "path": "/api/auto_edit/projects/{project_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_project"
+    },
+    {
+      "path": "/api/auto_edit/projects/{project_id}",
+      "methods": [
+        "PUT"
+      ],
+      "endpoint": "update_project"
+    },
+    {
+      "path": "/api/auto_edit/projects/{project_id}",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "update_project"
+    },
+    {
+      "path": "/api/auto_edit/projects/{project_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "delete_project"
+    },
+    {
+      "path": "/api/auto_edit/projects/{project_id}/analyze",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "analyze_project"
+    },
+    {
+      "path": "/api/auto_edit/projects/{project_id}/render",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "render_project"
+    },
+    {
+      "path": "/api/auto_edit/projects/{project_id}/tts",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "generate_project_tts"
+    },
+    {
+      "path": "/api/auto_edit/projects/{project_id}/preview",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "preview_project_media"
+    },
+    {
+      "path": "/api/auto_edit/jobs",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_jobs"
+    },
+    {
+      "path": "/api/auto_edit/jobs/{job_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_job"
+    },
+    {
+      "path": "/api/auto_edit/jobs/{job_id}/cancel",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "cancel_job"
+    },
+    {
+      "path": "/api/auto_edit/autopilot/config",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_autopilot_config"
+    },
+    {
+      "path": "/api/auto_edit/autopilot/config",
+      "methods": [
+        "PUT"
+      ],
+      "endpoint": "update_autopilot_config"
+    },
+    {
+      "path": "/api/auto_edit/autopilot/runs",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_autopilot_runs"
+    },
+    {
+      "path": "/api/auto_edit/autopilot/trigger",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "trigger_autopilot_once"
+    },
+    {
+      "path": "/api/platforms",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_platforms"
+    },
+    {
+      "path": "/api/platforms/{platform_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_platform_detail"
+    },
+    {
+      "path": "/api/platforms/{platform_id}/plugins",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_platform_plugins"
+    },
+    {
+      "path": "/api/platforms/{platform_id}/settings",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_platform_settings"
+    },
+    {
+      "path": "/api/platforms/{platform_id}/settings",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "patch_platform_settings"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/protocol/qrcode",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_protocol_qrcode"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/protocol/poll",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_protocol_poll"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/protocol/save",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_protocol_save"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/protocol/status",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_protocol_status"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/protocol/reset",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_protocol_reset"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/publish/capability",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "xhs_publish_capability"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/publish",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_publish_note"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/publish/note_status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "xhs_publish_note_status"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/publish/history",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "xhs_publish_history"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/studio/ideas",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_studio_ideas_generate"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/studio/ideas",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "xhs_studio_ideas_list"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/studio/ideas/{idea_id}/mark",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_studio_ideas_mark"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/studio/ideas/{idea_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "xhs_studio_ideas_delete"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/studio/generate",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_studio_note_generate"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/studio/upload_ref",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_studio_upload_ref"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/media/upload",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_media_upload"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/media/{file_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "xhs_media_serve"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/media/{file_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "xhs_media_delete"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/overview",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "xhs_platform_overview"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/image_services",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "xhs_image_services_list"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/image_services",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_image_services_save"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/image_services/{service_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "xhs_image_services_delete"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/image_services/{service_id}/set_default",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_image_services_set_default"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/image_services/{service_id}/test",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_image_services_test"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/studio/imggen",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_studio_imggen"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/studio/models",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "xhs_studio_models"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/studio/titles",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_studio_titles"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/studio/rewrite",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_studio_rewrite"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/studio/compliance",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_studio_compliance"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/studio/comment_reply",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_studio_comment_reply"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/studio/drafts",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "xhs_studio_drafts_list"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/studio/drafts",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_studio_draft_save"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/studio/drafts/{draft_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "xhs_studio_draft_delete"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/protocol/diagnostics",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "xhs_protocol_diagnostics"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/protocol/topics",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "xhs_protocol_topics"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/protocol/search",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_protocol_search"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/protocol/homefeed",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_protocol_homefeed"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/protocol/comments",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "xhs_protocol_comments"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/protocol/comment",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "xhs_protocol_post_comment"
+    },
+    {
+      "path": "/api/platforms/xiaohongshu/protocol/user_notes",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "xhs_protocol_user_notes"
+    },
+    {
+      "path": "/api/platforms/{platform_id}/parse",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "platform_parse"
+    },
+    {
+      "path": "/api/platforms/{platform_id}/check_account",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "platform_check_account"
+    },
+    {
+      "path": "/api/platforms/{platform_id}/capabilities",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "platform_capabilities"
+    },
+    {
+      "path": "/api/media_assets",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "media_assets_list"
+    },
+    {
+      "path": "/api/media_assets/stats",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "media_assets_stats"
+    },
+    {
+      "path": "/api/media_assets/check_hash",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "media_assets_check_hash"
+    },
+    {
+      "path": "/api/media_assets/upload",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "media_assets_upload"
+    },
+    {
+      "path": "/api/media_assets/upload_raw",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "media_assets_upload_raw"
+    },
+    {
+      "path": "/api/media_assets/import_from_muse",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "media_assets_import_from_muse"
+    },
+    {
+      "path": "/api/media_assets/muse/readiness",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "media_assets_muse_readiness"
+    },
+    {
+      "path": "/api/media_assets/muse/generate_image_text",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "media_assets_muse_generate_image_text"
+    },
+    {
+      "path": "/api/media_assets/muse/generate_video",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "media_assets_muse_generate_video"
+    },
+    {
+      "path": "/api/media_assets/muse/video_job/{task_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "media_assets_muse_video_job"
+    },
+    {
+      "path": "/api/media_assets/muse/video_job/{task_id}/cancel",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "media_assets_muse_video_job_cancel"
+    },
+    {
+      "path": "/api/media_assets/{asset_id}",
+      "methods": [
+        "PATCH"
+      ],
+      "endpoint": "media_asset_update"
+    },
+    {
+      "path": "/api/media_assets/{asset_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "media_asset_delete"
+    },
+    {
+      "path": "/api/media_assets/{asset_id}/poster",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "media_asset_poster"
+    },
+    {
+      "path": "/api/media_assets/{asset_id}/file",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "media_asset_serve"
+    },
+    {
+      "path": "/api/platforms/douyin/publish/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "douyin_publish_status"
+    },
+    {
+      "path": "/api/platforms/douyin/publish/ai_copy",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "douyin_publish_ai_copy"
+    },
+    {
+      "path": "/api/platforms/douyin/publish/titles",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "douyin_publish_titles"
+    },
+    {
+      "path": "/api/platforms/douyin/publish/rewrite",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "douyin_publish_rewrite"
+    },
+    {
+      "path": "/api/platforms/douyin/publish/compliance",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "douyin_publish_compliance"
+    },
+    {
+      "path": "/api/platforms/douyin/publish/submit",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "douyin_publish_submit"
+    },
+    {
+      "path": "/api/platforms/douyin/publish/history",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "douyin_publish_history"
+    },
+    {
+      "path": "/api/platforms/douyin/publish/drafts",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "douyin_drafts_list"
+    },
+    {
+      "path": "/api/platforms/douyin/publish/drafts",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "douyin_drafts_save"
+    },
+    {
+      "path": "/api/platforms/douyin/publish/drafts/{draft_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "douyin_drafts_delete"
+    },
+    {
+      "path": "/api/manifest/compile",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "api_compile_manifest"
+    },
+    {
+      "path": "/api/auth/pats",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "api_list_pats"
+    },
+    {
+      "path": "/api/auth/pats",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "api_create_pat"
+    },
+    {
+      "path": "/api/auth/pats/{token_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "api_revoke_pat"
+    },
+    {
+      "path": "/api/demo/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "api_demo_sandbox_status"
+    },
+    {
+      "path": "/api/demo/seed-sandbox",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "api_seed_demo_sandbox"
+    },
+    {
+      "path": "/api/publish/schema",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "publish_flow_schema"
+    },
+    {
+      "path": "/api/publish/faststart",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "publish_flow_faststart"
+    },
+    {
+      "path": "/api/publish/preflight",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "publish_flow_preflight"
+    },
+    {
+      "path": "/api/insights/calendar",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_publish_calendar"
+    },
+    {
+      "path": "/api/insights/summary",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_dashboard_summary"
+    },
+    {
+      "path": "/api/insights/episode-review",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_episode_review"
+    },
+    {
+      "path": "/api/insights/archive-notes/{item_key}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_archive_note_route"
+    },
+    {
+      "path": "/api/insights/archive-notes/{item_key}",
+      "methods": [
+        "PUT"
+      ],
+      "endpoint": "put_archive_note_route"
+    },
+    {
+      "path": "/api/publish/jobs",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "create_publish_jobs_route"
+    },
+    {
+      "path": "/api/publish/jobs",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_publish_jobs_route"
+    },
+    {
+      "path": "/api/publish/jobs/reconcile",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "reconcile_publish_jobs_route"
+    },
+    {
+      "path": "/api/publish/jobs/{job_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_publish_job_detail_route"
+    },
+    {
+      "path": "/api/publish/jobs/{job_id}/confirm",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "confirm_publish_job_route"
+    },
+    {
+      "path": "/api/publish/jobs/{job_id}/cancel",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "cancel_publish_job_route"
+    },
+    {
+      "path": "/api/publish/jobs/{job_id}/dispatch",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "dispatch_publish_job_route"
+    },
+    {
+      "path": "/api/publish/jobs/{job_id}/verify",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "verify_publish_job_route"
+    },
+    {
+      "path": "/api/publish/handoffs",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_publish_handoffs_route"
+    },
+    {
+      "path": "/api/publish/handoffs/{handoff_id}/close",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "close_publish_handoff_route"
+    },
+    {
+      "path": "/api/creator/insights/resolve",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "resolve"
+    },
+    {
+      "path": "/api/creator/insights/snapshots",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "snapshot"
+    },
+    {
+      "path": "/api/creator/insights/snapshot",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "snapshot"
+    },
+    {
+      "path": "/api/creator/insights/analyze",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "analyze"
+    },
+    {
+      "path": "/api/creator/insights/snapshots/persist",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "persist_snapshot"
+    },
+    {
+      "path": "/api/creator/insights/snapshots",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_snapshots"
+    },
+    {
+      "path": "/api/creator/insights/snapshots/{snapshot_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_snapshot"
+    },
+    {
+      "path": "/api/creator/insights/snapshots/{snapshot_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "delete_snapshot"
+    },
+    {
+      "path": "/api/creator/ai/models",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "judge_models"
+    },
+    {
+      "path": "/api/creator/ai/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "ai_status"
+    },
+    {
+      "path": "/api/creator/ai/judge",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "judge"
+    },
+    {
+      "path": "/api/creator/ai/analyze",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "analyze"
+    },
+    {
+      "path": "/api/creator/ai/history",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_history"
+    },
+    {
+      "path": "/api/creator/ai/history/{report_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_history"
+    },
+    {
+      "path": "/api/creator/ai/history/{report_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "delete_history"
+    },
+    {
+      "path": "/api/creator/ai/replay",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "replay"
+    },
+    {
+      "path": "/api/overview",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_overview"
+    },
+    {
+      "path": "/{spa_path:path}",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "endpoint": "_spa_fallback"
+    }
+  ],
+  "exports": [
+    "AIChatIn",
+    "AIPersonaIn",
+    "ANALYTICS_METRICS",
+    "AccountIn",
+    "AccountPatch",
+    "AccountRevealIn",
+    "AddRoomIn",
+    "AdminBatchResetQuotaIn",
+    "AdminBatchUserStatusIn",
+    "AdminBatchUserVipIn",
+    "AdminCreateUserIn",
+    "AdminUpdateUserIn",
+    "AdminUpdateUserVipIn",
+    "Alerter",
+    "AnalyzeIn",
+    "Annotated",
+    "Any",
+    "ApiCryptoMiddleware",
+    "AuthLoginIn",
+    "AuthRegisterIn",
+    "AutoDmCfgIn",
+    "AutoDmDryRunIn",
+    "AutoReplier",
+    "AutoReplyIn",
+    "AutoReplyResolveIn",
+    "AutoReplyRunIn",
+    "BaseModel",
+    "BatchParseIn",
+    "BeforeValidator",
+    "BulkSendIn",
+    "CORSMiddleware",
+    "Callable",
+    "CampaignCreateIn",
+    "CampaignDispatchIn",
+    "CampaignUpdateIn",
+    "ChangePasswordIn",
+    "Client16688",
+    "CollectorManager",
+    "CommentAIConfigIn",
+    "CommentAIPreviewIn",
+    "CommentAIRecognizeVideoIn",
+    "CommentAIResolveIn",
+    "CommentAIScanIn",
+    "CommentAITargetToggleIn",
+    "DEEPSEEK_BASE",
+    "DEEPSEEK_MODELS",
+    "DEFAULT_GATEWAY",
+    "DeepSeekLoginIn",
+    "DeepSeekModelsIn",
+    "DeepSeekSmsIn",
+    "DeepSeekSmsLoginIn",
+    "DeepSeekTokenIn",
+    "DefaultRoomsIn",
+    "Dict",
+    "DownloadIn",
+    "DriverCreateIn",
+    "DriverImportIn",
+    "DriverUpdateIn",
+    "EventBus",
+    "FastAPI",
+    "Field",
+    "FileResponse",
+    "FingerprintIn",
+    "FollowAddIn",
+    "FollowImportIn",
+    "FollowRemoveIn",
+    "FollowUpdateIn",
+    "GithubImportIn",
+    "HTMLResponse",
+    "HTTPException",
+    "IMDeleteIn",
+    "IMPinIn",
+    "IMSyncConvIn",
+    "IMSyncIn",
+    "ImResolveIn",
+    "ImSessionImportIn",
+    "ImSessionImportStrong",
+    "ImWsStartIn",
+    "ImportIn",
+    "JSONResponse",
+    "LLMCallError",
+    "LeadCampaignCreateIn",
+    "LeadCampaignUpdateIn",
+    "LeadGenerateDraftsIn",
+    "LeadPublishIn",
+    "LeadScanIn",
+    "LeadStatusIn",
+    "LeadVideoBatchCommentIn",
+    "LeadVideoDiscoverIn",
+    "LibraryAddIn",
+    "LibraryImportIn",
+    "LibraryRemoveIn",
+    "LibrarySaveIn",
+    "LibraryStartIn",
+    "LibraryUpdateIn",
+    "List",
+    "LiveHub",
+    "LiveResolveIn",
+    "LlmChatIn",
+    "LlmKeyIn",
+    "LlmModelIn",
+    "LlmProviderIn",
+    "LlmRevealIn",
+    "LotteryEvaluateIn",
+    "LotteryJoinIn",
+    "MarketInstallIn",
+    "MatrixDispatchIn",
+    "Optional",
+    "OrderedDict",
+    "OtherVideoPreviewBatchIn",
+    "OtherVideoPublishBatchIn",
+    "OtherVideoSearchIn",
+    "Path",
+    "PcSessionIn",
+    "PluginConfigIn",
+    "PluginInstallIn",
+    "PluginPolicyIn",
+    "ProbeIn",
+    "ProfileHookIn",
+    "RankCastIn",
+    "RecordCleanupIn",
+    "RecordDeleteIn",
+    "RecordMergeIn",
+    "RecordStartIn",
+    "RecordStopIn",
+    "Request",
+    "RequestBodyLimitMiddleware",
+    "RulesIn",
+    "SETTINGS_BOUNDS",
+    "SETTINGS_ENUMS",
+    "ScaffoldIn",
+    "ScheduleIn",
+    "SecurityHeadersMiddleware",
+    "Settings",
+    "SettingsPatch",
+    "SimEndIn",
+    "SimStartIn",
+    "SimTurnIn",
+    "SpeakerAnalyzeIn",
+    "StaticFiles",
+    "StrangerCreateProbeIn",
+    "StreamingResponse",
+    "SyncImPersonaIn",
+    "TaskSyncIn",
+    "TenantScopeMiddleware",
+    "TokenAuthMiddleware",
+    "Tuple",
+    "UbItemIn",
+    "UbTaskIn",
+    "UbTasksIn",
+    "Union",
+    "WebhookTurnIn",
+    "_AUTO_REPLY_FIELD_GLOBAL_PATH",
+    "_BARE_IDENT_RE",
+    "_CTX_CHAR_LIMIT",
+    "_DESKTOP_SESSIONS",
+    "_DOUYIN_CDN_DOMAINS",
+    "_DS_CAP_DEFAULT",
+    "_DS_TTL_DEFAULT",
+    "_EXPIRED_PARAM_RE",
+    "_EXPORT_TABLES",
+    "_FEED_CACHE",
+    "_FEED_CACHE_MAX",
+    "_FEED_CACHE_TTL",
+    "_GATE_STATUS",
+    "_GH_SAFE_RE",
+    "_GIFT_CAT_CACHE",
+    "_GIFT_CAT_TTL",
+    "_IMError",
+    "_IMPORT_ZIP_MAX_BYTES",
+    "_LEGACY_PLUGIN_ALIASES",
+    "_LEGACY_PLUGIN_IDS",
+    "_LE_ORIG_LIFESPAN",
+    "_LE_ROUTE_PATHS",
+    "_LE_STATE",
+    "_LIKE_CACHE",
+    "_LIKE_TTL",
+    "_LOGIN_SESSION_COOKIES",
+    "_MAX_PLUGIN_HTTP_BYTES",
+    "_OFFICIAL_SUITE_IDS",
+    "_PLATFORM_LABELS",
+    "_PLAY_FORBIDDEN_HINTS",
+    "_PLUGIN_HTTP_SEMAPHORE",
+    "_PROXY_STREAM_MAX_BYTES",
+    "_PROXY_STREAM_MAX_CONCURRENCY",
+    "_PROXY_STREAM_QUEUE_TIMEOUT",
+    "_PROXY_STREAM_SEM",
+    "_RANK_DEMO_USERS",
+    "_SEC_UID_PREFIX",
+    "_SHORT_URL_FAIL_HINT",
+    "_STATIC",
+    "_UB_MAX_ITEMS",
+    "_UB_TERMINAL",
+    "_UID_MAP_FILE",
+    "_XLSX_MAX_ROWS",
+    "_account_basic_identity",
+    "_account_or_409",
+    "_account_platform",
+    "_acct_setting_path",
+    "_al",
+    "_an",
+    "_analyzer",
+    "_anchor_live_room",
+    "_as_bool_or_400",
+    "_assert_llm_key_owner",
+    "_assert_slider_session_owner",
+    "_auto_replier",
+    "_aw",
+    "_bind_qr_fingerprint",
+    "_bool_parser_optional",
+    "_build_lead_radar",
+    "_bus",
+    "_cf_aware_http_exception_handler",
+    "_classify_detail_fail",
+    "_comment_ai",
+    "_current_user",
+    "_default_account",
+    "_default_im_account",
+    "_default_rooms_ids",
+    "_default_rooms_key",
+    "_desktop_session",
+    "_detail_audit_log",
+    "_detail_fail_text",
+    "_ds_ensure_models",
+    "_ds_ensure_provider",
+    "_ds_limits",
+    "_ds_provider",
+    "_enforce_desktop_session_cap",
+    "_enforce_im_send_gate",
+    "_enrich_gift",
+    "_ensure_default_deepseek_proxy",
+    "_ensure_user_plugin_access",
+    "_escape_like",
+    "_expand_short_url",
+    "_expire_mfa",
+    "_export",
+    "_filter_llm_credentials_for_user",
+    "_first_url",
+    "_follow_feed_once",
+    "_forbidden_signals",
+    "_free_cdp_port",
+    "_get_16688_client",
+    "_gh_ref_safe",
+    "_gh_repo_name_safe",
+    "_gift_catalog_cached",
+    "_guard_messages",
+    "_guest_admin_fallback_allowed",
+    "_guest_daily_limit",
+    "_has_login_cookie",
+    "_idx_auth",
+    "_idx_body",
+    "_idx_cors",
+    "_idx_crypto",
+    "_idx_scope",
+    "_idx_sec",
+    "_im_account_cookies",
+    "_im_cleanup_conversations",
+    "_im_clients",
+    "_im_error_handler",
+    "_im_last_sync",
+    "_im_send_gate",
+    "_im_session_import_core",
+    "_im_ws_client",
+    "_import_desktop_session",
+    "_import_qr_account",
+    "_is_expired_url",
+    "_kick_im_sync_after_login",
+    "_le_autodm_send",
+    "_le_autodm_step",
+    "_le_cfg",
+    "_le_cfg_effective",
+    "_le_engine_lifespan",
+    "_le_engine_loop",
+    "_le_keep",
+    "_le_lottery_step",
+    "_le_managers_rooms",
+    "_le_meta",
+    "_le_new_routes",
+    "_le_refresh_moderators",
+    "_le_rights_data",
+    "_le_room_tick",
+    "_le_should_log",
+    "_le_wa",
+    "_lead_radar",
+    "_link_anchor",
+    "_live_call",
+    "_llm_crypto_status",
+    "_llm_probe_loop",
+    "_load_uid_map",
+    "_log",
+    "_log_im_send_blocked",
+    "_logcfg",
+    "_lreg",
+    "_lrt",
+    "_maintenance_loop",
+    "_market_dir",
+    "_match_brief",
+    "_match_hints",
+    "_match_target",
+    "_merge_like_count",
+    "_mgr",
+    "_mkt",
+    "_mstoken_public",
+    "_mw_cls",
+    "_mw_count",
+    "_mw_name",
+    "_mw_order",
+    "_name",
+    "_official_enabled",
+    "_official_of",
+    "_on_task_state",
+    "_outbound_bot",
+    "_peek_account",
+    "_peek_zip_plugin_id",
+    "_permission_error_handler",
+    "_platform_label",
+    "_play_error_reason",
+    "_plugin_actor",
+    "_plugin_http_getter",
+    "_plugin_installer_owner",
+    "_pm",
+    "_qr_fingerprint",
+    "_rebind_account_runtime",
+    "_recorder",
+    "_register_routes",
+    "_reject_plugin_code",
+    "_require_admin",
+    "_require_admin_plugin",
+    "_require_aweme",
+    "_require_feature",
+    "_require_slider_user",
+    "_resolve_cookie_file",
+    "_resolve_diag",
+    "_resolve_market_zip",
+    "_resolve_plugin_id",
+    "_resolve_share_id",
+    "_resolve_share_match",
+    "_resolve_target",
+    "_room_guard_uids",
+    "_safe_stat_int",
+    "_safe_subdir_parts",
+    "_sanitize_plugin_row_for_user",
+    "_save_uid_map",
+    "_scan_messages",
+    "_sched_runtime",
+    "_schedule_cfg",
+    "_schedule_loop",
+    "_schedule_path",
+    "_schedule_state",
+    "_scoped_ai_user_key",
+    "_seed_official_market_reviews",
+    "_send_blockers",
+    "_set_installer_owner_safe",
+    "_set_pending_owner_safe",
+    "_settings",
+    "_share_fail_cl",
+    "_slim_aweme",
+    "_slim_room",
+    "_sms_err_detail",
+    "_spa_fallback",
+    "_state",
+    "_stop_account_runtime",
+    "_stop_official_host",
+    "_store",
+    "_stream_with_ssrf_guard",
+    "_sup",
+    "_sweep_desktop_sessions",
+    "_sync_default_manager",
+    "_system_probe_account",
+    "_tenant_scope",
+    "_thumb_room",
+    "_ub_flatten",
+    "_ub_item_state",
+    "_ub_out",
+    "_ub_posts_diff",
+    "_ub_task_state",
+    "_uid_map_path",
+    "_upstream_status",
+    "_validate_auto_reply_fields",
+    "_verify_account_owner",
+    "_wa",
+    "_xlsx_cell",
+    "account_im_check",
+    "account_im_session_clear",
+    "account_im_session_diag",
+    "account_im_session_import",
+    "account_login_check",
+    "account_material",
+    "account_proxy_check",
+    "account_refresh_profile",
+    "account_tasks",
+    "account_tasks_sync",
+    "add_account",
+    "admin_batch_reset_quota_api",
+    "admin_batch_set_user_status_api",
+    "admin_batch_set_user_vip_api",
+    "admin_create_user",
+    "admin_delete_user",
+    "admin_list_users",
+    "admin_set_user_vip_api",
+    "admin_update_user",
+    "ai_analyze",
+    "ai_analyze_custom",
+    "ai_chat",
+    "ai_chat_clear",
+    "ai_chat_history",
+    "ai_chat_sessions",
+    "ai_persona",
+    "ai_report",
+    "ai_report_del",
+    "ai_reports",
+    "ai_schedule",
+    "ai_set_persona",
+    "ai_stats",
+    "ai_tasks",
+    "alerts_recent",
+    "alerts_rules",
+    "alerts_scan",
+    "alerts_set_rules",
+    "alerts_status",
+    "alerts_sync_defaults",
+    "all_managers",
+    "analytics_growth",
+    "analytics_rank_diff",
+    "analytics_series",
+    "analytics_summary",
+    "analytics_top_gifts",
+    "analytics_top_speakers",
+    "anamod",
+    "annotations",
+    "app",
+    "as_bool",
+    "async_chat_batch",
+    "async_room_info",
+    "async_rooms",
+    "asynccontextmanager",
+    "asyncio",
+    "auth_change_password",
+    "auth_live_cancel",
+    "auth_live_start",
+    "auth_live_status",
+    "auth_login",
+    "auth_me",
+    "auth_official_cancel",
+    "auth_official_poll",
+    "auth_official_start",
+    "auth_pc_import",
+    "auth_pc_probe",
+    "auth_protocol_cancel",
+    "auth_protocol_import",
+    "auth_protocol_mfa_send",
+    "auth_protocol_mfa_verify",
+    "auth_protocol_nudge",
+    "auth_protocol_sessions",
+    "auth_protocol_sms_login",
+    "auth_protocol_sms_mfa_send",
+    "auth_protocol_sms_mfa_verify",
+    "auth_protocol_sms_retry",
+    "auth_protocol_sms_send",
+    "auth_protocol_sms_start",
+    "auth_protocol_sms_verify_qr_poll",
+    "auth_protocol_sms_verify_qr_start",
+    "auth_protocol_start",
+    "auth_protocol_status",
+    "auth_qr_cancel",
+    "auth_qr_import",
+    "auth_qr_start",
+    "auth_qr_status",
+    "auth_register",
+    "auth_status",
+    "awamod",
+    "aweme_comments",
+    "bool_parser",
+    "capability_live",
+    "capability_probe_run",
+    "chatamod",
+    "chatmod",
+    "client_for",
+    "close_http",
+    "collector_add",
+    "collector_default_rooms",
+    "collector_del",
+    "collector_healthcheck",
+    "collector_purge_offline",
+    "collector_rooms",
+    "collector_set_default_rooms",
+    "collector_start_feed",
+    "collector_status",
+    "collector_stop_all",
+    "comment_ai_config",
+    "comment_ai_discover",
+    "comment_ai_other_videos_preview_batch",
+    "comment_ai_other_videos_publish_batch",
+    "comment_ai_other_videos_search",
+    "comment_ai_pending",
+    "comment_ai_preview",
+    "comment_ai_recognize_video",
+    "comment_ai_resolve",
+    "comment_ai_scan",
+    "comment_ai_status",
+    "comment_ai_target_toggle",
+    "contextlib",
+    "creator_history_api",
+    "csv",
+    "deepseek_add_token",
+    "deepseek_fetch_models",
+    "deepseek_login",
+    "deepseek_session_delete",
+    "deepseek_sessions",
+    "deepseek_sms_login",
+    "deepseek_sms_send",
+    "deepseek_status",
+    "delete_account",
+    "delete_ad_slot",
+    "delete_self_product",
+    "dispatch_matrix_tasks",
+    "download_media",
+    "drop_session",
+    "emit_event",
+    "event_registry",
+    "events",
+    "events_coverage",
+    "export_audit_csv_api",
+    "export_data",
+    "feat",
+    "features",
+    "feed",
+    "fetch_and_save_account_profile",
+    "get_16688_balance",
+    "get_16688_config",
+    "get_16688_goods",
+    "get_ad_slot",
+    "get_alerter",
+    "get_audit_logs_api",
+    "get_audit_stats_api",
+    "get_crypto_manager",
+    "get_current_user",
+    "get_http",
+    "get_mall_config",
+    "get_manager",
+    "get_matrix_summary",
+    "get_self_product",
+    "get_session",
+    "get_store",
+    "get_supervisor",
+    "get_user_vip_api",
+    "guest_status",
+    "health",
+    "healthz",
+    "hot_search",
+    "httpx",
+    "im_accounts",
+    "im_auto_reply",
+    "im_auto_reply_dry_run",
+    "im_auto_reply_pending",
+    "im_auto_reply_resolve",
+    "im_auto_reply_run",
+    "im_auto_reply_set",
+    "im_conversation_delete",
+    "im_conversation_pin",
+    "im_conversations",
+    "im_dm_stats",
+    "im_messages",
+    "im_resolve_peers",
+    "im_send",
+    "im_send_bulk",
+    "im_send_gates",
+    "im_send_to_uid",
+    "im_session_import_any",
+    "im_stranger_create_probe",
+    "im_sync",
+    "im_sync_conversation",
+    "im_ws_start",
+    "im_ws_status",
+    "im_ws_stop",
+    "image_text_detail",
+    "import_account",
+    "io",
+    "json",
+    "le_auto_dm_dry_run",
+    "le_auto_dm_get",
+    "le_auto_dm_put",
+    "le_engine_status",
+    "le_live_gifts",
+    "le_live_moderators",
+    "le_lottery_auto_put",
+    "le_lottery_evaluate",
+    "le_lottery_log",
+    "leads_batch_comment_videos",
+    "leads_create_campaign",
+    "leads_delete_campaign",
+    "leads_discover_videos",
+    "leads_funnel",
+    "leads_generate_drafts",
+    "leads_generate_profile_hook",
+    "leads_list_campaigns",
+    "leads_list_items",
+    "leads_presets",
+    "leads_publish",
+    "leads_scan_campaign",
+    "leads_sync_im_persona",
+    "leads_update_campaign",
+    "leads_update_item_status",
+    "library_clear",
+    "library_delete",
+    "library_export",
+    "library_get",
+    "library_import",
+    "library_list",
+    "library_save",
+    "library_stats",
+    "lifespan",
+    "list_account_fingerprints",
+    "list_accounts",
+    "list_ad_slots",
+    "list_self_products",
+    "list_sessions",
+    "live_audience_rank",
+    "live_cart",
+    "live_cart_analytics",
+    "live_cart_export",
+    "live_cast_router",
+    "live_chat",
+    "live_chat_send",
+    "live_chat_stream",
+    "live_dress_list",
+    "live_follow_add",
+    "live_follow_check",
+    "live_follow_feed",
+    "live_follow_history",
+    "live_follow_import",
+    "live_follow_list",
+    "live_follow_remove",
+    "live_follow_update",
+    "live_gift_catalog",
+    "live_interaction_info",
+    "live_library",
+    "live_library_add",
+    "live_library_import",
+    "live_library_remove",
+    "live_library_start",
+    "live_library_update",
+    "live_lottery",
+    "live_lottery_auto",
+    "live_lottery_info",
+    "live_lottery_join",
+    "live_paygrade_seats",
+    "live_play_url",
+    "live_product",
+    "live_push_router",
+    "live_rank_cast",
+    "live_rank_cast_start",
+    "live_rank_cast_status",
+    "live_rank_cast_stop",
+    "live_rank_router",
+    "live_record_cleanup",
+    "live_record_delete",
+    "live_record_file",
+    "live_record_files",
+    "live_record_merge",
+    "live_record_sessions",
+    "live_record_start",
+    "live_record_status",
+    "live_record_stop",
+    "live_resolve_room",
+    "live_room_info",
+    "live_setting",
+    "live_share_info",
+    "live_speakers",
+    "live_speakers_analyze",
+    "live_thumb_frames",
+    "live_thumb_start",
+    "live_thumb_status",
+    "live_thumb_stop",
+    "live_user_status",
+    "live_wish_list",
+    "livemod",
+    "llm_add_key",
+    "llm_add_model",
+    "llm_add_provider",
+    "llm_chain",
+    "llm_chat",
+    "llm_chat_json",
+    "llm_clear_probe_log",
+    "llm_delete_key",
+    "llm_delete_model",
+    "llm_delete_provider",
+    "llm_health",
+    "llm_keys",
+    "llm_probe_all",
+    "llm_probe_key",
+    "llm_probe_provider",
+    "llm_providers",
+    "llm_reveal_key",
+    "llm_set_key_state",
+    "llm_update_model",
+    "llm_update_provider",
+    "logging",
+    "me_cached",
+    "me_content",
+    "me_identity",
+    "media_download_file",
+    "media_proxy_stream",
+    "mstoken_refresh",
+    "mstoken_status",
+    "normalize_room_ids",
+    "open_http",
+    "os",
+    "outbound_calls_list",
+    "outbound_campaigns_create",
+    "outbound_campaigns_delete",
+    "outbound_campaigns_dispatch",
+    "outbound_campaigns_list",
+    "outbound_campaigns_update",
+    "outbound_drivers_create",
+    "outbound_drivers_delete",
+    "outbound_drivers_import",
+    "outbound_drivers_import_file",
+    "outbound_drivers_list",
+    "outbound_drivers_template_csv",
+    "outbound_drivers_update",
+    "outbound_presets",
+    "outbound_sim_end",
+    "outbound_sim_start",
+    "outbound_sim_turn",
+    "outbound_stats",
+    "outbound_webhook_turn",
+    "parse_media",
+    "patch_account",
+    "play_candidates_mod",
+    "plugins_action",
+    "plugins_admin_policy",
+    "plugins_catalog",
+    "plugins_disable",
+    "plugins_enable",
+    "plugins_events",
+    "plugins_get",
+    "plugins_health",
+    "plugins_import_github",
+    "plugins_import_local",
+    "plugins_install",
+    "plugins_list",
+    "plugins_market",
+    "plugins_market_ai",
+    "plugins_market_check",
+    "plugins_market_install",
+    "plugins_market_one",
+    "plugins_reload",
+    "plugins_scaffold",
+    "plugins_set_config",
+    "plugins_ui",
+    "plugins_ui_panel",
+    "plugins_uninstall",
+    "plugins_upgrade",
+    "probe_live",
+    "put_session",
+    "rank_cross_room",
+    "rank_gifts",
+    "rank_probe",
+    "rank_room",
+    "re",
+    "remove_manager",
+    "render_index",
+    "reveal_account",
+    "router",
+    "runtime_http",
+    "runtime_limiters",
+    "runtime_queue",
+    "runtime_status",
+    "save_16688_config",
+    "scan_credentials",
+    "schedule_run_now",
+    "schedule_set",
+    "schedule_status",
+    "search",
+    "security_public_key",
+    "set_account_fingerprint",
+    "set_alerter",
+    "set_bus",
+    "set_default_account",
+    "set_mall_config",
+    "set_manager",
+    "settings_get",
+    "settings_panel",
+    "settings_patch",
+    "settings_reset",
+    "store",
+    "sync_16688_to_mall",
+    "test_16688_connection",
+    "threading",
+    "time",
+    "upsert_ad_slot",
+    "upsert_self_product",
+    "urljoin",
+    "urlparse",
+    "user_batch_task_items",
+    "user_batch_tasks_query",
+    "user_batch_tasks_upsert",
+    "user_favorites",
+    "user_mixes",
+    "user_posts",
+    "user_profile",
+    "user_resolve",
+    "uuid",
+    "verify_official_asset",
+    "verify_official_cancel_api",
+    "verify_official_complete_api",
+    "verify_official_page_html",
+    "verify_official_ucall_api",
+    "verify_slider_complete",
+    "verify_slider_poll",
+    "verify_slider_start",
+    "video_batch_parse",
+    "video_detail",
+    "wamod",
+    "websearch_api"
+  ]
+}

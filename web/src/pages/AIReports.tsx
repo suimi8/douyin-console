@@ -78,7 +78,7 @@ type ReportMode = 'preset' | 'custom'
 
 export default function AIReports() {
   // 订阅语言切换：让 t() 的文案随中/EN 切换重渲染
-  useLang()
+  const lang = useLang()
   const { activeAccountId: accountId } = useAccount()
   const [step, setStep] = useState<ReportStepId>('mode')
   const [reportMode, setReportMode] = useState<ReportMode>('preset')
@@ -237,58 +237,56 @@ export default function AIReports() {
     () => [
       {
         id: 'mode',
-        title: '校验模型就绪与选择分析方式',
+        title: t('opsEx.air.s1Title'),
         desc: llmReady
           ? reportMode === 'preset'
-            ? `模型已就绪 (${availableLlmCount}) · 已选预设带货分析任务`
-            : `模型已就绪 (${availableLlmCount}) · 已选自由提问定制分析`
-          : '请先配置并启用至少 1 个可用 AI 大模型提供商',
+            ? t('opsEx.air.s1DescPreset', { n: availableLlmCount })
+            : t('opsEx.air.s1DescCustom', { n: availableLlmCount })
+          : t('opsEx.air.s1DescNeed'),
         done: step1Done,
         unlocked: true,
-        badge: llmReady ? `${availableLlmCount} 个模型` : '未就绪',
+        badge: llmReady ? t('opsEx.air.s1BadgeOk', { n: availableLlmCount }) : t('opsEx.air.s1BadgeWait'),
       },
       {
         id: 'config',
-        title: '配置数据范围与输出格式',
+        title: t('opsEx.air.s2Title'),
         desc:
           reportMode === 'custom'
             ? cPrompt.trim()
-              ? `已填提问 · 范围 ${cScope} · 窗口 ${cMinutes || '1440'} 分钟`
-              : '填写自由提问 Prompt、采集范围与时间窗口'
-            : '选择预设带货分析任务、输出格式与数据时间窗口',
+              ? t('opsEx.air.s2DescCustomOk', { scope: cScope, min: cMinutes || '1440' })
+              : t('opsEx.air.s2DescCustomWait')
+            : t('opsEx.air.s2DescPreset'),
         done: step2Done,
         unlocked: step1Done,
-        lockReason: '请先在第 1 步确认至少有 1 个可用的 AI 模型提供商',
-        badge: reportMode === 'custom' ? (cPrompt.trim() ? '已配置' : '待填提问') : '预设任务',
+        lockReason: t('opsEx.air.s2Lock'),
+        badge: reportMode === 'custom' ? (cPrompt.trim() ? t('opsEx.air.s2BadgeCfg') : t('opsEx.air.s2BadgePrompt')) : t('opsEx.air.s2BadgePreset'),
       },
       {
         id: 'run',
-        title: '执行 AI 生成报告',
+        title: t('opsEx.air.s3Title'),
         desc:
           cText || selectedId
-            ? '已生成分析结果，可继续生成或进入第 4 步审阅'
+            ? t('opsEx.air.s3DescDone')
             : reportMode === 'custom'
-              ? '发起自由提问 AI 分析并实时预览生成内容'
-              : '触发预设分析任务落库或配置定时自动分析计划',
+              ? t('opsEx.air.s3DescCustom')
+              : t('opsEx.air.s3DescPreset'),
         done: step3Done,
         unlocked: step1Done && step2Done,
-        lockReason: !step1Done
-          ? '请先完成第 1 步：校验模型就绪'
-          : '请先完成第 2 步：填写分析提问 (Prompt)',
-        badge: runCustom.busy ? '分析中…' : step3Done ? '已生成' : '待执行',
+        lockReason: !step1Done ? t('opsEx.air.s3Lock1') : t('opsEx.air.s3Lock2'),
+        badge: runCustom.busy ? t('opsEx.air.s3BadgeBusy') : step3Done ? t('opsEx.air.s3BadgeDone') : t('opsEx.air.s3BadgeWait'),
       },
       {
         id: 'review',
-        title: '审阅报告与定时计划',
-        desc: `查看报告正文、复制导出与管理历史报告 (${allRows.length} 份)`,
+        title: t('opsEx.air.s4Title'),
+        desc: t('opsEx.air.s4Desc', { n: allRows.length }),
         done: step4Done,
         unlocked: step1Done && step2Done && step3Done,
         lockReason: !step1Done
-          ? '请先完成第 1 步模型校验（或切换「自定义操作」直接审阅历史报告）'
+          ? t('opsEx.air.s4Lock1')
           : !step2Done
-            ? '请先完成第 2 步数据范围与提问配置'
-            : '请先在第 3 步执行 AI 分析（或切换「自定义操作」直接查看历史报告）',
-        badge: `${allRows.length} 份报告`,
+            ? t('opsEx.air.s4Lock2')
+            : t('opsEx.air.s4Lock3'),
+        badge: t('opsEx.air.s4Badge', { n: allRows.length }),
       },
     ],
     [
@@ -306,6 +304,7 @@ export default function AIReports() {
       selectedId,
       runCustom.busy,
       allRows.length,
+      lang,
     ],
   )
 
@@ -313,37 +312,29 @@ export default function AIReports() {
   const activeStepDef = wizardSteps[activeIdx]
 
   const stageSubtitles: Record<ReportStepId, string> = {
-    mode: '检查当前可用大模型提供商链路，并在「预设带货分析任务」与「自由提问定制分析」之间选择本次分析方式',
-    config:
-      reportMode === 'custom'
-        ? '编写分析问题（或点选快捷模板），并指定上下文采集范围、时间窗口与可选房间号'
-        : '选择预设带货分析任务、报告渲染格式（Markdown/HTML/纯文本）及采集窗口参数',
-    run:
-      reportMode === 'custom'
-        ? '核对模型就绪态与提问参数后发起自定义分析调用，并在下方实时预览生成结果'
-        : '核对预设任务配置并点击「开始分析」生成落库报告，同时可启停定时自动分析计划',
-    review: '按任务与格式筛选历史报告、查阅报告全文与复制导出，或删除不需要的旧报告',
+    mode: t('opsEx.air.subMode'),
+    config: reportMode === 'custom' ? t('opsEx.air.subCfgCustom') : t('opsEx.air.subCfgPreset'),
+    run: reportMode === 'custom' ? t('opsEx.air.subRunCustom') : t('opsEx.air.subRunPreset'),
+    review: t('opsEx.air.subReview'),
   }
 
   const pendingHint =
     step === 'mode'
-      ? '请先在 AI 模型聚合中心或系统设置中配置并启用至少 1 个大模型提供商'
+      ? t('opsEx.air.pend1')
       : step === 'config'
-        ? '请填写自由提问分析 Prompt（也可点击下方快捷提问一键填入）'
+        ? t('opsEx.air.pend2')
         : step === 'run'
-          ? reportMode === 'custom'
-            ? '请点击「开始分析」执行自由提问并生成结果'
-            : '请点击「开始分析」触发预设任务生成报告'
-          : '在下方报告列表点选任意报告即可查看全文与导出'
+          ? reportMode === 'custom' ? t('opsEx.air.pend3Custom') : t('opsEx.air.pend3Preset')
+          : t('opsEx.air.pend4')
 
   const readyHint =
     step === 'mode'
-      ? `模型链路已就绪（${availableLlmCount} 个可用），可进入第 2 步配置分析范围`
+      ? t('opsEx.air.ready1', { n: availableLlmCount })
       : step === 'config'
-        ? '数据范围与分析参数已配置完成，可进入第 3 步执行生成'
+        ? t('opsEx.air.ready2')
         : step === 'run'
-          ? '报告结果已就绪，可进入第 4 步审阅详情、复制导出或管理定时计划'
-          : '报告审阅就绪，可随时切换其他历史报告或返回发起新一轮分析'
+          ? t('opsEx.air.ready3')
+          : t('opsEx.air.ready4')
 
   const scopeLabels: Record<string, string> = {
     full: t('ai.scope.full'),
@@ -368,7 +359,7 @@ export default function AIReports() {
       <Stack>
         {/* 统一 4 步 AI 报告向导条（支持 🔒 顺序操作 / 🎛️ 自定义操作） */}
         <StepWizardBar
-          title="AI 报告分析与审阅向导"
+          title={t('opsEx.air.wizTitle')}
           steps={wizardSteps}
           activeId={step}
           onChange={setStep}
@@ -390,7 +381,7 @@ export default function AIReports() {
           actions={
             step !== 'review' && allRows.length > 0 && (flowMode === 'custom' || (step1Done && step2Done && step3Done)) ? (
               <Button size="sm" kind="ghost" onClick={() => setStep('review')}>
-                📄 直达历史报告 ({allRows.length})
+                {t('opsEx.air.jumpHistory', { n: allRows.length })}
               </Button>
             ) : null
           }
@@ -409,8 +400,8 @@ export default function AIReports() {
         {step === 'mode' && (
           <div className="wiz-panel-stage">
             <Card
-              title="1. 模型链路就绪检查"
-              subtitle="确认至少有 1 个可用的大模型提供商，方可发起 AI 生成报告"
+              title={t('opsEx.air.card1Title')}
+              subtitle={t('opsEx.air.card1Sub')}
               actions={
                 <Row gap={8}>
                   <Badge tone={llmReady ? 'ok' : 'bad'}>
@@ -419,7 +410,7 @@ export default function AIReports() {
                       : t('ai.trigger.llm_missing')}
                   </Badge>
                   <Button size="sm" kind="ghost" busy={llmQ.loading} onClick={llmQ.reload}>
-                    重新检测模型
+                    {t('opsEx.air.recheckLlm')}
                   </Button>
                 </Row>
               }
@@ -427,40 +418,40 @@ export default function AIReports() {
               {!llmReady ? (
                 <div className="errbox" role="alert">
                   <div className="errbox-hd">
-                    <strong>当前未检测到可用大模型提供商</strong>
+                    <strong>{t('opsEx.air.noLlmTitle')}</strong>
                   </div>
                   <div style={{ marginTop: 4 }}>
                     {llm.reason || t('ai.custom.need_provider')}
                   </div>
                   <div className="hstack" style={{ marginTop: 10, gap: 10, flexWrap: 'wrap' }}>
                     <Link to="/plugins/ai.proxy.hub" className="btn btn-primary btn-sm">
-                      🤖 前往 AI 模型聚合中心 (/plugins/ai.proxy.hub)
+                      {t('opsEx.air.goProxyHub')}
                     </Link>
                     <Link to="/admin/settings" className="btn btn-default btn-sm">
-                      ⚙️ 前往系统设置配置模型 (/admin/settings)
+                      {t('opsEx.air.goSettings')}
                     </Link>
                   </div>
                   {allRows.length > 0 && (
                     <div className="muted hint" style={{ marginTop: 8 }}>
-                      提示：当前已有 {allRows.length} 份历史报告，您可切换上方「🎛️ 自定义操作」直接跳至第 4 步审阅或导出历史报告。
+                      {t('opsEx.air.noLlmHistTip', { n: allRows.length })}
                     </div>
                   )}
                 </div>
               ) : (
                 <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                   <span style={{ fontSize: 13 }}>
-                    ✅ 已检测到 <strong>{availableLlmCount}</strong> 个可用模型链路，可正常执行预设分析或自由提问定制分析。
+                    {t('opsEx.air.llmOkPre')}<strong>{availableLlmCount}</strong>{t('opsEx.air.llmOkPost')}
                   </span>
                   <Link to="/plugins/ai.proxy.hub" className="muted hint">
-                    管理模型提供商 →
+                    {t('opsEx.air.manageLlm')}
                   </Link>
                 </div>
               )}
             </Card>
 
             <Card
-              title="2. 选择本次 AI 分析方式"
-              subtitle="根据业务需要选择标准化预设带货分析，或使用自由提问进行定制化洞察"
+              title={t('opsEx.air.card2Title')}
+              subtitle={t('opsEx.air.card2Sub')}
             >
               <Cols n={2}>
                 <button
@@ -478,13 +469,13 @@ export default function AIReports() {
                   }}
                 >
                   <div className="hstack" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                    <strong style={{ fontSize: 14 }}>📊 预设带货分析任务</strong>
+                    <strong style={{ fontSize: 14 }}>{t('opsEx.air.presetTitle')}</strong>
                     <Badge tone={reportMode === 'preset' ? 'ok' : 'neutral'}>
-                      {reportMode === 'preset' ? '当前已选' : '点选'}
+                      {reportMode === 'preset' ? t('opsEx.air.selected') : t('opsEx.air.pick')}
                     </Badge>
                   </div>
                   <div className="muted hint" style={{ fontSize: 12.5, lineHeight: 1.5 }}>
-                    覆盖综合/直播/作品/用户/私信/告警 6 类内置任务，支持 Markdown/HTML/纯文本多格式落库与定时自动分析计划。
+                    {t('opsEx.air.presetDesc')}
                   </div>
                 </button>
 
@@ -503,13 +494,13 @@ export default function AIReports() {
                   }}
                 >
                   <div className="hstack" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                    <strong style={{ fontSize: 14 }}>✨ 自由提问定制分析</strong>
+                    <strong style={{ fontSize: 14 }}>{t('opsEx.air.customTitle')}</strong>
                     <Badge tone={reportMode === 'custom' ? 'ok' : 'neutral'}>
-                      {reportMode === 'custom' ? '当前已选' : '点选'}
+                      {reportMode === 'custom' ? t('opsEx.air.selected') : t('opsEx.air.pick')}
                     </Badge>
                   </div>
                   <div className="muted hint" style={{ fontSize: 12.5, lineHeight: 1.5 }}>
-                    自由输入业务问题或选用快捷模板，按指定数据范围、时间窗口与直播间即时生成定制化分析结论。
+                    {t('opsEx.air.customDesc')}
                   </div>
                 </button>
               </Cols>
@@ -569,10 +560,10 @@ export default function AIReports() {
         {step === 'config' && !llmReady && (
           <div className="wiz-custom-banner">
             <span>
-              ⚠️ 当前尚未检测到可用大模型提供商，请先完成第 1 步模型配置后再执行分析。
+              {t('opsEx.air.warnNoLlm')}
             </span>
             <Button size="sm" kind="ghost" onClick={() => setStep('mode')}>
-              ← 前往第 1 步校验模型
+              {t('opsEx.air.goStep1')}
             </Button>
           </div>
         )}
@@ -580,19 +571,19 @@ export default function AIReports() {
         {step === 'run' && (!llmReady || (reportMode === 'custom' && !cPrompt.trim())) && (
           <div className="wiz-custom-banner">
             <span>
-              ⚠️ 存在未就绪的前置条件：
-              {!llmReady ? '【第 1 步 模型链路未就绪】' : ''}
-              {reportMode === 'custom' && !cPrompt.trim() ? '【第 2 步 未填写分析提问 Prompt】' : ''}
+              {t('opsEx.air.warnPrecond')}
+              {!llmReady ? t('opsEx.air.warnMiss1') : ''}
+              {reportMode === 'custom' && !cPrompt.trim() ? t('opsEx.air.warnMiss2') : ''}
             </span>
             <Row gap={8}>
               {!llmReady && (
                 <Button size="sm" kind="ghost" onClick={() => setStep('mode')}>
-                  ← 返回第 1 步
+                  {t('opsEx.air.backStep1')}
                 </Button>
               )}
               {reportMode === 'custom' && !cPrompt.trim() && (
                 <Button size="sm" kind="ghost" onClick={() => setStep('config')}>
-                  ← 返回第 2 步填写提问
+                  {t('opsEx.air.backStep2')}
                 </Button>
               )}
             </Row>
@@ -607,7 +598,7 @@ export default function AIReports() {
               subtitle={t('ai.custom.subtitle')}
               actions={
                 <Button size="sm" kind="ghost" onClick={() => setReportMode('preset')}>
-                  切换为预设带货分析
+                  {t('opsEx.air.switchPreset')}
                 </Button>
               }
             >
@@ -689,7 +680,7 @@ export default function AIReports() {
           <div className="wiz-panel-stage">
             <Card
               title={t('ai.custom.title')}
-              subtitle="核对下方提问与采集参数后点击执行，结果将实时展示并同步保留至第 4 步审阅"
+              subtitle={t('opsEx.air.customRunSub')}
               actions={
                 <Row gap={8}>
                   <Button
@@ -701,7 +692,7 @@ export default function AIReports() {
                       !llmReady
                         ? t('ai.custom.need_provider')
                         : !cPrompt.trim()
-                          ? '请先在第 2 步填写分析提问'
+                          ? t('opsEx.air.needPromptTip')
                           : t('ai.custom.run')
                     }
                     onClick={() => {
@@ -728,11 +719,11 @@ export default function AIReports() {
                   </div>
                   <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg2)' }}>
                     <div className="muted hint" style={{ fontSize: 12 }}>{t('ai.custom.minutes_label')}</div>
-                    <div style={{ fontWeight: 600, marginTop: 4 }}>{Number(cMinutes) || 1440} 分钟</div>
+                    <div style={{ fontWeight: 600, marginTop: 4 }}>{t('opsEx.air.minutesVal', { m: Number(cMinutes) || 1440 })}</div>
                   </div>
                   <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg2)' }}>
                     <div className="muted hint" style={{ fontSize: 12 }}>{t('ai.custom.room_label')}</div>
-                    <div style={{ fontWeight: 600, marginTop: 4 }}>{cRoom.trim() || '全部直播间'}</div>
+                    <div style={{ fontWeight: 600, marginTop: 4 }}>{cRoom.trim() || t('opsEx.air.allRooms')}</div>
                   </div>
                 </div>
 
@@ -740,11 +731,11 @@ export default function AIReports() {
                   <div className="hstack" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
                     <span className="muted hint" style={{ fontSize: 12 }}>{t('ai.custom.prompt_label')}</span>
                     <Button size="sm" kind="ghost" onClick={() => setStep('config')}>
-                      修改提问与范围
+                      {t('opsEx.air.editPromptBtn')}
                     </Button>
                   </div>
                   <div style={{ fontSize: 13, whiteSpace: 'pre-wrap', color: cPrompt.trim() ? 'var(--fg)' : 'var(--fg3)' }}>
-                    {cPrompt.trim() || '（尚未填写分析提问，请点击右上角「修改提问与范围」）'}
+                    {cPrompt.trim() || t('opsEx.air.noPromptYet')}
                   </div>
                 </div>
 
@@ -792,13 +783,13 @@ export default function AIReports() {
               <div className="simple-guide-text">
                 <span className="simple-guide-icon">🛠️</span>
                 <span>
-                  <strong className="simple-guide-title">预设带货分析配置：</strong>
-                  在下方选定任务类型、报告渲染格式与时间窗口后，可点击底部「下一步」进入执行确认，也可直接点「开始分析」。
+                  <strong className="simple-guide-title">{t('opsEx.air.presetCfgLead')}</strong>
+                  {t('opsEx.air.presetCfgBody')}
                 </span>
               </div>
               <div className="simple-guide-action">
                 <Button size="sm" kind="ghost" onClick={() => setReportMode('custom')}>
-                  切换为自由提问定制
+                  {t('opsEx.air.switchCustom')}
                 </Button>
               </div>
             </div>
@@ -809,14 +800,14 @@ export default function AIReports() {
               <div className="simple-guide-text">
                 <span className="simple-guide-icon">🚀</span>
                 <span>
-                  <strong className="simple-guide-title">执行预设分析与定时计划：</strong>
-                  确认下方任务参数无误后点击「开始分析」，生成落库后将自动定位到最新报告并可进入第 4 步审阅。
+                  <strong className="simple-guide-title">{t('opsEx.air.presetRunLead')}</strong>
+                  {t('opsEx.air.presetRunBody')}
                 </span>
               </div>
               <div className="simple-guide-action">
                 {selectedId && (
                   <Button size="sm" kind="primary" onClick={() => setStep('review')}>
-                    查看刚生成的报告 →
+                    {t('opsEx.air.viewNewReport')}
                   </Button>
                 )}
               </div>
@@ -861,10 +852,10 @@ export default function AIReports() {
             {!llmReady && (
               <div className="wiz-custom-banner">
                 <span>
-                  💡 当前未配置可用 AI 模型，仍可正常浏览、复制、导出和清理历史报告；如需生成新报告请前往第 1 步配置模型。
+                  {t('opsEx.air.reviewNoLlm')}
                 </span>
                 <Button size="sm" kind="ghost" onClick={() => setStep('mode')}>
-                  ← 前往第 1 步校验模型
+                  {t('opsEx.air.goStep1')}
                 </Button>
               </div>
             )}
@@ -873,14 +864,14 @@ export default function AIReports() {
             <div className="simple-kpi-strip">
               <div className="simple-kpi-items">
                 <span className="simple-kpi-item">
-                  历史报告<strong>{fmtNum(allRows.length)}</strong>
+                  {t('opsEx.air.histCountLabel')}<strong>{fmtNum(allRows.length)}</strong>
                 </span>
                 <span className="simple-kpi-item">
                   {t('ai.stat.scheduled')}
                   <strong>{scheduler?.config?.enabled ? t('ai.on') : t('ai.off')}</strong>
                 </span>
                 <span className="simple-kpi-item">
-                  调度状态
+                  {t('opsEx.air.schedStateLabel')}
                   <strong>
                     {scheduler
                       ? t('ai.stat.sched_hint', {
@@ -902,7 +893,7 @@ export default function AIReports() {
                     setStep('run')
                   }}
                 >
-                  调整定时开关 / 触发预设任务
+                  {t('opsEx.air.adjustSchedBtn')}
                 </Button>
                 <Button size="sm" kind="ghost" onClick={refreshAll}>
                   {t('ai.btn.refresh')}
@@ -912,8 +903,8 @@ export default function AIReports() {
 
             {cText && (
               <Card
-                title={`✨ 本次${t('ai.custom.title')}结果`}
-                subtitle={cPrompt.trim() ? `提问：${cPrompt.trim().slice(0, 80)}${cPrompt.trim().length > 80 ? '…' : ''}` : undefined}
+                title={t('opsEx.air.customResultTitle', { title: t('ai.custom.title') })}
+                subtitle={cPrompt.trim() ? t('opsEx.air.promptPrefix', { q: `${cPrompt.trim().slice(0, 80)}${cPrompt.trim().length > 80 ? '…' : ''}` }) : undefined}
                 actions={
                   <Row gap={8}>
                     <CopyButton text={cText} label={t('ai.custom.copy')} />
@@ -925,7 +916,7 @@ export default function AIReports() {
                         setStep('config')
                       }}
                     >
-                      继续定制提问
+                      {t('opsEx.air.continueCustom')}
                     </Button>
                   </Row>
                 }
@@ -1011,7 +1002,7 @@ export default function AIReports() {
           readyHint={readyHint}
           finishAction={
             <Button size="sm" kind="primary" onClick={() => setStep('mode')}>
-              ➕ 发起新一轮 AI 分析
+              {t('opsEx.air.newRunBtn')}
             </Button>
           }
         />

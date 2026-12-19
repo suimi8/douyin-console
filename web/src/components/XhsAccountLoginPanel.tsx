@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import QRCode from 'qrcode'
 import { ApiError, api } from '../api'
+import { t, useLang } from '../i18n'
 import { toast } from './Toast'
 import type { AccountRow } from './AccountCard'
 import {
@@ -95,6 +96,7 @@ export default function XhsAccountLoginPanel(props: {
   onOpenCookieImport?: () => void
   defaultShowQr?: boolean
 }) {
+  const lang = useLang()
   const { xhsAccounts, onImported, onOpenCookieImport, defaultShowQr = true } = props
 
   const [selectedAid, setSelectedAid] = useState<string>(xhsAccounts[0]?.account_id || '')
@@ -188,7 +190,7 @@ export default function XhsAccountLoginPanel(props: {
         error?: string
       }>('/api/platforms/xiaohongshu/protocol/qrcode', {}, undefined, 60000)
       if (!r.ok || !r.qr_id || !r.url) {
-        throw new Error(r.error || '生成协议二维码失败')
+        throw new Error(r.error || t('acctOps.xhs.qrGenFail'))
       }
       const dataUrl = await QRCode.toDataURL(r.url, { width: 220, margin: 1 })
       autoAdvSaveQrIdRef.current = ''
@@ -201,11 +203,11 @@ export default function XhsAccountLoginPanel(props: {
         confirmed: false,
         expired: false,
         userId: '',
-        detail: '请使用手机小红书 APP 扫码并在手机端点击确认登录',
+        detail: t('acctOps.xhs.qrScanDetail'),
       })
-      toast.success('已生成小红书协议登录二维码')
+      toast.success(t('acctOps.xhs.qrGenOk'))
     } catch (e) {
-      setErr(toApiErr(e, '申请小红书协议二维码失败'))
+      setErr(toApiErr(e, t('acctOps.xhs.qrReqFail')))
     } finally {
       setQrCreateBusy(false)
     }
@@ -225,15 +227,15 @@ export default function XhsAccountLoginPanel(props: {
         undefined,
         45000,
       )
-      if (!r.ok) throw new Error(r.error || '入库失败')
+      if (!r.ok) throw new Error(r.error || t('acctOps.xhs.saveFail'))
       setSavedSuccess(true)
-      toast.success(r.msg || '已加密写入小红书托管账号列表', { title: '绑定成功' })
+      toast.success(r.msg || t('acctOps.xhs.saveOk'), { title: t('acctOps.xhs.bindOkTitle') })
       setQrState(null)
       setQrLabel('')
       setStep('verify')
       onImported()
     } catch (e) {
-      setErr(toApiErr(e, '写入小红书托管账号失败'))
+      setErr(toApiErr(e, t('acctOps.xhs.saveAccountErr')))
     } finally {
       setQrSaveBusy(false)
     }
@@ -251,9 +253,9 @@ export default function XhsAccountLoginPanel(props: {
       )
       autoAdvSaveQrIdRef.current = ''
       setQrState(null)
-      toast.success(r.msg || '已重置小红书扫码会话')
+      toast.success(r.msg || t('acctOps.xhs.resetOk'))
     } catch (e) {
-      setErr(toApiErr(e, '重置扫码会话失败'))
+      setErr(toApiErr(e, t('acctOps.xhs.resetFail')))
     } finally {
       setQrResetBusy(false)
     }
@@ -269,10 +271,10 @@ export default function XhsAccountLoginPanel(props: {
         60000,
       )
       setDiagRes(r)
-      if (r.ok) toast.success(`协议引擎健康：sign_ver=${r.sign_params?.sign_ver || '?'} · mnsv2 就绪`)
-      else toast.warn(r.error || '协议引擎未完全就绪')
+      if (r.ok) toast.success(t('acctOps.xhs.diagOk'))
+      else toast.warn(r.error || t('acctOps.xhs.diagWarn'))
     } catch (e) {
-      setErr(toApiErr(e, '协议引擎体检失败'))
+      setErr(toApiErr(e, t('acctOps.xhs.diagFail')))
     } finally {
       setDiagBusy(false)
     }
@@ -280,7 +282,7 @@ export default function XhsAccountLoginPanel(props: {
 
   const handleCheckProtoStatus = async () => {
     if (!selectedAid) {
-      toast.warn('请先绑定或选择一个小红书账号')
+      toast.warn(t('acctOps.xhs.selectAcctWarn'))
       return
     }
     setProtoStatusBusy(true)
@@ -294,13 +296,13 @@ export default function XhsAccountLoginPanel(props: {
       )
       setProtoStatusRes(r)
       if (r.ok && r.logged_in) {
-        toast.success(`协议登录有效：${r.nickname || r.user_id || '已确认'}`)
+        toast.success(t('acctOps.xhs.protoLoginValid', { name: r.nickname || r.user_id || t('acctOps.xhs.confirmedFallback') }))
         onImported()
       } else {
-        toast.warn(r.error || r.reason || '当前为未登录/游客态')
+        toast.warn(r.error || r.reason || t('acctOps.xhs.guestState'))
       }
     } catch (e) {
-      setErr(toApiErr(e, '协议登录态检测失败'))
+      setErr(toApiErr(e, t('acctOps.xhs.statusCheckFail')))
     } finally {
       setProtoStatusBusy(false)
     }
@@ -308,7 +310,7 @@ export default function XhsAccountLoginPanel(props: {
 
   const handleProbeCapability = async () => {
     if (!selectedAid) {
-      toast.warn('请先绑定或选择一个小红书账号')
+      toast.warn(t('acctOps.xhs.selectAcctWarn'))
       return
     }
     setCapBusy(true)
@@ -320,10 +322,10 @@ export default function XhsAccountLoginPanel(props: {
         45000,
       )
       setCapRes(r)
-      if (r.ok && r.can_publish) toast.success(r.detail, { title: '发布通道畅通' })
-      else toast.warn(r.detail, { title: '发布通道未就绪' })
+      if (r.ok && r.can_publish) toast.success(r.detail, { title: t('acctOps.xhs.pubOkTitle') })
+      else toast.warn(r.detail, { title: t('acctOps.xhs.pubWarnTitle') })
     } catch (e) {
-      setErr(toApiErr(e, '发布通道探测失败'))
+      setErr(toApiErr(e, t('acctOps.xhs.pubProbeFail')))
     } finally {
       setCapBusy(false)
     }
@@ -339,96 +341,90 @@ export default function XhsAccountLoginPanel(props: {
     () => [
       {
         id: 'diagnose',
-        title: '协议引擎体检与备注',
-        desc: '检测 XYS_ / mnsv2 / x-s-common 与预设备注（可选）',
+        title: t('acctOps.xhs.step1Title'),
+        desc: t('acctOps.xhs.step1Desc'),
         optional: true,
         done: diagDone,
-        badge: diagDone ? '健康' : diagRes ? '待检查' : '可选',
+        badge: diagDone ? t('acctOps.xhs.badgeHealthy') : diagRes ? t('acctOps.xhs.badgeCheck') : t('acctOps.xhs.badgeOptional'),
       },
       {
         id: 'qrcode',
-        title: '生成并扫描协议二维码',
-        desc: '本机 XYS_ + X25519 协议出码并每 2s 轮询',
+        title: t('acctOps.xhs.step2Title'),
+        desc: t('acctOps.xhs.step2Desc'),
         done: qrConfirmed,
         badge: qrConfirmed
-          ? '已确认'
+          ? t('acctOps.xhs.badgeConfirmed')
           : qrState?.expired
-            ? '已过期'
+            ? t('acctOps.xhs.badgeExpired')
             : qrState?.codeStatus === 1
-              ? '待确认'
+              ? t('acctOps.xhs.badgeConfirming')
               : qrState
-                ? '等待扫码'
-                : '待出码',
+                ? t('acctOps.xhs.badgeWaiting')
+                : t('acctOps.xhs.badgeNoQr'),
       },
       {
         id: 'save',
-        title: '加密入库到账号池',
-        desc: '将扫码会话经 user/me 核验并加密写入账号库',
+        title: t('acctOps.xhs.step3Title'),
+        desc: t('acctOps.xhs.step3Desc'),
         done: saveDone,
         unlocked: qrConfirmed,
-        lockReason: '请先在第 2 步使用小红书 APP 扫码并在手机端确认登录',
-        badge: savedSuccess ? '已入库' : qrConfirmed ? '可入库' : xhsAccounts.length > 0 ? `已有 ${xhsAccounts.length} 号` : '待扫码',
+        lockReason: t('acctOps.xhs.step3Lock'),
+        badge: savedSuccess ? t('acctOps.xhs.badgeSaved') : qrConfirmed ? t('acctOps.xhs.badgeReadySave') : xhsAccounts.length > 0 ? t('acctOps.xhs.badgeHasAccts', { n: xhsAccounts.length }) : t('acctOps.xhs.badgeWaitScan'),
       },
       {
         id: 'verify',
-        title: '核验登录态与发布通道',
-        desc: '核验 user/me 真登录态及 permit 图片上传通道',
+        title: t('acctOps.xhs.step4Title'),
+        desc: t('acctOps.xhs.step4Desc'),
         done: verifyDone,
         unlocked: verifyUnlocked,
-        lockReason: '请先完成小红书账号扫码入库或导入至少 1 个小红书账号',
+        lockReason: t('acctOps.xhs.step4Lock'),
         badge: verifyDone
-          ? '全部畅通'
+          ? t('acctOps.xhs.badgeAllClear')
           : protoStatusRes?.logged_in
-            ? '已登录'
+            ? t('acctOps.xhs.badgeLoggedIn')
             : xhsAccounts.length > 0
-              ? `${xhsAccounts.length} 账号`
-              : '待绑定',
+              ? t('acctOps.xhs.badgeAcctCount', { n: xhsAccounts.length })
+              : t('acctOps.xhs.badgeUnbound'),
       },
     ],
-    [diagDone, diagRes, qrConfirmed, qrState, saveDone, savedSuccess, xhsAccounts.length, verifyDone, verifyUnlocked, protoStatusRes?.logged_in],
+    [diagDone, diagRes, qrConfirmed, qrState, saveDone, savedSuccess, xhsAccounts.length, verifyDone, verifyUnlocked, protoStatusRes?.logged_in, lang],
   )
 
   const renderDiagnosticsBadges = () =>
     diagRes ? (
       <div className="hstack" style={{ gap: 6, flexWrap: 'wrap', fontSize: 12 }}>
         <Badge tone={diagRes.ok ? 'ok' : 'warn'}>
-          {diagRes.ok ? '✓ 协议引擎健康' : '⚠ 引擎待初始化'}
+          {diagRes.ok ? t('acctOps.xhs.svcHealthy') : t('acctOps.xhs.svcInitNeeded')}
         </Badge>
         <Badge tone={diagRes.mnsv2_ready ? 'ok' : 'warn'}>
-          mnsv2: {diagRes.mnsv2_ready ? '就绪' : '未就绪'}
+          {t('acctOps.xhs.signComp', { status: diagRes.mnsv2_ready ? t('acctOps.xhs.ready') : t('acctOps.xhs.notReady') })}
         </Badge>
         <Badge tone={diagRes.xs_common_check?.ok ? 'ok' : 'warn'}>
-          x-s-common: {diagRes.xs_common_check?.ok ? '同源' : diagRes.xs_common_check?.reason || '未捕获'}
+          {t('acctOps.xhs.sessionConsist', { status: diagRes.xs_common_check?.ok ? t('acctOps.xhs.normal') : diagRes.xs_common_check?.reason || t('acctOps.xhs.pendingSync') })}
         </Badge>
-        {diagRes.sign_params?.sign_ver && (
-          <Badge tone="info">sign_ver {diagRes.sign_params.sign_ver}</Badge>
-        )}
-        {diagRes.sign_params?.web_build && (
-          <Badge tone="neutral">web_build {diagRes.sign_params.web_build}</Badge>
-        )}
         <span className="muted">
-          Cookie {diagRes.cookie_count ?? 0} 项 · web_session {diagRes.has_web_session ? '已包含' : '游客态'}
+          {t('acctOps.xhs.credSummary', { n: diagRes.cookie_count ?? 0, status: diagRes.has_web_session ? t('acctOps.xhs.badgeLoggedIn') : t('acctOps.xhs.statusGuest') })}
         </span>
       </div>
     ) : null
 
   const pendingHint =
     step === 'diagnose'
-      ? '本步为可选体检项：可先点击运行协议体检，或直接进入第 2 步生成协议二维码'
+      ? t('acctOps.xhs.guideStep1')
       : step === 'qrcode'
-        ? (qrState ? '请使用手机小红书 APP 扫描二维码并在手机端点击确认登录' : '点击「获取小红书协议二维码」开始协议登录')
+        ? (qrState ? t('acctOps.xhs.qrScanDetail') : t('acctOps.xhs.guideStep2Idle'))
         : step === 'save'
-          ? (qrConfirmed ? '点击「加密入库到我的小红书托管账号」完成保存' : '需先在第 2 步完成手机端扫码确认后才可入库')
-          : '选择小红书托管账号并依次点击「验 user/me」与「探发布通道」'
+          ? (qrConfirmed ? t('acctOps.xhs.guideStep3Ready') : t('acctOps.xhs.guideStep3Wait'))
+          : t('acctOps.xhs.guideStep4')
 
   const readyHint =
     step === 'diagnose'
-      ? '本机协议引擎健康就绪，可进入第 2 步扫码登录'
+      ? t('acctOps.xhs.readyStep1')
       : step === 'qrcode'
-        ? '手机端已确认登录，请进入第 3 步加密入库'
+        ? t('acctOps.xhs.readyStep2')
         : step === 'save'
-          ? '小红书账号已就绪，可前往第 4 步核验登录态与发布通道'
-          : 'user/me 登录态与 permit 发布通道均已验证通过'
+          ? t('acctOps.xhs.readyStep3')
+          : t('acctOps.xhs.readyStep4')
 
   return (
     <Stack gap={12}>
@@ -437,7 +433,7 @@ export default function XhsAccountLoginPanel(props: {
       <div className="wiz-shell">
         <StepWizardBar
           flowKey={FLOW_KEY}
-          title="小红书协议登录与通道核验 · 4 步向导"
+          title={t('acctOps.xhs.wizardTitle')}
           compact
           steps={wizardSteps}
           activeId={step}
@@ -445,58 +441,58 @@ export default function XhsAccountLoginPanel(props: {
           extra={
             onOpenCookieImport ? (
               <Button size="sm" kind="ghost" onClick={onOpenCookieImport}>
-                📋 改用 Cookie 导入
+                {t('acctOps.xhs.useCookieBtn')}
               </Button>
             ) : undefined
           }
         />
 
-        {/* ==================== Step 1: 协议引擎体检与备注（可选） ==================== */}
+        {/* ==================== Step 1: 登录环境体检与备注（可选） ==================== */}
         {step === 'diagnose' && (
           <div className="wiz-panel-stage">
             <StepStageBanner
               stepNumber={1}
-              title="协议引擎体检与备注（可选）"
-              subtitle="检测本机 XYS_ + mnsv2 签名引擎与 x-s-common 同源状态，并可预先设置新绑定账号的备注名"
+              title={t('acctOps.xhs.step1BannerTitle')}
+              subtitle={t('acctOps.xhs.step1BannerSub')}
               actions={
                 <Button size="sm" kind="primary" busy={diagBusy} onClick={() => void handleCheckDiagnostics()}>
-                  🩺 运行协议引擎体检
+                  {t('acctOps.xhs.runDiagBtn')}
                 </Button>
               }
             />
 
             <Card
-              title="🔬 协议引擎体检与预设备注"
-              subtitle="GET /api/platforms/xiaohongshu/protocol/diagnostics · 无需等待体检也可直接跳过进入扫码"
+              title={t('acctOps.xhs.diagCardTitle')}
+              subtitle={t('acctOps.xhs.diagCardSub')}
             >
               <Stack gap={12}>
                 {diagRes ? (
                   renderDiagnosticsBadges()
                 ) : (
                   <div className="muted" style={{ fontSize: 12.5 }}>
-                    点击上方「🩺 运行协议引擎体检」即可检查 <Mono>sign_ver</Mono>、<Mono>web_build</Mono>、<Mono>mnsv2</Mono> 与 <Mono>x-s-common</Mono> 状态。
+                    {t('acctOps.xhs.diagIdleHint')}
                   </div>
                 )}
 
                 <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
                   <div style={{ flex: '1 1 240px', maxWidth: 360 }}>
-                    <Field label="账号备注名（可选，留空自动使用小红书昵称）">
+                    <Field label={t('acctOps.xhs.labelField')}>
                       <Input
                         value={qrLabel}
                         onChange={setQrLabel}
-                        placeholder="如：小红书主号-家居测评"
+                        placeholder={t('acctOps.xhs.labelPh')}
                         disabled={qrSaveBusy}
                       />
                     </Field>
                   </div>
                   {onOpenCookieImport && (
                     <Button size="sm" kind="ghost" onClick={onOpenCookieImport}>
-                      📋 手工导入小红书 Cookie
+                      {t('acctOps.xhs.manualCookieBtn')}
                     </Button>
                   )}
                   {xhsAccounts.length > 0 && (
                     <Button size="sm" kind="ghost" onClick={() => setStep('verify')}>
-                      ⚡ 直接核验已有账号 ({xhsAccounts.length}) →
+                      {t('acctOps.xhs.verifyExistingBtn', { n: xhsAccounts.length })}
                     </Button>
                   )}
                 </div>
@@ -505,40 +501,40 @@ export default function XhsAccountLoginPanel(props: {
           </div>
         )}
 
-        {/* ==================== Step 2: 生成并扫描协议二维码 ==================== */}
+        {/* ==================== Step 2: 生成并扫描登录二维码 ==================== */}
         {step === 'qrcode' && (
           <div className="wiz-panel-stage">
             <StepStageBanner
               stepNumber={2}
-              title="生成并扫描协议二维码"
-              subtitle="纯本机 XYS_ 签名 + X25519 密钥交换出码，系统每 2 秒自动轮询确认状态，确认后自动进入入库步"
+              title={t('acctOps.xhs.step2Title')}
+              subtitle={t('acctOps.xhs.step2BannerSub')}
               actions={
                 <div className="hstack" style={{ gap: 6 }}>
                   <Button size="sm" kind="primary" busy={qrCreateBusy} onClick={() => void handleCreateQr()}>
-                    {qrState ? '🔄 刷新协议二维码' : '🔐 获取小红书协议二维码'}
+                    {qrState ? t('acctOps.xhs.refreshQrBtn') : t('acctOps.xhs.getQrBtn')}
                   </Button>
                   <Button size="sm" kind="ghost" busy={qrResetBusy} onClick={() => void handleResetQr()}>
-                    🗑 重置扫码会话
+                    {t('acctOps.xhs.resetQrBtn')}
                   </Button>
                 </div>
               }
             />
 
             <Card
-              title="🔐 小红书协议扫码登录（纯本机 API + XYS_ 签名 + X25519 密钥交换）"
-              subtitle="二维码完全在本地浏览器渲染，扫码确认后经 user/me 核验并加密写入您的「托管账号 → 小红书」"
+              title={t('acctOps.xhs.qrCardTitle')}
+              subtitle={t('acctOps.xhs.qrCardSub')}
             >
               <Stack gap={12}>
                 <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                   <Badge tone="neutral">
-                    备注名：{qrLabel.trim() ? qrLabel.trim() : '自动使用小红书昵称'}
+                    {t('acctOps.xhs.labelPrefix', { label: qrLabel.trim() ? qrLabel.trim() : t('acctOps.xhs.autoNickname') })}
                   </Badge>
                   <Button size="sm" kind="ghost" onClick={() => setStep('diagnose')}>
-                    修改备注
+                    {t('acctOps.xhs.editLabelBtn')}
                   </Button>
                   {onOpenCookieImport && (
                     <Button size="sm" kind="ghost" onClick={onOpenCookieImport}>
-                      📋 手工导入小红书 Cookie
+                      {t('acctOps.xhs.manualCookieBtn')}
                     </Button>
                   )}
                 </div>
@@ -558,7 +554,7 @@ export default function XhsAccountLoginPanel(props: {
                   >
                     <img
                       src={qrState.dataUrl}
-                      alt="小红书协议登录二维码"
+                      alt={t('acctOps.xhs.qrImgAlt')}
                       style={{
                         width: 210,
                         height: 210,
@@ -581,19 +577,19 @@ export default function XhsAccountLoginPanel(props: {
                         }
                       >
                         {qrState.confirmed
-                          ? '✓ 手机端已确认'
+                          ? t('acctOps.xhs.phoneConfirmed')
                           : qrState.expired
-                            ? '二维码已过期'
+                            ? t('acctOps.xhs.qrExpired')
                             : qrState.codeStatus === 1
-                              ? '已扫码，请在手机确认'
-                              : '等待小红书 APP 扫码…'}
+                              ? t('acctOps.xhs.scannedConfirm')
+                              : t('acctOps.xhs.waitXhsScan')}
                       </Badge>
                       {qrState.userId && <Mono>{qrState.userId}</Mono>}
                     </div>
                     <div className="muted" style={{ fontSize: 12.5 }}>{qrState.detail}</div>
                     {qrState.confirmed && (
                       <Button size="sm" kind="primary" onClick={() => setStep('save')}>
-                        前往第 3 步：加密入库到账号池 →
+                        {t('acctOps.xhs.goStep3Btn')}
                       </Button>
                     )}
                   </div>
@@ -602,13 +598,13 @@ export default function XhsAccountLoginPanel(props: {
                     <div className="simple-guide-text">
                       <span className="simple-guide-icon">📱</span>
                       <div>
-                        <strong className="simple-guide-title">准备生成小红书协议登录二维码</strong>
-                        <div>点击上方「🔐 获取小红书协议二维码」后，打开手机小红书 APP 扫一扫并点击确认。</div>
+                        <strong className="simple-guide-title">{t('acctOps.xhs.readyGenTitle')}</strong>
+                        <div>{t('acctOps.xhs.readyGenDesc')}</div>
                       </div>
                     </div>
                     <div className="simple-guide-action">
                       <Button size="sm" kind="primary" busy={qrCreateBusy} onClick={() => void handleCreateQr()}>
-                        🔐 立即生成二维码
+                        {t('acctOps.xhs.genNowBtn')}
                       </Button>
                     </div>
                   </div>
@@ -623,13 +619,13 @@ export default function XhsAccountLoginPanel(props: {
           <div className="wiz-panel-stage">
             <StepStageBanner
               stepNumber={3}
-              title="加密入库到账号池"
-              subtitle="调用 POST /api/platforms/xiaohongshu/protocol/save 将已确认的扫码会话安全写入当前租户小红书账号池"
+              title={t('acctOps.xhs.step3Title')}
+              subtitle={t('acctOps.xhs.step3BannerSub')}
             />
 
             <Card
-              title="💾 确认备注并加密入库"
-              subtitle="入库成功后将自动跳转至第 4 步核验 user/me 登录态与 permit 发布通道"
+              title={t('acctOps.xhs.saveCardTitle')}
+              subtitle={t('acctOps.xhs.saveCardSub')}
             >
               <Stack gap={12}>
                 {!qrConfirmed && (
@@ -639,25 +635,25 @@ export default function XhsAccountLoginPanel(props: {
                       <div>
                         <strong className="simple-guide-title">
                           {savedSuccess
-                            ? '本次会话已完成协议账号入库'
+                            ? t('acctOps.xhs.alreadySavedTitle')
                             : flowMode === 'custom'
-                              ? '自定义模式前置提醒：协议二维码尚未在手机端确认'
-                              : '协议二维码尚未在手机端确认'}
+                              ? t('acctOps.xhs.customNoConfirm')
+                              : t('acctOps.xhs.noConfirmTitle')}
                         </strong>
                         <div>
                           {savedSuccess
-                            ? '您可以直接前往第 4 步核验登录态与发布通道，或返回第 2 步继续绑定更多账号。'
-                            : '请先在第 2 步生成协议二维码并用小红书 APP 扫码确认，确认后即可点击下方入库按钮。'}
+                            ? t('acctOps.xhs.alreadySavedDesc')
+                            : t('acctOps.xhs.noConfirmDesc')}
                         </div>
                       </div>
                     </div>
                     <div className="simple-guide-action">
                       <Button size="sm" kind="default" onClick={() => setStep('qrcode')}>
-                        ← 前往第 2 步扫码
+                        {t('acctOps.xhs.backStep2Btn')}
                       </Button>
                       {verifyUnlocked && (
                         <Button size="sm" kind="primary" onClick={() => setStep('verify')}>
-                          前往第 4 步核验 →
+                          {t('acctOps.xhs.goStep4Btn')}
                         </Button>
                       )}
                     </div>
@@ -666,20 +662,20 @@ export default function XhsAccountLoginPanel(props: {
 
                 {qrConfirmed && (
                   <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
-                    <Badge tone="ok">✓ 手机端已确认登录</Badge>
+                    <Badge tone="ok">{t('acctOps.xhs.phoneConfirmedOk')}</Badge>
                     {qrState?.userId && <Mono>{qrState.userId}</Mono>}
                     <span className="muted" style={{ fontSize: 12.5 }}>
-                      可微调下方备注名后点击加密入库
+                      {t('acctOps.xhs.tweakLabelHint')}
                     </span>
                   </div>
                 )}
 
                 <div style={{ maxWidth: 380 }}>
-                  <Field label="账号备注名（可选，留空自动使用小红书昵称）">
+                  <Field label={t('acctOps.xhs.labelField')}>
                     <Input
                       value={qrLabel}
                       onChange={setQrLabel}
-                      placeholder="如：小红书主号-家居测评"
+                      placeholder={t('acctOps.xhs.labelPh')}
                       disabled={qrSaveBusy}
                     />
                   </Field>
@@ -691,13 +687,13 @@ export default function XhsAccountLoginPanel(props: {
                     kind="primary"
                     busy={qrSaveBusy}
                     disabled={!qrConfirmed || qrSaveBusy}
-                    title={!qrConfirmed ? '请先完成第 2 步手机端扫码确认' : undefined}
+                    title={!qrConfirmed ? t('acctOps.xhs.needStep2Title') : undefined}
                     onClick={() => void handleSaveQrAccount()}
                   >
-                    🔐 加密入库到我的小红书托管账号
+                    {t('acctOps.xhs.saveToPoolBtn')}
                   </Button>
                   <Button size="sm" kind="ghost" busy={qrResetBusy} onClick={() => void handleResetQr()}>
-                    🗑 重置扫码会话
+                    {t('acctOps.xhs.resetQrBtn')}
                   </Button>
                 </div>
               </Stack>
@@ -710,13 +706,13 @@ export default function XhsAccountLoginPanel(props: {
           <div className="wiz-panel-stage">
             <StepStageBanner
               stepNumber={4}
-              title="核验登录态与发布通道"
-              subtitle="选择已入库的小红书托管账号，实时验证 user/me 真登录态与 permit 图片上传发布通道"
+              title={t('acctOps.xhs.step4Title')}
+              subtitle={t('acctOps.xhs.step4BannerSub')}
             />
 
             <Card
-              title="🔬 小红书协议引擎与发布通道体检"
-              subtitle="核验本机 XYS_ + mnsv2 签名引擎、账号 user/me 真登录态及 permit 图片上传通道"
+              title={t('acctOps.xhs.verifyCardTitle')}
+              subtitle={t('acctOps.xhs.verifyCardSub')}
               actions={
                 <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
                   {xhsAccounts.length > 0 && (
@@ -732,7 +728,7 @@ export default function XhsAccountLoginPanel(props: {
                     </div>
                   )}
                   <Button size="sm" kind="ghost" busy={diagBusy} onClick={() => void handleCheckDiagnostics()}>
-                    🩺 协议体检
+                    {t('acctOps.xhs.diagBtnShort')}
                   </Button>
                   <Button
                     size="sm"
@@ -741,7 +737,7 @@ export default function XhsAccountLoginPanel(props: {
                     disabled={!selectedAid}
                     onClick={() => void handleCheckProtoStatus()}
                   >
-                    🔑 验 user/me
+                    {t('acctOps.xhs.verifyLoginBtn')}
                   </Button>
                   <Button
                     size="sm"
@@ -750,7 +746,7 @@ export default function XhsAccountLoginPanel(props: {
                     disabled={!selectedAid}
                     onClick={() => void handleProbeCapability()}
                   >
-                    ⚡ 探发布通道
+                    {t('acctOps.xhs.probePubBtn')}
                   </Button>
                 </div>
               }
@@ -762,18 +758,18 @@ export default function XhsAccountLoginPanel(props: {
                       <span className="simple-guide-icon">⚠️</span>
                       <div>
                         <strong className="simple-guide-title">
-                          {flowMode === 'custom' ? '自定义模式前置提醒：暂无已托管的小红书账号' : '账号池中暂无小红书托管账号'}
+                          {flowMode === 'custom' ? t('acctOps.xhs.customNoAccts') : t('acctOps.xhs.noAcctsTitle')}
                         </strong>
-                        <div>请先通过第 2~3 步完成协议扫码入库，或手工导入小红书 Cookie 后即可核验登录态与发布通道。</div>
+                        <div>{t('acctOps.xhs.noAcctsDesc')}</div>
                       </div>
                     </div>
                     <div className="simple-guide-action">
                       <Button size="sm" kind="primary" onClick={() => setStep('qrcode')}>
-                        ← 前往第 2 步扫码登录
+                        {t('acctOps.xhs.backStep2Login')}
                       </Button>
                       {onOpenCookieImport && (
                         <Button size="sm" kind="ghost" onClick={onOpenCookieImport}>
-                          📋 导入 Cookie
+                          {t('acctOps.xhs.importCookieShort')}
                         </Button>
                       )}
                     </div>
@@ -782,7 +778,7 @@ export default function XhsAccountLoginPanel(props: {
 
                 {xhsAccounts.length > 0 && !diagRes && !protoStatusRes && !capRes && (
                   <div className="muted" style={{ fontSize: 12.5 }}>
-                    点击右上角「🔑 验 user/me」与「⚡ 探发布通道」按钮即可验证当前小红书账号的真登录态与图文发布能力。
+                    {t('acctOps.xhs.verifyIdleHint')}
                   </div>
                 )}
 
@@ -792,11 +788,11 @@ export default function XhsAccountLoginPanel(props: {
                   <Stack gap={4}>
                     <div className="hstack" style={{ gap: 8, flexWrap: 'wrap', fontSize: 12.5 }}>
                       <Badge tone={protoStatusRes.logged_in ? 'ok' : 'warn'}>
-                        {protoStatusRes.logged_in ? '✓ user/me 已登录' : '⚠ user/me 未登录 / 游客态'}
+                        {protoStatusRes.logged_in ? t('acctOps.xhs.acctLoggedIn') : t('acctOps.xhs.acctGuest')}
                       </Badge>
                       {protoStatusRes.nickname && <strong>{protoStatusRes.nickname}</strong>}
                       {protoStatusRes.red_id && (
-                        <span className="muted">小红书号 <Mono>{protoStatusRes.red_id}</Mono></span>
+                        <span className="muted">{t('acctOps.xhs.redIdLabel')} <Mono>{protoStatusRes.red_id}</Mono></span>
                       )}
                       {protoStatusRes.user_id && <Mono>{protoStatusRes.user_id}</Mono>}
                       {(protoStatusRes.error || protoStatusRes.reason) && (
@@ -805,7 +801,7 @@ export default function XhsAccountLoginPanel(props: {
                     </div>
                     {protoStatusRes.desc && (
                       <div className="muted" style={{ fontSize: 12 }}>
-                        简介：{protoStatusRes.desc}
+                        {t('acctOps.xhs.bioPrefix', { desc: protoStatusRes.desc })}
                       </div>
                     )}
                   </Stack>
@@ -814,7 +810,7 @@ export default function XhsAccountLoginPanel(props: {
                 {capRes && (
                   <div className="hstack" style={{ gap: 8, flexWrap: 'wrap', fontSize: 12.5 }}>
                     <Badge tone={capRes.ok && capRes.can_publish ? 'ok' : capRes.ok ? 'warn' : 'bad'}>
-                      {capRes.ok && capRes.can_publish ? '✓ permit 发布通道畅通' : '⚠ 发布通道不可用'}
+                      {capRes.ok && capRes.can_publish ? t('acctOps.xhs.pubOkBadge') : t('acctOps.xhs.pubBadBadge')}
                     </Badge>
                     <span className="muted">{capRes.detail}</span>
                   </div>
@@ -840,7 +836,7 @@ export default function XhsAccountLoginPanel(props: {
                 disabled={!selectedAid}
                 onClick={() => void handleCheckProtoStatus()}
               >
-                🔑 验 user/me
+                {t('acctOps.xhs.verifyLoginBtn')}
               </Button>
               <Button
                 size="sm"
@@ -849,7 +845,7 @@ export default function XhsAccountLoginPanel(props: {
                 disabled={!selectedAid}
                 onClick={() => void handleProbeCapability()}
               >
-                ⚡ 探发布通道
+                {t('acctOps.xhs.probePubBtn')}
               </Button>
             </div>
           }

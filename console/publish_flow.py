@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 
 from . import accounts as acc_mod
 from . import media_library as ml_mod
+from . import media_preflight as mp_mod
 from .platforms import douyin_publish as dy_pub
 from .platforms import normalize_platform_id, xhs_studio
 from .platforms.xhs_protocol import XHSProtocolSession
@@ -170,8 +171,12 @@ def evaluate_publish_preflight(
 
     # ---------------- 第 2 步：准备媒体素材 ----------------
     step2_issues: List[str] = []
+    media_warnings: List[str] = []
+    non_faststart_assets: List[Dict[str, Any]] = []
+    cover_advice: Optional[Dict[str, Any]] = None
     refs = [str(x).strip() for x in (media_refs or []) if str(x).strip()]
     resolved_kinds: List[str] = []
+    first_image_fp: Any = None
     if not refs:
         if ptype == "video":
             step2_issues.append("请先准备 1 段视频素材（可从素材库选用、本地上传或 Muse 一键生成视频）")
@@ -182,8 +187,25 @@ def evaluate_publish_preflight(
     else:
         for idx, ref in enumerate(refs, 1):
             try:
-                kind, _fp = ml_mod.resolve_any_media_for_owner(owner_id, ref)
+                kind, fp = ml_mod.resolve_any_media_for_owner(owner_id, ref)
                 resolved_kinds.append(kind)
+                if kind == "video":
+                    chk = mp_mod.check_mp4_faststart(str(fp))
+                    if chk.get("faststart") is False:
+                        aid = fp.stem if getattr(fp, "stem", "").startswith("ma_") else ""
+                        non_faststart_assets.append({
+                            "ref": ref,
+                            "asset_id": aid,
+                            "file_name": fp.name,
+                            "moov_offset": chk.get("moov_offset"),
+                            "mdat_offset": chk.get("mdat_offset"),
+                            "reason": chk.get("reason") or "",
+                        })
+                        media_warnings.append(
+                            f"视频素材「{fp.name}」未启用 MP4 faststart（moov 位于尾部），小红书/抖音上传时可能转码失败或不出表单，建议先执行 faststart 无损优化"
+                        )
+                elif kind == "image" and first_image_fp is None:
+                    first_image_fp = fp
             except FileNotFoundError:
                 step2_issues.append(f"第 {idx} 个媒体素材不存在或无权访问")
             except ValueError as exc:
@@ -208,15 +230,36 @@ def evaluate_publish_preflight(
                 elif has_i and len(resolved_kinds) > int(rule["max_daily_images"]):
                     step2_issues.append(f"日常图片模式最多支持 {rule['max_daily_images']} 张图片")
 
+    cover_fp_for_check: Any = None
     if (cover_ref or "").strip():
         try:
-            ckind, _cfp = ml_mod.resolve_any_media_for_owner(owner_id, cover_ref.strip())
+            ckind, cfp = ml_mod.resolve_any_media_for_owner(owner_id, cover_ref.strip())
             if ckind != "image":
                 step2_issues.append("自定义封面必须是图片素材")
+            else:
+                cover_fp_for_check = cfp
         except FileNotFoundError:
             step2_issues.append("所选自定义封面不存在或无权访问")
         except ValueError as exc:
             step2_issues.append(f"自定义封面无效：{exc}")
+    elif first_image_fp is not None:
+        cover_fp_for_check = first_image_fp
+
+    if cover_fp_for_check is not None:
+        dim_info = mp_mod.inspect_image_dimensions(str(cover_fp_for_check), platform=pid)
+        if dim_info.get("ok"):
+            plat_adv = dim_info.get("advice")
+            cover_advice = {
+                "width": dim_info["width"],
+                "height": dim_info["height"],
+                "ratio": dim_info["ratio"],
+                "orientation": dim_info["orientation"],
+                "advice": plat_adv,
+            }
+            if isinstance(plat_adv, dict) and not plat_adv.get("suitable", True):
+                hint = str(plat_adv.get("hint") or "").strip()
+                if hint:
+                    media_warnings.append(hint)
 
     step2_done = step1_done and len(step2_issues) == 0
 
@@ -280,6 +323,7 @@ def evaluate_publish_preflight(
             "done": step2_done,
             "unlocked": step1_done,
             "issues": step2_issues if step1_done else ["请先完成第 1 步：账号与发布形态"],
+            "warnings": media_warnings,
         },
         {
             "id": "copy",
@@ -312,4 +356,10 @@ def evaluate_publish_preflight(
         "compliance": compliance,
         "scheduled_at": sched_norm,
         "rule": rule,
+        "warnings": media_warnings,
+        "media_preflight": {
+            "non_faststart_assets": non_faststart_assets,
+            "cover_advice": cover_advice,
+            "warnings": media_warnings,
+        },
     }

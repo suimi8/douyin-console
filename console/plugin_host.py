@@ -82,6 +82,7 @@ from urllib.parse import urlparse
 
 from . import netguard
 from . import plugin_ui as pui
+from . import plugin_isolation as piso
 from .events import Event, EventBus, known_event
 from .plugin_manifest import (ID_RE, PERMISSIONS, PLATFORM_VERSION,
                               ManifestError, PROTECTED_SETTINGS, Validation,
@@ -284,6 +285,8 @@ _PLUGIN_SAFE_TABLES = frozenset({
     "im_reply_log",
     "collection_tasks",
     "cursors",
+    "auto_edit_projects",
+    "auto_edit_jobs",
 })
 
 # CRIT-06: read_setting 禁止插件读取的敏感键片段
@@ -752,6 +755,14 @@ class PluginContext:
             eff_owner = str(cur_user.get("id") or "").strip()
         elif in_http and not cur_user:
             eff_owner = ""
+        elif (
+            isinstance(cur_user, dict)
+            and str(cur_user.get("role") or "") == "admin"
+            and str(cur_user.get("id") or "").strip()
+        ):
+            eff_owner = self.installer_owner or "admin"
+        elif prev is not None and prev.is_admin:
+            eff_owner = self.installer_owner or "admin"
         else:
             eff_owner = self.installer_owner
         # HD-01: 记录插件读取账号列表的持久化审计流水
@@ -979,7 +990,7 @@ class PluginRecord:
                  "last_error", "last_error_at", "crashes", "handler_errors",
                  "audit_errors", "validation", "subs", "dynamic_subs",
                  "stop_event", "enabled", "run_hook", "task_name", "unhandled",
-                 "review", "installer_owner", "sandbox")
+                 "review", "installer_owner", "sandbox", "teardown_lock")
 
     def __init__(self, plugin_id: str, manifest: Dict[str, Any], kind: str,
                  source: str, root: Optional[Path] = None):
@@ -1015,6 +1026,7 @@ class PluginRecord:
         self.review: Dict[str, Any] = {}
         # P4: opt-in 子进程句柄; None = 原来的同进程路径 (现有插件全是 None)
         self.sandbox: Any = None
+        self.teardown_lock = asyncio.Lock()
 
     @property
     def isolation(self) -> str:
@@ -1147,6 +1159,39 @@ class PluginManager:
         if not self.sandbox_enabled():
             return False
         return rec.isolation == "subprocess"
+
+    # ------------------------------------------------------------ 文件沙箱
+    def fs_sandbox_enabled(self) -> bool:
+        """第三方插件强制文件系统/进程 hook 沙箱 (默认开启)。"""
+        return bool(self.cfg("plugins.fs_sandbox_enabled", True))
+
+    def _make_fs_sandbox(self, rec: PluginRecord, root: Path) -> Optional[Any]:
+        """为 installed/ 下的第三方插件构建 import 期文件沙箱。
+
+        白名单、官方市场插件与开关关闭时返回 None (不接入)。
+        注意这是"能力收口"层: 只在模块 import/exec 期间生效, 不是恶意代码
+        防御 (真隔离走 isolation=subprocess)。
+        """
+        if not self.fs_sandbox_enabled():
+            return None
+        pid = str(rec.plugin_id)
+        wl = self.cfg("plugins.fs_sandbox_whitelist", []) or []
+        if pid in wl or self._is_official_market_plugin(pid):
+            return None
+        try:
+            root_abs = Path(root).resolve()
+            under_install = self.install_dir().resolve() in root_abs.parents
+        except (OSError, TypeError, ValueError):
+            return None
+        if not under_install:
+            return None
+        from .plugins.sandbox import PluginFSSandbox
+        return PluginFSSandbox(
+            pid, root_abs,
+            extra_denied=[REPO_ROOT / "console" / "data",
+                          REPO_ROOT / "console" / "plugins",
+                          REPO_ROOT / "console" / "auth.py",
+                          REPO_ROOT / "console" / "auth_qr_browser.py"])
 
     def load_timeout(self) -> float:
         """P2-11: 模块顶层代码 (exec/import) 的执行超时 (秒)。
@@ -1565,6 +1610,16 @@ class PluginManager:
                 raise PluginLoadError(
                     "manifest 的 plugin_id=%r 与 zip 内 %r 不一致"
                     % (manifest.get("plugin_id"), pid))
+            if manifest is None and isinstance(desc.get("manifest"), dict):
+                known_zip = set(self.records) | {
+                    d.get("plugin_id") for d in self.discover()
+                    if d.get("plugin_id") and d.get("plugin_id") != pid
+                }
+                vz = validate_manifest(desc["manifest"], known_plugin_ids=known_zip)
+                if not vz.ok:
+                    await self.audit(str(pid), "plugin.invalid_manifest",
+                                     {"errors": vz.errors}, blocking=True)
+                    raise ManifestError("清单校验失败", vz.errors)
             self._extract_zip(zp, str(pid))
         pid = (manifest or {}).get("plugin_id") or (desc or {}).get("plugin_id")
         if not pid:
@@ -1672,7 +1727,9 @@ class PluginManager:
         raw = manifest if manifest is not None else found.get("manifest")
         known = set(self.records) | {d.get("plugin_id") for d in self.discover()
                                      if d.get("plugin_id") and d.get("plugin_id") != pid}
-        v = validate_manifest(raw, known_plugin_ids=known)
+        allow_internal = manifest is None and found.get("kind") == "directory"
+        v = validate_manifest(raw, known_plugin_ids=known,
+                              allow_internal=allow_internal)
         if not v.ok:
             self.stats["failed"] += 1
             await self.audit(pid, "plugin.invalid_manifest", {"errors": v.errors},
@@ -1692,11 +1749,48 @@ class PluginManager:
                       "trust": "full_trust" if self.full_trust() else "declared",
                       "full_trust": self.full_trust(),
                       "validated_at": time.time()}
+        # 记录**原始**清单里的 isolation 声明。清单校验会把缺失的 isolation
+        # 补成 "inprocess", 所以只能用校验前的 raw 判定"到底有没有声明" ——
+        # 否则审计与强制隔离都分不清"没声明"(该提示补声明) 和
+        # "显式声明了 inprocess"(明确拒绝)。
+        rec.review["isolation_declared"] = bool(
+            isinstance(raw, dict) and str(raw.get("isolation") or "").strip())
         if root is None:
             # zip: 先解包再加载
             root = self._extract_zip(Path(found["source"]), pid)
             rec.root = root
             rec.kind = "zip"
+        # 强制隔离 (enforce 模式): 非官方插件必须声明可验证的隔离边界,
+        # 否则 **fail-closed** —— 拒绝加载并写审计, 绝不降级放行。
+        # 官方插件与 audit 模式的行为与今天完全一致 (一行不变)。
+        if self.isolation_policy() == piso.POLICY_ENFORCE:
+            dec = self._isolation_decision(rec, raw_manifest=raw)
+            if dec.blocked:
+                self.stats["failed"] += 1
+                rec.state = "blocked"
+                rec.last_error = dec.reason
+                rec.last_error_at = time.time()
+                rec.review["failed_reason"] = "isolation_blocked"
+                rec.review["isolation"] = dec.public()
+                self.records[pid] = rec
+                await self.audit(pid, "plugin.isolation_blocked",
+                                 {"error": dec.reason,
+                                  "reason_code": dec.reason_code,
+                                  "policy": dec.policy,
+                                  "declared": dec.declared,
+                                  "source": rec.source},
+                                 blocking=True)
+                self.publish_state(rec, "blocked", dec.reason)
+                await self._persist(rec, state="blocked")
+                raise PluginLoadError(dec.reason)
+            # container 声明: 本机没有可验证的容器运行时, 统一按宿主拉起的
+            # 子进程执行 (子进程侧再叠文件系统白名单)。这里改写生效模型,
+            # 让后面 _use_sandbox / unload / disable 的子进程分支全部成立,
+            # 避免"声明了容器却实际同进程裸跑"这种假隔离。
+            if rec.isolation == piso.ISOLATION_CONTAINER:
+                rec.review["isolation_declared"] = piso.ISOLATION_CONTAINER
+                rec.review["isolation_effective"] = piso.ISOLATION_SUBPROCESS
+                rec.manifest["isolation"] = piso.ISOLATION_SUBPROCESS
         # P4 (opt-in): 清单声明 isolation=subprocess 且 plugins.sandbox_enabled
         # 为真时才分叉; 其余插件在这里**原样**继续走同进程 _import_entry。
         if self._use_sandbox(rec):
@@ -1717,6 +1811,7 @@ class PluginManager:
             await self._persist(rec, state="broken")
             raise
         self.records[pid] = rec
+        self._audit_isolation_metadata(rec)
         self.stats["loaded"] += 1
         rec.state = "loaded"
         rec.loaded_at = time.time()
@@ -1732,15 +1827,73 @@ class PluginManager:
         self.publish_state(rec, "loaded")
         return self.summary(rec)
 
+    def _is_official_market_plugin(self, plugin_id: str) -> bool:
+        """Official plugins are root entries in the market, not imported/remote entries."""
+        raw = self.cfg("plugins.market_dir", "console/plugins/market")
+        root = Path(str(raw))
+        root = root if root.is_absolute() else (REPO_ROOT / root)
+        for name in (plugin_id, plugin_id.replace(".", "-")):
+            if (root / name / MANIFEST_NAME).is_file() or (root / ("%s.zip" % name)).is_file():
+                return True
+        try:
+            return any(entry.is_dir() and self._describe_dir(entry).get("plugin_id") == plugin_id
+                       for entry in root.iterdir() if (entry / MANIFEST_NAME).is_file())
+        except OSError:
+            return False
+
+    def isolation_policy(self) -> str:
+        """强制隔离策略模式: ``audit`` (只审计) 或 ``enforce`` (强制阻断)。"""
+        mode = str(self.cfg("plugins.enforce_isolation", "audit") or "audit")
+        mode = mode.strip().lower()
+        return mode if mode in piso.POLICY_MODES else piso.POLICY_AUDIT
+
+    def _isolation_decision(self, rec: PluginRecord,
+                            raw_manifest: Optional[Dict[str, Any]] = None
+                            ) -> piso.IsolationDecision:
+        """对一个插件做隔离判定 (纯函数; 官方插件一律豁免)。
+
+        ``raw_manifest`` 传**校验前**的原始 manifest: 清单校验会把缺失的
+        ``isolation`` 补成 ``"inprocess"``, 用校验后的值就分不清
+        "没声明"(该提示补声明) 与 "显式声明了 inprocess"(明确拒绝)。
+        """
+        mf = raw_manifest if isinstance(raw_manifest, dict) else rec.manifest
+        return piso.evaluate(mf, rec.root,
+                             policy=self.isolation_policy(),
+                             official=self._is_official_market_plugin(rec.plugin_id),
+                             plugin_id=rec.plugin_id,
+                             sandbox_enabled=self.sandbox_enabled())
+
+    def _audit_isolation_metadata(self, rec: PluginRecord) -> None:
+        """Warn only: preserve existing plugin loading behavior by default."""
+        if not bool(self.cfg("plugins.audit_unclassified_isolation", True)):
+            return
+        # 用**原始**清单的声明判定 (校验后的 manifest 总有 isolation="inprocess"),
+        # 否则"没声明"与"显式声明 inprocess"分不开, 审计会永远沉默。
+        declared = bool(rec.review.get("isolation_declared"))
+        if not declared and not self._is_official_market_plugin(rec.plugin_id):
+            self.audit(rec.plugin_id, "plugin.isolation_unclassified", {
+                "source": rec.source, "warning": "非官方插件未声明 isolation，继续使用现有默认 inprocess",
+            })
+
     # ------------------------------------------------------------ 子进程加载
     def _make_sandbox(self, rec: PluginRecord):
+
         """建一个子进程句柄 (真 ctx: 权限/审计/高危闸门都在宿主侧再校验)。"""
         from .plugin_sandbox import SandboxProcess
         ctx = self._context(rec)
+        # 强制隔离 (enforce 模式): 把文件系统白名单 spec 交给子进程, 子进程侧
+        # 装审计钩子 (真执行)。audit 模式 / 官方插件 -> None = 行为完全不变。
+        spec = None
+        if self.isolation_policy() == piso.POLICY_ENFORCE:
+            spec = piso.build_fs_guard_spec(
+                rec.manifest, rec.root or Path("."),
+                policy=self.isolation_policy(),
+                sandbox_enabled=self.sandbox_enabled())
         return SandboxProcess(self, rec.plugin_id, rec.root or Path("."),
                               rec.manifest, ctx,
                               timeout=self.sandbox_timeout(),
-                              mem_mb=self.sandbox_mem_mb())
+                              mem_mb=self.sandbox_mem_mb(),
+                              fs_guard_spec=spec)
 
     async def _load_subprocess_plugin(self, rec: PluginRecord, root: Path,
                                       m: Dict[str, Any]) -> Dict[str, Any]:
@@ -1786,6 +1939,7 @@ class PluginManager:
             await self._persist(rec, state="broken")
             raise
         self.records[pid] = rec
+        self._audit_isolation_metadata(rec)
         self.stats["loaded"] += 1
         rec.state = "loaded"
         rec.loaded_at = time.time()
@@ -1821,6 +1975,18 @@ class PluginManager:
             raise PluginLoadError("插件加载超时 (%.0fs)" % timeout)
 
     async def _import_entry(self, rec: PluginRecord, root: Path) -> None:
+        # 文件沙箱: 只包住模块顶层代码的 exec/import 期 (与补丁生命周期
+        # 严格成对, finally 一定恢复原函数, 不影响宿主其余运行时)。
+        fs_sb = self._make_fs_sandbox(rec, root)
+        if fs_sb is not None:
+            fs_sb.install()
+        try:
+            await self._import_entry_inner(rec, root)
+        finally:
+            if fs_sb is not None:
+                fs_sb.uninstall()
+
+    async def _import_entry_inner(self, rec: PluginRecord, root: Path) -> None:
         entry = str(rec.manifest.get("entrypoint") or "")
         mod_path, attr = entry.split(":", 1) if ":" in entry else (entry, None)
         mod_name = "dyplugin_%s" % re_sub(rec.plugin_id)
@@ -2000,6 +2166,16 @@ class PluginManager:
         rec = self.get_record(plugin_id)
         if not rec:
             raise PluginLoadError("插件未加载: %s" % plugin_id)
+        async with rec.teardown_lock:
+            if rec.state == "disabled" and persist:
+                # 前一次禁用可能是 persist=False，显式禁用仍须落库。
+                await self._persist(rec, state="disabled")
+            elif rec.state not in ("disabled", "unloaded"):
+                await self._disable(rec, persist)
+            return self.summary(rec)
+
+    async def _disable(self, rec: PluginRecord, persist: bool) -> None:
+        was_enabled = rec.enabled
         rec.enabled = False
         rec.stop_event.set()
         for sub in rec.subs + rec.dynamic_subs:
@@ -2009,14 +2185,15 @@ class PluginManager:
                 pass
         rec.subs = []
         rec.dynamic_subs = []
-        await self._stop_task(rec)
+        await self._stop_task(rec, was_enabled=was_enabled)
         rec.state = "disabled"
-        try:
-            await self._call_hook(rec, "on_disable")
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            rec.last_error = "on_disable: %s" % exc
+        if rec.sandbox is None:
+            try:
+                await self._call_hook(rec, "on_disable")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                rec.last_error = "on_disable: %s" % exc
         self.stats["disabled"] += 1
         if persist:
             await self._persist(rec, state="disabled")
@@ -2025,45 +2202,34 @@ class PluginManager:
                          {"version": rec.manifest.get("version"),
                           "persist": bool(persist)},
                          blocking=True)
-        return self.summary(rec)
 
     async def unload(self, plugin_id: str) -> Dict[str, Any]:
         """卸载: 禁用 + on_unload + 释放模块引用。"""
         rec = self.get_record(plugin_id)
         if not rec:
             return {"ok": True, "plugin_id": plugin_id, "message": "本来就没加载"}
-        was_enabled = rec.enabled
-        if was_enabled:
-            await self.disable(plugin_id, persist=False)
-        # P4: 子进程必须在停机前收到 on_unload (只调用一次), 关停后再补一次兜底 stop
-        if rec.isolation == "subprocess" and rec.sandbox is not None:
-            if rec.sandbox.is_running:
+        async with rec.teardown_lock:
+            if rec.state == "unloaded":
+                return self.summary(rec)
+            if rec.enabled:
+                await self._disable(rec, persist=False)
+            elif rec.sandbox is not None and (rec.state != "disabled"
+                                              or rec.sandbox.is_running):
+                # 子进程在 load 时就已受监管，即使从未启用也要停止监管和进程。
+                await self._stop_task(rec, was_enabled=False)
+            if rec.sandbox is None:
                 try:
-                    await rec.sandbox.call_lifecycle("on_unload",
-                                                     timeout=self.hook_timeout())
+                    await self._call_hook(rec, "on_unload")
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
                     rec.last_error = "on_unload: %s" % exc
-        else:
-            try:
-                await self._call_hook(rec, "on_unload")
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                rec.last_error = "on_unload: %s" % exc
-        if rec.isolation == "subprocess" and rec.sandbox is not None:
-            try:
-                await asyncio.wait_for(rec.sandbox.stop(),
-                                       timeout=self.hook_timeout() + 1)
-            except Exception:
-                pass
             rec.sandbox = None
-        rec.instance = None
-        rec.module = None
-        rec.state = "unloaded"
-        self._drop_modules(rec)
-        return self.summary(rec)
+            rec.instance = None
+            rec.module = None
+            rec.state = "unloaded"
+            self._drop_modules(rec)
+            return self.summary(rec)
 
     def _drop_modules(self, rec: PluginRecord) -> None:
         """把插件的模块从 sys.modules 里摘掉, 便于 reload 拿到新代码。"""
@@ -2200,16 +2366,22 @@ class PluginManager:
         return await self.load_all(enable_db_state=True)
 
     async def stop_all(self, timeout: float = 5.0) -> int:
+        """停机只回收运行时，不改写下次启动时要恢复的启停配置。"""
         n = 0
         for pid in list(self.records):
             rec = self.records[pid]
             rec.stop_event.set()
-            if rec.enabled:
-                try:
+            try:
+                if rec.sandbox is not None:
+                    # load 即启动子进程；已禁用的残留句柄也释放，但不重复计数。
+                    active = rec.enabled or rec.sandbox.is_running
+                    await self.unload(pid)
+                    n += int(active)
+                elif rec.enabled:
                     await self.disable(pid, persist=False)
                     n += 1
-                except Exception:
-                    pass
+            except Exception:
+                pass
         await self.bus.drain(timeout=timeout)
         return n
 
@@ -2364,25 +2536,33 @@ class PluginManager:
             rec.state = "done"
             self.publish_state(rec, "done")
 
-    async def _stop_task(self, rec: PluginRecord) -> None:
-        # P4: on_disable 必须在进程还活着时送达 (之后 _call_hook 会静默跳过)
-        if rec.isolation == "subprocess" and rec.sandbox is not None \
-                and rec.sandbox.is_running:
-            try:
-                await rec.sandbox.call_lifecycle("on_disable",
-                                                 timeout=self.hook_timeout())
-            except Exception:
-                pass
+    async def _stop_task(self, rec: PluginRecord, *, was_enabled: bool) -> None:
+        # 先停监管，防止钩子超时或进程退出时自动拉起另一份实例。
         try:
             await self.sup.stop_one(rec.task_name, timeout=self.hook_timeout())
         except Exception:
             pass
-        if rec.isolation == "subprocess" and rec.sandbox is not None:
+        proc = rec.sandbox
+        if proc is None or not proc.is_running:
+            return
+        # 单独禁用也会销毁子进程实例，必须在这里完成该实例的卸载。
+        # 保留已停句柄供重新启用时走沙箱重启路径，不回退到宿主执行钩子。
+        hooks = ("on_disable", "on_unload") if was_enabled else ("on_unload",)
+        try:
+            for hook in hooks:
+                if not proc.is_running:
+                    break
+                try:
+                    await proc.call_lifecycle(hook, timeout=self.hook_timeout())
+                except Exception as exc:
+                    rec.last_error = "%s: %s" % (hook, exc)
+                    rec.last_error_at = time.time()
+        finally:
             try:
-                await asyncio.wait_for(rec.sandbox.stop(),
-                                       timeout=self.hook_timeout() + 1)
+                await asyncio.wait_for(proc.stop(), timeout=self.hook_timeout() + 1)
             except Exception:
-                pass
+                if proc.is_running:
+                    await proc.kill(reason="插件关停失败")
 
     # ------------------------------------------------------------ 持久化
     def _db_states(self) -> Dict[str, str]:

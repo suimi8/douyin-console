@@ -2,7 +2,8 @@ import { DanmakuPlayer } from '../components/DanmakuPlayer'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { api, useAction } from '../api'
-import { t, useLang } from '../i18n'
+import { usePageActive } from '../app/PageActivityContext'
+import { getLang, getLocaleTag, t, useLang } from '../i18n'
 import { safeExternalUrl } from '../lib/safeUrl'
 import {
   Badge,
@@ -87,7 +88,9 @@ const INTERVAL_OPTIONS = [
   { value: '5000', label: 'liveRank.interval.5' },
   { value: '10000', label: 'liveRank.interval.10' },
 ]
-const NF = new Intl.NumberFormat('zh-CN')
+function formatLocaleNumber(n: number): string {
+  return new Intl.NumberFormat(getLocaleTag()).format(n)
+}
 
 function clampThreshold(value: number): number {
   if (!Number.isFinite(value)) return MIN_THRESHOLD
@@ -131,13 +134,19 @@ function trimFixed(text: string): string {
 function compactNumber(value: number): string {
   const n = Number.isFinite(value) ? value : 0
   const abs = Math.abs(n)
-  if (abs >= 1e8) return `${trimFixed((n / 1e8).toFixed(2))}亿`
-  if (abs >= 1e4) return `${trimFixed((n / 1e4).toFixed(2))}万`
-  return NF.format(n)
+  if (getLang() === 'en') {
+    if (abs >= 1e9) return `${trimFixed((n / 1e9).toFixed(2))}B`
+    if (abs >= 1e6) return `${trimFixed((n / 1e6).toFixed(2))}M`
+    if (abs >= 1e3) return `${trimFixed((n / 1e3).toFixed(1))}K`
+    return formatLocaleNumber(n)
+  }
+  if (abs >= 1e8) return `${trimFixed((n / 1e8).toFixed(2))}${t('liveStd.k0092')}`
+  if (abs >= 1e4) return `${trimFixed((n / 1e4).toFixed(2))}${t('liveStd.k0091')}`
+  return formatLocaleNumber(n)
 }
 
 function exactNumber(value: number): string {
-  return NF.format(Number.isFinite(value) ? value : 0)
+  return formatLocaleNumber(Number.isFinite(value) ? value : 0)
 }
 
 function signedCompact(value: number): string {
@@ -212,6 +221,7 @@ function AnimatedNumber({ value }: { value: number }) {
 }
 
 function Avatar({ url, name }: { url: string; name: string }) {
+  useLang()
   const [failed, setFailed] = useState(false)
   useEffect(() => setFailed(false), [url])
   const initial = (name || '?').trim().slice(0, 1) || '?'
@@ -261,6 +271,7 @@ function LeaderRow({
   onPlay?: (room: RoomRow) => void
   focus?: boolean
 }) {
+  useLang()
   const medal = room.rank === 1 ? 'gold' : room.rank === 2 ? 'silver' : room.rank === 3 ? 'bronze' : ''
   const rowTone = room.rank <= 3 ? ` is-top${room.rank}` : ''
   const staleTone = room.stale ? ' is-stale' : ''
@@ -304,9 +315,9 @@ function LeaderRow({
           <div className="lr-name-line">
             <span className="lr-name">{room.anchor_name || t('liveRank.anonymous')}</span>
             <span className="lr-live-tag"><i className="lr-live-dot" aria-hidden />{t('liveRank.live')}</span>
-            {onPlay ? <span className="btn btn-primary" style={{ padding: "0 6px", fontSize: 10, lineHeight: "18px", height: 18, marginLeft: 6, display: "inline-flex", alignItems: "center", gap: 3 }} onClick={(e) => { e.stopPropagation(); onPlay(room); }}>▶ 嵌入播放</span> : null}
+            {onPlay ? <span className="btn btn-primary" style={{ padding: "0 6px", fontSize: 10, lineHeight: "18px", height: 18, marginLeft: 6, display: "inline-flex", alignItems: "center", gap: 3 }} onClick={(e) => { e.stopPropagation(); onPlay(room); }}>{t('liveStd.k0090')}</span> : null}
             {safeRoomUrl ? (
-              <a href={safeRoomUrl} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} style={{ fontSize: 11, color: "var(--fg2)", textDecoration: "none", marginLeft: 4 }} title="在抖音官网新窗口打开">官网 ↗</a>
+              <a href={safeRoomUrl} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} style={{ fontSize: 11, color: "var(--fg2)", textDecoration: "none", marginLeft: 4 }} title={t('liveStd.k0089')}>{t('liveStd.k0088')}</a>
             ) : null}
             {preview ? <span className="lr-preview-tag">{t('liveRank.previewBadge')}</span> : null}
             {room.stale ? (
@@ -434,6 +445,7 @@ function LeaderRow({
 }
 
 function CandidateRow({ room, onJoin, onPlay }: { room: RoomRow; onJoin: (room: RoomRow) => void; onPlay?: (room: RoomRow) => void }) {
+  useLang()
   const age = Math.max(0, Math.round(room.age_s ?? 0))
   const preview = room.preview === true || room.quality === 'preview'
   return (
@@ -491,6 +503,7 @@ function AutoSwitch({
   onChange: (value: boolean) => void
   compact?: boolean
 }) {
+  useLang()
   return (
     <label className={'lr-switch' + (compact ? ' compact' : '')}>
       <input
@@ -506,6 +519,7 @@ function AutoSwitch({
 }
 
 function SkeletonRows() {
+  useLang()
   return (
     <div className="lr-skeleton-list" aria-label={t('liveRank.board.loading')}>
       {Array.from({ length: 6 }).map((_, index) => (
@@ -524,13 +538,16 @@ function SkeletonRows() {
 
 export default function LiveRank(props?: { embedded?: boolean }) {
   useLang()
+  const pageActive = usePageActive()
   const navigate = useNavigate()
   const location = useLocation()
   // 修复：合并进「直播全能运维套件」(/plugins/live.ops.suite?tab=rank) 后 pathname 不再是 /live-rank，
   // 过去硬编码 === '/live-rank' 导致 active 恒为 false、永远不发起首轮请求并误显「自动刷新关闭」。
-  const active = Boolean(props?.embedded)
+  const active = pageActive && (
+    Boolean(props?.embedded)
     || location.pathname === '/live-rank'
     || location.pathname.startsWith('/plugins/live.ops.suite')
+  )
   // 直播间 → 人气榜联动：?room_id=xxx 自动切到全量榜并高亮该房间。
   const focusRid = (new URLSearchParams(location.search).get('room_id') || '').trim()
   const focusScrolledRef = useRef('')
@@ -625,9 +642,14 @@ export default function LiveRank(props?: { embedded?: boolean }) {
   }, [])
 
   useEffect(() => {
-    const timer = window.setInterval(() => setClock(Date.now()), 1000)
+    if (!pageActive || !visible) return
+    setClock(Date.now())
+    const timer = window.setInterval(() => {
+      if (document.hidden) return
+      setClock(Date.now())
+    }, 1000)
     return () => window.clearInterval(timer)
-  }, [])
+  }, [pageActive, visible])
 
   const applySnapshot = useCallback((snapshot: TopResp) => {
     const rooms = Array.isArray(snapshot.rooms) ? snapshot.rooms : []
@@ -780,10 +802,10 @@ export default function LiveRank(props?: { embedded?: boolean }) {
   const error = manualError ?? pollError ?? data?.status?.last_error ?? null
   const accountMissing = Boolean(
     data?.status?.account_missing ||
-    (typeof error === 'string' && error.includes('没有可用账号')) ||
-    (error instanceof Error && error.message.includes('没有可用账号')),
+    (typeof error === 'string' && error.includes('\u6ca1\u6709\u53ef\u7528\u8d26\u53f7')) ||
+    (error instanceof Error && error.message.includes('\u6ca1\u6709\u53ef\u7528\u8d26\u53f7')),
   )
-  const lastUpdated = data ? relativeTime(data.updated_at, clock) : (polling ? '首轮拉取中…' : t('liveRank.updated.never'))
+  const lastUpdated = data ? relativeTime(data.updated_at, clock) : (polling ? t('liveStd.k0087') : t('liveRank.updated.never'))
   const candidateCount = data ? Math.max(0, data.pool_size - data.qualified_count) : 0
   const nextIn = nextAt > 0 ? Math.max(0, Math.ceil((nextAt - clock) / 1000)) : 0
   const progress = auto && nextAt > 0
@@ -955,11 +977,11 @@ export default function LiveRank(props?: { embedded?: boolean }) {
         {!!error && (
           <div className="errbox lr-errorbar" role="alert">
             <div className="errbox-hd">
-              <strong>{accountMissing ? '尚未绑定抖音账号，无法拉取实时人气榜' : t('liveRank.error')}</strong>
+              <strong>{accountMissing ? t('liveStd.k0086') : t('liveRank.error')}</strong>
               <div style={{ display: 'flex', gap: 8 }}>
                 {accountMissing && (
                   <Button size="sm" kind="primary" onClick={() => navigate('/user/accounts')}>
-                    前往托管抖音账号绑定 Cookie
+                    {t('liveStd.k0085')}
                   </Button>
                 )}
                 <Button
@@ -984,7 +1006,7 @@ export default function LiveRank(props?: { embedded?: boolean }) {
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
               {showingCandidates && threshold > 0 && (
                 <Button size="sm" kind="ghost" onClick={() => chooseThreshold(0)}>
-                  切换阈值=0 查看全部
+                  {t('liveStd.k0084')}
                 </Button>
               )}
               {showingCandidates && candidateMax > 0 && (
@@ -1025,9 +1047,9 @@ export default function LiveRank(props?: { embedded?: boolean }) {
                 }}
               >
                 <span>
-                  🚀 正在并发拉取抖音热门直播流首轮数据（6 分区并发加速中
-                  {data?.status?.requests ? ` · 已请求 ${data.status.requests} 页` : ''}
-                  {data?.pool_size ? ` · 候选池 ${data.pool_size} 间` : ''}）…
+                  {t('liveStd.k0083')}
+                  {data?.status?.requests ? t('liveStd.k0082', { v0: data.status.requests }) : ''}
+                  {data?.pool_size ? t('liveStd.k0081', { v0: data.pool_size }) : ''}）…
                 </span>
                 <Button
                   size="sm"
@@ -1035,7 +1057,7 @@ export default function LiveRank(props?: { embedded?: boolean }) {
                   busy={refreshAction.busy}
                   onClick={() => { void refreshAction.run() }}
                 >
-                  立即刷新
+                  {t('liveStd.k0080')}
                 </Button>
               </div>
               <SkeletonRows />
@@ -1047,7 +1069,7 @@ export default function LiveRank(props?: { embedded?: boolean }) {
               label={t('liveRank.board.empty')}
               hint={
                 threshold > 0
-                  ? `当前筛选阈值 ${exactNumber(threshold)} 人，暂未捕获达标房间，可点右上角「切换阈值=0 查看全部」或稍后自动刷新。`
+                  ? t('liveStd.k0079', { v0: exactNumber(threshold) })
                   : t('liveRank.board.emptyHint')
               }
             />

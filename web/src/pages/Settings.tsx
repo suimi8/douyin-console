@@ -13,9 +13,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ApiError, api, useQuery } from '../api'
+import { usePageActive } from '../app/PageActivityContext'
 import SecuritySwitches, {
   HIGH_RISK,
   patchSettings,
+  riskOf,
   riskyPathsOf,
 } from '../components/SecuritySwitches'
 import type {
@@ -23,7 +25,13 @@ import type {
   SettingsPanelField,
   SettingsPanelResp,
 } from '../components/SecuritySwitches'
-import { CategoryCard, FieldEditor, ResetDialog, isWideText } from '../components/settings/CategoryPanels'
+import {
+  CategoryCard,
+  FieldEditor,
+  ResetDialog,
+  SettingHelpTip,
+  isWideText,
+} from '../components/settings/CategoryPanels'
 import { LlmSection } from '../components/settings/LlmSection'
 import { DOMAIN_META, DOMAIN_ROUTES } from '../components/settings/PageSettings'
 import { RuntimeSection } from '../components/settings/RuntimeSection'
@@ -33,12 +41,14 @@ import {
   FIELD_HINTS_EN,
   FIELD_LABELS,
   FIELD_LABELS_EN,
+  fieldLabel,
+  fieldTooltip,
   kindOf,
   pickPaths,
 } from '../components/settings/shared'
 import type { Dict, SettingValue } from '../components/settings/shared'
 import { toast } from '../components/Toast'
-import { Badge, Button, Card, Confirm, ErrorBox, Mono, Page, Stack } from '../components/ui'
+import { Badge, Button, Card, Confirm, ErrorBox, Field, Mono, Page, Stack } from '../components/ui'
 import { getLang, t, useLang } from '../i18n'
 import '../styles/ops.css'
 
@@ -64,16 +74,27 @@ const BUSINESS_CATEGORY_ORDER = [
 
 export default function Settings() {
   useLang()
+  const pageActive = usePageActive()
   const en = getLang() === 'en'
   const [searchParams, setSearchParams] = useSearchParams()
 
   const rawSection = searchParams.get('section')
-  const section: SectionKey =
+  const [section, setSectionState] = useState<SectionKey>(() =>
     rawSection && VALID_SECTIONS.has(rawSection as SectionKey)
       ? (rawSection as SectionKey)
-      : 'safety'
+      : 'safety',
+  )
+
+  useEffect(() => {
+    if (!pageActive) return
+    if (rawSection && VALID_SECTIONS.has(rawSection as SectionKey)) {
+      setSectionState(rawSection as SectionKey)
+    }
+  }, [rawSection, pageActive])
 
   const setSection = (nextSection: SectionKey) => {
+    setSectionState(nextSection)
+    if (!pageActive) return
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev)
@@ -241,7 +262,7 @@ export default function Settings() {
         toast.success(
           en
             ? `Saved & verified ${paths.length} setting(s) (rev ${back.revision ?? '—'})`
-            : `已保存并回读复核 ${paths.length} 项参数（rev ${back.revision ?? '—'}）`,
+            : t('liveStd.k0159', { v0: paths.length, v1: back.revision ?? '—' }),
         )
       } catch (e) {
         setSave({ busy: false, err: null, rej: [] })
@@ -273,25 +294,21 @@ export default function Settings() {
     const meta = DOMAIN_META[catKey]
     const label =
       catKey === 'guest'
-        ? en
-          ? 'Users & Tenants →'
-          : '租户与会员管理 →'
-        : en
-          ? `Open ${meta?.toolNameEn ?? 'Tool Page'} →`
-          : '前往所属工具页 →'
-    return { route, label, toolName: en ? (meta?.toolNameEn ?? route) : (meta?.toolName ?? route) }
+        ? (t('liveStd.k0158'))
+        : (en ? `Open ${meta?.toolName ?? 'Tool Page'} →` : t('liveStd.k0157'))
+    return { route, label, toolName: meta?.toolName ?? route }
   }
 
   const workspaceTabs: { key: SectionKey; icon: string; label: string; count?: number }[] = [
-    { key: 'safety', icon: '🛡️', label: en ? 'Safety & Master Controls' : '安全与总控' },
+    { key: 'safety', icon: '🛡️', label: t('liveStd.k0156') },
     {
       key: 'params',
       icon: '⚙️',
-      label: en ? 'Parameters' : '参数配置',
+      label: t('liveStd.k0155'),
       count: changedPaths.length > 0 ? changedPaths.length : undefined,
     },
-    { key: 'llm', icon: '🧠', label: en ? 'LLM & Keys' : '模型与密钥' },
-    { key: 'runtime', icon: '📊', label: en ? 'Runtime Monitor' : '运行监控' },
+    { key: 'llm', icon: '🧠', label: t('liveStd.k0154') },
+    { key: 'runtime', icon: '📊', label: t('liveStd.k0153') },
   ]
 
   const renderNavGroup = (title: string, list: SettingsPanelCategory[], showJump: boolean) => (
@@ -309,7 +326,7 @@ export default function Settings() {
               onClick={() => setSelectedCat(c.key)}
             >
               <span className="set-nav-btn-left">
-                {dirty && <span className="set-nav-dirty" title={en ? 'Unsaved changes' : '有未保存更改'} />}
+                {dirty && <span className="set-nav-dirty" title={t('liveStd.k0152')} />}
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{catLabel(c)}</span>
               </span>
               <span className="set-nav-count">{(c.fields ?? []).length}</span>
@@ -318,7 +335,7 @@ export default function Settings() {
               <Link
                 to={jump.route}
                 className="set-nav-jump"
-                title={en ? `Jump to ${jump.toolName}` : `前往所属工具页：${jump.toolName}`}
+                title={en ? `Jump to ${jump.toolName}` : t('liveStd.k0151', { v0: jump.toolName })}
                 aria-label={jump.toolName}
               >
                 ↗
@@ -330,13 +347,45 @@ export default function Settings() {
     </div>
   )
 
+  const renderSettingField = (f: SettingsPanelField) => {
+    if (riskOf(f.path)) {
+      const hint = fieldTooltip(f.path)
+      return (
+        <Field
+          label={
+            <span className="setting-label-row">
+              <span>{fieldLabel(f.path, f.key)}</span>
+              <SettingHelpTip field={f} hint={hint} />
+            </span>
+          }
+          danger={f.danger}
+        >
+          <div className="muted hint" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span>
+              {t('liveStd.k0150')}
+            </span>
+            <Button size="sm" kind="default" onClick={() => setSection('safety')}>
+              {t('liveStd.k0149')}
+            </Button>
+          </div>
+        </Field>
+      )
+    }
+    return (
+      <FieldEditor
+        field={f}
+        value={f.path in draft ? draft[f.path] : f.value}
+        onChange={(v) => setDraft((p) => ({ ...p, [f.path]: v }))}
+      />
+    )
+  }
+
   return (
     <Page
+      className="settings-page-scope"
       title={t('set.title')}
       desc={
-        en
-          ? 'Real-send master switches, searchable system parameters, LLM credentials, and live runtime metrics.'
-          : '真实发送总控、全量参数秒搜配置、模型密钥与运行时监控（悬停任意 ? 图标可看参数说明）。'
+        t('liveStd.k0148')
       }
       actions={
         <div className="hstack" style={{ gap: 8 }}>
@@ -344,12 +393,33 @@ export default function Settings() {
           {changedPaths.length > 0 && (
             <Badge tone="warn">{t('set.pending', { n: changedPaths.length })}</Badge>
           )}
-          <Button size="sm" kind="ghost" busy={panelQ.loading} onClick={panelQ.reload}>
+          <Button size="sm" kind="default" busy={panelQ.loading} onClick={panelQ.reload}>
             {t('common.refresh')}
           </Button>
         </div>
       }
     >
+      <style>{`
+        .settings-page-scope .card-actions .btn-ghost,
+        .settings-page-scope .set-token-bar-actions .btn-ghost {
+          border-color: var(--line);
+          background: var(--bg3);
+          color: var(--fg);
+        }
+        .settings-page-scope .card-actions .btn-ghost:hover:not(:disabled),
+        .settings-page-scope .set-token-bar-actions .btn-ghost:hover:not(:disabled) {
+          border-color: var(--line-strong);
+          background: var(--bg4);
+        }
+        .settings-runtime-scope .row {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+          align-items: stretch;
+        }
+        .settings-runtime-scope .row > .tile {
+          height: 100%;
+        }
+      `}</style>
       <Stack>
         {/* 顶层 4 工作区标签栏（URL 同步 ?section=...） */}
         <nav className="set-workspace-tabs" role="tablist" aria-label={t('set.title')}>
@@ -380,7 +450,7 @@ export default function Settings() {
                 <ErrorBox error={panelQ.error} onRetry={panelQ.reload} />
               </>
             ) : panelQ.loading && !panelQ.data ? (
-              <Card title={t('set.security.loading_title')}>
+              <Card title={t('liveStd.k0147')}>
                 <div className="state muted">{t('set.loading')}</div>
               </Card>
             ) : (
@@ -476,18 +546,18 @@ export default function Settings() {
                     placeholder={
                       en
                         ? `Search all ${totalFieldCount || 177} parameters (Chinese/English label or path, e.g. qps, dry_run, record)...`
-                        : `搜索全部 ${totalFieldCount || 177} 项参数（支持中文名 / 英文名 / 配置路径，如 qps、dry_run、录像）...`
+                        : t('liveStd.k0146', { v0: totalFieldCount || 177 })
                     }
                   />
                   {searchQuery && (
                     <>
                       <Badge tone={searchHitCount > 0 ? 'info' : 'warn'}>
-                        {en ? `${searchHitCount} hits` : `${searchHitCount} 项匹配`}
+                        {en ? `${searchHitCount} hits` : t('liveStd.k0145', { v0: searchHitCount })}
                       </Badge>
                       <button
                         type="button"
                         className="set-search-clear"
-                        aria-label={en ? 'Clear search' : '清空搜索'}
+                        aria-label={t('liveStd.k0142')}
                         onClick={() => setSearch('')}
                       >
                         ×
@@ -503,15 +573,13 @@ export default function Settings() {
                       <strong>
                         {en
                           ? `No parameters match "${search.trim()}"`
-                          : `未找到与「${search.trim()}」匹配的参数`}
+                          : t('liveStd.k0144', { v0: search.trim() })}
                       </strong>
                       <span className="muted hint">
-                        {en
-                          ? 'Try searching by config path (e.g. im., qps, dry_run) or Chinese/English keyword.'
-                          : '可尝试输入配置路径关键字（如 im.、qps、dry_run）或中文功能词。'}
+                        {t('liveStd.k0143')}
                       </span>
-                      <Button size="sm" kind="ghost" onClick={() => setSearch('')}>
-                        {en ? 'Clear Search' : '清空搜索'}
+                      <Button size="sm" kind="default" onClick={() => setSearch('')}>
+                        {t('liveStd.k0142')}
                       </Button>
                     </div>
                   ) : (
@@ -526,7 +594,7 @@ export default function Settings() {
                               <span className="hstack" style={{ gap: 8 }}>
                                 <span>{catLabel(cat)}</span>
                                 <Badge tone="info">
-                                  {en ? `${fields.length} matched` : `命中 ${fields.length} 项`}
+                                  {en ? `${fields.length} matched` : t('liveStd.k0141', { v0: fields.length })}
                                 </Badge>
                               </span>
                             }
@@ -540,13 +608,13 @@ export default function Settings() {
                                 )}
                                 <Button
                                   size="sm"
-                                  kind="ghost"
+                                  kind="default"
                                   onClick={() => {
                                     setSelectedCat(cat.key)
                                     setSearch('')
                                   }}
                                 >
-                                  {en ? 'Open Category' : '定位该分类'}
+                                  {t('liveStd.k0140')}
                                 </Button>
                               </div>
                             }
@@ -559,13 +627,7 @@ export default function Settings() {
                                   isWideText(f.value)
                                 return (
                                   <div key={f.path} className={wide ? 'full' : undefined}>
-                                    <FieldEditor
-                                      field={f}
-                                      value={f.path in draft ? draft[f.path] : f.value}
-                                      onChange={(v) =>
-                                        setDraft((p) => ({ ...p, [f.path]: v }))
-                                      }
-                                    />
+                                    {renderSettingField(f)}
                                   </div>
                                 )
                               })}
@@ -578,18 +640,18 @@ export default function Settings() {
                 ) : (
                   /* 默认模式：2 栏主从布局（左栏核心 4 + 业务 9，右栏选中分类详情） */
                   <div className="set-master-detail">
-                    <aside className="set-nav-rail" aria-label={en ? 'Setting Categories' : '参数分类导航'}>
+                    <aside className="set-nav-rail" aria-label={t('liveStd.k0139')}>
                       {renderNavGroup(
                         en
                           ? `Core Infrastructure (${coreCategories.length})`
-                          : `核心基础设施 (${coreCategories.length})`,
+                          : t('liveStd.k0138', { v0: coreCategories.length }),
                         coreCategories,
                         false,
                       )}
                       {renderNavGroup(
                         en
                           ? `Business Tool Domains (${businessCategories.length})`
-                          : `各业务工具域 (${businessCategories.length})`,
+                          : t('liveStd.k0137', { v0: businessCategories.length }),
                         businessCategories,
                         true,
                       )}
@@ -597,21 +659,70 @@ export default function Settings() {
 
                     <div className="set-detail-pane">
                       {activeCategory ? (
-                        <CategoryCard
-                          cat={activeCategory}
-                          draft={draft}
-                          setDraft={setDraft}
-                          onReset={() => setResetCat(activeCategory.key)}
-                          resetting={reset.busy}
-                          extraActions={(() => {
+                        (activeCategory.fields ?? []).some((f) => Boolean(riskOf(f.path))) ? (
+                          (() => {
+                            const dirtyCount = (activeCategory.fields ?? []).filter((f) => f.path in draft).length
                             const link = toolLinkFor(activeCategory.key)
-                            return link ? (
-                              <Link className="set-tool-pill" to={link.route}>
-                                {link.label}
-                              </Link>
-                            ) : undefined
-                          })()}
-                        />
+                            return (
+                              <Card
+                                className="settings-card"
+                                title={catLabel(activeCategory)}
+                                subtitle={en ? (activeCategory.desc_en ?? activeCategory.desc) : activeCategory.desc}
+                                actions={
+                                  <>
+                                    {link && (
+                                      <Link className="set-tool-pill" to={link.route}>
+                                        {link.label}
+                                      </Link>
+                                    )}
+                                    {dirtyCount > 0 && (
+                                      <Badge tone="warn">{t('set.pending', { n: dirtyCount })}</Badge>
+                                    )}
+                                    <Button
+                                      size="sm"
+                                      kind="default"
+                                      busy={reset.busy}
+                                      onClick={() => setResetCat(activeCategory.key)}
+                                    >
+                                      {t('common.reset')}
+                                    </Button>
+                                  </>
+                                }
+                              >
+                                <div className="form-grid">
+                                  {(activeCategory.fields ?? []).map((f) => {
+                                    const wide =
+                                      f.type === 'text' ||
+                                      kindOf(f) === 'list' ||
+                                      isWideText(f.value) ||
+                                      Boolean(riskOf(f.path))
+                                    return (
+                                      <div key={f.path} className={wide ? 'full' : undefined}>
+                                        {renderSettingField(f)}
+                                      </div>
+                                    )
+                                  })}
+                                </div>
+                              </Card>
+                            )
+                          })()
+                        ) : (
+                          <CategoryCard
+                            cat={activeCategory}
+                            draft={draft}
+                            setDraft={setDraft}
+                            onReset={() => setResetCat(activeCategory.key)}
+                            resetting={reset.busy}
+                            extraActions={(() => {
+                              const link = toolLinkFor(activeCategory.key)
+                              return link ? (
+                                <Link className="set-tool-pill" to={link.route}>
+                                  {link.label}
+                                </Link>
+                              ) : undefined
+                            })()}
+                          />
+                        )
                       ) : (
                         <div className="muted">{t('set.no_categories')}</div>
                       )}
@@ -632,7 +743,7 @@ export default function Settings() {
                     )}
                     <div style={{ flex: 1 }} />
                     <Button
-                      kind="ghost"
+                      kind="default"
                       size="sm"
                       onClick={() => setDraft({})}
                       disabled={save.busy}
@@ -653,7 +764,11 @@ export default function Settings() {
         {section === 'llm' && <LlmSection />}
 
         {/* ==================== Tab 4: 运行监控（按需挂载） ==================== */}
-        {section === 'runtime' && <RuntimeSection />}
+        {section === 'runtime' && (
+          <div className="settings-runtime-scope">
+            <RuntimeSection />
+          </div>
+        )}
 
         {/* 高危参数保存二次确认弹窗 */}
         <Confirm
@@ -700,7 +815,7 @@ export default function Settings() {
                 toast.success(
                   en
                     ? `Category "${resetCat}" reset to defaults`
-                    : `分类「${resetCat}」已恢复为内置默认值`,
+                    : t('liveStd.k0136', { v0: resetCat }),
                 )
                 setResetCat(null)
                 setVerified(null)

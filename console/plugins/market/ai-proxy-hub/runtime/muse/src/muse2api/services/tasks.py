@@ -18,7 +18,7 @@ from ..errors import Muse2APIError
 
 log = logging.getLogger(__name__)
 
-Runner = Callable[[Callable[[int], None]], Awaitable[dict[str, Any]]]
+Runner = Callable[[Callable[..., None]], Awaitable[dict[str, Any]]]
 
 
 class TaskStatus(str, Enum):
@@ -34,6 +34,7 @@ class Task(BaseModel):
     kind: str
     status: TaskStatus = TaskStatus.QUEUED
     progress: int = 0
+    detail: str = ""
     created_at: float = Field(default_factory=time.time)
     updated_at: float = Field(default_factory=time.time)
     request: dict[str, Any] = Field(default_factory=dict)
@@ -95,8 +96,10 @@ class TaskManager:
         return task
 
     async def _run(self, task: Task, runner: Runner) -> None:
-        def progress(p: int) -> None:
+        def progress(p: int, detail: str | None = None) -> None:
             task.progress = max(task.progress, min(99, int(p)))
+            if detail is not None:
+                task.detail = str(detail)[:400]
             task.updated_at = time.time()
 
         task.status = TaskStatus.RUNNING

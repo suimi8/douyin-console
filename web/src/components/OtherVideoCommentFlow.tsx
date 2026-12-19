@@ -4,6 +4,7 @@ import { api, useAction } from '../api'
 import { useViewMode, SimpleGuideBox } from '../hooks/useViewMode'
 import { StepWizardBar, StepWizardFooter, type WizardStepDef } from './StepWizard'
 import { toast } from './Toast'
+import { t, useLang } from '../i18n'
 import {
   Badge,
   Button,
@@ -104,6 +105,7 @@ export default function OtherVideoCommentFlow(props: {
     enableRealSendError,
     onEnableRealSend,
   } = props
+  useLang()
   const { showDetails } = useViewMode()
 
   const [step, setStep] = useState<OtherFlowStep>('collect')
@@ -121,7 +123,7 @@ export default function OtherVideoCommentFlow(props: {
   const [topicPrompt, setTopicPrompt] = useState('')
   const [extraStyle, setExtraStyle] = useState('')
   const [templatesText, setTemplatesText] = useState(
-    '看你发这条{topic}太真实了，刷到直接停下来看完了\n{author}拍得挺有意思，关于{topic}这点确实说到心坎里了',
+    () => t('opsEx.other.defaultTemplates'),
   )
   const [regeneratingId, setRegeneratingId] = useState('')
 
@@ -142,7 +144,7 @@ export default function OtherVideoCommentFlow(props: {
       .map((s) => s.trim())
       .filter(Boolean)
     if (lines.length === 0) {
-      throw new Error('请先粘贴至少一条抖音视频链接、分享文案或 19 位视频 ID')
+      throw new Error(t('opsEx.other.errNoUrl'))
     }
     const addedEntries: TargetVideoEntry[] = []
     const errors: string[] = []
@@ -155,7 +157,7 @@ export default function OtherVideoCommentFlow(props: {
           45000,
         )
         if (!rec.ok || !rec.aweme_id) {
-          errors.push(`${raw.slice(0, 32)}: ${rec.error || '未能识别出视频 ID'}`)
+          errors.push(`${raw.slice(0, 32)}: ${rec.error || t('opsEx.other.errNoId')}`)
           continue
         }
         addedEntries.push({
@@ -174,7 +176,7 @@ export default function OtherVideoCommentFlow(props: {
           selected: true,
         })
       } catch (e: unknown) {
-        errors.push(`${raw.slice(0, 32)}: ${e instanceof Error ? e.message : '识别失败'}`)
+        errors.push(`${raw.slice(0, 32)}: ${e instanceof Error ? e.message : t('opsEx.other.errRecFail')}`)
       }
     }
     if (addedEntries.length > 0) {
@@ -187,30 +189,30 @@ export default function OtherVideoCommentFlow(props: {
         return Array.from(map.values())
       })
       setPasteInput('')
-      toast.success(`已添加并自动识别 ${addedEntries.length} 条他人视频`)
+      toast.success(t('opsEx.other.addedOk', { n: addedEntries.length }))
     }
     if (errors.length > 0) {
       if (addedEntries.length === 0) {
         throw new Error(errors.join('；'))
       }
-      toast.warn(`部分链接未识别：${errors.slice(0, 2).join('；')}`)
+      toast.warn(t('opsEx.other.partialWarn', { errs: errors.slice(0, 2).join('; ') }))
     }
     return { added: addedEntries.length, errors }
   })
 
   const searchAction = useAction(async () => {
     const kw = searchKw.trim()
-    if (!kw) throw new Error('请输入搜索关键词（例如：金毛、露营、网约车）')
+    if (!kw) throw new Error(t('opsEx.other.errNoKw'))
     const res = await api.post<{ ok?: boolean; items?: SearchVideoRow[]; error?: string }>(
       '/api/comment_ai/other_videos/search',
       { keyword: kw, count: 12 },
       undefined,
       30000,
     )
-    if (res.ok === false) throw new Error(res.error || '搜索他人视频失败')
+    if (res.ok === false) throw new Error(res.error || t('opsEx.other.errSearchFail'))
     const rows = res.items || []
     setSearchResults(rows)
-    if (rows.length === 0) toast.info('暂未搜到相关他人视频，换个关键词试试')
+    if (rows.length === 0) toast.info(t('opsEx.other.searchEmpty'))
     return rows
   })
 
@@ -230,7 +232,7 @@ export default function OtherVideoCommentFlow(props: {
           recognized_summary: '',
           visual_summary: '',
           hot_comments: [],
-          signals: row.title ? ['标题与标签'] : [],
+          signals: row.title ? [t('opsEx.other.sigTitleTag')] : [],
           comment_text: '',
           comment_model: '',
           comment_error: '',
@@ -249,7 +251,7 @@ export default function OtherVideoCommentFlow(props: {
         undefined,
         45000,
       )
-      if (!rec.ok) throw new Error(rec.error || '识别失败')
+      if (!rec.ok) throw new Error(rec.error || t('opsEx.other.errRecFail'))
       setVideos((prev) =>
         prev.map((v) =>
           v.aweme_id === awemeId
@@ -267,9 +269,9 @@ export default function OtherVideoCommentFlow(props: {
             : v,
         ),
       )
-      toast.success('已完成该视频画面与内容识别')
+      toast.success(t('opsEx.other.recDone'))
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : '识别失败'
+      const msg = e instanceof Error ? e.message : t('opsEx.other.errRecFail')
       setVideos((prev) =>
         prev.map((v) => (v.aweme_id === awemeId ? { ...v, recognize_error: msg } : v)),
       )
@@ -280,16 +282,16 @@ export default function OtherVideoCommentFlow(props: {
   }
 
   const previewBatchAction = useAction(async () => {
-    if (videos.length === 0) throw new Error('请先在第 1 步添加至少 1 条他人视频')
+    if (videos.length === 0) throw new Error(t('opsEx.other.errNeedVideo'))
     if (replyMode === 'ai_topic' && !topicPrompt.trim()) {
-      throw new Error('请先填写「我的提示词 / 角色立场」（例如：爱狗人士）')
+      throw new Error(t('opsEx.other.errNeedTopic'))
     }
     const tpls = templatesText
       .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean)
     if (replyMode === 'template_batch' && tpls.length === 0) {
-      throw new Error('请至少填写 1 条评论话术')
+      throw new Error(t('opsEx.other.errNeedTpl'))
     }
     const res = await api.post<{
       ok?: boolean
@@ -329,7 +331,7 @@ export default function OtherVideoCommentFlow(props: {
       120000,
     )
     if (res.ok === false && (!res.items || res.items.length === 0)) {
-      throw new Error(res.error || '生成评论预览失败')
+      throw new Error(res.error || t('opsEx.other.errGenPrev'))
     }
     const resMap = new Map((res.items || []).map((it) => [it.aweme_id, it]))
     setVideos((prev) =>
@@ -348,17 +350,17 @@ export default function OtherVideoCommentFlow(props: {
           signals: rv?.signals || v.signals,
           comment_text: hit.ok ? hit.comment_text || '' : v.comment_text,
           comment_model: hit.model || v.comment_model,
-          comment_error: hit.ok ? '' : hit.error || '生成失败',
+          comment_error: hit.ok ? '' : hit.error || t('opsEx.other.errGenOne'),
         }
       }),
     )
-    toast.success(`已为 ${res.ready_count ?? 0} 条他人视频生成观众视角评论预览`)
+    toast.success(t('opsEx.other.genOk', { n: res.ready_count ?? 0 }))
     return res
   })
 
   const regenerateSingle = async (v: TargetVideoEntry) => {
     if (!topicPrompt.trim()) {
-      toast.warn('请先填写「我的提示词 / 角色立场」')
+      toast.warn(t('opsEx.other.warnNeedTopic'))
       return
     }
     setRegeneratingId(v.aweme_id)
@@ -372,13 +374,13 @@ export default function OtherVideoCommentFlow(props: {
           aweme_desc: v.recognized_summary || v.title || v.aweme_id,
           video_url: v.recognized_summary ? '' : v.raw_ref || v.aweme_id,
           auto_recognize: !v.recognized_summary,
-          author: v.author || '网友',
+          author: v.author || t('opsEx.other.defaultAuthor'),
           prompt_override: extraStyle.trim() || undefined,
         },
         undefined,
         45000,
       )
-      if (!r.ok) throw new Error(r.error || '重生成失败')
+      if (!r.ok) throw new Error(r.error || t('opsEx.other.errRegen'))
       setVideos((prev) =>
         prev.map((it) =>
           it.aweme_id === v.aweme_id
@@ -395,7 +397,7 @@ export default function OtherVideoCommentFlow(props: {
         ),
       )
     } catch (e: unknown) {
-      toast.error(e instanceof Error ? e.message : '换一条说法失败')
+      toast.error(e instanceof Error ? e.message : t('opsEx.other.errVariant'))
     } finally {
       setRegeneratingId('')
     }
@@ -408,7 +410,7 @@ export default function OtherVideoCommentFlow(props: {
 
   const publishBatchAction = useAction(async () => {
     if (readyToSendItems.length === 0) {
-      throw new Error('没有已勾选且已生成正文的待发评论，请先在第 2 步生成预览')
+      throw new Error(t('opsEx.other.errNoChecked'))
     }
     const res = await api.post<{
       ok?: boolean
@@ -435,7 +437,7 @@ export default function OtherVideoCommentFlow(props: {
       180000,
     )
     if (res.blocked) {
-      throw new Error(res.error || '评论真发总开关未开启，已拦截发送')
+      throw new Error(res.error || t('opsEx.other.errGateOff'))
     }
     const summary = {
       sent: res.sent ?? 0,
@@ -446,13 +448,13 @@ export default function OtherVideoCommentFlow(props: {
     setPublishSummary(summary)
     setConfirmOpen(false)
     if (summary.sent > 0) {
-      toast.success(`批量发评完成：成功 ${summary.sent} 条${summary.failed ? `，失败 ${summary.failed} 条` : ''}`)
+      toast.success(t('opsEx.other.pubOk', { sent: summary.sent, failed: summary.failed ? t('opsEx.other.pubOkFailPart', { n: summary.failed }) : '' }))
     } else if (summary.failed > 0) {
       const firstErr = summary.results.find((r) => !r.ok && r.error)?.error || ''
       toast.error(
         firstErr
-          ? `批量发评未成功（失败 ${summary.failed} 条）：${firstErr}`
-          : `批量发评未成功（失败 ${summary.failed} 条），请查看明细`,
+          ? t('opsEx.other.pubFailWithErr', { n: summary.failed, err: firstErr })
+          : t('opsEx.other.pubFailSee', { n: summary.failed }),
       )
     }
     return summary
@@ -465,36 +467,36 @@ export default function OtherVideoCommentFlow(props: {
   const wizardSteps: WizardStepDef<OtherFlowStep>[] = [
     {
       id: 'collect',
-      title: '添加他人视频并自动识别',
-      desc: '粘贴抖音视频链接/ID 或关键词搜全网视频，自动识别画面、标题与热评',
+      title: t('opsEx.other.s1Title'),
+      desc: t('opsEx.other.s1Desc'),
       unlocked: true,
       done: step1Done,
-      badge: `${videos.length} 个视频`,
+      badge: t('opsEx.other.s1Badge', { n: videos.length }),
     },
     {
       id: 'compose',
-      title: '写提示词 / 话术并预览',
-      desc: '用观众视角围绕每条视频内容生成活人短评，逐条审校或换一条说法',
+      title: t('opsEx.other.s2Title'),
+      desc: t('opsEx.other.s2Desc'),
       unlocked: step1Done,
       done: step2Done,
-      badge: step2Done ? `已就绪 ${readyToSendItems.length} 条` : '待生成',
-      lockReason: '请先在第 1 步添加至少 1 条他人视频',
+      badge: step2Done ? t('opsEx.other.s2BadgeReady', { n: readyToSendItems.length }) : t('opsEx.other.s2BadgeWait'),
+      lockReason: t('opsEx.other.errNeedVideo'),
     },
     {
       id: 'publish',
-      title: '安全批量发表公开评论',
-      desc: '校验评论真发总闸，按随机安全间隔逐条发送并查看回执',
+      title: t('opsEx.other.s3Title'),
+      desc: t('opsEx.other.s3Desc'),
       unlocked: step2Done,
       done: step3Done,
-      badge: realSendReady ? '真发已就绪' : '需开真发开关',
-      lockReason: '请先在第 2 步生成并勾选至少 1 条评论预览',
+      badge: realSendReady ? t('opsEx.other.s3BadgeReady') : t('opsEx.other.s3BadgeNeed'),
+      lockReason: t('opsEx.other.s3Lock'),
     },
   ]
 
   return (
     <Stack gap={14}>
       <StepWizardBar
-        title="评论他人视频操作流程（观众视角）"
+        title={t('opsEx.other.wizTitle')}
         steps={wizardSteps}
         activeId={step}
         onChange={setStep}
@@ -505,13 +507,13 @@ export default function OtherVideoCommentFlow(props: {
         <div className="wiz-panel-stage">
           <SimpleGuideBox
             step={1}
-            title="先把你想评论的「别人视频」加进来"
-            summary="直接粘贴抖音分享链接或视频 ID（支持一次贴多行），点「添加并自动识别」，系统会自动看懂每条视频的画面和标题；也可以直接搜关键词挑选视频。"
+            title={t('opsEx.other.g1Title')}
+            summary={t('opsEx.other.g1Summary')}
           />
 
           <Card
-            title="🎬 添加目标他人视频"
-            subtitle="与「回复自己作品」完全独立，这里只针对其他人的抖音视频发表一级公开评论"
+            title={t('opsEx.other.addCardTitle')}
+            subtitle={t('opsEx.other.addCardSub')}
             actions={
               <Row gap={6}>
                 <Button
@@ -519,14 +521,14 @@ export default function OtherVideoCommentFlow(props: {
                   kind={sourceTab === 'paste' ? 'primary' : 'ghost'}
                   onClick={() => setSourceTab('paste')}
                 >
-                  🔗 粘贴链接 / 视频 ID
+                  {t('opsEx.other.tabPaste')}
                 </Button>
                 <Button
                   size="sm"
                   kind={sourceTab === 'search' ? 'primary' : 'ghost'}
                   onClick={() => setSourceTab('search')}
                 >
-                  🔎 关键词搜全网视频
+                  {t('opsEx.other.tabSearch')}
                 </Button>
               </Row>
             }
@@ -534,14 +536,14 @@ export default function OtherVideoCommentFlow(props: {
             {sourceTab === 'paste' ? (
               <Stack gap={10}>
                 <Field
-                  label="粘贴抖音视频链接、分享文案或 19 位数字视频 ID（每行一条，支持批量）"
-                  hint="系统会自动展开短链，并用 AI 视觉看画面 + 提取标题标签 + 抓取热评焦点"
+                  label={t('opsEx.other.pasteLbl')}
+                  hint={t('opsEx.other.pasteHint')}
                 >
                   <Textarea
                     rows={3}
                     value={pasteInput}
                     onChange={setPasteInput}
-                    placeholder={'https://v.douyin.com/...\n或直接粘贴纯数字视频 ID，例如：7713434190134806890'}
+                    placeholder={t('opsEx.other.pastePh')}
                   />
                 </Field>
                 <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
@@ -551,7 +553,7 @@ export default function OtherVideoCommentFlow(props: {
                     disabled={!pasteInput.trim()}
                     onClick={() => void addAndRecognizeAction.run()}
                   >
-                    {addAndRecognizeAction.busy ? '自动识别画面与内容中...' : '🔍 添加并自动识别视频'}
+                    {addAndRecognizeAction.busy ? t('opsEx.other.recBusy') : t('opsEx.other.addRecBtn')}
                   </Button>
                 </div>
                 {addAndRecognizeAction.error && <ErrorBox error={addAndRecognizeAction.error} />}
@@ -560,11 +562,11 @@ export default function OtherVideoCommentFlow(props: {
               <Stack gap={12}>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}>
                   <div style={{ flex: '1 1 260px' }}>
-                    <Field label="搜索全网他人视频关键词">
+                    <Field label={t('opsEx.other.searchLbl')}>
                       <Input
                         value={searchKw}
                         onChange={setSearchKw}
-                        placeholder="例如：金毛、露营装备、网约车日常"
+                        placeholder={t('opsEx.other.searchPh')}
                       />
                     </Field>
                   </div>
@@ -574,7 +576,7 @@ export default function OtherVideoCommentFlow(props: {
                     disabled={!searchKw.trim()}
                     onClick={() => void searchAction.run()}
                   >
-                    {searchAction.busy ? '搜索中...' : '🔎 搜索他人视频'}
+                    {searchAction.busy ? t('opsEx.other.searching') : t('opsEx.other.searchBtn')}
                   </Button>
                 </div>
                 {searchAction.error && <ErrorBox error={searchAction.error} />}
@@ -605,10 +607,10 @@ export default function OtherVideoCommentFlow(props: {
                           )}
                           <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
                             <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--fg)' }} className="clamp-2">
-                              {row.title || `视频 ${row.aweme_id}`}
+                              {row.title || t('opsEx.other.videoFallback', { id: row.aweme_id })}
                             </div>
                             <div className="hint" style={{ fontSize: 11.5 }}>
-                              @{row.author || '未知作者'} · 👍 {row.digg_count ?? 0} · 💬 {row.comment_count ?? 0}
+                              @{row.author || t('opsEx.other.unknownAuthor')} · 👍 {row.digg_count ?? 0} · 💬 {row.comment_count ?? 0}
                             </div>
                             <div style={{ marginTop: 2 }}>
                               <Button
@@ -616,7 +618,7 @@ export default function OtherVideoCommentFlow(props: {
                                 kind={picked ? 'primary' : 'ghost'}
                                 onClick={() => toggleSearchPick(row)}
                               >
-                                {picked ? '✓ 已加入清单' : '+ 加入待评清单'}
+                                {picked ? t('opsEx.other.pickedBtn') : t('opsEx.other.pickBtn')}
                               </Button>
                             </div>
                           </div>
@@ -631,20 +633,20 @@ export default function OtherVideoCommentFlow(props: {
 
           {/* 已选他人视频清单 */}
           <Card
-            title={`📋 已选他人视频清单（${videos.length} 个）`}
-            subtitle="系统将围绕下方每个视频自动识别出的画面与内容分别写评论"
+            title={t('opsEx.other.listTitle', { n: videos.length })}
+            subtitle={t('opsEx.other.listSub')}
             actions={
               videos.length > 0 ? (
                 <Button size="sm" kind="ghost" onClick={() => setVideos([])}>
-                  清空清单
+                  {t('opsEx.other.clearList')}
                 </Button>
               ) : undefined
             }
           >
             {videos.length === 0 ? (
               <Empty
-                label="暂未添加他人视频"
-                hint="在上方粘贴抖音视频链接/ID，或搜索关键词勾选想要评论的视频"
+                label={t('opsEx.other.emptyList')}
+                hint={t('opsEx.other.emptyListHint')}
               />
             ) : (
               <Stack gap={10}>
@@ -671,33 +673,33 @@ export default function OtherVideoCommentFlow(props: {
                     )}
                     <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <strong style={{ fontSize: 13 }}>{v.author ? `@${v.author}` : `视频 ${v.aweme_id}`}</strong>
+                        <strong style={{ fontSize: 13 }}>{v.author ? `@${v.author}` : t('opsEx.other.videoFallback', { id: v.aweme_id })}</strong>
                         {v.signals.map((s) => (
                           <Badge key={s} tone="ok">{s}</Badge>
                         ))}
-                        {v.signals.length === 0 && <Badge tone="warn">尚未识图（第 2 步会自动识别）</Badge>}
+                        {v.signals.length === 0 && <Badge tone="warn">{t('opsEx.other.unrecognizedBadge')}</Badge>}
                         {showDetails && <span className="hint" style={{ fontSize: 11 }}>ID: {v.aweme_id}</span>}
                       </div>
                       {v.visual_summary && (
                         <div style={{ fontSize: 12.5 }}>
-                          <strong>👁️ 画面识别：</strong>
+                          <strong>{t('opsEx.other.lblVisual')}</strong>
                           {v.visual_summary}
                         </div>
                       )}
                       {v.title && (
                         <div className="hint" style={{ fontSize: 12 }}>
-                          <strong>📝 标题：</strong>
+                          <strong>{t('opsEx.other.lblTitle')}</strong>
                           {v.title}
                         </div>
                       )}
                       {v.hot_comments.length > 0 && (
                         <div className="hint" style={{ fontSize: 11.5 }}>
-                          <strong>💬 评论区热议：</strong>
+                          <strong>{t('opsEx.other.lblHot')}</strong>
                           {v.hot_comments.join(' / ')}
                         </div>
                       )}
                       {v.recognize_error && (
-                        <div style={{ fontSize: 12, color: '#ef4444' }}>识别提示：{v.recognize_error}</div>
+                        <div style={{ fontSize: 12, color: '#ef4444' }}>{t('opsEx.other.recTipPrefix', { err: v.recognize_error })}</div>
                       )}
                     </div>
                     <Row gap={6}>
@@ -707,14 +709,14 @@ export default function OtherVideoCommentFlow(props: {
                         busy={Boolean(recognizingIds[v.aweme_id])}
                         onClick={() => void recognizeOne(v.aweme_id, true)}
                       >
-                        🔍 识图
+                        {t('opsEx.other.btnVision')}
                       </Button>
                       <Button
                         size="sm"
                         kind="ghost"
                         onClick={() => setVideos((prev) => prev.filter((x) => x.aweme_id !== v.aweme_id))}
                       >
-                        移除
+                        {t('opsEx.other.btnRemove')}
                       </Button>
                     </Row>
                   </div>
@@ -727,8 +729,8 @@ export default function OtherVideoCommentFlow(props: {
             steps={wizardSteps}
             activeId={step}
             onChange={setStep}
-            pendingHint="请先添加至少 1 条他人视频"
-            readyHint={`已选 ${videos.length} 条他人视频，可前往第 2 步填写提示词并生成评论预览`}
+            pendingHint={t('opsEx.other.pend1')}
+            readyHint={t('opsEx.other.ready1', { n: videos.length })}
           />
         </div>
       )}
@@ -738,13 +740,13 @@ export default function OtherVideoCommentFlow(props: {
         <div className="wiz-panel-stage">
           <SimpleGuideBox
             step={2}
-            title="告诉我你的角色/提示词，先预览再发送"
-            summary="填好你的身份或想聊的方向（例如「爱狗人士」），点「一键生成全部评论预览」，系统会以活人观众口吻围绕每条视频内容写评，不满意随时点「换一条说法」或直接手改。"
+            title={t('opsEx.other.g2Title')}
+            summary={t('opsEx.other.g2Summary')}
           />
 
           <Card
-            title="✍️ 观众视角提示词 / 话术配置"
-            subtitle="本配置仅用于「给别人视频发评论」，不会影响你「回复自己作品」的博主回复人设"
+            title={t('opsEx.other.cfgTitle')}
+            subtitle={t('opsEx.other.cfgSub')}
             actions={
               <Row gap={6}>
                 <Button
@@ -752,14 +754,14 @@ export default function OtherVideoCommentFlow(props: {
                   kind={replyMode === 'ai_topic' ? 'primary' : 'ghost'}
                   onClick={() => setReplyMode('ai_topic')}
                 >
-                  🤖 AI 围绕视频自动写评（推荐）
+                  {t('opsEx.other.modeAi')}
                 </Button>
                 <Button
                   size="sm"
                   kind={replyMode === 'template_batch' ? 'primary' : 'ghost'}
                   onClick={() => setReplyMode('template_batch')}
                 >
-                  📝 主题话术库轮播
+                  {t('opsEx.other.modeTpl')}
                 </Button>
               </Row>
             }
@@ -768,39 +770,39 @@ export default function OtherVideoCommentFlow(props: {
               {replyMode === 'ai_topic' ? (
                 <>
                   {!llmReady && (
-                    <ErrorBox error={new Error('AI 模型尚未就绪，请先前往「AI 反代网关中心」启动服务或改用话术库轮播')} />
+                    <ErrorBox error={new Error(t('opsEx.other.llmErr'))} />
                   )}
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
                     <Field
-                      label="我的提示词 / 角色立场（必填）"
-                      hint="例如：爱狗人士、宝妈、同城车友、自然夸细节"
+                      label={t('opsEx.other.topicLbl')}
+                      hint={t('opsEx.other.topicHint')}
                     >
                       <Input
                         value={topicPrompt}
                         onChange={setTopicPrompt}
-                        placeholder="例如：爱狗人士"
+                        placeholder={t('opsEx.other.topicPh')}
                       />
                     </Field>
                     <Field
-                      label="补充语气要求（可选）"
-                      hint="例如：带点幽默调侃、简短一点不超过 25 字"
+                      label={t('opsEx.other.styleLbl')}
+                      hint={t('opsEx.other.styleHint')}
                     >
                       <Input
                         value={extraStyle}
                         onChange={setExtraStyle}
-                        placeholder="留空则默认亲切接地气的活人网友口吻"
+                        placeholder={t('opsEx.other.stylePh')}
                       />
                     </Field>
                   </div>
                 </>
               ) : (
                 <>
-                  <Field label="评论主题（可选，供 {topic} 变量替换）">
-                    <Input value={topicPrompt} onChange={setTopicPrompt} placeholder="例如：萌宠养狗日常" />
+                  <Field label={t('opsEx.other.tplTopicLbl')}>
+                    <Input value={topicPrompt} onChange={setTopicPrompt} placeholder={t('opsEx.other.tplTopicPh')} />
                   </Field>
                   <Field
-                    label="主题话术库（每行一条，支持 {topic} / {author} / {title} 变量）"
-                    hint="系统按顺序轮播分配到各条视频，并自动做安全合规复检"
+                    label={t('opsEx.other.tplLibLbl')}
+                    hint={t('opsEx.other.tplLibHint')}
                   >
                     <Textarea rows={4} value={templatesText} onChange={setTemplatesText} />
                   </Field>
@@ -815,8 +817,8 @@ export default function OtherVideoCommentFlow(props: {
                   onClick={() => void previewBatchAction.run()}
                 >
                   {previewBatchAction.busy
-                    ? '自动识别并生成活人评论中...'
-                    : `✨ 为全部 ${videos.length} 条视频生成评论预览`}
+                    ? t('opsEx.other.genBusy')
+                    : t('opsEx.other.genAllBtn', { n: videos.length })}
                 </Button>
               </div>
               {previewBatchAction.error && <ErrorBox error={previewBatchAction.error} />}
@@ -825,8 +827,8 @@ export default function OtherVideoCommentFlow(props: {
 
           {/* 逐条视频评论预览与微调 */}
           <Card
-            title={`💬 逐条评论预览与确认（已就绪 ${readyToSendItems.length} / ${videos.length} 条）`}
-            subtitle="每条都可在线微调或单独点「🔄 换一条说法」，确认自然像真人后再进入第 3 步发送"
+            title={t('opsEx.other.prevTitle', { ready: readyToSendItems.length, total: videos.length })}
+            subtitle={t('opsEx.other.prevSub')}
           >
             <Stack gap={12}>
               {videos.map((v) => (
@@ -870,7 +872,7 @@ export default function OtherVideoCommentFlow(props: {
                         ))}
                       </div>
                       <div className="hint" style={{ fontSize: 12, marginTop: 2 }}>
-                        {v.visual_summary || v.title || `视频 ${v.aweme_id}`}
+                        {v.visual_summary || v.title || t('opsEx.other.videoFallback', { id: v.aweme_id })}
                       </div>
                     </div>
                     {replyMode === 'ai_topic' && (
@@ -880,7 +882,7 @@ export default function OtherVideoCommentFlow(props: {
                         busy={regeneratingId === v.aweme_id}
                         onClick={() => void regenerateSingle(v)}
                       >
-                        🔄 换一条说法
+                        {t('opsEx.other.variantBtn')}
                       </Button>
                     )}
                   </div>
@@ -895,7 +897,7 @@ export default function OtherVideoCommentFlow(props: {
                         ),
                       )
                     }
-                    placeholder="点击上方「生成评论预览」自动生成，也可直接手动填写评论正文..."
+                    placeholder={t('opsEx.other.commentPh')}
                   />
                   {v.comment_error && <div style={{ fontSize: 12, color: '#ef4444' }}>⚠️ {v.comment_error}</div>}
                 </div>
@@ -907,8 +909,8 @@ export default function OtherVideoCommentFlow(props: {
             steps={wizardSteps}
             activeId={step}
             onChange={setStep}
-            pendingHint="请先点击上方按钮为至少 1 条视频生成评论预览"
-            readyHint={`已备好 ${readyToSendItems.length} 条评论，可前往第 3 步执行安全批量发送`}
+            pendingHint={t('opsEx.other.pend2')}
+            readyHint={t('opsEx.other.ready2', { n: readyToSendItems.length })}
           />
         </div>
       )}
@@ -918,13 +920,13 @@ export default function OtherVideoCommentFlow(props: {
         <div className="wiz-panel-stage">
           <SimpleGuideBox
             step={3}
-            title="核对真发开关后一键批量发送"
-            summary="系统会按随机安全间隔逐条向目标他人视频发表公开评论，每条结果实时展示；如未开启「评论真实发送」总开关，点下方按钮可一键放行。"
+            title={t('opsEx.other.g3Title')}
+            summary={t('opsEx.other.g3Summary')}
           />
 
           <Card
-            title="🚀 批量发表他人视频公开评论"
-            subtitle={`待发清单：${readyToSendItems.length} 条已勾选并确认正文的评论`}
+            title={t('opsEx.other.pubCardTitle')}
+            subtitle={t('opsEx.other.pubCardSub', { n: readyToSendItems.length })}
           >
             <Stack gap={12}>
               <div
@@ -943,9 +945,9 @@ export default function OtherVideoCommentFlow(props: {
               >
                 <div>
                   {realSendReady ? (
-                    <span>🟢 <strong>评论真实发送总开关已开启</strong>：确认后将向选中的他人视频发表真实公开评论。</span>
+                    <span>{t('opsEx.other.gateOnPre')}<strong>{t('opsEx.other.gateOnStrong')}</strong>{t('opsEx.other.gateOnPost')}</span>
                   ) : (
-                    <span>🛡️ <strong>当前为演练拦截态</strong>（评论真实发送总开关未开），需先开启总开关才能真正发出评论。</span>
+                    <span>{t('opsEx.other.gateOffPre')}<strong>{t('opsEx.other.gateOffStrong')}</strong>{t('opsEx.other.gateOffPost')}</span>
                   )}
                 </div>
                 {!realSendReady && canEnableRealSend && onEnableRealSend && (
@@ -955,11 +957,11 @@ export default function OtherVideoCommentFlow(props: {
                     busy={enablingRealSend}
                     onClick={onEnableRealSend}
                   >
-                    {enablingRealSend ? '正在开启...' : '立即开启「评论真实发送」'}
+                    {enablingRealSend ? t('opsEx.other.enablingGate') : t('opsEx.other.enableGateBtn')}
                   </Button>
                 )}
                 {!realSendReady && !canEnableRealSend && (
-                  <Badge tone="warn">需管理员开启全局「评论真实发送」</Badge>
+                  <Badge tone="warn">{t('opsEx.other.needAdminGate')}</Badge>
                 )}
               </div>
               {enableRealSendError ? <ErrorBox error={enableRealSendError} /> : null}
@@ -980,13 +982,13 @@ export default function OtherVideoCommentFlow(props: {
                   }}
                 >
                   <div style={{ flex: 1, minWidth: 240 }}>
-                    <strong>🛡️ 防掉线保护：当前账号缺少协议发评 EC 私钥（Cookie 导入不含本地私钥）</strong>
+                    <strong>{t('opsEx.other.ecWarnTitle')}</strong>
                     <div style={{ marginTop: 3, fontSize: 12.5, color: 'var(--fg2)' }}>
-                      {protocolCommentReason || '为防止纯协议发评触发抖音风控踢线，系统会在发送前自动拦截；请使用「扫码登录」重新登录以自动获取完整 TicketGuard 私钥。'}
+                      {protocolCommentReason || t('opsEx.other.ecWarnFallback')}
                     </div>
                   </div>
                   <Link className="btn btn-primary btn-sm" to="/user/accounts">
-                    🔑 去「托管抖音账号」扫码登录
+                    {t('opsEx.other.goQrBtn')}
                   </Link>
                 </div>
               )}
@@ -1007,10 +1009,10 @@ export default function OtherVideoCommentFlow(props: {
                   }}
                 >
                   <span>
-                    ⚠️ <strong>当前抖音账号网页登录态已失效或降级</strong>，真实发表评论会被抖音拦截，请先重新扫码或更新 Cookie。
+                    {t('opsEx.other.degradedPre')}<strong>{t('opsEx.other.degradedStrong')}</strong>{t('opsEx.other.degradedPost')}
                   </span>
                   <Link className="btn btn-primary btn-sm" to="/user/accounts">
-                    🔑 去重新扫码登录
+                    {t('opsEx.other.reloginBtn')}
                   </Link>
                 </div>
               )}
@@ -1018,12 +1020,12 @@ export default function OtherVideoCommentFlow(props: {
               {showDetails && (
                 <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
                   <div style={{ width: 140 }}>
-                    <Field label="最小随机间隔 (秒)">
+                    <Field label={t('opsEx.other.minIntLbl')}>
                       <Input type="number" value={minInterval} onChange={setMinInterval} />
                     </Field>
                   </div>
                   <div style={{ width: 140 }}>
-                    <Field label="最大随机间隔 (秒)">
+                    <Field label={t('opsEx.other.maxIntLbl')}>
                       <Input type="number" value={maxInterval} onChange={setMaxInterval} />
                     </Field>
                   </div>
@@ -1053,7 +1055,7 @@ export default function OtherVideoCommentFlow(props: {
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                 <Button kind="ghost" onClick={() => setStep('compose')}>
-                  ← 返回修改文案
+                  {t('opsEx.other.backEdit')}
                 </Button>
                 <Button
                   kind="primary"
@@ -1062,14 +1064,14 @@ export default function OtherVideoCommentFlow(props: {
                   onClick={() => setConfirmOpen(true)}
                 >
                   {publishBatchAction.busy
-                    ? '安全间隔逐条发送中...'
-                    : `🚀 确认并批量发表评论（${readyToSendItems.length} 条）`}
+                    ? t('opsEx.other.sendingBusy')
+                    : t('opsEx.other.sendBatchBtn', { n: readyToSendItems.length })}
                 </Button>
               </div>
               {publishBatchAction.error && <ErrorBox error={publishBatchAction.error} />}
               {publishSummary && publishSummary.failed > 0 && (() => {
                 const firstErr = publishSummary.results.find((r) => !r.ok && r.error)?.error || ''
-                const needRelogin = /未登录|登录态已失效|Cookie|扫码|踢线|403|私钥|TicketGuard|防掉线/.test(firstErr)
+                const needRelogin = /\u672a\u767b\u5f55|\u767b\u5f55\u6001\u5df2\u5931\u6548|Cookie|\u626b\u7801|\u8e22\u7ebf|403|\u79c1\u94a5|TicketGuard|\u9632\u6389\u7ebf/.test(firstErr)
                 return (
                   <div
                     style={{
@@ -1087,13 +1089,13 @@ export default function OtherVideoCommentFlow(props: {
                   >
                     <div style={{ flex: 1, minWidth: 220 }}>
                       <strong style={{ color: '#ef4444' }}>
-                        ❌ 本轮发送失败 {publishSummary.failed} 条
+                        {t('opsEx.other.failBanner', { n: publishSummary.failed })}
                       </strong>
                       {firstErr && <div style={{ marginTop: 3, color: 'var(--fg)' }}>{firstErr}</div>}
                     </div>
                     {needRelogin && (
                       <Link className="btn btn-primary btn-sm" to="/user/accounts">
-                        🔑 去「托管抖音账号」重新扫码
+                        {t('opsEx.other.reloginAccountBtn')}
                       </Link>
                     )}
                   </div>
@@ -1104,7 +1106,7 @@ export default function OtherVideoCommentFlow(props: {
 
           {publishSummary && (
             <Card
-              title={`📊 本轮批量发评结果（成功 ${publishSummary.sent} · 失败 ${publishSummary.failed} · 跳过 ${publishSummary.skipped}）`}
+              title={t('opsEx.other.resTitle', { sent: publishSummary.sent, failed: publishSummary.failed, skipped: publishSummary.skipped })}
             >
               <Stack gap={8}>
                 {publishSummary.results.map((r, i) => (
@@ -1130,7 +1132,7 @@ export default function OtherVideoCommentFlow(props: {
                     </div>
                     <Row gap={6}>
                       <Badge tone={r.ok ? 'ok' : r.status === 'skipped' ? 'warn' : 'bad'}>
-                        {r.ok ? '已发送' : r.status === 'skipped' ? '已跳过' : '失败'}
+                        {r.ok ? t('opsEx.other.stSent') : r.status === 'skipped' ? t('opsEx.other.stSkipped') : t('opsEx.other.stFailed')}
                       </Badge>
                       {showDetails && r.cid && <span className="hint">cid: {r.cid}</span>}
                     </Row>
@@ -1145,10 +1147,10 @@ export default function OtherVideoCommentFlow(props: {
             onChange={setStep}
             pendingHint={
               !realSendReady
-                ? '请先绑定有效抖音账号并确保评论闸门开启'
-                : '请先在上一步勾选并生成至少 1 条待发表评论'
+                ? t('opsEx.other.pend3Gate')
+                : t('opsEx.other.pend3Queue')
             }
-            readyHint="所有前置条件已就绪，点击右侧按钮即可按安全间隔批量发评"
+            readyHint={t('opsEx.other.ready3')}
             finishAction={
               <Button
                 size="sm"
@@ -1158,8 +1160,8 @@ export default function OtherVideoCommentFlow(props: {
                 onClick={() => setConfirmOpen(true)}
               >
                 {publishBatchAction.busy
-                  ? '安全间隔逐条发送中...'
-                  : `🚀 确认并批量发表评论（${readyToSendItems.length} 条）`}
+                  ? t('opsEx.other.sendingBusy')
+                  : t('opsEx.other.sendBatchBtn', { n: readyToSendItems.length })}
               </Button>
             }
           />
@@ -1168,14 +1170,14 @@ export default function OtherVideoCommentFlow(props: {
 
       <Confirm
         open={confirmOpen}
-        title="确认向他人视频发表公开评论"
+        title={t('opsEx.other.cfmTitle')}
         body={
           <p>
-            即将使用当前抖音号向 <strong>{readyToSendItems.length}</strong> 个他人视频依次发表公开评论（每条随机间隔{' '}
-            {minInterval}~{maxInterval} 秒），请确认文案无误。
+            {t('opsEx.other.cfmPre')}<strong>{readyToSendItems.length}</strong>{t('opsEx.other.cfmMid')}
+            {minInterval}~{maxInterval}{t('opsEx.other.cfmPost')}
           </p>
         }
-        confirmLabel="确认发送"
+        confirmLabel={t('opsEx.other.cfmBtn')}
         busy={publishBatchAction.busy}
         onCancel={() => setConfirmOpen(false)}
         onConfirm={() => void publishBatchAction.run()}

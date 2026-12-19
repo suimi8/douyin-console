@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, useAction, useQuery } from '../api'
 import { useAccount } from '../AccountContext'
-import { t , useLang } from '../i18n'
-import AccountSwitcher from '../components/AccountSwitcher'
+import { usePageActive } from '../app/PageActivityContext'
+import { getLocaleTag, t, useLang } from '../i18n'
 import PageSettings from '../components/settings/PageSettings'
 import {
   StepStageBanner,
@@ -34,7 +34,8 @@ import type { CollectorRoom } from '../components/RoomTable'
 
 import { ExportButton } from '../components/ExportButton'
 import { usePermissions } from '../hooks/usePermissions'
-import { useViewMode, SimpleGuideBox } from '../hooks/useViewMode'
+import { useViewMode } from '../hooks/useViewMode'
+import { HelpTipPopover } from '../components/HelpTip'
 
 interface AddRoomResult {
   ok?: boolean
@@ -84,7 +85,8 @@ type RoomStep = 'rooms' | 'ops' | 'monitor'
 
 export default function Rooms() {
   // 订阅语言切换：让 t() 的文案随中/EN 切换重渲染
-  useLang()
+  const [lang] = useLang()
+  const pageActive = usePageActive()
   const navigate = useNavigate()
   const { activeAccountId: accountId } = useAccount()
   const { can } = usePermissions()
@@ -191,35 +193,42 @@ export default function Rooms() {
     { ok: 0, degraded: 0, down: 0 } as Record<'ok' | 'degraded' | 'down', number>,
   )
 
-  // 录像状态: 5 秒轮询 (与「直播间」页一致)。
-  const refreshRec = async (): Promise<void> => {
-    try {
-      const r = await api.get<{
-        auto?: boolean
-        running?: number
-        max_concurrent?: number
-        disk_free_gb?: number
-        ffmpeg_ok?: boolean
-        sessions?: { room_id?: string; status?: string }[]
-      }>('/api/live/record/status',
-        accountId ? { account_id: accountId } : undefined)
-      setRec(r)
-    } catch {
-      /* 录像器未初始化时保持 null */
-    }
-  }
+  // 录像状态: 5 秒轮询 (与「直播间」页一致；页面不可见或切到后台时自动暂停)。
   useEffect(() => {
+    if (!pageActive) return
     let alive = true
-    const tick = (): void => {
-      if (alive) void refreshRec()
+    const fetchRec = async (): Promise<void> => {
+      if (!alive || document.hidden) return
+      try {
+        const r = await api.get<{
+          auto?: boolean
+          running?: number
+          max_concurrent?: number
+          disk_free_gb?: number
+          ffmpeg_ok?: boolean
+          sessions?: { room_id?: string; status?: string }[]
+        }>('/api/live/record/status',
+          accountId ? { account_id: accountId } : undefined)
+        if (!alive) return
+        setRec(r)
+      } catch {
+        /* 录像器未初始化时保持 null */
+      }
     }
-    tick()
-    const timer = window.setInterval(tick, 5000)
+    void fetchRec()
+    const timer = window.setInterval(() => {
+      if (alive && !document.hidden) void fetchRec()
+    }, 5000)
+    const onVis = () => {
+      if (alive && !document.hidden) void fetchRec()
+    }
+    document.addEventListener('visibilitychange', onVis)
     return () => {
       alive = false
       window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVis)
     }
-  }, [accountId])
+  }, [accountId, pageActive])
 
   const addRoom = useAction((id: string) =>
     api.post<AddRoomResult>('/api/collector/rooms', { room_id: id }, scope),
@@ -296,34 +305,34 @@ export default function Rooms() {
     () => [
       {
         id: 'rooms',
-        title: '添加并管理监控直播间',
-        desc: '选定托管账号，手动添加房间号或一键导入关注流在播直播间',
+        title: t('liveStd.k0283'),
+        desc: t('liveStd.k0296'),
         done: rooms.length > 0,
-        badge: rooms.length > 0 ? `${rooms.length} 房间` : '待添加',
+        badge: rooms.length > 0 ? t('liveStd.k0232', { v0: rooms.length }) : t('liveStd.k0231'),
       },
       {
         id: 'ops',
-        title: '自动巡检、常驻与录制策略',
-        desc: '配置常驻默认房间、关注定时巡检、房间自检与自动录制参数',
+        title: t('liveStd.k0273'),
+        desc: t('liveStd.k0295'),
         unlocked: rooms.length > 0 || followOn || Boolean(defaultText.trim()),
         done: followOn || Boolean(defaultText.trim()) || Boolean(rec?.auto),
         optional: true,
-        lockReason: '请先在第 1 步添加或导入至少 1 个监控直播间',
-        badge: opsConfigCount > 0 ? `已配 ${opsConfigCount} 项` : '可选配置',
+        lockReason: t('liveStd.k0291'),
+        badge: opsConfigCount > 0 ? t('liveStd.k0294', { v0: opsConfigCount }) : t('liveStd.k0293'),
       },
       {
         id: 'monitor',
-        title: '进入实时弹幕 / 大屏监控',
-        desc: '查看监控健康总览，一键进入多房实时弹幕看板或自动录制中心',
+        title: t('liveStd.k0261'),
+        desc: t('liveStd.k0292'),
         unlocked: rooms.length > 0,
         done: healthCounts.ok > 0 || (rec?.running ?? 0) > 0,
-        lockReason: '请先在第 1 步添加或导入至少 1 个监控直播间',
+        lockReason: t('liveStd.k0291'),
         badge:
           healthCounts.ok > 0
-            ? `${healthCounts.ok} 在线`
+            ? t('liveStd.k0290', { v0: healthCounts.ok })
             : rooms.length > 0
-              ? '已就绪'
-              : '待添加',
+              ? t('liveStd.k0289')
+              : t('liveStd.k0231'),
       },
     ],
     [
@@ -334,7 +343,7 @@ export default function Rooms() {
       rec?.running,
       opsConfigCount,
       healthCounts.ok,
-    ],
+     lang],
   )
 
   const healthcheckCard =
@@ -395,8 +404,20 @@ export default function Rooms() {
 
   return (
     <Page
-      title={t('rooms.title')}
-      desc={t('rooms.desc')}
+      title={
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span>{t('rooms.title')}</span>
+          <HelpTipPopover
+            size="sm"
+            title={t('liveStd.k0288')}
+            items={[
+              t('liveStd.k0287'),
+              t('liveStd.k0286'),
+              t('liveStd.k0285'),
+            ]}
+          />
+        </span>
+      }
       actions={
         <div className="hstack">
           <Button size="sm" kind="primary" onClick={() => setAddOpen(true)}>
@@ -408,26 +429,22 @@ export default function Rooms() {
         </div>
       }
     >
-      <Stack>
+      <Stack gap={10}>
       <StepWizardBar
+        compact
         steps={wizardSteps}
         activeId={step}
         onChange={setStep}
-        title="直播监控配置向导"
+        title={t('liveStd.k0284')}
       />
 
       {step === 'rooms' && (
       <div className="wiz-panel-stage">
-      <SimpleGuideBox
-        step={1}
-        title="添加你要盯盘的直播间"
-        summary="点「添加房间」粘贴主播直播间链接，或点「从关注开播导入」一键批量添加。"
-      />
       {showDetails && (
       <StepStageBanner
         stepNumber={1}
-        title="添加并管理监控直播间"
-        subtitle="先确认托管账号，再手动添加房间号或从关注流一键导入在播直播间"
+        title={t('liveStd.k0283')}
+        subtitle={t('liveStd.k0282')}
         actions={
           <>
             <select
@@ -450,39 +467,44 @@ export default function Rooms() {
             >
               {t('rooms.btn.start_feed')}
             </Button>
-            <Button size="sm" onClick={() => setAddOpen(true)}>
-              {t('rooms.btn.add')}
-            </Button>
           </>
         }
       />
       )}
 
       {showDetails ? (
-        <div className="hstack" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
-          <span className="muted" style={{ fontSize: 12.5 }}>
-            {t('rooms.account')}
-          </span>
-          <div style={{ width: 260, maxWidth: '100%' }}>
-            <AccountSwitcher compact />
-          </div>
-          <span style={{ flex: '1 1 auto' }} />
+        <div className="hstack" style={{ flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
           <Badge tone="ok">{t('rooms.health.ok', { n: healthCounts.ok })}</Badge>
           <Badge tone="warn">{t('rooms.health.degraded', { n: healthCounts.degraded })}</Badge>
           <Badge tone="bad">{t('rooms.health.down', { n: healthCounts.down })}</Badge>
           <span className="muted hint">
-            {t('rooms.health.summary', { n: rooms.length })}
+            {t('liveStd.k0011')} {rooms.length} {t('liveStd.k0281')}
           </span>
+          {canRecord && (
+            <>
+              <span style={{ flex: '1 1 auto' }} />
+              <Badge tone={rec?.running ? 'ok' : 'neutral'}>
+                {t('liveStd.k0020')} {rec?.running ?? 0}/{rec?.max_concurrent ?? '—'}
+              </Badge>
+              <span className="muted hint">
+                {t('liveStd.k0280')} {rec?.disk_free_gb ?? '—'}GB
+              </span>
+              <Button size="sm" kind="ghost" onClick={() => navigate('/recordings')}>
+                {t('nav.recordings')}
+              </Button>
+              {rec && rec.ffmpeg_ok === false ? <Badge tone="bad">{t('liveStd.k0279')}</Badge> : null}
+            </>
+          )}
         </div>
       ) : (
         <div className="simple-kpi-strip">
           <div className="simple-kpi-item">
-            <span>监控中</span>
-            <strong>{rooms.length} 个直播间</strong>
+            <span>{t('liveStd.k0278')}</span>
+            <strong>{rooms.length} {t('liveStd.k0277')}</strong>
           </div>
           <div className="simple-kpi-item">
-            <span>在线中</span>
-            <strong>{healthCounts.ok} 个</strong>
+            <span>{t('liveStd.k0276')}</span>
+            <strong>{healthCounts.ok} {t('liveStd.k0251')}</strong>
           </div>
           <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <Button
@@ -493,25 +515,7 @@ export default function Rooms() {
             >
               {t('rooms.btn.start_feed')}
             </Button>
-            <Button size="sm" onClick={() => setAddOpen(true)}>
-              {t('rooms.btn.add')}
-            </Button>
           </div>
-        </div>
-      )}
-
-      {canRecord && showDetails && (
-        <div className="hstack" style={{ flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-          <Badge tone={rec?.running ? 'ok' : 'neutral'}>
-            录像 {rec?.running ?? 0}/{rec?.max_concurrent ?? '—'}
-          </Badge>
-          <span className="muted hint">
-            原画 · 10 分钟分段 · 盘余 {rec?.disk_free_gb ?? '—'}GB
-          </span>
-          <Button size="sm" kind="ghost" onClick={() => navigate('/recordings')}>
-            {t('nav.recordings')}
-          </Button>
-          {rec && rec.ffmpeg_ok === false ? <Badge tone="bad">缺 ffmpeg</Badge> : null}
         </div>
       )}
 
@@ -574,10 +578,20 @@ export default function Rooms() {
           emptyLabel={t('rooms.list.empty')}
         >
           {() => (
-            <RoomTable
-              rooms={rooms}
-              onDelete={(r) => setDelTarget(r)}
-            />
+            <div className="rooms-table-tight">
+              <style>{`
+                .rooms-table-tight .tbl th:nth-child(2),
+                .rooms-table-tight .tbl td:nth-child(2) { width: 24%; max-width: 280px; }
+                .rooms-table-tight .tbl th:nth-child(3),
+                .rooms-table-tight .tbl td:nth-child(3) { width: 14%; max-width: 160px; }
+                .rooms-table-tight .tbl th:nth-child(8),
+                .rooms-table-tight .tbl td:nth-child(8) { width: 16%; max-width: 200px; }
+              `}</style>
+              <RoomTable
+                rooms={rooms}
+                onDelete={(r) => setDelTarget(r)}
+              />
+            </div>
           )}
         </Async>
       </Card>
@@ -586,24 +600,19 @@ export default function Rooms() {
         steps={wizardSteps}
         activeId={step}
         onChange={setStep}
-        pendingHint="请先点击「添加房间」或「从关注开播导入」加入至少 1 个监控直播间"
-        readyHint={`已监控 ${rooms.length} 个直播间，可进入下一步配置巡检与录制策略`}
+        pendingHint={t('liveStd.k0275')}
+        readyHint={t('liveStd.k0274', { v0: rooms.length })}
       />
       </div>
       )}
 
       {step === 'ops' && (
       <div className="wiz-panel-stage">
-      <SimpleGuideBox
-        step={2}
-        title="设置自动巡检与常驻房间（可选）"
-        summary="想让系统定时自动发现关注主播开播，或固定监控某几个直播间，在这里配置保存即可；不需要可直接点下一步。"
-      />
       {showDetails && (
       <StepStageBanner
         stepNumber={2}
-        title="自动巡检、常驻与录制策略"
-        subtitle="配置重启常驻默认房间、定时扫描关注流、执行房间健康自检并调整自动录制参数"
+        title={t('liveStd.k0273')}
+        subtitle={t('liveStd.k0272')}
         actions={
           <>
             <Button
@@ -623,8 +632,8 @@ export default function Rooms() {
 
       {canRecord && showDetails && (
         <Card
-          title="自动录制与系统参数联动"
-          subtitle="录像并发数、分段时长与自动录制开关可在右上角参数设置中统一调整"
+          title={t('liveStd.k0271')}
+          subtitle={t('liveStd.k0270')}
           actions={
             <Button size="sm" kind="ghost" onClick={() => navigate('/recordings')}>
               {t('nav.recordings')}
@@ -633,16 +642,16 @@ export default function Rooms() {
         >
           <div className="hstack" style={{ flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
             <Badge tone={rec?.auto ? 'ok' : 'neutral'}>
-              自动录制：{rec?.auto ? '已开启' : '手动模式'}
+              {t('liveStd.k0269')}{rec?.auto ? t('liveStd.k0268') : t('liveStd.k0267')}
             </Badge>
             <Badge tone={rec?.running ? 'ok' : 'neutral'}>
-              当前录像 {rec?.running ?? 0}/{rec?.max_concurrent ?? '—'}
+              {t('liveStd.k0266')} {rec?.running ?? 0}/{rec?.max_concurrent ?? '—'}
             </Badge>
             <Badge tone={rec?.ffmpeg_ok === false ? 'bad' : 'ok'}>
-              FFmpeg {rec?.ffmpeg_ok === false ? '缺失' : '就绪'}
+              FFmpeg {rec?.ffmpeg_ok === false ? t('liveStd.k0265') : t('liveStd.k0219')}
             </Badge>
             <span className="muted hint">
-              原画 · 10 分钟分段 · 磁盘剩余 {rec?.disk_free_gb ?? '—'} GB
+              {t('liveStd.k0264')} {rec?.disk_free_gb ?? '—'} GB
             </span>
           </div>
         </Card>
@@ -739,7 +748,7 @@ export default function Rooms() {
         <div className="muted hint">
           {schedQ.data?.last_run
             ? t('rooms.follow.last', {
-                time: new Date(schedQ.data.last_run * 1000).toLocaleString(),
+                time: new Date(schedQ.data.last_run * 1000).toLocaleString(getLocaleTag()),
                 candidates: schedQ.data.last_result?.candidates ?? 0,
                 added: schedQ.data.last_result?.added ?? 0,
               })
@@ -752,39 +761,34 @@ export default function Rooms() {
         steps={wizardSteps}
         activeId={step}
         onChange={setStep}
-        pendingHint="本步为可选增强配置：可配置常驻房间或定时关注巡检，也可直接进入下一步"
-        readyHint="巡检与常驻策略已配置完成，可前往第 3 步进入实时弹幕 / 大屏监控"
+        pendingHint={t('liveStd.k0263')}
+        readyHint={t('liveStd.k0262')}
       />
       </div>
       )}
 
       {step === 'monitor' && (
       <div className="wiz-panel-stage">
-      <SimpleGuideBox
-        step={3}
-        title="打开实时弹幕看板或自动录屏"
-        summary="监控已准备就绪，点右侧「进入多房实时监控看板」即可同步观看弹幕、人气与录制画面。"
-      />
       {showDetails && (
       <StepStageBanner
         stepNumber={3}
-        title="进入实时弹幕 / 大屏监控"
-        subtitle="监控采集已准备就绪，查看房间实时状态并一键跳转至多房弹幕大屏、推流伴侣或自动录制"
+        title={t('liveStd.k0261')}
+        subtitle={t('liveStd.k0260')}
         actions={
           <Button
             size="sm"
             kind="primary"
             onClick={() => navigate('/plugins/live.ops.suite?tab=push')}
           >
-            打开多房实时监控 / 推流看板 →
+            {t('liveStd.k0259')}
           </Button>
         }
       />
       )}
 
       <Card
-        title="监控运行态势总览"
-        subtitle={`当前监控 ${rooms.length} 个房间 · 正常 ${healthCounts.ok} · 降级 ${healthCounts.degraded} · 离线 ${healthCounts.down}`}
+        title={t('liveStd.k0258')}
+        subtitle={t('liveStd.k0257', { v0: rooms.length, v1: healthCounts.ok, v2: healthCounts.degraded, v3: healthCounts.down })}
         actions={
           <div className="hstack" style={{ flexWrap: 'wrap', gap: 6 }}>
             <Button
@@ -806,7 +810,7 @@ export default function Rooms() {
               kind="primary"
               onClick={() => navigate('/plugins/live.ops.suite?tab=push')}
             >
-              进入多房实时监控看板
+              {t('liveStd.k0256')}
             </Button>
           </div>
         }
@@ -816,14 +820,14 @@ export default function Rooms() {
           <Badge tone="warn">{t('rooms.health.degraded', { n: healthCounts.degraded })}</Badge>
           <Badge tone="bad">{t('rooms.health.down', { n: healthCounts.down })}</Badge>
           <Badge tone={followOn ? 'ok' : 'neutral'}>
-            定时关注巡检：{followOn ? `每 ${followMin} 分钟` : '未开启'}
+            {t('liveStd.k0255')}{followOn ? t('liveStd.k0254', { v0: followMin }) : t('liveStd.k0253')}
           </Badge>
           <Badge tone={defaultRoomCount > 0 ? 'ok' : 'neutral'}>
-            常驻默认房间：{defaultRoomCount} 个
+            {t('liveStd.k0252')}{defaultRoomCount} {t('liveStd.k0251')}
           </Badge>
           {canRecord && (
             <Badge tone={rec?.running ? 'ok' : 'neutral'}>
-              录像任务：{rec?.running ?? 0}/{rec?.max_concurrent ?? '—'}
+              {t('liveStd.k0250')}{rec?.running ?? 0}/{rec?.max_concurrent ?? '—'}
             </Badge>
           )}
         </div>
@@ -846,7 +850,7 @@ export default function Rooms() {
                   }}
                 >
                   <Badge tone={isDown ? 'bad' : isDegraded ? 'warn' : 'ok'}>
-                    {isDown ? '离线' : isDegraded ? '降级' : '在线'}
+                    {isDown ? t('liveStd.k0249') : isDegraded ? t('liveStd.k0248') : t('liveStd.k0247')}
                   </Badge>
                   <Mono>{r.room_id}</Mono>
                   <span
@@ -865,7 +869,7 @@ export default function Rooms() {
                       )
                     }
                   >
-                    打开实时看板
+                    {t('liveStd.k0246')}
                   </Button>
                 </div>
               )
@@ -882,15 +886,15 @@ export default function Rooms() {
         steps={wizardSteps}
         activeId={step}
         onChange={setStep}
-        pendingHint="当前尚无在线直播间，可返回第 1 步添加房间或直接进入实时监控看板"
-        readyHint="直播间采集状态良好，可一键进入多房实时弹幕与推流工作台"
+        pendingHint={t('liveStd.k0245')}
+        readyHint={t('liveStd.k0244')}
         finishAction={
           <Button
             size="sm"
             kind="primary"
             onClick={() => navigate('/plugins/live.ops.suite?tab=push')}
           >
-            前往多房实时监控 / 推流看板 →
+            {t('liveStd.k0243')}
           </Button>
         }
       />

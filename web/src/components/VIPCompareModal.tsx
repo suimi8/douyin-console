@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api } from '../api'
 import { useAuth } from '../AuthContext'
+import { t, useLang } from '../i18n'
 import type { UserVIPProfile, VIPTierConfig } from '../types'
 import { toast } from './Toast'
 
@@ -12,6 +13,7 @@ interface VIPCompareModalProps {
 }
 
 export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VIPCompareModalProps) {
+  useLang()
   const { user } = useAuth()
   const [profile, setProfile] = useState<UserVIPProfile | null>(null)
 
@@ -37,43 +39,43 @@ export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VI
     : [
         {
           tier: 0,
-          name: '免费体验版 (VIP0)',
-          badge: 'VIP0 体验',
+          name: t('outb.vip.t0.name'),
+          badge: t('outb.vip.t0.badge'),
           daily_quota: 20,
           max_accounts: 1,
           max_concurrency: 1,
           features: ['base_parse'],
-          desc: '新注册体验账号，支持单条视频/图文基础解析，每日 20 次额度',
+          desc: t('outb.vip.t0.desc'),
         },
         {
           tier: 1,
-          name: '创作者会员 (VIP1)',
-          badge: 'VIP1 创作者',
+          name: t('outb.vip.t1.name'),
+          badge: t('outb.vip.t1.badge'),
           daily_quota: 200,
           max_accounts: 5,
           max_concurrency: 3,
           features: ['base_parse', 'batch_scrape', 'export_csv', 'live_danmaku'],
-          desc: '自媒体创作者日常运营，解锁主页批量采集(50条/次)、CSV导出与实时弹幕分析',
+          desc: t('outb.vip.t1.desc'),
         },
         {
           tier: 2,
-          name: '专业机构工作室版 (VIP2)',
-          badge: 'VIP2 专业',
+          name: t('outb.vip.t2.name'),
+          badge: t('outb.vip.t2.badge'),
           daily_quota: 1000,
           max_accounts: 20,
           max_concurrency: 8,
           features: ['base_parse', 'batch_scrape', 'export_csv', 'live_danmaku', 'live_record', 'im_bot', 'ai_copywriting'],
-          desc: 'MCN 机构与矩阵工作室，解锁长视频直播录像、智能私信自动互动与高并发采集',
+          desc: t('outb.vip.t2.desc'),
         },
         {
           tier: 3,
-          name: '企业旗舰独享版 (VIP3)',
-          badge: 'VIP3 旗舰',
+          name: t('outb.vip.t3.name'),
+          badge: t('outb.vip.t3.badge'),
           daily_quota: 10000,
           max_accounts: 100,
           max_concurrency: 20,
           features: ['*'],
-          desc: '企业级自媒体独享矩阵，超高每日配额(10000次/天)、百号同时托管与全特权优先通道',
+          desc: t('outb.vip.t3.desc'),
         },
       ]
 
@@ -124,10 +126,10 @@ export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VI
         >
           <div>
             <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span>💎</span> SaaS 会员等级与特权权益
+              <span>💎</span> {t('outb.vip.title')}
             </h3>
             <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--fg2)' }}>
-              清晰分级 · 每日配额自动日切重置 · 独立多租户账号与高并发采集隔离
+              {t('outb.vip.subtitle')}
             </p>
           </div>
           <button
@@ -155,14 +157,14 @@ export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VI
             gap: 16,
           }}
         >
-          {tiers.map((t) => {
-            const isCurrent = !isAdmin && t.tier === effectiveTier
-            const isLower = !isAdmin && t.tier < effectiveTier
-            const isVip3 = t.tier === 3
+          {tiers.map((tierItem) => {
+            const isCurrent = !isAdmin && tierItem.tier === effectiveTier
+            const isLower = !isAdmin && tierItem.tier < effectiveTier
+            const isVip3 = tierItem.tier === 3
 
             return (
               <div
-                key={t.tier}
+                key={tierItem.tier}
                 style={{
                   borderRadius: 8,
                   border: isCurrent
@@ -193,15 +195,15 @@ export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VI
                       borderRadius: 10,
                     }}
                   >
-                    当前所享等级
+                    {t('outb.vip.currentBadge')}
                   </div>
                 )}
 
                 <div style={{ fontSize: 16, fontWeight: 800, marginBottom: 4 }}>
-                  {t.name}
+                  {tierItem.name}
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 16, minHeight: 36 }}>
-                  {t.desc}
+                  {tierItem.desc}
                 </div>
 
                 <div
@@ -217,23 +219,23 @@ export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VI
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--fg2)' }}>每日解析额度:</span>
-                    <strong style={{ color: t.daily_quota === -1 ? '#10b981' : '#3b82f6' }}>
-                      {t.daily_quota === -1 ? '无限次' : `${t.daily_quota} 次/天`}
+                    <span style={{ color: 'var(--fg2)' }}>{t('outb.vip.dailyQuota')}</span>
+                    <strong style={{ color: tierItem.daily_quota === -1 ? '#10b981' : '#3b82f6' }}>
+                      {tierItem.daily_quota === -1 ? t('outb.vip.unlimited') : t('outb.vip.perDay', { n: tierItem.daily_quota })}
                     </strong>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--fg2)' }}>账号托管上限:</span>
-                    <strong>{t.max_accounts} 个</strong>
+                    <span style={{ color: 'var(--fg2)' }}>{t('outb.vip.maxAccounts')}</span>
+                    <strong>{t('outb.vip.accountsUnit', { n: tierItem.max_accounts })}</strong>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--fg2)' }}>最大采集并发:</span>
-                    <strong>{t.max_concurrency} 线程</strong>
+                    <span style={{ color: 'var(--fg2)' }}>{t('outb.vip.maxConcurrency')}</span>
+                    <strong>{t('outb.vip.threadsUnit', { n: tierItem.max_concurrency })}</strong>
                   </div>
                 </div>
 
                 <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8, color: 'var(--fg)' }}>
-                  特权功能清单:
+                  {t('outb.vip.featuresTitle')}
                 </div>
                 <ul
                   style={{
@@ -247,36 +249,36 @@ export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VI
                     flex: 1,
                   }}
                 >
-                  <li style={{ color: 'var(--fg)' }}>单条视频 / 图文去水印解析</li>
-                  {t.tier >= 1 ? (
-                    <li style={{ color: '#10b981' }}>主页作品批量采集</li>
+                  <li style={{ color: 'var(--fg)' }}>{t('outb.vip.featBase')}</li>
+                  {tierItem.tier >= 1 ? (
+                    <li style={{ color: '#10b981' }}>{t('outb.vip.featBatch')}</li>
                   ) : (
-                    <li style={{ color: '#94a3b8', textDecoration: 'line-through' }}>主页作品批量采集</li>
+                    <li style={{ color: '#94a3b8', textDecoration: 'line-through' }}>{t('outb.vip.featBatch')}</li>
                   )}
-                  {t.tier >= 1 ? (
-                    <li style={{ color: '#10b981' }}>数据导出 CSV / Excel</li>
+                  {tierItem.tier >= 1 ? (
+                    <li style={{ color: '#10b981' }}>{t('outb.vip.featExport')}</li>
                   ) : (
-                    <li style={{ color: '#94a3b8', textDecoration: 'line-through' }}>数据导出 CSV / Excel</li>
+                    <li style={{ color: '#94a3b8', textDecoration: 'line-through' }}>{t('outb.vip.featExport')}</li>
                   )}
-                  {t.tier >= 1 ? (
-                    <li style={{ color: '#10b981' }}>直播间实时弹幕抓取与流动</li>
+                  {tierItem.tier >= 1 ? (
+                    <li style={{ color: '#10b981' }}>{t('outb.vip.featDanmaku')}</li>
                   ) : (
-                    <li style={{ color: '#94a3b8', textDecoration: 'line-through' }}>直播间实时弹幕抓取与流动</li>
+                    <li style={{ color: '#94a3b8', textDecoration: 'line-through' }}>{t('outb.vip.featDanmaku')}</li>
                   )}
-                  {t.tier >= 2 ? (
-                    <li style={{ color: '#8b5cf6' }}>直播流长时间录像 (最长120分)</li>
+                  {tierItem.tier >= 2 ? (
+                    <li style={{ color: '#8b5cf6' }}>{t('outb.vip.featRecordFull')}</li>
                   ) : (
-                    <li style={{ color: '#94a3b8', textDecoration: 'line-through' }}>直播流长时间录像</li>
+                    <li style={{ color: '#94a3b8', textDecoration: 'line-through' }}>{t('outb.vip.featRecord')}</li>
                   )}
-                  {t.tier >= 2 ? (
-                    <li style={{ color: '#8b5cf6' }}>智能私信机器人与自动互动</li>
+                  {tierItem.tier >= 2 ? (
+                    <li style={{ color: '#8b5cf6' }}>{t('outb.vip.featImFull')}</li>
                   ) : (
-                    <li style={{ color: '#94a3b8', textDecoration: 'line-through' }}>智能私信机器人</li>
+                    <li style={{ color: '#94a3b8', textDecoration: 'line-through' }}>{t('outb.vip.featIm')}</li>
                   )}
-                  {t.tier >= 3 ? (
-                    <li style={{ color: '#f59e0b', fontWeight: 700 }}>独享高并发采集优先队列</li>
+                  {tierItem.tier >= 3 ? (
+                    <li style={{ color: '#f59e0b', fontWeight: 700 }}>{t('outb.vip.featPriorityFull')}</li>
                   ) : (
-                    <li style={{ color: '#94a3b8', textDecoration: 'line-through' }}>独享高并发通道</li>
+                    <li style={{ color: '#94a3b8', textDecoration: 'line-through' }}>{t('outb.vip.featPriority')}</li>
                   )}
                 </ul>
 
@@ -298,7 +300,7 @@ export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VI
                         opacity: 1,
                       }}
                     >
-                      👑 管理员已含全部特权
+                      {t('outb.vip.adminAll')}
                     </button>
                   ) : isCurrent ? (
                     <button
@@ -317,7 +319,7 @@ export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VI
                         opacity: 1,
                       }}
                     >
-                      ✓ 当前生效等级
+                      {t('outb.vip.activeTier')}
                     </button>
                   ) : isLower ? (
                     <button
@@ -336,14 +338,14 @@ export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VI
                         opacity: 0.78,
                       }}
                     >
-                      ✓ 已拥有更高等级（无需降级）
+                      {t('outb.vip.higherTier')}
                     </button>
                   ) : (
                     <button
                       type="button"
                       onClick={() =>
-                        toast.info(`如需升级至 ${t.name}，请联系系统管理员或运营主管开通。`, {
-                          title: '会员升级申请',
+                        toast.info(t('outb.vip.upgradeToast', { name: tierItem.name }), {
+                          title: t('outb.vip.upgradeTitle'),
                         })
                       }
                       className="btn btn-primary"
@@ -356,7 +358,7 @@ export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VI
                         borderColor: isVip3 ? '#d97706' : undefined,
                       }}
                     >
-                      申请升级至此等级
+                      {t('outb.vip.upgradeBtn')}
                     </button>
                   )}
                 </div>
@@ -379,10 +381,10 @@ export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VI
           }}
         >
           <div>
-            📌 提示: 会员等级到期后系统将自动优雅降级为 VIP0 体验版，已有绑定的历史账号与数据完整保留。
+            {t('outb.vip.footerNote')}
           </div>
           <button onClick={onClose} className="btn btn-secondary" style={{ padding: '4px 12px', fontSize: 12 }}>
-            我知道了
+            {t('outb.vip.gotIt')}
           </button>
         </div>
       </div>

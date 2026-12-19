@@ -1,0 +1,56 @@
+/* Shared primitives only: keep existing spacing, colors and component layouts. */
+.ui-button:focus-visible,
+.ui-input:focus-visible,
+.ui-modal .btn:focus-visible,
+.errbox .btn:focus-visible,
+.ui-tablewrap:focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: 2px;
+}
+
+/* Existing toggle CSS hides the native checkbox with display:none. Keep it in
+   the accessibility tree and tab order, without changing the visible track. */
+.toggle.ui-toggle {
+  position: relative;
+}
+.toggle.ui-toggle > input {
+  display: block;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.toggle.ui-toggle > input:focus-visible + .toggle-track {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: 3px;
+}
+.ui-tablewrap .clickable:focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: -2px;
+}
+
+.ui-modal-mask .ui-modal {
+  max-width: 100%;
+}
+.ui-modal-mask {
+  overscroll-behavior: contain;
+}
+.ui-modal .modal-bd {
+  overscroll-behavior: contain;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-modal-mask,
+  .ui-modal-mask .ui-modal,
+  .ui-button .spin {
+    animation: none;
+  }
+  .ui-toggle .toggle-track,
+  .ui-toggle .toggle-thumb {
+    transition: none;
+  }
+}

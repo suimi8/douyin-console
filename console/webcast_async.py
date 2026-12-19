@@ -121,20 +121,21 @@ class WebcastAsync:
     # ---------------------------------------------------------- 底层发送
     async def _send(self, host: str, path: str, params: Dict[str, Any],
                     timeout: Optional[float] = None,
-                    accept: str = "application/json, text/plain, */*"
-                    ) -> Any:
+                    accept: str = "application/json, text/plain, */*",
+                    *, guest: bool = False) -> Any:
         qs, sig_headers = sign_params(self.client.signer, params)
         url = build_url(host, path, qs, sig_headers["X-Bogus"])
         h = web_headers(self.acct.cookies, sig_headers,
-                        "https://%s/" % host)
+                        "https://%s/" % host, guest=guest)
         h["Accept"] = accept
         return await self.http.fetch(url, headers=h, timeout=timeout,
                                      limiter=self.limiter)
 
     async def _json(self, host: str, path: str, params: Dict[str, Any],
-                    timeout: Optional[float] = None) -> Dict[str, Any]:
+                    timeout: Optional[float] = None,
+                    *, guest: bool = False) -> Dict[str, Any]:
         try:
-            resp = await self._send(host, path, params, timeout=timeout)
+            resp = await self._send(host, path, params, timeout=timeout, guest=guest)
         except Exception as exc:                       # noqa: BLE001
             return {"ok": False, "host": host, "path": path,
                     "verdict": "exception", "error": "%s: %s" % (type(exc).__name__, exc)}
@@ -176,22 +177,23 @@ class WebcastAsync:
             "live.douyin.com", "/webcast/room/info_by_scene/",
             build_web_params(self.acct, {"room_id": room_id, "live_id": "1",
                                          "scene": "aweme_video_feed_pc"}),
-            timeout=timeout)
+            timeout=timeout, guest=True)
 
     async def user_live_status(self, user_id: str) -> Dict[str, Any]:
         return await self._json(
             "live.douyin.com", "/webcast/distribution/check_user_live_status/",
             build_web_params(self.acct, {"user_ids": user_id,
                                          "distribution_scenes": "2"},
-                             device_platform="webapp"))
+                             device_platform="webapp"),
+            guest=True)
 
     async def live_setting(self) -> Dict[str, Any]:
         return await self._json("live.douyin.com", "/webcast/setting/",
-                                build_web_params(self.acct, {}), timeout=45)
+                                build_web_params(self.acct, {}), timeout=45, guest=True)
 
     async def dress_list(self) -> Dict[str, Any]:
         return await self._json("live.douyin.com", "/webcast/dress/list/",
-                                build_web_params(self.acct, {}), timeout=60)
+                                build_web_params(self.acct, {}), timeout=60, guest=True)
 
     async def room_enter(self, web_rid: str) -> Dict[str, Any]:
         return await self._json(
@@ -221,10 +223,11 @@ class WebcastAsync:
     # ---------------------------------------------------------- live_pc 系
     async def _pc(self, path: str, extra: Dict[str, Any],
                   timeout: Optional[float] = None,
-                  base: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                  base: Optional[Dict[str, Any]] = None,
+                  *, guest: bool = False) -> Dict[str, Any]:
         return await self._json("live.douyin.com", path,
                                 build_pc_params(self.acct, extra, base=base),
-                                timeout=timeout)
+                                timeout=timeout, guest=guest)
 
     async def audience_ranklist(self, room_id: str, anchor_id: str,
                                 sec_anchor_id: Optional[str] = None,
@@ -232,7 +235,7 @@ class WebcastAsync:
         r = await self._pc("/webcast/ranklist/audience/",
                            {"room_id": room_id, "rank_type": rank_type,
                             "anchor_id": anchor_id, "sec_anchor_id": sec_anchor_id},
-                           timeout=60)
+                           timeout=60, guest=True)
         if not r.get("ok"):
             return r
         d = r.get("data") or {}

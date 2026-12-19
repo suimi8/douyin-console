@@ -21,8 +21,11 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 import httpx
 
-from .. import netguard
+from .. import http_impersonate, netguard
 from .base import PlatformAdapter, PlatformSpec
+
+_REAL_HTTPX_CLIENT = httpx.Client
+_REAL_HTTPX_ASYNC_CLIENT = httpx.AsyncClient
 
 XIAOHONGSHU_SPEC = PlatformSpec(
     platform_id="xiaohongshu",
@@ -191,6 +194,68 @@ def _extract_direct_xhs_target(text: str) -> Dict[str, str]:
     return {}
 
 
+def _build_xhs_sync_client(
+    *,
+    headers: Dict[str, str],
+    timeout: float,
+    cookies: Optional[Dict[str, str]] = None,
+    proxy_url: Optional[str] = None,
+) -> Any:
+    """构造小红书同步客户端：优先 curl_cffi Chrome 指纹，不可用或单测拦截 httpx 时回退 httpx.Client。"""
+    if httpx.Client is _REAL_HTTPX_CLIENT and http_impersonate.has_curl_cffi():
+        return http_impersonate.sync_client(
+            headers=dict(headers),
+            cookies=dict(cookies) if cookies else None,
+            proxy=proxy_url,
+            timeout=float(timeout),
+            impersonate="chrome",
+            follow_redirects=False,
+            trust_env=False,
+        )
+    kw: Dict[str, Any] = {
+        "headers": dict(headers),
+        "timeout": float(timeout),
+        "follow_redirects": False,
+        "trust_env": False,
+    }
+    if cookies:
+        kw["cookies"] = dict(cookies)
+    if proxy_url:
+        kw["proxy"] = proxy_url
+    return httpx.Client(**kw)
+
+
+def _build_xhs_async_client(
+    *,
+    headers: Dict[str, str],
+    timeout: float,
+    cookies: Optional[Dict[str, str]] = None,
+    proxy_url: Optional[str] = None,
+) -> Any:
+    """构造小红书异步客户端：优先 curl_cffi AsyncSession，不可用或单测拦截 httpx 时回退 httpx.AsyncClient。"""
+    if httpx.AsyncClient is _REAL_HTTPX_ASYNC_CLIENT and http_impersonate.has_curl_cffi():
+        return http_impersonate.async_client(
+            headers=dict(headers),
+            cookies=dict(cookies) if cookies else None,
+            proxy=proxy_url,
+            timeout=float(timeout),
+            impersonate="chrome",
+            follow_redirects=False,
+            trust_env=False,
+        )
+    kw: Dict[str, Any] = {
+        "headers": dict(headers),
+        "timeout": float(timeout),
+        "follow_redirects": False,
+        "trust_env": False,
+    }
+    if cookies:
+        kw["cookies"] = dict(cookies)
+    if proxy_url:
+        kw["proxy"] = proxy_url
+    return httpx.AsyncClient(**kw)
+
+
 def _expand_xhs_short_url(
     short_url: str,
     *,
@@ -203,16 +268,12 @@ def _expand_xhs_short_url(
     if not url.lower().startswith(("http://", "https://")):
         url = "https://" + url
 
-    client_kw: Dict[str, Any] = {
-        "headers": dict(DEFAULT_XHS_HTML_HEADERS),
-        "timeout": float(timeout),
-        "follow_redirects": False,
-    }
-    if proxy_url:
-        client_kw["proxy"] = proxy_url
-
     current = url
-    with httpx.Client(**client_kw) as client:
+    with _build_xhs_sync_client(
+        headers=dict(DEFAULT_XHS_HTML_HEADERS),
+        timeout=float(timeout),
+        proxy_url=proxy_url,
+    ) as client:
         for _ in range(max_hops):
             _assert_safe_redirect_url(current)
             resp = client.get(current)
@@ -437,17 +498,25 @@ class XiaohongshuClient:
         self,
         headers: Dict[str, str],
         timeout: Optional[float] = None,
-    ) -> httpx.Client:
-        kw: Dict[str, Any] = {
-            "headers": dict(headers),
-            "timeout": float(timeout if timeout is not None else self.timeout),
-            "follow_redirects": False,
-        }
-        if self.cookies:
-            kw["cookies"] = dict(self.cookies)
-        if self.proxy_url:
-            kw["proxy"] = self.proxy_url
-        return httpx.Client(**kw)
+    ) -> Any:
+        return _build_xhs_sync_client(
+            headers=headers,
+            timeout=float(timeout if timeout is not None else self.timeout),
+            cookies=self.cookies or None,
+            proxy_url=self.proxy_url,
+        )
+
+    def _build_async_http_client(
+        self,
+        headers: Dict[str, str],
+        timeout: Optional[float] = None,
+    ) -> Any:
+        return _build_xhs_async_client(
+            headers=headers,
+            timeout=float(timeout if timeout is not None else self.timeout),
+            cookies=self.cookies or None,
+            proxy_url=self.proxy_url,
+        )
 
     def parse_content(self, target: str) -> Dict[str, Any]:
         """解析小红书笔记（优先 __INITIAL_STATE__，风控/门禁时平滑降级到 OpenGraph）。"""

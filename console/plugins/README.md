@@ -6,7 +6,7 @@
 
 ## 一、反冗余与整合原则（先评估合并，再考虑新建）
 
-为保持左侧 **「插件功能」** 菜单简洁、避免功能碎片化，本项目已将全部官方插件整合为 **5 大高内聚套件**（均位于 `console/plugins/market/`）：
+为保持左侧 **「插件功能」** 菜单简洁、避免功能碎片化，本项目已将官方插件收敛为 **高内聚官方套件与全局工坊**（均位于 `console/plugins/market/`）：
 
 | 官方套件 `plugin_id` | 市场目录 Slug | 归属业务域 | 内部包含的核心模块 |
 |---|---|---|---|
@@ -14,7 +14,10 @@
 | `commerce.insights.suite` | `commerce-insights-suite` | 电商带货与数据决策 | 小黄车全量销量排行、带货综合分析、AI 复盘周报、全网热点与灵感雷达、16688 商家自动供货 |
 | `douyin.engagement.suite` | `douyin-engagement-suite` | 抖音私域互动与获客 | 直播间在线观众采集批量私信、作品评论区 AI 智能互动 |
 | `growth.outbound.suite` | `growth-outbound-suite` | 线索挖掘与外呼转化 | 全网关键词线索雷达（含测试/真发双模开关）、司机 CRM & 5 阶段拟人 AI 语音外呼 |
-| `ai.proxy.hub` | `ai-proxy-hub` | 内置 AI 反代网关 | Claude / Mistral / DeepSeek 三大独立多 Tab 反代工作台 + DuckDuckGo 联网搜索 |
+| `ai.proxy.hub` | `ai-proxy-hub` | 内置 AI 反代网关 | Claude / Mistral / DeepSeek / Muse 多通道反代工作台 + 联网搜索 |
+| `xhs.ops.suite` | `xhs-ops-suite` | 小红书专属运营套件 | 笔记/评论事件监控、AI 爆文改写、真诚互动回复与声明式数据看板 |
+| `bilibili.ops.suite` | `bilibili-ops-suite` | B站专属运营套件 | 视频/直播弹幕亮点追踪、AI 视频要点总结、置顶三连互动话术与看板 |
+| `video.auto.editor` | `video-auto-editor` | 全平台 AI 自动剪辑 | 统一素材库/直播切片接入、ASR 文字驱动剪辑、AI 高光编排、横转竖构图、逐词 ASS 字幕与双档渲染 |
 
 **强制要求**：
 1. 若新功能属于上述 5 大业务域之一，**优先以独立 Tab / 子模块形式合入对应套件**，不要拆成零散的新插件。

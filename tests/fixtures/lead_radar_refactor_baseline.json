@@ -1,0 +1,460 @@
+{
+  "top_symbols": [
+    "Any",
+    "Dict",
+    "LEAD_PRESETS",
+    "LLMCallError",
+    "LeadRadarService",
+    "List",
+    "Optional",
+    "Sequence",
+    "Tuple",
+    "VALID_LEAD_STATUSES",
+    "VALID_MATCH_MODES",
+    "VALID_REPLY_MODES",
+    "VALID_SOURCE_MODES",
+    "_AWEME_PATH_RE",
+    "_AWEME_PLAIN_RE",
+    "_AWEME_QUERY_RE",
+    "_AWEME_STANDALONE_RE",
+    "_AsyncioTimeoutError",
+    "_CITY_TO_PROVINCE",
+    "_COMMENT_INTENT_TAG_RULES",
+    "_EXTRA_INTENT_PHRASES",
+    "_GENERAL_HIGH_VALUE",
+    "_GENERAL_NOISE",
+    "_HIGH_INTENT_DM_TAGS",
+    "_INTENT_PHRASES",
+    "_ORIG_RESOLVE_SHORT_URL",
+    "_PROTO_DIR",
+    "_QUESTION_CUES",
+    "_RIDE_HAILING_ANCHORS",
+    "_RIDE_HAILING_HIGH_VALUE",
+    "_RIDE_HAILING_NOISE",
+    "_RIDE_HAILING_STRONG_INTENT",
+    "_ROOT_DIR",
+    "_SCHEMELESS_SHORT_RE",
+    "_TOPIC_PLACEHOLDER_RE",
+    "_URL_TOKEN_RE",
+    "_VIDEO_INTENT_PHRASES",
+    "_asyncio_to_thread",
+    "_asyncio_wait_for",
+    "_build_video_intent_phrases",
+    "_call_resolve_short_url",
+    "_clean_script_templates",
+    "_clean_str_list",
+    "_escape_like",
+    "_extract_aweme_meta",
+    "_fallback_lead_reply",
+    "_fallback_video_topic_comment",
+    "_matches_ip_filter",
+    "_norm_region_token",
+    "_p",
+    "_safe_int",
+    "_safe_ts",
+    "_to_thread",
+    "_v5_client",
+    "_wait_for",
+    "annotations",
+    "asyncio",
+    "build_dm_opener",
+    "classify_comment_intent",
+    "extract_aweme_ids",
+    "hashlib",
+    "inspect",
+    "json",
+    "os",
+    "random",
+    "re",
+    "render_topic_template",
+    "resolve_short_url",
+    "safety",
+    "score_comment",
+    "score_video_comment",
+    "score_video_relevance",
+    "sqlite3",
+    "sys",
+    "time",
+    "uuid"
+  ],
+  "top_functions": {
+    "_ORIG_RESOLVE_SHORT_URL": {
+      "signature": "(url, timeout=5, hops=5)",
+      "is_async": false
+    },
+    "_asyncio_to_thread": {
+      "signature": "(func, /, *args, **kwargs)",
+      "is_async": true
+    },
+    "_asyncio_wait_for": {
+      "signature": "(fut, timeout)",
+      "is_async": true
+    },
+    "_build_video_intent_phrases": {
+      "signature": "() -> 'Tuple[Tuple[str, int], ...]'",
+      "is_async": false
+    },
+    "_call_resolve_short_url": {
+      "signature": "(url: 'str') -> 'Tuple[str, str]'",
+      "is_async": false
+    },
+    "_clean_script_templates": {
+      "signature": "(raw: 'Any') -> 'List[str]'",
+      "is_async": false
+    },
+    "_clean_str_list": {
+      "signature": "(raw: 'Any') -> 'List[str]'",
+      "is_async": false
+    },
+    "_escape_like": {
+      "signature": "(val: 'str') -> 'str'",
+      "is_async": false
+    },
+    "_extract_aweme_meta": {
+      "signature": "(a: 'Dict[str, Any]', source_type: 'str' = 'video_search') -> 'Optional[Dict[str, Any]]'",
+      "is_async": false
+    },
+    "_fallback_lead_reply": {
+      "signature": "(lead: 'Dict[str, Any]', campaign: 'Dict[str, Any]', variant_index: 'int' = 0, recent_replies: 'Sequence[str]' = (), topic: 'str' = '') -> 'str'",
+      "is_async": false
+    },
+    "_fallback_video_topic_comment": {
+      "signature": "(*, title: 'str' = '', author_name: 'str' = '', topic: 'str' = '', city: 'str' = '', variant_index: 'int' = 0, recent_comments: 'Sequence[str]' = ()) -> 'str'",
+      "is_async": false
+    },
+    "_matches_ip_filter": {
+      "signature": "(ip_label: 'str', ip_filter: 'str') -> 'bool'",
+      "is_async": false
+    },
+    "_norm_region_token": {
+      "signature": "(raw: 'str') -> 'str'",
+      "is_async": false
+    },
+    "_safe_int": {
+      "signature": "(val: 'Any', default: 'int' = 0) -> 'int'",
+      "is_async": false
+    },
+    "_safe_ts": {
+      "signature": "(val: 'Any') -> 'Optional[float]'",
+      "is_async": false
+    },
+    "_to_thread": {
+      "signature": "(func: 'Any', /, *args: 'Any', **kwargs: 'Any') -> 'Any'",
+      "is_async": true
+    },
+    "_wait_for": {
+      "signature": "(coro: 'Any', timeout: 'Optional[float]') -> 'Any'",
+      "is_async": true
+    },
+    "build_dm_opener": {
+      "signature": "(lead: 'Dict[str, Any]', city: 'str' = '') -> 'str'",
+      "is_async": false
+    },
+    "classify_comment_intent": {
+      "signature": "(text: 'str', matched_keywords: 'Sequence[str]' = (), ip_label: 'str' = '', city: 'str' = '', score: 'Optional[int]' = None) -> 'Dict[str, Any]'",
+      "is_async": false
+    },
+    "extract_aweme_ids": {
+      "signature": "(raw_inputs: 'Any') -> 'List[str]'",
+      "is_async": false
+    },
+    "render_topic_template": {
+      "signature": "(template: 'str', *, topic: 'str' = '', nickname: 'str' = '', city: 'str' = '', keyword: 'str' = '', video_title: 'str' = '', max_chars: 'int' = 120) -> 'str'",
+      "is_async": false
+    },
+    "resolve_short_url": {
+      "signature": "(url, timeout=5, hops=5)",
+      "is_async": false
+    },
+    "score_comment": {
+      "signature": "(text: 'str', keywords: 'Sequence[str]', exclude_keywords: 'Sequence[str]' = ()) -> 'Tuple[List[str], int, str]'",
+      "is_async": false
+    },
+    "score_video_comment": {
+      "signature": "(text: 'str', keywords: 'Sequence[str]', exclude_keywords: 'Sequence[str]' = (), match_mode: 'str' = 'keyword') -> 'Tuple[List[str], int, str]'",
+      "is_async": false
+    },
+    "score_video_relevance": {
+      "signature": "(video: 'Dict[str, Any]', keywords: 'Sequence[str]', exclude_keywords: 'Sequence[str]' = (), industry: 'str' = 'ride_hailing') -> 'Dict[str, Any]'",
+      "is_async": false
+    }
+  },
+  "classes": {
+    "LeadRadarService": {
+      "methods": {
+        "__init__": {
+          "kind": "method",
+          "signature": "(self, store: 'Any', settings: 'Any' = None, router_getter: 'Any' = None, aw_getter: 'Any' = None)",
+          "is_async": false
+        },
+        "_has_sql_conn": {
+          "kind": "method",
+          "signature": "(self) -> 'bool'",
+          "is_async": false
+        },
+        "_ensure_tables": {
+          "kind": "method",
+          "signature": "(self) -> 'None'",
+          "is_async": false
+        },
+        "_raw_query": {
+          "kind": "method",
+          "signature": "(self, sql: 'str', args: 'Sequence[Any]' = ()) -> 'List[Dict[str, Any]]'",
+          "is_async": false
+        },
+        "_raw_query_one": {
+          "kind": "method",
+          "signature": "(self, sql: 'str', args: 'Sequence[Any]' = ()) -> 'Optional[Dict[str, Any]]'",
+          "is_async": false
+        },
+        "_get_router": {
+          "kind": "method",
+          "signature": "(self) -> 'Any'",
+          "is_async": false
+        },
+        "_router_ready": {
+          "kind": "method",
+          "signature": "(self, rt: 'Any') -> 'bool'",
+          "is_async": false
+        },
+        "_setting": {
+          "kind": "method",
+          "signature": "(self, path: 'str', default: 'Any' = None) -> 'Any'",
+          "is_async": false
+        },
+        "extract_aweme_ids": {
+          "kind": "staticmethod",
+          "signature": "(raw_inputs: 'Any') -> 'List[str]'",
+          "is_async": false
+        },
+        "score_comment": {
+          "kind": "staticmethod",
+          "signature": "(text: 'str', keywords: 'Sequence[str]', exclude_keywords: 'Sequence[str]' = ()) -> 'Tuple[List[str], int, str]'",
+          "is_async": false
+        },
+        "score_video_comment": {
+          "kind": "staticmethod",
+          "signature": "(text: 'str', keywords: 'Sequence[str]', exclude_keywords: 'Sequence[str]' = (), match_mode: 'str' = 'keyword') -> 'Tuple[List[str], int, str]'",
+          "is_async": false
+        },
+        "score_video_relevance": {
+          "kind": "staticmethod",
+          "signature": "(video: 'Dict[str, Any]', keywords: 'Sequence[str]', exclude_keywords: 'Sequence[str]' = (), industry: 'str' = 'ride_hailing') -> 'Dict[str, Any]'",
+          "is_async": false
+        },
+        "classify_comment_intent": {
+          "kind": "staticmethod",
+          "signature": "(text: 'str', matched_keywords: 'Sequence[str]' = (), ip_label: 'str' = '', city: 'str' = '', score: 'Optional[int]' = None) -> 'Dict[str, Any]'",
+          "is_async": false
+        },
+        "render_topic_template": {
+          "kind": "staticmethod",
+          "signature": "(template: 'str', *, topic: 'str' = '', nickname: 'str' = '', city: 'str' = '', keyword: 'str' = '', video_title: 'str' = '', max_chars: 'int' = 120) -> 'str'",
+          "is_async": false
+        },
+        "get_presets": {
+          "kind": "method",
+          "signature": "(self) -> 'Dict[str, Dict[str, Any]]'",
+          "is_async": false
+        },
+        "_decode_json_list": {
+          "kind": "staticmethod",
+          "signature": "(raw: 'Any') -> 'List[str]'",
+          "is_async": false
+        },
+        "_norm_campaign": {
+          "kind": "method",
+          "signature": "(self, row: 'Optional[Dict[str, Any]]') -> 'Optional[Dict[str, Any]]'",
+          "is_async": false
+        },
+        "_norm_lead": {
+          "kind": "method",
+          "signature": "(self, row: 'Optional[Dict[str, Any]]') -> 'Optional[Dict[str, Any]]'",
+          "is_async": false
+        },
+        "_usage_counts": {
+          "kind": "method",
+          "signature": "(self, account_id: 'Optional[str]' = None, campaign_id: 'Optional[str]' = None, owner_id: 'Optional[str]' = None, is_admin: 'bool' = True) -> 'Tuple[int, int]'",
+          "is_async": false
+        },
+        "risk_assessment": {
+          "kind": "method",
+          "signature": "(self, account_id: 'Optional[str]' = None, campaign: 'Optional[Dict[str, Any]]' = None, owner_id: 'Optional[str]' = None, is_admin: 'bool' = True) -> 'Dict[str, Any]'",
+          "is_async": false
+        },
+        "get_risk_status": {
+          "kind": "method",
+          "signature": "(self, account_id: 'Optional[str]' = None, campaign: 'Optional[Dict[str, Any]]' = None, owner_id: 'Optional[str]' = None, is_admin: 'bool' = True) -> 'Dict[str, Any]'",
+          "is_async": false
+        },
+        "_assert_owner_for_campaign": {
+          "kind": "method",
+          "signature": "(self, row: 'Optional[Dict[str, Any]]', owner_id: 'str', is_admin: 'bool') -> 'Optional[Dict[str, Any]]'",
+          "is_async": false
+        },
+        "list_campaigns": {
+          "kind": "method",
+          "signature": "(self, owner_id: 'str', is_admin: 'bool', account_id: 'Optional[str]' = None) -> 'List[Dict[str, Any]]'",
+          "is_async": false
+        },
+        "get_campaign": {
+          "kind": "method",
+          "signature": "(self, cid: 'str', owner_id: 'str', is_admin: 'bool') -> 'Optional[Dict[str, Any]]'",
+          "is_async": false
+        },
+        "create_campaign": {
+          "kind": "method",
+          "signature": "(self, owner_id: 'str', data: 'Dict[str, Any]') -> 'Dict[str, Any]'",
+          "is_async": false
+        },
+        "update_campaign": {
+          "kind": "method",
+          "signature": "(self, cid: 'str', owner_id: 'str', is_admin: 'bool', data: 'Dict[str, Any]') -> 'Optional[Dict[str, Any]]'",
+          "is_async": false
+        },
+        "delete_campaign": {
+          "kind": "method",
+          "signature": "(self, cid: 'str', owner_id: 'str', is_admin: 'bool') -> 'bool'",
+          "is_async": false
+        },
+        "_insert_lead_capture_id": {
+          "kind": "method",
+          "signature": "(self, row: 'Dict[str, Any]') -> 'Optional[int]'",
+          "is_async": false
+        },
+        "_insert_lead_capture": {
+          "kind": "method",
+          "signature": "(self, row: 'Dict[str, Any]') -> 'bool'",
+          "is_async": false
+        },
+        "_safe_self_uid": {
+          "kind": "method",
+          "signature": "(self, ac: 'Any') -> 'str'",
+          "is_async": false
+        },
+        "_video_captured_counts": {
+          "kind": "method",
+          "signature": "(self, owner_id: 'str', is_admin: 'bool', account_id: 'str', campaign_id: 'str', aweme_ids: 'Sequence[str]') -> 'Dict[str, int]'",
+          "is_async": false
+        },
+        "discover_videos": {
+          "kind": "method",
+          "signature": "(self, owner_id: 'str', is_admin: 'bool', *, account_id: 'Optional[str]' = None, campaign_id: 'Optional[str]' = None, keywords: 'Optional[Sequence[str]]' = None, target_aweme_ids: 'Optional[Sequence[str]]' = None, max_keywords: 'int' = 4, max_videos_per_kw: 'int' = 8, sort_by: 'str' = 'comments', min_comments: 'int' = 0, days: 'int' = 0, min_relevance: 'int' = 0, page: 'int' = 1, page_size: 'int' = 12, cursor: 'Optional[Dict[str, Any]]' = None, seen_aweme_ids: 'Optional[Sequence[str]]' = None, industry: 'Optional[str]' = None) -> 'Dict[str, Any]'",
+          "is_async": true
+        },
+        "scan_campaign": {
+          "kind": "method",
+          "signature": "(self, cid: 'str', owner_id: 'str', is_admin: 'bool', account_id: 'Optional[str]' = None, max_keywords: 'int' = 5, max_videos_per_kw: 'int' = 6, comments_per_video: 'int' = 25, room_id: 'Optional[str]' = None, selected_aweme_ids: 'Optional[Sequence[str]]' = None, video_meta: 'Optional[Dict[str, Dict[str, Any]]]' = None, match_mode: 'Optional[str]' = None, ip_filter: 'Optional[str]' = None, time_budget_s: 'float' = 75.0, only_high_relevance: 'bool' = False, min_relevance_score: 'int' = 65, comment_cursors: 'Optional[Dict[str, int]]' = None, auto_generate_drafts: 'bool' = False) -> 'Dict[str, Any]'",
+          "is_async": true
+        },
+        "_build_leads_where": {
+          "kind": "method",
+          "signature": "(self, owner_id: 'str', is_admin: 'bool', campaign_id: 'Optional[str]' = None, account_id: 'Optional[str]' = None, status: 'Optional[str]' = None, q: 'Optional[str]' = None, aweme_id: 'Optional[str]' = None, min_score: 'Optional[int]' = None) -> 'Optional[Tuple[List[str], List[Any]]]'",
+          "is_async": false
+        },
+        "list_leads_page": {
+          "kind": "method",
+          "signature": "(self, owner_id: 'str', is_admin: 'bool', campaign_id: 'Optional[str]' = None, account_id: 'Optional[str]' = None, status: 'Optional[str]' = None, q: 'Optional[str]' = None, limit: 'int' = 100, aweme_id: 'Optional[str]' = None, offset: 'int' = 0, min_score: 'Optional[int]' = None, recommended_action: 'Optional[str]' = None, intent_tag: 'Optional[str]' = None, ip_filter: 'Optional[str]' = None) -> 'Tuple[List[Dict[str, Any]], int]'",
+          "is_async": false
+        },
+        "count_leads": {
+          "kind": "method",
+          "signature": "(self, owner_id: 'str', is_admin: 'bool', campaign_id: 'Optional[str]' = None, account_id: 'Optional[str]' = None, status: 'Optional[str]' = None, q: 'Optional[str]' = None, aweme_id: 'Optional[str]' = None, min_score: 'Optional[int]' = None, recommended_action: 'Optional[str]' = None, intent_tag: 'Optional[str]' = None, ip_filter: 'Optional[str]' = None) -> 'int'",
+          "is_async": false
+        },
+        "list_leads": {
+          "kind": "method",
+          "signature": "(self, owner_id: 'str', is_admin: 'bool', campaign_id: 'Optional[str]' = None, account_id: 'Optional[str]' = None, status: 'Optional[str]' = None, q: 'Optional[str]' = None, limit: 'int' = 100, aweme_id: 'Optional[str]' = None, offset: 'int' = 0, min_score: 'Optional[int]' = None, recommended_action: 'Optional[str]' = None, intent_tag: 'Optional[str]' = None, ip_filter: 'Optional[str]' = None) -> 'List[Dict[str, Any]]'",
+          "is_async": false
+        },
+        "_get_lead_checked": {
+          "kind": "method",
+          "signature": "(self, lead_id: 'int', owner_id: 'str', is_admin: 'bool') -> 'Optional[Dict[str, Any]]'",
+          "is_async": false
+        },
+        "update_lead_status": {
+          "kind": "method",
+          "signature": "(self, lead_id: 'int', owner_id: 'str', is_admin: 'bool', status: 'str', note: 'Optional[str]' = None, draft_reply: 'Optional[str]' = None) -> 'Optional[Dict[str, Any]]'",
+          "is_async": false
+        },
+        "funnel_summary": {
+          "kind": "method",
+          "signature": "(self, owner_id: 'str', is_admin: 'bool', account_id: 'Optional[str]' = None, campaign_id: 'Optional[str]' = None) -> 'Dict[str, Any]'",
+          "is_async": false
+        },
+        "generate_drafts": {
+          "kind": "method",
+          "signature": "(self, owner_id: 'str', is_admin: 'bool', campaign_id: 'Optional[str]' = None, lead_ids: 'Optional[Sequence[int]]' = None, limit: 'int' = 20, persona_override: 'Optional[str]' = None, time_budget_s: 'Optional[float]' = None, topic: 'Optional[str]' = None, reply_mode: 'Optional[str]' = None, script_templates: 'Optional[Sequence[str]]' = None, rewrite: 'bool' = False) -> 'Dict[str, Any]'",
+          "is_async": true
+        },
+        "_video_reply_count": {
+          "kind": "method",
+          "signature": "(self, account_id: 'str', aweme_id: 'str') -> 'int'",
+          "is_async": false
+        },
+        "_record_video_batch_audit": {
+          "kind": "method",
+          "signature": "(self, *, account_id: 'str', owner_id: 'str', campaign_id: 'str', aweme_id: 'str', reply_cid: 'str', topic: 'str', mode: 'str', ok: 'bool', error: 'str' = '') -> 'None'",
+          "is_async": false
+        },
+        "publish_leads": {
+          "kind": "method",
+          "signature": "(self, owner_id: 'str', is_admin: 'bool', lead_ids: 'Sequence[int]', confirm: 'bool' = False, dry_run_override: 'Optional[bool]' = None, pace_sleep: 'bool' = True) -> 'Dict[str, Any]'",
+          "is_async": true
+        },
+        "publish_replies": {
+          "kind": "method",
+          "signature": "(self, owner_id: 'str', is_admin: 'bool', lead_ids: 'Sequence[int]', confirm: 'bool' = False, dry_run_override: 'Optional[bool]' = None, pace_sleep: 'bool' = True) -> 'Dict[str, Any]'",
+          "is_async": true
+        },
+        "batch_comment_videos": {
+          "kind": "method",
+          "signature": "(self, owner_id: 'str', is_admin: 'bool', account_id: 'Optional[str]' = None, videos: 'Sequence[Dict[str, Any]]' = (), topic: 'str' = '', reply_mode: 'str' = 'ai_topic', script_templates: 'Optional[Sequence[str]]' = None, campaign_id: 'Optional[str]' = None, dry_run: 'bool' = True, confirm: 'bool' = False, pace_sleep: 'bool' = True, custom_texts: 'Optional[Dict[str, str]]' = None) -> 'Dict[str, Any]'",
+          "is_async": true
+        },
+        "generate_profile_hook": {
+          "kind": "method",
+          "signature": "(self, industry: 'str' = 'ride_hailing', city: 'str' = '', company: 'str' = '', advantages: 'str' = '', wechat_hint: 'str' = '', account_id: 'Optional[str]' = None) -> 'Dict[str, Any]'",
+          "is_async": true
+        }
+      },
+      "attrs": {}
+    }
+  },
+  "preset_keys": [
+    "general",
+    "ride_hailing"
+  ],
+  "valid_source_modes": [
+    "live_danmaku",
+    "video_search",
+    "video_targets"
+  ],
+  "valid_match_modes": [
+    "all",
+    "intent",
+    "keyword"
+  ],
+  "valid_reply_modes": [
+    "ai_topic",
+    "template_batch"
+  ],
+  "valid_lead_statuses": [
+    "captured",
+    "converted",
+    "dm_inbound",
+    "draft",
+    "drafted",
+    "failed",
+    "ignored",
+    "new",
+    "replied",
+    "skipped"
+  ],
+  "high_intent_dm_tags": [
+    "双证/入行",
+    "押金/避坑",
+    "求带/私信意向",
+    "询价/月租"
+  ]
+}

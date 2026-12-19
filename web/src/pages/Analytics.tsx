@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
+import { usePagePolling } from '../hooks/usePagePolling'
 import { useNavigate } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import { api, useQuery } from '../api'
@@ -236,27 +237,17 @@ export default function Analytics() {
 
   // ------------------------------------------------ 多房间总览 (任务 5)
   const [ovr, setOvr] = useState<Record<string, SummaryResp>>({})
-  useEffect(() => {
-    if (tab !== 'overview' || !roomsKey) return
+  usePagePolling(async ({ isCurrent }) => {
     const ids = roomsKey.split(',').filter(Boolean)
-    let dead = false
-    const load = async () => {
-      const outs = await Promise.all(
-        ids.map((rid) =>
-          api
-            .get<SummaryResp>('/api/analytics/summary', { room_id: rid, minutes: 60 })
-            .catch(() => ({} as SummaryResp)),
-        ),
-      )
-      if (!dead) setOvr(Object.fromEntries(ids.map((rid, i) => [rid, outs[i]])))
-    }
-    void load()
-    const iv = window.setInterval(() => void load(), live ? 8000 : 60000)
-    return () => {
-      dead = true
-      window.clearInterval(iv)
-    }
-  }, [tab, roomsKey, live, accountId])
+    const outs = await Promise.all(
+      ids.map((rid) =>
+        api
+          .get<SummaryResp>('/api/analytics/summary', { room_id: rid, minutes: 60 })
+          .catch(() => ({} as SummaryResp)),
+      ),
+    )
+    if (isCurrent()) setOvr(Object.fromEntries(ids.map((rid, i) => [rid, outs[i]])))
+  }, live ? 8000 : 60000, [roomsKey, accountId], tab === 'overview' && !!roomsKey)
 
   return (
     <Page

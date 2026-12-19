@@ -1,0 +1,1194 @@
+event: ready
+data: {"request_message_id":5,"response_message_id":6,"model_type":"default"}
+
+event: update_session
+data: {"updated_at":1786941866.7503269}
+
+data: {"v":{"response":{"message_id":6,"parent_id":5,"model":"","role":"ASSISTANT","thinking_enabled":true,"ban_edit":false,"ban_regenerate":false,"status":"WIP","incomplete_message":null,"accumulated_token_usage":646,"feedback":null,"inserted_at":1786941866.738216,"search_enabled":true,"fragments":[{"id":2,"type":"THINK","content":"用户","elapsed_secs":null,"references":[],"stage_id":1}],"conversation_mode":"DEFAULT","has_pending_fragment":false,"auto_continue":false,"search_triggered":true}}}
+
+data: {"p":"response/conversation_mode","v":"DEEP_SEARCH"}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":"想"}
+
+data: {"v":"了解"}
+
+data: {"v":"成都"}
+
+data: {"v":"未来"}
+
+data: {"v":"几"}
+
+data: {"v":"天的"}
+
+data: {"v":"天气预报"}
+
+data: {"v":"。"}
+
+data: {"v":"我需要"}
+
+data: {"v":"提供"}
+
+data: {"v":"202"}
+
+data: {"v":"6"}
+
+data: {"v":"年"}
+
+data: {"v":"8"}
+
+data: {"v":"月"}
+
+data: {"v":"17"}
+
+data: {"v":"日"}
+
+data: {"v":"之后"}
+
+data: {"v":"几"}
+
+data: {"v":"天的"}
+
+data: {"v":"天气"}
+
+data: {"v":"信息"}
+
+data: {"v":"。"}
+
+data: {"v":"为了"}
+
+data: {"v":"全面"}
+
+data: {"v":"获取"}
+
+data: {"v":"信息"}
+
+data: {"v":"，"}
+
+data: {"v":"我将"}
+
+data: {"v":"同时"}
+
+data: {"v":"进行"}
+
+data: {"v":"多项"}
+
+data: {"v":"搜索"}
+
+data: {"v":"，"}
+
+data: {"v":"涵盖"}
+
+data: {"v":"不同"}
+
+data: {"v":"关键词"}
+
+data: {"v":"和"}
+
+data: {"v":"可能的"}
+
+data: {"v":"日期"}
+
+data: {"v":"范围"}
+
+data: {"v":"。"}
+
+data: {"p":"response/fragments/-1/elapsed_secs","o":"SET","v":1.225919351}
+
+data: {"p":"response/has_pending_fragment","v":true}
+
+data: {"p":"response","o":"BATCH","v":[{"p":"fragments","o":"APPEND","v":[{"id":3,"type":"TOOL_SEARCH","status":"WIP","content":null,"queries":[{"query":"成都 天气预报 2026-08-18"},{"query":"成都 天气预报 2026-08-19"},{"query":"成都 天气预报 2026-08-20"},{"query":"成都 未来一周 天气预报 2026年8月"},{"query":"成都 天气 2026年8月17日 之后"}],"results":[],"stage_id":1}]},{"p":"has_pending_fragment","o":"SET","v":false}]}
+
+data: {"p":"response/fragments/-1/results","o":"SET","v":[{"url":"https://www.nmc.cn/publish/forecast/ASC/chengdu.html","title":"成都-天气预报","snippet":"东北风 微风 ... 无持续风向 微风 25℃ 21℃ 阵雨 ... 08/18 周二 大雨 ... 23℃ ... 北风 ... 3.2m/s ... 3.3m/s ... 3mm ... 18日02...","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/nmc.cn","site_name":"中央气象台","query_indexes":[0],"provider":null},{"url":"https://www.cditv.cn/show/4813-2587040.html","title":"早高峰出行注意安全！成都这些地方发布暴雨黄色预警信号→","snippet":"17日晚上到18日白天：阴天间多云 ... 18日晚上到19日白天：阴天间多云，有阵雨或雷雨，气温21～31℃；中心城区，阴天间多云 ... 气温22～30℃。","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/cditv.cn","site_name":"成都广播电视台","query_indexes":[0],"provider":null},{"url":"https://www.yzqxj.com/guonei/sichuan-chengdu-wuhou/7day.html","title":"成都武侯天气预报7天天气","snippet":"21℃ ～ 25℃ 日出06:31 日落19:44 ... 大雨转阵雨 ... 日出06:31 日落19:43 ... 2026-08-18 (星期二)","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/yzqxj.com","site_name":"Yzqxj","query_indexes":[0],"provider":null},{"url":"https://www.yzqxj.com/guonei/sichuan-chengdu-qingyang/10day.html","title":"成都青羊天气预报10天天气","snippet":"22℃ ～ 26℃ ... 阵雨转阴 22℃ ～ 27℃ 日出06:31 日落19:43 ... 微风 <3级 ... 2026-08-18 (星期二)","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/yzqxj.com","site_name":"Yzqxj","query_indexes":[0],"provider":null},{"url":"https://www.weather.com.cn/weather/101270101.shtml","title":"成都天气预报,成都7天天气预报,成都15天天气预报,成都天气查询","snippet":"7:30更新 | 数据来源 中央气象台 # 17日（今天） 中雨转阵雨 25/21℃ <3级转3-4级 # 18日（明天） 大雨转阵雨 25/21℃ <3级","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/weather.com.cn","site_name":"天气网","query_indexes":[0],"provider":null},{"url":"https://www.accuweather.com/zh/cn/chengdu/106774/weather-forecast/106774?type=locality","title":"成都, 四川省, 中国三天天气预报 | AccuWeather","snippet":"成都 ... 18 今天 ... 部分多云，暖和 ... 局部地区有雷雨 多云，凌晨有几场阵雨 周一 8/17 上午有强阵雨；多云 多云，凌晨有强阵雨 周二 8/18 多云，有强阵雨","cite_index":null,"published_at":1786723200.0,"site_icon":"https://cdn.deepseek.com/site-icons/accuweather.com","site_name":"AccuWeather","query_indexes":[0],"provider":null},{"url":"https://tianqi.moji.com/forecast15/china/sichuan/chengdu","title":"【成都市天气预报15天】_成都市天气预报15天查询 - 预报查询","snippet":"2026年08月17日 丙午[马]年 七月初五 ## 15天预报 ... - 周日 阵雨 33° 23° - 周一 阵雨 27° 22° - 周二 阵雨 ... - 周三 阵雨 ... - 周四 多云 ... - 周五 多云","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/moji.com","site_name":"墨迹天气","query_indexes":[0],"provider":null},{"url":"https://www.yzqxj.com/guonei/sichuan-chengdu-wuhou/10day.html","title":"成都武侯天气预报10天天气","snippet":"成都武侯天气预报10天天气 ... 晴转多云 ... 多云 ... 22℃ ～ 33℃ 日出06:31 日落19:43 ... 2026-08-18 (星期二) ... 西北风 <3级","cite_index":null,"published_at":null,"site_icon":"https://cdn.deepseek.com/site-icons/yzqxj.com","site_name":"Yzqxj","query_indexes":[0],"provider":null},{"url":"https://www.tianqi24.com/chengdu/","title":"成都天气预报24小时","snippet":"成都天气预报24小时 更新 2026年08月17日 星期一 马年七月初五 ... 成都天气预报未来15天查询 ... - 08月17日 (今天) 小雨 24°C / 28°C - 08月18日 星期二 大雨转阴 23°C / 26°C","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/tianqi24.com","site_name":"tianqi24.com","query_indexes":[0],"provider":null},{"url":"https://tianqi.moji.com/weather/china/sichuan/chengdu","title":"【成都市天气】_成都市天气预报_天气查询","snippet":"东北风 3级 ... 东北风 2级 ... 西南风 1级 ... 23/33° 东南风 1级 ... 25/33° ... 22/36° ... 北风 2级 ... - 18 22/27°","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/moji.com","site_name":"墨迹天气","query_indexes":[0],"provider":null},{"url":"https://tianqi.moji.com/tdat/china/sichuan/chengdu","title":"【成都市后天天气】_后天成都市天气_后天天气预报","snippet":"成都市， 四川省 ... 2026年08月19日 丙午[马]年 七月初七 ... - 周日 阵雨 33° 23° - 周一 阵雨 26° 22°","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/moji.com","site_name":"墨迹天气","query_indexes":[0],"provider":null},{"url":"https://www.yzqxj.com/guonei/sichuan-chengdu/15day.html#1","title":"成都天气预报15天天气 - 32° 晴","snippet":"成都天气预报15天天气 ... 多云 ... 08月19日 19 多云转雨 22℃ ～ 32℃ 日出06:32 日落19:42 ... 南风转西风 <3级 ... 2026-08-19 (星期三)","cite_index":null,"published_at":1786204800.0,"site_icon":"https://cdn.deepseek.com/site-icons/yzqxj.com","site_name":"Yzqxj","query_indexes":[0],"provider":null},{"url":"https://www.tianqi24.com/qingyangqu/","title":"成都青羊天气预报24小时","snippet":"成都青羊天气预报24小时 ... - 08月18日 星期二 大雨转小雨 23°C / 27°C - 08月19日 星期三 小雨 / 多云 23°C / 29°C","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/tianqi24.com","site_name":"tianqi24.com","query_indexes":[0],"provider":null},{"url":"https://www.yzqxj.com/guonei/sichuan-chengdu-qingyang/7day.html","title":"成都青羊天气预报7天天气","snippet":"成都青羊天气预报7天天气 ... 多云转小雨 22℃ ～ 30℃ 日出06:32 日落19:41 ... 微风 <3级 ... 2026-08-20 (星期四) 多云转小雨","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/yzqxj.com","site_name":"Yzqxj","query_indexes":[0],"provider":null},{"url":"https://www.tianqi24.com/pixian/","title":"郫县天气预报24小时","snippet":"郫县天气预报未来15天查询 - 日期一周 白天 晚上 白天 / 晚上 低温/高温 ... - 08月20日 星期四 多云转晴 23°C / 30°C","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/tianqi24.com","site_name":"tianqi24.com","query_indexes":[0],"provider":null},{"url":"https://www.accuweather.com/en/cn/chengdu-hi-tech-zone/2580127/daily-weather-forecast/2580127?day=15","title":"Chengdu Hi-Tech Zone, Sichuan, China Local Weather | AccuWeather","snippet":"8/20 30°Hi RealFeel® 34° Hot ... Hot Cloudy and humid with a touch of rain Max UV Index3.0 (Moderate) ... Wind Gusts15 km/h Probability of Precipitation55% ... Precipitation2.8 mm Rain Amount2.8 mm ... Total Hours of Rain3 Cloud Cover95% ... 23°Lo RealFeel® 22°","cite_index":null,"published_at":null,"site_icon":"https://cdn.deepseek.com/site-icons/accuweather.com","site_name":"AccuWeather","query_indexes":[0],"provider":null},{"url":"https://www.sctv.com/news/2085696654293639169","title":"最高37℃！成都新一轮高温即将上线","snippet":"2026-08-07 19 ... 据成都市气象台预报，未来一周以多云为主，多分散阵雨或雷雨，明日个别地方大雨到暴雨；8月14日前后有一次明显雷雨天气过程 ... 雷雨时有短时阵性大风","cite_index":null,"published_at":1786032000.0,"site_icon":"https://cdn.deepseek.com/site-icons/sctv.com","site_name":"四川网络广播电视台","query_indexes":[0],"provider":null},{"url":"https://thirdpage.thepaper.cn/h5/jrtt/33785256","title":"强降雨要来了！本轮高温天气即将结束","snippet":"根据最新气象资料分析，未来一周我市多阵雨或雷雨。其中，8月16日傍晚至17日晚，有一次较大范围强降雨天气过程，全市平均累计降雨量60～90毫米，中西部个别地方140～160毫米。主要降水时段为16日18时至17日14时...","cite_index":null,"published_at":1786636800.0,"site_icon":"https://cdn.deepseek.com/site-icons/thepaper.cn","site_name":"澎湃新闻","query_indexes":[0],"provider":null},{"url":"https://mobile.chengdu.cn/show/id/6a730f894465eb1b354a1e87","title":"晴雨切换！成都大雨、雷电和短时阵性大风来袭，大家注意防晒防雨","snippet":"预计未来一周，成都以多云为主，多分散阵雨或雷雨，其中 6‑7 日个别地方大雨到暴雨，提醒广大市民朋友出行既要做好防晒防暑，也要密切关注局地对流天气。","cite_index":null,"published_at":1785859200.0,"site_icon":"https://cdn.deepseek.com/site-icons/chengdu.cn","site_name":"红星新闻","query_indexes":[0],"provider":null},{"url":"https://www.thepaper.cn/newsDetail_forward_33732224","title":"看！群山绵延，美！","snippet":"据成都气象预计 未来一周 我市以多云天气为主 多分散阵雨或雷雨 其中7-8日部分地方大雨到暴雨 ... >>6日晚上到7日白天：多云间阴 ... >>7日晚上到8日白天：多云，有分散阵雨或雷雨...","cite_index":null,"published_at":1785945600.0,"site_icon":"https://cdn.deepseek.com/site-icons/thepaper.cn","site_name":"澎湃新闻","query_indexes":[0],"provider":null},{"url":"https://m.thepaper.cn/newsDetail_forward_33723546","title":"阵雨、雷雨来了！成都这些地方注意","snippet":"中西部有分散阵雨或雷雨 ... 预计未来一周我市以多云为主 ... 阴天间多云，中西部有分散阵雨或雷雨，个别地方大雨到暴雨，雷雨时伴有短时阵性大风，气温21~32℃...","cite_index":null,"published_at":1785859200.0,"site_icon":"https://cdn.deepseek.com/site-icons/thepaper.cn","site_name":"澎湃新闻","query_indexes":[0],"provider":null},{"url":"https://m2.weather.com.cn/mweather15d/10111080302A.shtml","title":"【武侯祠天气预报15天_武侯祠天气预报15天查询】-中国天气网","snippet":"2026/08/06 ~ 2026/08/20 ... 小雨 ... 周五 08/07 ... 周日 08/09 小雨转多云 ... 周二 ... 多云转阴","cite_index":null,"published_at":1785945600.0,"site_icon":"https://cdn.deepseek.com/site-icons/weather.com.cn","site_name":"天气网","query_indexes":[0],"provider":null},{"url":"https://thirdpage.thepaper.cn/h5/jrtt/33717958","title":"还要热热热！新一轮高温即将上线","snippet":">>4日晚上到5日白天：多云，有分散阵雨或雷雨，气温21～34℃；中心城区，多云，有分散阵雨或雷雨，气温22～33℃。","cite_index":null,"published_at":1785772800.0,"site_icon":"https://cdn.deepseek.com/site-icons/thepaper.cn","site_name":"澎湃新闻","query_indexes":[0],"provider":null},{"url":"https://www.accuweather.com/zh/cn/chengdu/106774/august-weather/106774","title":"成都, 四川省, 中国每月天气 | AccuWeather","snippet":"成都, 四川省 32° ... 成都, 四川省 天气 ... 十天 ... 2026 ... 26 37° 28° 27 30° 23° ... 22° 29 34° 25° ... 31","cite_index":null,"published_at":null,"site_icon":"https://cdn.deepseek.com/site-icons/accuweather.com","site_name":"AccuWeather","query_indexes":[0],"provider":null},{"url":"https://www.yzqxj.com/guonei/sichuan-chengdu/15day.html","title":"成都天气预报15天天气","snippet":"阵雨转大雨 22℃ ～ 26℃ 日出06:31 日落19:44 ... 22℃ ～ 27℃ 日出06:32 日落19:43 ... 阵雨转小雨 ... 多云转小雨 23℃ ～ 29℃","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/yzqxj.com","site_name":"Yzqxj","query_indexes":[0],"provider":null},{"url":"https://www.ip.cn/tianqi/sichuan/chengdu/10day.html","title":"成都10天天气","snippet":"阵雨转中雨 21℃ ～ 25℃ 日出06:31 日落19:44 ... 大雨转阴 ... 多云转小雨 ... 24℃ ～ 31℃ ... 25℃ ～ 33℃","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/ip.cn","site_name":"IP.cn","query_indexes":[0],"provider":null},{"url":"https://www.ip.cn/tianqi/sichuan/chengdu/wuhou/15day.html","title":"武侯最近15天天气","snippet":"23℃ ～ 33℃ 日出06:30 日落19 ... 阵雨转大雨 22℃ ～ 26℃ ... 日落19:44 ... 阵雨转阴 21℃ ～ 26℃ ... 阴转小雨 ... 25℃ ～ 34℃","cite_index":null,"published_at":1786809600.0,"site_icon":"https://cdn.deepseek.com/site-icons/ip.cn","site_name":"IP.cn","query_indexes":[0],"provider":null},{"url":"https://tianqi.moji.com/weather/china/sichuan/chengdu-wuhou-temple-museum-south-gate","title":"【成都武侯祠博物馆南门天气】_成都武侯祠博物馆南门天气预报_天气查询","snippet":"01 24/26° 东北风 3级 - 02 23/25° 东北风 2级 - 03 25/33° ... 25/32° ... 28/35°","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/moji.com","site_name":"墨迹天气","query_indexes":[0],"provider":null}]}
+
+data: {"p":"response/fragments/-1/status","v":"FINISHED"}
+
+data: {"p":"response/has_pending_fragment","v":true}
+
+data: {"p":"response","o":"BATCH","v":[{"p":"fragments","o":"APPEND","v":[{"id":4,"type":"THINK","content":"搜索","elapsed_secs":null,"references":[],"stage_id":2}]},{"p":"has_pending_fragment","o":"SET","v":false}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":"结果显示"}
+
+data: {"v":"了一些"}
+
+data: {"v":"相关"}
+
+data: {"v":"页面"}
+
+data: {"v":"。"}
+
+data: {"v":"为了"}
+
+data: {"v":"全面"}
+
+data: {"v":"获取"}
+
+data: {"v":"未来"}
+
+data: {"v":"几"}
+
+data: {"v":"天的"}
+
+data: {"v":"天气"}
+
+data: {"v":"信息"}
+
+data: {"v":"，"}
+
+data: {"v":"我需要"}
+
+data: {"v":"同时"}
+
+data: {"v":"打开"}
+
+data: {"v":"这些"}
+
+data: {"v":"页面"}
+
+data: {"v":"。"}
+
+data: {"p":"response/fragments/-1/elapsed_secs","o":"SET","v":0.56303955}
+
+data: {"p":"response/has_pending_fragment","v":true}
+
+data: {"p":"response","o":"BATCH","v":[{"p":"fragments","o":"APPEND","v":[{"id":5,"type":"TOOL_OPEN","status":"WIP","result":{"url":"https://www.nmc.cn/publish/forecast/ASC/chengdu.html","title":"成都-天气预报","snippet":"东北风 微风 ... 无持续风向 微风 25℃ 21℃ 阵雨 ... 08/18 周二 大雨 ... 23℃ ... 北风 ... 3.2m/s ... 3.3m/s ... 3mm ... 18日02...","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/nmc.cn","site_name":"中央气象台","query_indexes":[0],"provider":null},"reference":{"id":3,"type":"TOOL_SEARCH"},"stage_id":2},{"id":6,"type":"TOOL_OPEN","status":"WIP","result":{"url":"https://www.weather.com.cn/weather/101270101.shtml","title":"成都天气预报,成都7天天气预报,成都15天天气预报,成都天气查询","snippet":"7:30更新 | 数据来源 中央气象台 # 17日（今天） 中雨转阵雨 25/21℃ <3级转3-4级 # 18日（明天） 大雨转阵雨 25/21℃ <3级","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/weather.com.cn","site_name":"天气网","query_indexes":[0],"provider":null},"reference":{"id":3,"type":"TOOL_SEARCH"},"stage_id":2},{"id":7,"type":"TOOL_OPEN","status":"WIP","result":{"url":"https://www.cditv.cn/show/4813-2587040.html","title":"早高峰出行注意安全！成都这些地方发布暴雨黄色预警信号→","snippet":"17日晚上到18日白天：阴天间多云 ... 18日晚上到19日白天：阴天间多云，有阵雨或雷雨，气温21～31℃；中心城区，阴天间多云 ... 气温22～30℃。","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/cditv.cn","site_name":"成都广播电视台","query_indexes":[0],"provider":null},"reference":{"id":3,"type":"TOOL_SEARCH"},"stage_id":2},{"id":8,"type":"TOOL_OPEN","status":"WIP","result":{"url":"https://tianqi.moji.com/tdat/china/sichuan/chengdu","title":"【成都市后天天气】_后天成都市天气_后天天气预报","snippet":"成都市， 四川省 ... 2026年08月19日 丙午[马]年 七月初七 ... - 周日 阵雨 33° 23° - 周一 阵雨 26° 22°","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/moji.com","site_name":"墨迹天气","query_indexes":[0],"provider":null},"reference":{"id":3,"type":"TOOL_SEARCH"},"stage_id":2},{"id":9,"type":"TOOL_OPEN","status":"WIP","result":{"url":"https://www.yzqxj.com/guonei/sichuan-chengdu-qingyang/7day.html","title":"成都青羊天气预报7天天气","snippet":"成都青羊天气预报7天天气 ... 多云转小雨 22℃ ～ 30℃ 日出06:32 日落19:41 ... 微风 <3级 ... 2026-08-20 (星期四) 多云转小雨","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/yzqxj.com","site_name":"Yzqxj","query_indexes":[0],"provider":null},"reference":{"id":3,"type":"TOOL_SEARCH"},"stage_id":2},{"id":10,"type":"TOOL_OPEN","status":"WIP","result":{"url":"https://www.yzqxj.com/guonei/sichuan-chengdu/15day.html","title":"成都天气预报15天天气","snippet":"阵雨转大雨 22℃ ～ 26℃ 日出06:31 日落19:44 ... 22℃ ～ 27℃ 日出06:32 日落19:43 ... 阵雨转小雨 ... 多云转小雨 23℃ ～ 29℃","cite_index":null,"published_at":1786896000.0,"site_icon":"https://cdn.deepseek.com/site-icons/yzqxj.com","site_name":"Yzqxj","query_indexes":[0],"provider":null},"reference":{"id":3,"type":"TOOL_SEARCH"},"stage_id":2}]},{"p":"has_pending_fragment","o":"SET","v":false}]}
+
+data: {"p":"response/fragments/-3/status","o":"SET","v":"FINISHED"}
+
+data: {"p":"response/fragments/-4/status","v":"FINISHED"}
+
+data: {"p":"response/fragments/-6/status","v":"FINISHED"}
+
+data: {"p":"response/fragments/-1/status","v":"FINISHED"}
+
+data: {"p":"response/fragments/-2/status","v":"FINISHED"}
+
+data: {"p":"response/fragments/-5/status","v":"FINISHED"}
+
+data: {"p":"response/has_pending_fragment","v":true}
+
+data: {"p":"response","o":"BATCH","v":[{"p":"fragments","o":"APPEND","v":[{"id":11,"type":"THINK","content":"这些","elapsed_secs":null,"references":[],"stage_id":3}]},{"p":"has_pending_fragment","o":"SET","v":false}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":"页面"}
+
+data: {"v":"提供了"}
+
+data: {"v":"未来"}
+
+data: {"v":"几"}
+
+data: {"v":"天的"}
+
+data: {"v":"天气预报"}
+
+data: {"v":"。"}
+
+data: {"v":"我的"}
+
+data: {"v":"回答"}
+
+data: {"v":"将"}
+
+data: {"v":"整合"}
+
+data: {"v":"这些"}
+
+data: {"v":"信息"}
+
+data: {"v":"，"}
+
+data: {"v":"以"}
+
+data: {"v":"列表"}
+
+data: {"v":"形式"}
+
+data: {"v":"呈现"}
+
+data: {"v":"未来"}
+
+data: {"v":"七"}
+
+data: {"v":"天的"}
+
+data: {"v":"天气"}
+
+data: {"v":"概况"}
+
+data: {"v":"，"}
+
+data: {"v":"并"}
+
+data: {"v":"补充"}
+
+data: {"v":"说明"}
+
+data: {"v":"和"}
+
+data: {"v":"穿衣"}
+
+data: {"v":"建议"}
+
+data: {"v":"。"}
+
+data: {"p":"response/fragments/-1/elapsed_secs","o":"SET","v":1.085212567}
+
+data: {"p":"response/fragments","o":"APPEND","v":[{"id":12,"type":"RESPONSE","content":"未来","references":[],"stage_id":3}]}
+
+data: {"p":"response/fragments/-1/content","v":"一周"}
+
+data: {"v":"成都"}
+
+data: {"v":"天气"}
+
+data: {"v":"的主题"}
+
+data: {"v":"依然是"}
+
+data: {"v":"**"}
+
+data: {"v":"雨"}
+
+data: {"v":"**"}
+
+data: {"v":"，"}
+
+data: {"v":"不过"}
+
+data: {"v":"气温"}
+
+data: {"v":"会"}
+
+data: {"v":"从"}
+
+data: {"v":"凉爽"}
+
+data: {"v":"逐渐"}
+
+data: {"v":"转为"}
+
+data: {"v":"闷"}
+
+data: {"v":"热"}
+
+data: {"v":"。\n\n"}
+
+data: {"v":"我把"}
+
+data: {"v":"未来"}
+
+data: {"v":"几"}
+
+data: {"v":"天的"}
+
+data: {"v":"天气"}
+
+data: {"v":"整理"}
+
+data: {"v":"成了"}
+
+data: {"v":"表格"}
+
+data: {"v":"，"}
+
+data: {"v":"方便"}
+
+data: {"v":"你"}
+
+data: {"v":"查看"}
+
+data: {"v":"：\n\n"}
+
+data: {"v":"|"}
+
+data: {"v":" "}
+
+data: {"v":"日期"}
+
+data: {"v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"天气"}
+
+data: {"v":"状况"}
+
+data: {"v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"温度"}
+
+data: {"v":" ("}
+
+data: {"v":"℃"}
+
+data: {"v":")"}
+
+data: {"v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"穿衣"}
+
+data: {"v":"小"}
+
+data: {"v":"提醒"}
+
+data: {"v":" |\n"}
+
+data: {"v":"|"}
+
+data: {"v":" :"}
+
+data: {"v":"---"}
+
+data: {"v":" |"}
+
+data: {"v":" :"}
+
+data: {"v":"---"}
+
+data: {"v":" |"}
+
+data: {"v":" :"}
+
+data: {"v":"---"}
+
+data: {"v":" |"}
+
+data: {"v":" :"}
+
+data: {"v":"---"}
+
+data: {"v":" |\n"}
+
+data: {"v":"|"}
+
+data: {"v":" **"}
+
+data: {"v":"明天"}
+
+data: {"v":" ("}
+
+data: {"v":"8"}
+
+data: {"v":"月"}
+
+data: {"v":"18"}
+
+data: {"v":"日"}
+
+data: {"v":" "}
+
+data: {"v":"周二"}
+
+data: {"v":")**"}
+
+data: {"v":" |"}
+
+data: {"v":" **"}
+
+data: {"v":"大雨"}
+
+data: {"v":"**"}
+
+data: {"v":"转"}
+
+data: {"v":"阵"}
+
+data: {"v":"雨"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:0]"},{"p":"references","o":"SET","v":[{"id":5,"type":"TOOL_OPEN"}]}]}
+
+data: {"v":[{"p":"content","o":"APPEND","v":"[reference:1]"},{"p":"references","v":[{"id":6,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"21"}
+
+data: {"v":" ~"}
+
+data: {"v":" "}
+
+data: {"v":"25"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:2]"},{"p":"references","v":[{"id":5,"type":"TOOL_OPEN"}]}]}
+
+data: {"v":[{"p":"content","o":"APPEND","v":"[reference:3]"},{"p":"references","v":[{"id":9,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"和"}
+
+data: {"v":"今天"}
+
+data: {"v":"差不多"}
+
+data: {"v":"，"}
+
+data: {"v":"凉爽"}
+
+data: {"v":"有"}
+
+data: {"v":"雨"}
+
+data: {"v":"，"}
+
+data: {"v":"建议"}
+
+data: {"v":"继续"}
+
+data: {"v":"**"}
+
+data: {"v":"长"}
+
+data: {"v":"袖"}
+
+data: {"v":"+"}
+
+data: {"v":"外套"}
+
+data: {"v":"**"}
+
+data: {"v":"。"}
+
+data: {"v":" |\n"}
+
+data: {"v":"|"}
+
+data: {"v":" **"}
+
+data: {"v":"后天"}
+
+data: {"v":" ("}
+
+data: {"v":"8"}
+
+data: {"v":"月"}
+
+data: {"v":"19"}
+
+data: {"v":"日"}
+
+data: {"v":" "}
+
+data: {"v":"周三"}
+
+data: {"v":")**"}
+
+data: {"v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"阵"}
+
+data: {"v":"雨"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:4]"},{"p":"references","v":[{"id":5,"type":"TOOL_OPEN"}]}]}
+
+data: {"v":[{"p":"content","o":"APPEND","v":"[reference:5]"},{"p":"references","v":[{"id":6,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"22"}
+
+data: {"v":" ~"}
+
+data: {"v":" "}
+
+data: {"v":"28"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:6]"},{"p":"references","v":[{"id":5,"type":"TOOL_OPEN"}]}]}
+
+data: {"v":[{"p":"content","o":"APPEND","v":"[reference:7]"},{"p":"references","v":[{"id":9,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"气温"}
+
+data: {"v":"回升"}
+
+data: {"v":"，"}
+
+data: {"v":"但"}
+
+data: {"v":"仍有"}
+
+data: {"v":"雨"}
+
+data: {"v":"，"}
+
+data: {"v":"可以"}
+
+data: {"v":"**"}
+
+data: {"v":"短"}
+
+data: {"v":"袖"}
+
+data: {"v":"+"}
+
+data: {"v":"薄"}
+
+data: {"v":"外套"}
+
+data: {"v":"**"}
+
+data: {"v":"方便"}
+
+data: {"v":"穿"}
+
+data: {"v":"脱"}
+
+data: {"v":"。"}
+
+data: {"v":" |\n"}
+
+data: {"v":"|"}
+
+data: {"v":" **"}
+
+data: {"v":"周四"}
+
+data: {"v":" ("}
+
+data: {"v":"8"}
+
+data: {"v":"月"}
+
+data: {"v":"20"}
+
+data: {"v":"日"}
+
+data: {"v":")**"}
+
+data: {"v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"多云"}
+
+data: {"v":"转"}
+
+data: {"v":"**"}
+
+data: {"v":"小雨"}
+
+data: {"v":"**"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:8]"},{"p":"references","v":[{"id":6,"type":"TOOL_OPEN"}]}]}
+
+data: {"v":[{"p":"content","o":"APPEND","v":"[reference:9]"},{"p":"references","v":[{"id":9,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"22"}
+
+data: {"v":" ~"}
+
+data: {"v":" "}
+
+data: {"v":"30"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:10]"},{"p":"references","v":[{"id":5,"type":"TOOL_OPEN"}]}]}
+
+data: {"v":[{"p":"content","o":"APPEND","v":"[reference:11]"},{"p":"references","v":[{"id":9,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"更"}
+
+data: {"v":"热"}
+
+data: {"v":"了"}
+
+data: {"v":"，"}
+
+data: {"v":"可以"}
+
+data: {"v":"穿"}
+
+data: {"v":"**"}
+
+data: {"v":"短"}
+
+data: {"v":"袖"}
+
+data: {"v":"**"}
+
+data: {"v":"，"}
+
+data: {"v":"但"}
+
+data: {"v":"最好"}
+
+data: {"v":"随身"}
+
+data: {"v":"带"}
+
+data: {"v":"件"}
+
+data: {"v":"薄"}
+
+data: {"v":"外套"}
+
+data: {"v":"应对"}
+
+data: {"v":"早晚"}
+
+data: {"v":"温差"}
+
+data: {"v":"。"}
+
+data: {"v":" |\n"}
+
+data: {"v":"|"}
+
+data: {"v":" **"}
+
+data: {"v":"周五"}
+
+data: {"v":" ("}
+
+data: {"v":"8"}
+
+data: {"v":"月"}
+
+data: {"v":"21"}
+
+data: {"v":"日"}
+
+data: {"v":")**"}
+
+data: {"v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"多云"}
+
+data: {"v":"转"}
+
+data: {"v":"**"}
+
+data: {"v":"小雨"}
+
+data: {"v":"**"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:12]"},{"p":"references","v":[{"id":6,"type":"TOOL_OPEN"}]}]}
+
+data: {"v":[{"p":"content","o":"APPEND","v":"[reference:13]"},{"p":"references","v":[{"id":9,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"23"}
+
+data: {"v":" ~"}
+
+data: {"v":" "}
+
+data: {"v":"31"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:14]"},{"p":"references","v":[{"id":5,"type":"TOOL_OPEN"}]}]}
+
+data: {"v":[{"p":"content","o":"APPEND","v":"[reference:15]"},{"p":"references","v":[{"id":9,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"体"}
+
+data: {"v":"感"}
+
+data: {"v":"会比较"}
+
+data: {"v":"闷"}
+
+data: {"v":"热"}
+
+data: {"v":"，"}
+
+data: {"v":"建议"}
+
+data: {"v":"穿"}
+
+data: {"v":"**"}
+
+data: {"v":"短"}
+
+data: {"v":"袖"}
+
+data: {"v":"、"}
+
+data: {"v":"短"}
+
+data: {"v":"裤"}
+
+data: {"v":"**"}
+
+data: {"v":"等"}
+
+data: {"v":"清凉"}
+
+data: {"v":"夏"}
+
+data: {"v":"装"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:16]"},{"p":"references","v":[{"id":6,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":"。"}
+
+data: {"v":" |\n"}
+
+data: {"v":"|"}
+
+data: {"v":" **"}
+
+data: {"v":"周六"}
+
+data: {"v":" ("}
+
+data: {"v":"8"}
+
+data: {"v":"月"}
+
+data: {"v":"22"}
+
+data: {"v":"日"}
+
+data: {"v":")**"}
+
+data: {"v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"阵"}
+
+data: {"v":"雨"}
+
+data: {"v":"转"}
+
+data: {"v":"**"}
+
+data: {"v":"小雨"}
+
+data: {"v":"**"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:17]"},{"p":"references","v":[{"id":6,"type":"TOOL_OPEN"}]}]}
+
+data: {"v":[{"p":"content","o":"APPEND","v":"[reference:18]"},{"p":"references","v":[{"id":9,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"24"}
+
+data: {"v":" ~"}
+
+data: {"v":" "}
+
+data: {"v":"32"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:19]"},{"p":"references","v":[{"id":5,"type":"TOOL_OPEN"}]}]}
+
+data: {"v":[{"p":"content","o":"APPEND","v":"[reference:20]"},{"p":"references","v":[{"id":9,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"天气"}
+
+data: {"v":"闷"}
+
+data: {"v":"热"}
+
+data: {"v":"，"}
+
+data: {"v":"注意"}
+
+data: {"v":"防"}
+
+data: {"v":"暑"}
+
+data: {"v":"，"}
+
+data: {"v":"建议"}
+
+data: {"v":"穿"}
+
+data: {"v":"**"}
+
+data: {"v":"短"}
+
+data: {"v":"袖"}
+
+data: {"v":"、"}
+
+data: {"v":"短"}
+
+data: {"v":"裤"}
+
+data: {"v":"**"}
+
+data: {"v":"等"}
+
+data: {"v":"清凉"}
+
+data: {"v":"夏"}
+
+data: {"v":"装"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:21]"},{"p":"references","v":[{"id":6,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":"。"}
+
+data: {"v":" |\n"}
+
+data: {"v":"|"}
+
+data: {"v":" **"}
+
+data: {"v":"周日"}
+
+data: {"v":" ("}
+
+data: {"v":"8"}
+
+data: {"v":"月"}
+
+data: {"v":"23"}
+
+data: {"v":"日"}
+
+data: {"v":")**"}
+
+data: {"v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"阵"}
+
+data: {"v":"雨"}
+
+data: {"v":"转"}
+
+data: {"v":"**"}
+
+data: {"v":"小雨"}
+
+data: {"v":"**"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:22]"},{"p":"references","v":[{"id":6,"type":"TOOL_OPEN"}]}]}
+
+data: {"v":[{"p":"content","o":"APPEND","v":"[reference:23]"},{"p":"references","v":[{"id":9,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"24"}
+
+data: {"v":" ~"}
+
+data: {"v":" "}
+
+data: {"v":"32"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:24]"},{"p":"references","v":[{"id":5,"type":"TOOL_OPEN"}]}]}
+
+data: {"v":[{"p":"content","o":"APPEND","v":"[reference:25]"},{"p":"references","v":[{"id":9,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":" |"}
+
+data: {"v":" "}
+
+data: {"v":"天气"}
+
+data: {"v":"闷"}
+
+data: {"v":"热"}
+
+data: {"v":"，"}
+
+data: {"v":"注意"}
+
+data: {"v":"防"}
+
+data: {"v":"暑"}
+
+data: {"v":"，"}
+
+data: {"v":"建议"}
+
+data: {"v":"穿"}
+
+data: {"v":"**"}
+
+data: {"v":"短"}
+
+data: {"v":"袖"}
+
+data: {"v":"、"}
+
+data: {"v":"短"}
+
+data: {"v":"裤"}
+
+data: {"v":"**"}
+
+data: {"v":"等"}
+
+data: {"v":"清凉"}
+
+data: {"v":"夏"}
+
+data: {"v":"装"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:26]"},{"p":"references","v":[{"id":6,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":"。"}
+
+data: {"v":" |\n\n"}
+
+data: {"v":"###"}
+
+data: {"v":" 💡"}
+
+data: {"v":" "}
+
+data: {"v":"几点"}
+
+data: {"v":"提醒"}
+
+data: {"v":"\n"}
+
+data: {"v":"*"}
+
+data: {"v":"  "}
+
+data: {"v":" **"}
+
+data: {"v":"雨"}
+
+data: {"v":"具"}
+
+data: {"v":"是"}
+
+data: {"v":"必备"}
+
+data: {"v":"品"}
+
+data: {"v":"**"}
+
+data: {"v":"："}
+
+data: {"v":"未来"}
+
+data: {"v":"一周"}
+
+data: {"v":"基本"}
+
+data: {"v":"每天"}
+
+data: {"v":"都有"}
+
+data: {"v":"雨"}
+
+data: {"v":"，"}
+
+data: {"v":"雨"}
+
+data: {"v":"伞"}
+
+data: {"v":"或"}
+
+data: {"v":"雨"}
+
+data: {"v":"衣"}
+
+data: {"v":"是"}
+
+data: {"v":"出门"}
+
+data: {"v":"的"}
+
+data: {"v":"必需品"}
+
+data: {"v":"。\n"}
+
+data: {"v":"*"}
+
+data: {"v":"  "}
+
+data: {"v":" **"}
+
+data: {"v":"防范"}
+
+data: {"v":"强"}
+
+data: {"v":"降雨"}
+
+data: {"v":"**"}
+
+data: {"v":"："}
+
+data: {"v":"明天"}
+
+data: {"v":"（"}
+
+data: {"v":"18"}
+
+data: {"v":"日"}
+
+data: {"v":"）"}
+
+data: {"v":"仍有"}
+
+data: {"v":"**"}
+
+data: {"v":"大雨"}
+
+data: {"v":"**"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:27]"},{"p":"references","v":[{"id":3,"type":"TOOL_SEARCH"}]}]}
+
+data: {"v":[{"p":"content","o":"APPEND","v":"[reference:28]"},{"p":"references","v":[{"id":7,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":"，"}
+
+data: {"v":"部分"}
+
+data: {"v":"地方"}
+
+data: {"v":"甚至有"}
+
+data: {"v":"暴雨"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:29]"},{"p":"references","v":[{"id":7,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":"。"}
+
+data: {"v":"出行"}
+
+data: {"v":"请"}
+
+data: {"v":"务必"}
+
+data: {"v":"注意"}
+
+data: {"v":"安全"}
+
+data: {"v":"，"}
+
+data: {"v":"警惕"}
+
+data: {"v":"城市"}
+
+data: {"v":"内"}
+
+data: {"v":"涝"}
+
+data: {"v":"、"}
+
+data: {"v":"滑坡"}
+
+data: {"v":"等"}
+
+data: {"v":"次"}
+
+data: {"v":"生"}
+
+data: {"v":"灾害"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:30]"},{"p":"references","v":[{"id":7,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":"。\n"}
+
+data: {"v":"*"}
+
+data: {"v":"  "}
+
+data: {"v":" **"}
+
+data: {"v":"注意"}
+
+data: {"v":"健康"}
+
+data: {"v":"**"}
+
+data: {"v":"："}
+
+data: {"v":"最近"}
+
+data: {"v":"天气"}
+
+data: {"v":"湿度"}
+
+data: {"v":"大"}
+
+data: {"v":"，"}
+
+data: {"v":"气温"}
+
+data: {"v":"起伏"}
+
+data: {"v":"也"}
+
+data: {"v":"大"}
+
+data: {"v":"，"}
+
+data: {"v":"是比较"}
+
+data: {"v":"容易"}
+
+data: {"v":"感冒"}
+
+data: {"v":"的时候"}
+
+data: {"p":"response/fragments/-1","o":"BATCH","v":[{"p":"content","o":"APPEND","v":"[reference:31]"},{"p":"references","v":[{"id":6,"type":"TOOL_OPEN"}]}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":"。"}
+
+data: {"v":"记得"}
+
+data: {"v":"根据"}
+
+data: {"v":"气温"}
+
+data: {"v":"变化"}
+
+data: {"v":"及时"}
+
+data: {"v":"增减"}
+
+data: {"v":"衣物"}
+
+data: {"v":"。"}
+
+data: {"p":"response","o":"BATCH","v":[{"p":"accumulated_token_usage","v":1120},{"p":"quasi_status","v":"FINISHED"}]}
+
+data: {"p":"response/status","o":"SET","v":"FINISHED"}
+
+event: update_session
+data: {"updated_at":1786941875.7956219}
+
+event: close
+data: {"click_behavior":"none","auto_resume":false}
+

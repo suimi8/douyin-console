@@ -1,0 +1,31 @@
+#!/usr/bin/env sh
+# Creator Ops CLI (POSIX sh wrapper)
+# Usage: ./scripts/creator-ctl <subcommand> [options]
+
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+
+if [ -x "$REPO_ROOT/venv/bin/python" ]; then
+    PYTHON_BIN="$REPO_ROOT/venv/bin/python"
+elif [ -x "$REPO_ROOT/.venv/bin/python" ]; then
+    PYTHON_BIN="$REPO_ROOT/.venv/bin/python"
+elif [ -x "$REPO_ROOT/venv/Scripts/python.exe" ]; then
+    PYTHON_BIN="$REPO_ROOT/venv/Scripts/python.exe"
+elif command -v python3 >/dev/null 2>&1; then
+    PYTHON_BIN=$(command -v python3)
+elif command -v python >/dev/null 2>&1; then
+    PYTHON_BIN=$(command -v python)
+else
+    echo "错误: 未找到可用的 Python 解释器，请先创建 venv 或安装 python3。" >&2
+    exit 1
+fi
+
+if [ -n "${PYTHONPATH:-}" ]; then
+    export PYTHONPATH="$REPO_ROOT:$PYTHONPATH"
+else
+    export PYTHONPATH="$REPO_ROOT"
+fi
+
+exec "$PYTHON_BIN" -m console.creator_ctl "$@"

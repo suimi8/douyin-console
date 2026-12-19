@@ -1,3 +1,4 @@
+name: douyin-console
 services:
   douyin-console:
     build:
@@ -14,8 +15,18 @@ services:
       - PYTHONUNBUFFERED=1
     volumes:
       - ./console/data:/app/console/data
+      - recordings:/app/recordings
+      - exports:/app/out
+      - installed_plugins:/app/console/plugins/installed
+      - imported_plugins:/app/console/plugins/market/imported
     deploy:
       resources:
         limits:
           memory: 2G
           cpus: '2.0'
+
+volumes:
+  recordings:
+  exports:
+  installed_plugins:
+  imported_plugins:

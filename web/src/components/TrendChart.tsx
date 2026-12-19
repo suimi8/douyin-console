@@ -1,5 +1,5 @@
 // 手写 SVG 折线图。不引图表库: 这里只需要一条线 + 少量刻度, 依赖越少越不容易炸。
-import { t } from '../i18n'
+import { t, useLang } from '../i18n'
 import { Empty, fmtNum } from './ui'
 
 export interface TrendPoint {
@@ -27,14 +27,15 @@ export default function TrendChart(props: {
   unit?: string
   emptyLabel?: string
 }) {
+  useLang()
   const height = props.height ?? 190
   const pts = props.points
   const nums = pts.map((p) => p.value).filter(finite)
   if (!pts.length || !nums.length) {
     return (
       <Empty
-        label={props.emptyLabel ?? '暂无数据'}
-        hint={pts.length ? '窗口内没有采样点, 等采集器跑下一轮' : undefined}
+        label={props.emptyLabel ?? t('opsEx.trend.empty')}
+        hint={pts.length ? t('opsEx.trend.noSample') : undefined}
       />
     )
   }
@@ -80,10 +81,16 @@ export default function TrendChart(props: {
     )
     .join(' ')
 
-  // 时间轴标签: 前 3 + 后 3, 点少时全画, 避免互相压字。
-  const idxs = Array.from(new Set([0, 1, 2, pts.length - 3, pts.length - 2, pts.length - 1]))
-    .filter((i) => i >= 0 && i < pts.length)
-    .sort((a, b) => a - b)
+  // 时间轴标签: 沿轴均匀稀疏取点 (最多 6 个), 点少时全画, 避免互相压字。
+  const labelStep = Math.max(1, Math.ceil(pts.length / 6))
+  const idxs: number[] = []
+  for (let i = 0; i < pts.length; i += labelStep) idxs.push(i)
+  const lastIdx = pts.length - 1
+  if (idxs[idxs.length - 1] !== lastIdx) {
+    // 末尾太近就顶掉最后一个网格标签, 保证最末日期可见且不重叠。
+    if (lastIdx - idxs[idxs.length - 1] >= labelStep) idxs.push(lastIdx)
+    else idxs[idxs.length - 1] = lastIdx
+  }
   const last = runs.length ? runs[runs.length - 1][runs[runs.length - 1].length - 1] : null
   const unit = props.unit ?? ''
 

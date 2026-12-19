@@ -23,13 +23,15 @@ import tempfile
 import threading
 import time
 from collections import deque
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 
+from . import ffmpeg_utils
 from . import live as livemod
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-_BAD_NAME = re.compile(r'[\\/:*?"<>|\r\n\t]+')
+_BAD_NAME = re.compile(r'[\\/:*?"<>|()\[\]%\r\n\t]+')
 _FFMPEG_ENV = "DY_FFMPEG"
 
 #: 单次自动清理的删除上限（条数 / 容量 GB）。
@@ -83,27 +85,43 @@ def check_stream_url(url: str) -> str:
 
 
 def find_ffmpeg() -> str:
-    """定位完整版 ffmpeg (跨平台适配 Windows 与 Linux)。"""
-    env = os.environ.get(_FFMPEG_ENV)
-    if env and os.path.isfile(env):
-        return env
-    exe_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
-    roots = [PROJECT_ROOT / "tools" / "ffmpeg",
-             PROJECT_ROOT / "tools"]
-    for root in roots:
-        if not root.is_dir():
-            continue
-        for path in root.rglob(exe_name):
-            if path.is_file():
-                return str(path)
-    found = shutil.which("ffmpeg")
-    if found:
-        return found
-    if os.name != "nt":
-        for sys_p in ("/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg"):
-            if os.path.isfile(sys_p):
-                return sys_p
-    return ""
+    """定位完整版 ffmpeg (委托给全仓统一 ffmpeg_utils)。"""
+    return ffmpeg_utils.find_ffmpeg() or ""
+
+
+_SEG_ROOM_TS_RE = re.compile(r"_(\d{6,25})_(\d{8})_(\d{6})(?:_完整)?$")
+_SEG_TS_ONLY_RE = re.compile(r"_(\d{8})_(\d{6})(?:_完整)?$")
+
+
+def _parse_segment_filename(stem: str) -> Tuple[str, float]:
+    """从录像分段文件名 stem 提取 ``(room_id, started_at_ts)``；解析失败返回空值。"""
+    text = str(stem or "")
+    m = _SEG_ROOM_TS_RE.search(text)
+    if m:
+        rid, ymd, hms = m.group(1), m.group(2), m.group(3)
+        try:
+            ts = datetime.strptime(f"{ymd}_{hms}", "%Y%m%d_%H%M%S").timestamp()
+        except ValueError:
+            ts = 0.0
+        return rid, ts
+    m2 = _SEG_TS_ONLY_RE.search(text)
+    if m2:
+        ymd, hms = m2.group(1), m2.group(2)
+        try:
+            ts = datetime.strptime(f"{ymd}_{hms}", "%Y%m%d_%H%M%S").timestamp()
+        except ValueError:
+            ts = 0.0
+        return "", ts
+    return "", 0.0
+
+
+def _looks_like_mp4(path: Path) -> bool:
+    try:
+        with path.open("rb") as fp:
+            head = fp.read(32)
+        return len(head) >= 12 and (head[4:8] == b"ftyp" or b"ftyp" in head)
+    except OSError:
+        return False
 
 
 def _free_gb(path: Path) -> float:
@@ -159,7 +177,8 @@ class _Session:
         # 拒绝 file:// 等本地协议经 ffmpeg -i 读任意文件。
         url = check_stream_url(url)
         ua = WEB_HEADERS.get("User-Agent") or ""
-        out = str(self.out_dir / self.pattern)
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        out = self.pattern
         proxy_args: List[str] = []
         if self.account_id:
             try:
@@ -195,7 +214,7 @@ class _Session:
             # CREATE_NO_WINDOW 在无控制台父进程下仍会拉起 conhost.exe（多一个黑窗口）。
             flags = getattr(subprocess, "DETACHED_PROCESS", 0)
         self.proc = subprocess.Popen(
-            args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            args, cwd=str(self.out_dir), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE, creationflags=flags)
         self.pid = self.proc.pid
         self.status = "recording"
@@ -254,6 +273,9 @@ class LiveRecorder:
         self._merge_lock = threading.Lock()
         #: 录像目录归属表缓存 ``(时间戳, 表)``。
         self._owner_cache: Optional[Tuple[float, Dict[str, Set[str]]]] = None
+        #: 已索引到 recording_segments 的文件快照 ``abs_path -> (size, mtime)``。
+        self._indexed_segments: Dict[str, Tuple[int, float]] = {}
+        self._seg_index_lock = threading.Lock()
 
     # ------------------------------------------------------------- 生命周期
     def start(self) -> None:
@@ -825,6 +847,10 @@ class LiveRecorder:
                       for _, s in targets])
             for key, session in targets:
                 self.sessions.pop(key, None)
+                try:
+                    await asyncio.to_thread(self._index_session_segments, session)
+                except Exception:                        # noqa: BLE001
+                    pass
                 await self._log("live.record.stop",
                                 {"room_id": session.room_id,
                                  "account_id": session.account_id,
@@ -878,15 +904,30 @@ class LiveRecorder:
         async with self._lock:
             await asyncio.to_thread(self._terminate, session)
             self.sessions.pop(key, None)
+        try:
+            await asyncio.to_thread(self._index_session_segments, session)
+        except Exception:                                # noqa: BLE001
+            pass
         await self._log("live.record.stop",
                         {"room_id": str(room_id), "account_id": account_id,
                          "reason": "monitor_removed", "source": session.source})
 
     # ------------------------------------------------------------- 监控
     async def _tick(self) -> None:
-        # 存量自动源会话无条件收敛：录像只能由用户手动启动（REQ-3.4）。
+        # 存量自动源会话按租户「无人值守自动录制」开关决定：未开启的才收敛停录。
         for key, session in list(self.sessions.items()):
             if session.source != "auto":
+                continue
+            keep_auto = False
+            try:
+                mapped = self._account_dir_map().get(session.account_id)
+                oid = str(mapped[1] or "").strip() if mapped else ""
+                if oid and hasattr(self.store, "get_autopilot_rule"):
+                    ap_rule = self.store.get_autopilot_rule(oid)
+                    keep_auto = bool(ap_rule.get("enabled") and ap_rule.get("auto_record_on_live", True))
+            except Exception:                            # noqa: BLE001
+                keep_auto = False
+            if keep_auto:
                 continue
             await asyncio.to_thread(self._terminate, session)
             self.sessions.pop(key, None)
@@ -947,7 +988,18 @@ class LiveRecorder:
                              "error": session.error[:200]})
             # 异常退出不重启：只告警并移出会话表（REQ-3.5a）。
             self.sessions.pop(key, None)
-        # 2) 不再自动补录：录像只能由用户手动「开始录制」。
+            try:
+                await asyncio.to_thread(self._index_session_segments, session)
+            except Exception:                            # noqa: BLE001
+                pass
+        # 1.5) 录制中的会话实时索引已切分落盘的旧分片（边录边自动触发无人值守剪辑）
+        for session in list(self.sessions.values()):
+            if session.running():
+                try:
+                    await asyncio.to_thread(self._index_session_segments, session)
+                except Exception:                        # noqa: BLE001
+                    pass
+        # 2) 不再自动补录：录像只能由用户手动「开始录制」或由开播监控无人值守触发。
 
         # 3) 移除/下播的房间停止录制
         stop_offline = bool(self._cfg("stop_on_offline", True))
@@ -969,6 +1021,10 @@ class LiveRecorder:
                                       session.anchor_id):
                 await asyncio.to_thread(self._terminate, session)
                 self.sessions.pop(key, None)
+                try:
+                    await asyncio.to_thread(self._index_session_segments, session)
+                except Exception:                        # noqa: BLE001
+                    pass
                 await self._log("live.record.library_stop",
                                 {"room_id": session.room_id,
                                  "account_id": session.account_id,
@@ -1094,7 +1150,199 @@ class LiveRecorder:
                 "abs": path,
             })
         files.sort(key=lambda x: -float(x.get("mtime") or 0))
+        try:
+            self._sync_segments_to_store(files)
+        except Exception:                                # noqa: BLE001
+            pass
         return files
+
+    def _dir_account_owner_map(self) -> Dict[str, Tuple[str, str]]:
+        """顶层目录名 -> ``(account_id, owner_id)``（用于录像分段归属索引）。"""
+        mapping: Dict[str, Tuple[str, str]] = {}
+        try:
+            for aid, (dir_name, owner_id) in self._account_dir_map().items():
+                if dir_name and dir_name not in mapping:
+                    mapping[dir_name] = (str(aid), str(owner_id or ""))
+        except Exception:                                # noqa: BLE001
+            pass
+        try:
+            for dir_name, owners in self._owners_cached().items():
+                if dir_name not in mapping and len(owners) == 1:
+                    mapping[dir_name] = ("", str(next(iter(owners)) or ""))
+        except Exception:                                # noqa: BLE001
+            pass
+        return mapping
+
+    def _index_segment_file(
+        self,
+        path: Path,
+        *,
+        owner_id: str = "",
+        account_id: str = "",
+        room_id: str = "",
+        anchor: str = "",
+        mtime: Optional[float] = None,
+        size_bytes: Optional[int] = None,
+        allow_probe: bool = True,
+    ) -> bool:
+        """将单个录像分段写入 ``recording_segments``，异常静默不阻断主流程。"""
+        st = getattr(self, "store", None)
+        if st is None or not hasattr(st, "upsert_recording_segment"):
+            return False
+        try:
+            abs_path = path.resolve()
+            if not abs_path.is_file():
+                return False
+            if mtime is None or size_bytes is None:
+                stat_res = abs_path.stat()
+                file_mtime = float(stat_res.st_mtime)
+                file_size = int(stat_res.st_size)
+            else:
+                file_mtime = float(mtime)
+                file_size = int(size_bytes)
+
+            # 正在写入中的活跃分片暂不固化，待分片静默或停录后再精确入库
+            if self._file_active(abs_path) and (time.time() - file_mtime) < 3.0:
+                return False
+
+            fp_key = str(abs_path)
+            sig = (file_size, round(file_mtime, 3))
+            with self._seg_index_lock:
+                if self._indexed_segments.get(fp_key) == sig:
+                    return False
+
+            parsed_rid, parsed_started = _parse_segment_filename(abs_path.stem)
+            eff_rid = str(room_id or parsed_rid or "").strip()
+
+            width = 0
+            height = 0
+            probed_dur = 0.0
+            if allow_probe and file_size >= 64 and _looks_like_mp4(abs_path):
+                probed = ffmpeg_utils.probe_media(abs_path)
+                if probed.get("ok"):
+                    width = int(probed.get("width") or 0)
+                    height = int(probed.get("height") or 0)
+                    probed_dur = float(probed.get("duration_s") or 0.0)
+
+            if probed_dur > 0.0:
+                duration_s = probed_dur
+            elif parsed_started > 0.0 and file_mtime >= parsed_started:
+                duration_s = round(file_mtime - parsed_started, 3)
+            else:
+                duration_s = 0.0
+
+            if parsed_started > 0.0:
+                started_at = parsed_started
+            elif duration_s > 0.0:
+                started_at = max(0.0, file_mtime - duration_s)
+            else:
+                started_at = file_mtime
+
+            ended_at = (started_at + duration_s) if duration_s > 0.0 else file_mtime
+
+            seg_row = st.upsert_recording_segment(
+                owner_id=str(owner_id or ""),
+                account_id=str(account_id or ""),
+                room_id=eff_rid,
+                anchor=str(anchor or ""),
+                file_path=fp_key,
+                started_at=started_at,
+                ended_at=ended_at,
+                duration_s=duration_s,
+                size_bytes=file_size,
+                width=width,
+                height=height,
+            )
+            with self._seg_index_lock:
+                if len(self._indexed_segments) > 10000:
+                    self._indexed_segments.clear()
+                self._indexed_segments[fp_key] = sig
+            # 若该租户已开启「直播无人值守自动剪辑」，分段落盘后立刻异步触发自动价值判断与自动出片
+            try:
+                seg_id = str((seg_row or {}).get("id") or "").strip()
+                if owner_id and seg_id and duration_s > 0.0:
+                    from .auto_edit import get_autopilot
+                    get_autopilot().schedule_segment(
+                        str(owner_id),
+                        segment_id=seg_id,
+                        file_path=fp_key,
+                        room_id=eff_rid,
+                        anchor=str(anchor or ""),
+                    )
+            except Exception:                            # noqa: BLE001
+                pass
+            return True
+        except Exception:                                # noqa: BLE001
+            return False
+
+    def _sync_segments_to_store(
+        self,
+        files: List[Dict[str, Any]],
+        *,
+        max_probes: int = 24,
+    ) -> int:
+        """批量把扫描到的录像分段同步索引到 ``recording_segments``。"""
+        st = getattr(self, "store", None)
+        if st is None or not hasattr(st, "upsert_recording_segment") or not files:
+            return 0
+        dir_map = self._dir_account_owner_map()
+        indexed = 0
+        probed_count = 0
+        for item in files:
+            abs_p = item.get("abs")
+            if not isinstance(abs_p, Path):
+                continue
+            top = str(item.get("top") or "")
+            aid, oid = dir_map.get(top, ("", ""))
+            allow_probe = probed_count < max_probes
+            ok = self._index_segment_file(
+                abs_p,
+                owner_id=oid,
+                account_id=aid,
+                room_id=str(item.get("room_id") or ""),
+                anchor=str(item.get("anchor") or ""),
+                mtime=float(item.get("mtime") or 0.0),
+                size_bytes=int(item.get("size") or 0),
+                allow_probe=allow_probe,
+            )
+            if ok:
+                indexed += 1
+                if allow_probe:
+                    probed_count += 1
+        return indexed
+
+    def _index_session_segments(self, session: _Session) -> int:
+        """录制会话结束/退出时，立即精确索引该会话产出的全部分段。"""
+        st = getattr(self, "store", None)
+        if st is None or not hasattr(st, "upsert_recording_segment"):
+            return 0
+        owner_id = ""
+        try:
+            mapped = self._account_dir_map().get(session.account_id)
+            if mapped:
+                owner_id = str(mapped[1] or "")
+        except Exception:                                # noqa: BLE001
+            owner_id = ""
+        prefix = session.pattern.split("_%Y")[0]
+        count = 0
+        try:
+            if not session.out_dir.is_dir():
+                return 0
+            for path in session.out_dir.glob("*.mp4"):
+                if prefix and not path.name.startswith(prefix):
+                    continue
+                if self._index_segment_file(
+                    path,
+                    owner_id=owner_id,
+                    account_id=session.account_id,
+                    room_id=session.room_id,
+                    anchor=session.anchor_name,
+                    allow_probe=True,
+                ):
+                    count += 1
+        except Exception:                                # noqa: BLE001
+            pass
+        return count
 
     def _tenant_visible(self, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """按当前租户过滤录像清单（管理员不过滤）。
@@ -1547,6 +1795,20 @@ class LiveRecorder:
                         "error": "ffmpeg 合并失败: %s" % (tail or "exit=%s"
                                                        % proc.returncode)}
         rel_out = self._rel_to_root(out_path)
+        try:
+            top_dir = self._rel_top(rel_out)
+            aid, oid = self._dir_account_owner_map().get(top_dir, ("", ""))
+            parts = [p for p in rel_out.split("/") if p]
+            anchor_name = parts[1] if len(parts) >= 3 else (parts[0] if len(parts) == 2 else "")
+            self._index_segment_file(
+                out_path,
+                owner_id=oid,
+                account_id=aid,
+                anchor=anchor_name,
+                allow_probe=True,
+            )
+        except Exception:                                # noqa: BLE001
+            pass
         freed = 0
         if delete_parts:
             for path in targets:

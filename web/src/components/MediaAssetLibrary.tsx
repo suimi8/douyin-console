@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, CSSProperties, DragEvent } from 'react'
 import { ApiError, api, getConsoleToken } from '../api'
+import { t, useLang } from '../i18n'
 import { getDeviceFingerprint } from '../lib/fingerprint'
 import {
   MEDIA_ASSETS_CHANGED_EVENT,
@@ -39,28 +40,53 @@ interface MediaAssetStats {
   videos: number
   total_bytes: number
   by_source?: Record<string, number>
+  by_category?: { ai?: number; recording?: number; manual?: number }
+  bytes_by_category?: { ai?: number; recording?: number; manual?: number }
 }
 
-const SOURCE_LABELS: Record<string, string> = {
-  muse_image: 'Muse 生图',
-  muse_video: 'Muse 生视频',
-  xhs_upload: '小红书上传',
-  xhs_ai: '小红书 AI 图',
-  xhs_cover: '小红书封面',
-  douyin_upload: '抖音上传',
-  manual: '本地上传',
+function getCategoryMeta(): Record<string, { label: string; badge: string }> {
+  return {
+    ai: { label: t('pubHub.media.cat.ai'), badge: '🤖 AI' },
+    recording: { label: t('pubHub.media.cat.recording'), badge: t('pubHub.media.cat.recordingBadge') },
+    manual: { label: t('pubHub.media.cat.manual'), badge: t('pubHub.media.cat.manualBadge') },
+  }
 }
 
-const SOURCE_FILTER_OPTIONS = [
-  { value: '', label: '全部来源' },
-  { value: 'muse_image', label: '🎨 Muse 生图' },
-  { value: 'muse_video', label: '🎬 Muse 生视频' },
-  { value: 'xhs_upload', label: '📕 小红书上传' },
-  { value: 'xhs_ai', label: '✨ 小红书 AI 配图' },
-  { value: 'xhs_cover', label: '🖼 小红书封面' },
-  { value: 'douyin_upload', label: '🎵 抖音上传' },
-  { value: 'manual', label: '📤 手动上传' },
-]
+function getSourceLabels(): Record<string, string> {
+  return {
+    muse_image: t('pubHub.media.src.museImage'),
+    muse_video: t('pubHub.media.src.museVideo'),
+    auto_edit: t('pubHub.media.src.autoEdit'),
+    recording: t('pubHub.media.src.recording'),
+    live_record: t('pubHub.media.src.recording'),
+    xhs_upload: t('pubHub.media.src.xhsUpload'),
+    xhs_ai: t('pubHub.media.src.xhsAi'),
+    xhs_cover: t('pubHub.media.src.xhsCover'),
+    douyin_upload: t('pubHub.media.src.douyinUpload'),
+    bilibili_upload: t('pubHub.media.src.bilibiliUpload'),
+    kuaishou_upload: t('pubHub.media.src.kuaishouUpload'),
+    wechat_channels_upload: t('pubHub.media.src.wechatUpload'),
+    manual: t('pubHub.media.src.manual'),
+  }
+}
+
+function getSourceFilterOptions() {
+  return [
+    { value: '', label: t('pubHub.media.opt.all') },
+    { value: 'auto_edit', label: t('pubHub.media.opt.autoEdit') },
+    { value: 'muse_image', label: t('pubHub.media.opt.museImage') },
+    { value: 'muse_video', label: t('pubHub.media.opt.museVideo') },
+    { value: 'recording', label: t('pubHub.media.opt.recording') },
+    { value: 'douyin_upload', label: t('pubHub.media.opt.douyin') },
+    { value: 'xhs_upload', label: t('pubHub.media.opt.xhs') },
+    { value: 'xhs_ai', label: t('pubHub.media.opt.xhsAi') },
+    { value: 'xhs_cover', label: t('pubHub.media.opt.xhsCover') },
+    { value: 'bilibili_upload', label: t('pubHub.media.opt.bilibili') },
+    { value: 'kuaishou_upload', label: t('pubHub.media.opt.kuaishou') },
+    { value: 'wechat_channels_upload', label: t('pubHub.media.opt.wechat') },
+    { value: 'manual', label: t('pubHub.media.opt.manual') },
+  ]
+}
 
 function buildMediaAuthHeaders(): Record<string, string> {
   const h: Record<string, string> = {}
@@ -87,77 +113,64 @@ export function fmtBytes(bytes: number): string {
   return `${(b / (1024 * 1024)).toFixed(2)} MB`
 }
 
-/** 通用本地图片/视频上传助手：全量走 Multipart 二进制直传（最高 200MB）并自动在服务端执行 SHA-256 去重。 */
-export async function uploadLocalMediaFiles(
-  files: File[],
-  opts?: {
-    source?: string
-    sourcePlatform?: string
-    tags?: string[]
-  },
-): Promise<MediaAssetItem[]> {
-  const saved: MediaAssetItem[] = []
-  const src = opts?.source || 'manual'
-  const plat = opts?.sourcePlatform || 'global'
-  const tags = opts?.tags || []
-
-  for (const f of files) {
-    const isVideo = f.type.startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv)$/i.test(f.name)
-    if (isVideo && f.size > 200 * 1024 * 1024) {
-      throw new Error(`视频「${f.name}」超过 200MB 上限`)
-    }
-    if (!isVideo && f.size > 20 * 1024 * 1024) {
-      throw new Error(`图片「${f.name}」超过 20MB 上限`)
-    }
-
-    const fd = new FormData()
-    fd.append('file', f)
-    fd.append('title', f.name.replace(/\.[^.]+$/, ''))
-    fd.append('tags', tags.join(','))
-    fd.append('source', src)
-    fd.append('source_platform', plat)
-    const resp = await fetch('/api/media_assets/upload_raw', {
-      method: 'POST',
-      headers: buildMediaAuthHeaders(),
-      body: fd,
-      credentials: 'same-origin',
-    })
-    const js = await resp.json().catch(() => ({}))
-    if (!resp.ok || !js?.item) {
-      throw new Error(typeof js?.detail === 'string' ? js.detail : `上传 ${f.name} 失败 (HTTP ${resp.status})`)
-    }
-    saved.push(js.item as MediaAssetItem)
-  }
-  return saved
-}
-
-/** 租户隔离媒体预览组件：统一通过 Header 鉴权加载图片或视频 Blob URL，绝不在 URL 泄露 Token。 */
+/**
+ * 租户隔离媒体预览组件：
+ *   - 视频严禁 fetch().blob() 全量拉入内存（避免 200MB 视频引发浏览器 OOM）：
+ *     * 网格缩略图优先使用 posterUrl 封面图，失败或缺失时降级为轻量化 video metadata 或占位图标；
+ *     * 播放态直接使用 signedUrl（原生 HTTP 206 Range 流式播放，零全量内存占用）。
+ *   - 图片优先使用 signedUrl 直连加载，缺失时仅在兜底路径使用带 AbortController 的 Header 鉴权 Blob。
+ */
 export function MediaAuthPreview(props: {
   kind: 'image' | 'video' | string
   src: string
+  signedUrl?: string
+  posterUrl?: string
   alt?: string
   controls?: boolean
   style?: CSSProperties
 }) {
-  const { kind, src, alt = '媒体素材', controls = false, style } = props
+  useLang()
+  const { kind, src, signedUrl, posterUrl, alt = t('pubHub.media.defaultAlt'), controls = false, style } = props
   const [blobUrl, setBlobUrl] = useState('')
   const [failed, setFailed] = useState(false)
+  const [posterFailed, setPosterFailed] = useState(false)
+  const [signedImgFailed, setSignedImgFailed] = useState(false)
+  const [videoThumbFailed, setVideoThumbFailed] = useState(false)
 
   useEffect(() => {
+    setPosterFailed(false)
+    setSignedImgFailed(false)
+    setVideoThumbFailed(false)
+  }, [src, signedUrl, posterUrl, kind])
+
+  const useDirectImage =
+    kind !== 'video' &&
+    Boolean(
+      (signedUrl && !signedImgFailed) ||
+        src.startsWith('data:') ||
+        src.startsWith('blob:'),
+    )
+
+  useEffect(() => {
+    // 视频绝不走 fetch().blob() 全量内存加载；已有直连 signedUrl 的图片也无需走 blob fetch
+    if (kind === 'video' || useDirectImage) {
+      setFailed(false)
+      setBlobUrl('')
+      return () => {}
+    }
+
+    const ac = new AbortController()
     let active = true
     let created = ''
     setFailed(false)
     setBlobUrl('')
     if (!src) return () => {}
-    if (src.startsWith('data:') || src.startsWith('blob:')) {
-      setBlobUrl(src)
-      return () => {}
-    }
 
     fetch(src, {
       method: 'GET',
       headers: buildMediaAuthHeaders(),
       credentials: 'same-origin',
+      signal: ac.signal,
     })
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
@@ -168,15 +181,117 @@ export function MediaAuthPreview(props: {
         created = URL.createObjectURL(blob)
         setBlobUrl(created)
       })
-      .catch(() => {
-        if (active) setFailed(true)
+      .catch((e) => {
+        if (!active || (e instanceof DOMException && e.name === 'AbortError')) return
+        setFailed(true)
       })
 
     return () => {
       active = false
+      ac.abort()
       if (created) URL.revokeObjectURL(created)
     }
-  }, [src])
+  }, [kind, src, useDirectImage])
+
+  if (kind === 'video') {
+    const streamUrl = signedUrl || src
+    if (controls) {
+      if (!streamUrl) {
+        return (
+          <div
+            style={{
+              ...style,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              background: '#0f172a',
+              color: 'var(--fg3)',
+              fontSize: 12,
+            }}
+          >
+            {t('pubHub.media.noVideoUrl')}
+          </div>
+        )
+      }
+      return (
+        <video
+          src={streamUrl}
+          poster={posterUrl && !posterFailed ? posterUrl : undefined}
+          controls
+          playsInline
+          preload="metadata"
+          style={{
+            background: '#000',
+            width: 'auto',
+            height: 'auto',
+            maxWidth: '100%',
+            objectFit: 'contain',
+            display: 'block',
+            ...style,
+          }}
+        />
+      )
+    }
+
+    // 网格缩略图态：优先静态 posterUrl，次选轻量级 signedUrl video(preload="metadata")，兜底干净图标占位
+    if (posterUrl && !posterFailed) {
+      return (
+        <img
+          src={posterUrl}
+          alt={alt}
+          loading="lazy"
+          onError={() => setPosterFailed(true)}
+          style={style}
+        />
+      )
+    }
+    if (signedUrl && !videoThumbFailed) {
+      return (
+        <video
+          src={signedUrl}
+          muted
+          playsInline
+          preload="metadata"
+          onError={() => setVideoThumbFailed(true)}
+          style={{ background: '#000', objectFit: 'contain', ...style }}
+        />
+      )
+    }
+    return (
+      <div
+        style={{
+          ...style,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 4,
+          background: 'linear-gradient(135deg, #0f172a, #1e293b)',
+          color: '#cbd5e1',
+          fontSize: 12,
+        }}
+      >
+        <span style={{ fontSize: 26 }} aria-hidden="true">🎬</span>
+        <span>{t('pubHub.media.videoAsset')}</span>
+      </div>
+    )
+  }
+
+  if (useDirectImage) {
+    const imgSrc = signedUrl && !signedImgFailed ? signedUrl : src
+    return (
+      <img
+        src={imgSrc}
+        alt={alt}
+        loading="lazy"
+        onError={() => {
+          if (signedUrl && !signedImgFailed) setSignedImgFailed(true)
+          else setFailed(true)
+        }}
+        style={style}
+      />
+    )
+  }
 
   if (failed) {
     return (
@@ -191,7 +306,7 @@ export function MediaAuthPreview(props: {
           fontSize: 11.5,
         }}
       >
-        加载失败
+        {t('pubHub.media.loadFailed')}
       </div>
     )
   }
@@ -209,24 +324,12 @@ export function MediaAuthPreview(props: {
           fontSize: 11.5,
         }}
       >
-        加载中…
+        {t('pubHub.media.loading')}
       </div>
     )
   }
 
-  if (kind === 'video') {
-    return (
-      <video
-        src={blobUrl}
-        controls={controls}
-        muted={!controls}
-        playsInline
-        preload="metadata"
-        style={{ background: '#000', ...style }}
-      />
-    )
-  }
-  return <img src={blobUrl} alt={alt} style={style} />
+  return <img src={blobUrl} alt={alt} loading="lazy" style={style} />
 }
 
 export interface MediaAssetLibraryProps {
@@ -245,6 +348,10 @@ export interface MediaAssetLibraryProps {
 }
 
 export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
+  useLang()
+  const categoryMeta = getCategoryMeta()
+  const sourceLabels = getSourceLabels()
+  const sourceFilterOptions = getSourceFilterOptions()
   const {
     defaultKind = 'all',
     lockKind = false,
@@ -262,6 +369,7 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
 
   const { enqueueUploads, activeCount, setTrayOpen, setTrayMinimized } = useMediaUpload()
   const [kindFilter, setKindFilter] = useState<'all' | 'image' | 'video'>(defaultKind)
+  const [categoryFilter, setCategoryFilter] = useState<'all' | 'ai' | 'recording' | 'manual'>('all')
   const [sourceFilter, setSourceFilter] = useState(defaultSource)
   const [keyword, setKeyword] = useState('')
   const [items, setItems] = useState<MediaAssetItem[]>([])
@@ -292,6 +400,7 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
         '/api/media_assets',
         {
           kind: kindFilter === 'all' ? '' : kindFilter,
+          category: categoryFilter === 'all' ? '' : categoryFilter,
           source: sourceFilter,
           q: keyword.trim(),
           limit: 120,
@@ -301,11 +410,11 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
       setItems(Array.isArray(r.items) ? r.items : [])
       if (r.stats) setStats(r.stats)
     } catch (e) {
-      setErr(toErr(e, '加载统一素材库失败'))
+      setErr(toErr(e, t('pubHub.media.loadLibFailed')))
     } finally {
       setLoading(false)
     }
-  }, [kindFilter, sourceFilter, keyword])
+  }, [kindFilter, categoryFilter, sourceFilter, keyword])
 
   useEffect(() => {
     void loadAssets()
@@ -361,7 +470,7 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
   const toggleSelect = (item: MediaAssetItem) => {
     if (!selectable) return
     if (lockKind && defaultKind !== 'all' && item.kind !== defaultKind) {
-      toast.warn(`当前仅允许选择${defaultKind === 'video' ? '视频' : '图片'}素材`)
+      toast.warn(t('pubHub.media.onlyKindAllowed', { kind: defaultKind === 'video' ? t('pubHub.media.kindVideo') : t('pubHub.media.kindImage') }))
       return
     }
     setSelectedIds((prev) => {
@@ -370,7 +479,7 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
       }
       if (!multiple) return [item.id]
       if (prev.length >= maxSelect) {
-        toast.warn(`最多选择 ${maxSelect} 个素材`)
+        toast.warn(t('pubHub.media.maxSelect', { max: maxSelect }))
         return prev
       }
       return [...prev, item.id]
@@ -382,10 +491,10 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
       await api.del(`/api/media_assets/${encodeURIComponent(item.id)}`)
       setItems((prev) => prev.filter((x) => x.id !== item.id))
       setSelectedIds((prev) => prev.filter((id) => id !== item.id))
-      toast.success(`已删除素材「${item.title || item.id}」`)
+      toast.success(t('pubHub.media.deleted', { name: item.title || item.id }))
       void loadAssets()
     } catch (e) {
-      setErr(toErr(e, '删除素材失败'))
+      setErr(toErr(e, t('pubHub.media.deleteFailed')))
     }
   }
 
@@ -411,15 +520,26 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
         setItems((prev) => prev.map((x) => (x.id === editItem.id ? r.item! : x)))
       }
       setEditItem(null)
-      toast.success('素材信息已更新')
+      toast.success(t('pubHub.media.updated'))
     } catch (e) {
-      setErr(toErr(e, '更新素材信息失败'))
+      setErr(toErr(e, t('pubHub.media.updateFailed')))
     } finally {
       setEditBusy(false)
     }
   }
 
   const handleDownload = async (item: MediaAssetItem) => {
+    const filename = item.file_name || `${item.title || item.id}.${item.kind === 'video' ? 'mp4' : 'png'}`
+    // 优先通过签名直链流式下载（尤其大视频绝不拉入浏览器 RAM）
+    if (item.signed_url) {
+      const a = document.createElement('a')
+      a.href = item.signed_url
+      a.download = filename
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      return
+    }
     try {
       const resp = await fetch(item.url, { headers: buildMediaAuthHeaders(), credentials: 'same-origin' })
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
@@ -427,13 +547,13 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
       const u = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = u
-      a.download = item.file_name || `${item.title || item.id}.${item.kind === 'video' ? 'mp4' : 'png'}`
+      a.download = filename
       document.body.appendChild(a)
       a.click()
       a.remove()
       window.setTimeout(() => URL.revokeObjectURL(u), 2000)
     } catch (e) {
-      toast.warn(`下载失败：${e instanceof Error ? e.message : '未知错误'}`)
+      toast.warn(t('pubHub.media.downloadFailed', { msg: e instanceof Error ? e.message : t('pubHub.media.unknownErr') }))
     }
   }
 
@@ -441,7 +561,7 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
     const byId = new Map(items.map((x) => [x.id, x]))
     const picked = selectedIds.map((id) => byId.get(id)).filter((x): x is MediaAssetItem => Boolean(x))
     if (picked.length === 0) {
-      toast.warn('请先点击选择至少 1 个素材')
+      toast.warn(t('pubHub.media.pickAtLeastOne'))
       return
     }
     onConfirmSelect?.(picked)
@@ -458,14 +578,39 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
     <Stack gap={12}>
       {!compact && (
         <StatRow>
-          <StatTile label="素材总数" value={String(stats.total)} />
-          <StatTile label="🖼 图片素材" value={String(stats.images)} />
-          <StatTile label="🎬 视频素材" value={String(stats.videos)} />
-          <StatTile label="占用空间" value={fmtBytes(stats.total_bytes)} />
+          <StatTile label={t('pubHub.media.statTotal')} value={String(stats.total)} />
+          <StatTile label={t('pubHub.media.statImages')} value={String(stats.images)} />
+          <StatTile label={t('pubHub.media.statVideos')} value={String(stats.videos)} />
+          <StatTile label={t('pubHub.media.statBytes')} value={fmtBytes(stats.total_bytes)} />
         </StatRow>
       )}
 
       {err && <ErrorBox error={err} onClose={() => setErr(null)} />}
+
+      {/* 分类存储页签：AI 素材 / 录像素材 / 手动上传 */}
+      <div className="hstack" style={{ gap: 6, flexWrap: 'wrap', paddingBottom: 2 }}>
+        {(['all', 'ai', 'recording', 'manual'] as const).map((c) => {
+          const cnt =
+            c === 'all'
+              ? stats.total
+              : c === 'ai'
+                ? (stats.by_category?.ai ?? 0)
+                : c === 'recording'
+                  ? (stats.by_category?.recording ?? 0)
+                  : (stats.by_category?.manual ?? 0)
+          const lbl = c === 'all' ? t('pubHub.media.allCats') : categoryMeta[c].label
+          return (
+            <Button
+              key={c}
+              size="sm"
+              kind={categoryFilter === c ? 'primary' : 'ghost'}
+              onClick={() => setCategoryFilter(c)}
+            >
+              {lbl} ({cnt})
+            </Button>
+          )
+        })}
+      </div>
 
       {/* 顶部筛选与上传工具栏 */}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -479,16 +624,16 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
                   kind={kindFilter === k ? 'primary' : 'ghost'}
                   onClick={() => setKindFilter(k)}
                 >
-                  {k === 'all' ? `全部 (${stats.total})` : k === 'image' ? `🖼 图片 (${stats.images})` : `🎬 视频 (${stats.videos})`}
+                  {k === 'all' ? t('pubHub.media.tabAll', { n: stats.total }) : k === 'image' ? t('pubHub.media.tabImg', { n: stats.images }) : t('pubHub.media.tabVid', { n: stats.videos })}
                 </Button>
               ))}
             </>
           )}
           <div style={{ minWidth: 145 }}>
-            <Select value={sourceFilter} onChange={setSourceFilter} options={SOURCE_FILTER_OPTIONS} />
+            <Select value={sourceFilter} onChange={setSourceFilter} options={sourceFilterOptions} />
           </div>
           <div style={{ minWidth: 165 }}>
-            <Input value={keyword} onChange={setKeyword} placeholder="搜索标题 / 标签 / 提示词..." />
+            <Input value={keyword} onChange={setKeyword} placeholder={t('pubHub.media.searchPh')} />
           </div>
         </div>
 
@@ -502,7 +647,7 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
             onChange={handleUploadFiles}
           />
           <Button size="sm" kind="primary" onClick={() => fileInputRef.current?.click()}>
-            📤 上传{lockKind && defaultKind === 'image' ? '图片' : lockKind && defaultKind === 'video' ? '视频' : '图片 / 视频'}
+            {t('pubHub.media.uploadBtn', { kind: lockKind && defaultKind === 'image' ? t('pubHub.media.kindImage') : lockKind && defaultKind === 'video' ? t('pubHub.media.kindVideo') : t('pubHub.media.kindBoth') })}
           </Button>
           {activeCount > 0 && (
             <Button
@@ -513,11 +658,11 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
                 setTrayMinimized(false)
               }}
             >
-              ⏳ 后台上传中 ({activeCount})
+              {t('pubHub.gen.bgUploading', { n: activeCount })}
             </Button>
           )}
           <Button size="sm" kind="ghost" busy={loading} onClick={() => void loadAssets()}>
-            刷新
+            {t('pubHub.media.refresh')}
           </Button>
         </div>
       </div>
@@ -548,16 +693,16 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
         }}
       >
         <span>
-          📥 点击或将本地{lockKind && defaultKind === 'image' ? '图片' : lockKind && defaultKind === 'video' ? '视频' : '图片 / 视频'}拖拽到此处 — 支持<strong>后台异步上传</strong>（切页不中断）与 <strong>SHA-256 自动防重秒传</strong>
+          {t('pubHub.media.dropPrefix', { kind: lockKind && defaultKind === 'image' ? t('pubHub.media.kindImage') : lockKind && defaultKind === 'video' ? t('pubHub.media.kindVideo') : t('pubHub.media.kindBoth') })}<strong>{t('pubHub.media.dropAsync')}</strong>{t('pubHub.media.dropMid')}<strong>{t('pubHub.media.dropDedup')}</strong>
         </span>
-        <Badge tone="info">图片 ≤20MB · 视频 ≤200MB</Badge>
+        <Badge tone="info">{t('pubHub.media.sizeLimit')}</Badge>
       </div>
 
       {/* 网格展示 */}
       {items.length === 0 ? (
         <Empty
-          label={loading ? '正在加载素材库…' : '素材库暂无匹配内容'}
-          hint="支持上传本地图片（≤20MB）与视频（≤200MB），或从 Muse 反代、小红书 AI 配图 / 封面工坊自动归档入库，全平台共用。"
+          label={loading ? t('pubHub.media.loadingLib') : t('pubHub.media.emptyLib')}
+          hint={t('pubHub.media.emptyHint')}
         />
       ) : (
         <div
@@ -591,8 +736,15 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
                   <MediaAuthPreview
                     kind={item.kind}
                     src={item.url}
+                    signedUrl={item.signed_url}
+                    posterUrl={item.poster_url}
                     alt={item.title}
-                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      objectFit: item.kind === 'video' ? 'contain' : 'cover',
+                      display: 'block',
+                    }}
                   />
                   <div
                     style={{
@@ -605,9 +757,9 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
                     }}
                   >
                     <Badge tone={item.kind === 'video' ? 'info' : 'neutral'}>
-                      {item.kind === 'video' ? '🎬 视频' : '🖼 图片'}
+                      {item.kind === 'video' ? t('pubHub.media.badgeVideo') : t('pubHub.media.badgeImage')}
                     </Badge>
-                    <Badge tone="neutral">{SOURCE_LABELS[item.source] || item.source}</Badge>
+                    <Badge tone="neutral">{sourceLabels[item.source] || item.source}</Badge>
                   </div>
                   {selectable && isSel && (
                     <div
@@ -632,15 +784,37 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
                 <div style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 5, flex: 1 }}>
                   <div
                     style={{
-                      fontWeight: 600,
-                      fontSize: 12.5,
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 5,
                     }}
-                    title={item.title}
                   >
-                    {item.title || item.id}
+                    {item.category && categoryMeta[item.category] && (
+                      <span
+                        style={{
+                          fontSize: 10,
+                          padding: '1px 5px',
+                          borderRadius: 6,
+                          background: 'var(--bg3)',
+                          color: 'var(--fg2)',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {categoryMeta[item.category].badge}
+                      </span>
+                    )}
+                    <div
+                      style={{
+                        fontWeight: 600,
+                        fontSize: 12.5,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                      title={item.title}
+                    >
+                      {item.title || item.id}
+                    </div>
                   </div>
                   <div className="muted" style={{ fontSize: 11, display: 'flex', justifyContent: 'space-between', gap: 4 }}>
                     <span>
@@ -673,15 +847,15 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
                     onClick={(e) => e.stopPropagation()}
                   >
                     <Button size="sm" kind="ghost" onClick={() => setPreviewItem(item)}>
-                      预览
+                      {t('pubHub.media.preview')}
                     </Button>
                     {!selectable && (
                       <>
                         <Button size="sm" kind="ghost" onClick={() => openEdit(item)}>
-                          编辑
+                          {t('pubHub.media.edit')}
                         </Button>
                         <Button size="sm" kind="ghost" onClick={() => void handleDelete(item)}>
-                          删除
+                          {t('pubHub.media.delete')}
                         </Button>
                       </>
                     )}
@@ -706,7 +880,7 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
           }}
         >
           <span style={{ fontSize: 12.5, color: 'var(--fg2)' }}>
-            已选 <strong>{selectedIds.length}</strong> / {multiple ? maxSelect : 1} 个素材
+            {t('pubHub.media.selectedPrefix')}<strong>{selectedIds.length}</strong> / {multiple ? maxSelect : 1}{t('pubHub.media.selectedSuffix')}
             {selectedIds.length > 0 && (
               <button
                 type="button"
@@ -720,18 +894,18 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
                   fontSize: 12,
                 }}
               >
-                清空选择
+                {t('pubHub.media.clearSel')}
               </button>
             )}
           </span>
           <div className="hstack" style={{ gap: 8 }}>
             {onCancelSelect && (
               <Button size="sm" kind="ghost" onClick={onCancelSelect}>
-                取消
+                {t('pubHub.cover.cancel')}
               </Button>
             )}
             <Button size="sm" kind="primary" disabled={selectedIds.length === 0} onClick={handleConfirm}>
-              ✓ 确认选用 ({selectedIds.length})
+              {t('pubHub.media.confirmPick', { n: selectedIds.length })}
             </Button>
           </div>
         </div>
@@ -746,28 +920,47 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
       >
         {previewItem && (
           <Stack gap={10}>
-            <div style={{ borderRadius: 10, overflow: 'hidden', background: '#000', textAlign: 'center' }}>
+            <div
+              style={{
+                borderRadius: 10,
+                overflow: 'hidden',
+                background: '#000',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
               <MediaAuthPreview
                 kind={previewItem.kind}
                 src={previewItem.url}
+                signedUrl={previewItem.signed_url}
+                posterUrl={previewItem.poster_url}
                 alt={previewItem.title}
                 controls
-                style={{ maxWidth: '100%', maxHeight: 460, margin: '0 auto', display: 'block' }}
+                style={{
+                  width: 'auto',
+                  height: 'auto',
+                  maxWidth: '100%',
+                  maxHeight: '72vh',
+                  objectFit: 'contain',
+                  margin: '0 auto',
+                  display: 'block',
+                }}
               />
             </div>
             <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, fontSize: 12.5 }}>
               <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
                 <Badge tone={previewItem.kind === 'video' ? 'info' : 'neutral'}>
-                  {previewItem.kind === 'video' ? '视频' : '图片'}
+                  {previewItem.kind === 'video' ? t('pubHub.media.kindVideo') : t('pubHub.media.kindImage')}
                 </Badge>
-                <Badge tone="neutral">{SOURCE_LABELS[previewItem.source] || previewItem.source}</Badge>
+                <Badge tone="neutral">{sourceLabels[previewItem.source] || previewItem.source}</Badge>
                 <span className="muted">
                   {fmtBytes(previewItem.size_bytes)}
                   {previewItem.width && previewItem.height ? ` · ${previewItem.width}×${previewItem.height}` : ''}
                 </span>
               </div>
               <Button size="sm" kind="primary" onClick={() => void handleDownload(previewItem)}>
-                ⬇ 下载到本地
+                {t('pubHub.media.downloadLocal')}
               </Button>
             </div>
             {previewItem.prompt && (
@@ -780,7 +973,7 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
                   color: 'var(--fg2)',
                 }}
               >
-                <strong>生成提示词：</strong>
+                <strong>{t('pubHub.media.promptLabel')}</strong>
                 {previewItem.prompt}
               </div>
             )}
@@ -791,23 +984,23 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
       {/* 重命名 / 标签编辑弹窗 */}
       <Modal
         open={Boolean(editItem)}
-        title="✏️ 编辑素材信息"
+        title={t('pubHub.media.editModalTitle')}
         onClose={() => setEditItem(null)}
         width={460}
       >
         <Stack gap={10}>
-          <Field label="素材名称">
-            <Input value={editTitle} onChange={setEditTitle} placeholder="输入易识别的素材标题..." />
+          <Field label={t('pubHub.media.nameLabel')}>
+            <Input value={editTitle} onChange={setEditTitle} placeholder={t('pubHub.media.namePh')} />
           </Field>
-          <Field label="标签（用逗号或空格分隔）">
-            <Input value={editTags} onChange={setEditTags} placeholder="如：小红书, 封面, 租房改造" />
+          <Field label={t('pubHub.media.tagsLabel')}>
+            <Input value={editTags} onChange={setEditTags} placeholder={t('pubHub.media.tagsPh')} />
           </Field>
           <div className="hstack" style={{ justifyContent: 'flex-end', gap: 8 }}>
             <Button size="sm" kind="ghost" onClick={() => setEditItem(null)}>
-              取消
+              {t('pubHub.cover.cancel')}
             </Button>
             <Button size="sm" kind="primary" busy={editBusy} onClick={() => void handleSaveEdit()}>
-              保存修改
+              {t('pubHub.media.saveEdit')}
             </Button>
           </div>
         </Stack>
@@ -818,8 +1011,8 @@ export default function MediaAssetLibrary(props: MediaAssetLibraryProps) {
   if (compact) return content
   return (
     <Card
-      title="📦 全平台统一媒体素材库（图片 & 视频）"
-      subtitle="小红书、Muse 反代、抖音及后续所有平台共享同一租户隔离素材库；一次上传或生成，全平台一键调用"
+      title={t('pubHub.media.cardTitle')}
+      subtitle={t('pubHub.media.cardSubtitle')}
     >
       {content}
     </Card>
@@ -838,6 +1031,7 @@ export function MediaAssetPickerModal(props: {
   onClose: () => void
   onSelect: (items: MediaAssetItem[]) => void
 }) {
+  useLang()
   const {
     open,
     acceptKind = 'all',
@@ -853,10 +1047,10 @@ export function MediaAssetPickerModal(props: {
   const modalTitle =
     title ||
     (acceptKind === 'image'
-      ? '📦 从全平台素材库选取图片'
+      ? t('pubHub.media.pickImages')
       : acceptKind === 'video'
-        ? '📦 从全平台素材库选取视频'
-        : '📦 从全平台素材库选取图片或视频')
+        ? t('pubHub.media.pickVideos')
+        : t('pubHub.media.pickAny'))
 
   return (
     <Modal open={open} title={modalTitle} onClose={onClose} width={920}>

@@ -272,6 +272,44 @@ class DouyinClient:
             time.sleep(self.delay - dt)
         self._last = time.time()
 
+    def _transport_request(self, url, method, headers, body_bytes):
+        """优先走 console.http_impersonate (Chrome TLS/HTTP2 指纹)，不可用时无缝回退 urllib.request。"""
+        imp = None
+        try:
+            if ROOT not in sys.path:
+                sys.path.insert(0, ROOT)
+            from console import http_impersonate as _imp
+            imp = _imp
+        except Exception:
+            imp = None
+
+        if (
+            (self._opener is None or isinstance(self._opener, urllib.request.OpenerDirector))
+            and imp is not None
+            and imp.has_curl_cffi()
+        ):
+            resp = imp.sync_request(
+                method,
+                url,
+                headers=headers,
+                data=body_bytes,
+                proxy=self.proxy_url,
+                timeout=25.0,
+                impersonate="chrome",
+                follow_redirects=False,
+                trust_env=False,
+            )
+            return resp.content, resp.status_code
+
+        req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method)
+        call_open = (
+            self._opener.open
+            if self._opener is not None
+            else lambda q, **kw: urllib.request.urlopen(q, timeout=25, context=self.ctx)
+        )
+        with call_open(req) as r:
+            return r.read(), r.status
+
     def request(self, name, extra=None, host=None, label=None, raw=False, method="GET", data=None):
         if name not in ENDPOINTS:
             raise KeyError("未知接口: %s" % name)
@@ -342,11 +380,7 @@ class DouyinClient:
 
         self._throttle()
         try:
-            req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method.upper())
-            call_open = self._opener.open if self._opener is not None else lambda q, **kw: urllib.request.urlopen(q, timeout=25, context=self.ctx)
-            with call_open(req) as r:
-                b = r.read()
-                code = r.status
+            b, code = self._transport_request(url, method.upper(), headers, body_bytes)
         except urllib.error.HTTPError as e:
             b = e.read(); code = e.code
         except Exception as e:

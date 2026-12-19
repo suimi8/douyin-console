@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { t, useLang } from '../i18n'
 import { api, getConsoleToken } from '../api'
+import { useAuth } from '../AuthContext'
+import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
 import { getDeviceFingerprint } from '../lib/fingerprint'
+import { createRafBatcher } from '../lib/useProxyStream'
 import { usePermissions } from '../hooks/usePermissions'
-import { useViewMode, SimpleGuideBox } from '../hooks/useViewMode'
+import { useViewMode } from '../hooks/useViewMode'
+import { HelpTipPopover } from '../components/HelpTip'
 import { StepWizardBar, type WizardStepDef } from '../components/StepWizard'
 import {
   Badge,
@@ -19,7 +24,6 @@ import {
   Stack,
   StatRow,
   StatTile,
-  Tabs,
   Textarea,
   Toggle,
   fmtNum,
@@ -30,7 +34,7 @@ import '../styles/ai-proxy.css'
 import ProxyTaskHistoryPanel from '../components/ProxyTaskHistoryPanel'
 
 type MistralTab = 'chat' | 'pool' | 'usage' | 'history' | 'admin_register' | 'admin_assets' | 'admin_mcp'
-type MistralGuideStep = 'service' | 'pool' | 'chat' | 'usage'
+type MistralGuideStep = 'pool' | 'service' | 'chat' | 'usage' | 'history'
 
 interface MistralStatus {
   running: boolean
@@ -100,22 +104,22 @@ function summarizeMistralError(raw?: string): string {
   if (!text) return ''
   const lower = text.toLowerCase()
   if (/\b429\b/.test(text) || lower.includes('rate_limit') || lower.includes('exceeded')) {
-    return '账号额度触发限流，正在冷却恢复中'
+    return t('aiProxy.s624')
   }
   if (/\b401\b/.test(text) || lower.includes('unauthorized') || lower.includes('invalid')) {
-    return '账号登录凭证已失效，需重新登录或更换'
+    return t('aiProxy.s625')
   }
   if (/\b402\b/.test(text) || lower.includes('budget') || lower.includes('quota') || lower.includes('exhausted')) {
-    return '账号配额已耗尽'
+    return t('aiProxy.s626')
   }
   if (/\b403\b/.test(text) || lower.includes('forbidden')) {
-    return '账号权限受限或被风控拦截'
+    return t('aiProxy.s627')
   }
   if (/\b(408|502|503|504)\b/.test(text) || lower.includes('timeout')) {
-    return '上游服务连接超时或暂不可用'
+    return t('aiProxy.s628')
   }
   if (text.includes('{') || text.includes('}')) {
-    return '账号请求异常，请联系管理员查看详情'
+    return t('aiProxy.s629')
   }
   return text.length > 96 ? `${text.slice(0, 96)}…` : text
 }
@@ -126,10 +130,12 @@ function errMsg(e: unknown): string {
 }
 
 export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
+  const lang = useLang()
+  const { user } = useAuth()
   const { isAdmin } = usePermissions()
   const { showDetails } = useViewMode()
   const [tab, setTab] = useState<MistralTab>('chat')
-  const [guideStep, setGuideStep] = useState<MistralGuideStep>('service')
+  const [guideStep, setGuideStep] = useState<MistralGuideStep>('pool')
   const initialGuidedRef = useRef(false)
   const userPickedTabRef = useRef(false)
   const heroRef = useRef<HTMLDivElement | null>(null)
@@ -150,7 +156,12 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
     'deepseek-v4.1-flash',
   ])
   const [selectedModel, setSelectedModel] = useState('mistral-large-4-0')
-  const [systemPrompt, setSystemPrompt] = useState('')
+  const [systemPrompt, setSystemPrompt] = useState(() =>
+    readSessionDraft<{ promptInput: string; systemPrompt: string }>(user?.id, 'proxy.mistral.draft', {
+      promptInput: '',
+      systemPrompt: '',
+    }).systemPrompt,
+  )
   const [reasoningEffort, setReasoningEffort] = useState<'' | 'low' | 'medium' | 'high'>('')
   const [imageUrl, setImageUrl] = useState('')
   const [streamOn, setStreamOn] = useState(true)
@@ -160,10 +171,28 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
   const [busySearch, setBusySearch] = useState(false)
   const [temperature, setTemperature] = useState('0.6')
   const [maxTokens, setMaxTokens] = useState('2048')
-  const [promptInput, setPromptInput] = useState('')
+  const [promptInput, setPromptInput] = useState(() =>
+    readSessionDraft<{ promptInput: string; systemPrompt: string }>(user?.id, 'proxy.mistral.draft', {
+      promptInput: '',
+      systemPrompt: '',
+    }).promptInput,
+  )
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [sending, setSending] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    const saved = readSessionDraft<{ promptInput: string; systemPrompt: string }>(user?.id, 'proxy.mistral.draft', {
+      promptInput: '',
+      systemPrompt: '',
+    })
+    setPromptInput(saved.promptInput)
+    setSystemPrompt(saved.systemPrompt)
+  }, [user?.id])
+
+  useEffect(() => {
+    writeSessionDraft(user?.id, 'proxy.mistral.draft', { promptInput, systemPrompt })
+  }, [user?.id, promptInput, systemPrompt])
 
   // Pool, Accounts, Key, Profile, Vibe, Inspect
   const [accounts, setAccounts] = useState<MistralAccount[]>([])
@@ -395,10 +424,11 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
     if (!status || initialGuidedRef.current || userPickedTabRef.current) return
     initialGuidedRef.current = true
     const ready = Boolean((status.proxy_running && status.gui_running) || status.proxy_running)
-    if (!ready) {
-      setGuideStep('service')
-    } else if ((status.accounts_count ?? 0) === 0) {
+    if ((status.accounts_count ?? 0) === 0) {
       setGuideStep('pool')
+      setTab('pool')
+    } else if (!ready) {
+      setGuideStep('service')
     } else {
       setGuideStep('chat')
     }
@@ -439,7 +469,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
             }
       const res = await api.post<MistralStatus>(`/api/ai_proxies/mistral/${act}`, payload, undefined, 35000)
       setStatus(res)
-      notify(act === 'stop' ? 'Mistral 反代与任务引擎已停止' : `Mistral 双引擎已就绪 (反代:${res.proxy_port} / 引擎:${res.gui_port})`)
+      notify(act === 'stop' ? t('aiProxy.s630') : t('aiProxy.tpl.mistralDualReady', { proxyPort: res.proxy_port, guiPort: res.gui_port }))
       if (act !== 'stop') void loadModelsAndKey()
     } catch (e) {
       setErr(e)
@@ -453,7 +483,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
     setErr(null)
     try {
       await api.post('/api/ai_proxies/mistral/pool/reload', {})
-      notify('已触发 Mistral 反代池热重载')
+      notify(t('aiProxy.s631'))
       void loadPoolAndAccounts()
     } catch (e) {
       setErr(e)
@@ -468,7 +498,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
         '/api/ai_proxies/mistral/admin/sync-llm',
         {},
       )
-      notify(`已同步至控制台大模型底座 (${res.provider_id})，新增模型 ${(res.added_models || []).length} 个`)
+      notify(t('aiProxy.tpl.syncedLlmAdded', { providerId: res.provider_id, count: (res.added_models || []).length }))
     } catch (e) {
       setErr(e)
     }
@@ -484,7 +514,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
         { source_dir: localImportDir.trim() },
       )
       setShowLocalImport(false)
-      notify(`已迁移本地文件：${(res.copied || []).join(', ') || '无匹配文件'}`)
+      notify(t('aiProxy.tpl.migratedFiles', { files: (res.copied || []).join(', ') || t('aiProxy.tpl.noMatchedFiles') }))
       void loadStatus()
       if (status?.running) void loadPoolAndAccounts()
     } catch (e) {
@@ -516,11 +546,11 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
         const hits = sr.results || []
         if (hits.length) {
           const ctxBlock = hits
-            .map((h, idx) => `[${idx + 1}] ${h.title || ''}\nURL: ${h.url || ''}\n摘要: ${h.snippet || ''}`)
+            .map((h, idx) => t('aiProxy.tpl.searchResultItem', { idx: idx + 1, title: h.title || '', url: h.url || '', snippet: h.snippet || '' }))
             .join('\n\n')
           effectiveSystem = [
             effectiveSystem,
-            '以下是实时联网检索结果（DuckDuckGo 优先，自动兜底），请结合最新检索事实回答并在必要时注明来源链接：',
+            t('aiProxy.s632'),
             ctxBlock,
           ]
             .filter(Boolean)
@@ -591,36 +621,45 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
         let buf = ''
         let accText = ''
         let accReason = ''
+        const batcher = createRafBatcher<{ content: string; reasoning: string }>((snap) => {
+          setMessages((prev) => {
+            if (!prev.length) return prev
+            const copy = [...prev]
+            copy[copy.length - 1] = { role: 'assistant', content: snap.content, reasoning: snap.reasoning }
+            return copy
+          })
+        })
 
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          buf += dec.decode(value, { stream: true })
-          const lines = buf.split(/\r?\n/)
-          buf = lines.pop() || ''
-          for (const line of lines) {
-            const trimmed = line.trim()
-            if (!trimmed.startsWith('data:')) continue
-            const raw = trimmed.slice(5).trim()
-            if (!raw || raw === '[DONE]') continue
-            try {
-              const ev = JSON.parse(raw) as Record<string, unknown>
-              if (ev.error) {
-                accText += `\n[错误] ${JSON.stringify(ev.error)}`
+        try {
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            buf += dec.decode(value, { stream: true })
+            const lines = buf.split(/\r?\n/)
+            buf = lines.pop() || ''
+            for (const line of lines) {
+              const trimmed = line.trim()
+              if (!trimmed.startsWith('data:')) continue
+              const raw = trimmed.slice(5).trim()
+              if (!raw || raw === '[DONE]') continue
+              try {
+                const ev = JSON.parse(raw) as Record<string, unknown>
+                if (ev.error) {
+                  accText += t('aiProxy.tpl.streamErrLine', { msg: JSON.stringify(ev.error) })
+                }
+                const choice = ((ev.choices as Record<string, unknown>[]) || [])[0]
+                const delta = choice?.delta as Record<string, unknown> | undefined
+                if (delta?.content) accText += String(delta.content)
+                if (delta?.reasoning_content) accReason += String(delta.reasoning_content)
+                batcher.schedule({ content: accText, reasoning: accReason })
+              } catch {
+                /* ignore */
               }
-              const choice = ((ev.choices as Record<string, unknown>[]) || [])[0]
-              const delta = choice?.delta as Record<string, unknown> | undefined
-              if (delta?.content) accText += String(delta.content)
-              if (delta?.reasoning_content) accReason += String(delta.reasoning_content)
-              setMessages((prev) => {
-                const copy = [...prev]
-                copy[copy.length - 1] = { role: 'assistant', content: accText, reasoning: accReason }
-                return copy
-              })
-            } catch {
-              /* ignore */
             }
           }
+          batcher.flushNow()
+        } finally {
+          batcher.cancel()
         }
       }
     } catch (e) {
@@ -628,7 +667,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
         setErr(e)
         setMessages((prev) => {
           const copy = [...prev]
-          copy[copy.length - 1] = { role: 'assistant', content: `[请求失败] ${errMsg(e)}` }
+          copy[copy.length - 1] = { role: 'assistant', content: t('aiProxy.tpl.reqFailedMsg', { msg: errMsg(e) }) }
           return copy
         })
       }
@@ -645,7 +684,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
     try {
       await api.post('/api/ai_proxies/mistral/pool/strategy', { strategy: next })
       setStrategy(next)
-      notify(`调度策略已切换为 ${next}`)
+      notify(t('aiProxy.tpl.strategySwitched', { strategy: next }))
       void loadPoolAndAccounts()
     } catch (e) {
       setErr(e)
@@ -658,7 +697,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
     try {
       await api.post('/api/ai_proxies/mistral/proxy/profile', { profile: next })
       setClientProfile(next)
-      notify(`客户端形态已热切换为 ${next === 'desktop' ? 'LeChat-Desktop' : 'Web 浏览器'}`)
+      notify(t('aiProxy.tpl.profileSwitched', { profile: next === 'desktop' ? 'LeChat-Desktop' : t('aiProxy.tpl.webBrowser') }))
     } catch (e) {
       setErr(e)
     }
@@ -676,7 +715,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
         setProxyKey(res.key)
         setCustomKeyInput(res.key)
       }
-      notify(generate ? '已随机生成新 API Key 并热生效' : '自定义 API Key 已保存并热生效')
+      notify(generate ? t('aiProxy.s633') : t('aiProxy.s634'))
     } catch (e) {
       setErr(e)
     }
@@ -692,7 +731,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
       )
       setShowAcctImport(false)
       setImportAcctText('')
-      notify(`账号导入成功：新增 ${res.added ?? 0}，更新 ${res.updated ?? 0}，当前总计 ${res.total ?? 0}`)
+      notify(t('aiProxy.tpl.mistralImportDone', { added: res.added ?? 0, updated: res.updated ?? 0, total: res.total ?? 0 }))
       void loadPoolAndAccounts()
     } catch (e) {
       setErr(e)
@@ -714,7 +753,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
         undefined,
         60000,
       )
-      notify(`已发起内置引擎自动注册任务 (mode=${regMode}, count=${regCount})`)
+      notify(t('aiProxy.tpl.autoRegStarted', { mode: regMode, count: regCount }))
       void loadAdminRegister()
     } catch (e) {
       setErr(e)
@@ -726,7 +765,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
     setErr(null)
     try {
       await api.post(`/api/ai_proxies/mistral/admin/register/${encodeURIComponent(id)}/stop`, {})
-      notify(`已停止注册任务 ${id}`)
+      notify(t('aiProxy.tpl.autoRegStopped', { id }))
       void loadAdminRegister()
     } catch (e) {
       setErr(e)
@@ -786,7 +825,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
         }
       } catch (e) {
         if ((e as { name?: string })?.name !== 'AbortError') {
-          setStreamStatus(`连接中断: ${errMsg(e)}`)
+          setStreamStatus(t('aiProxy.tpl.connDropped', { msg: errMsg(e) }))
         }
       }
     })()
@@ -815,7 +854,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
         action: runAction,
         params,
       })
-      notify(`已启动任务 ${runAction} (${res.taskId || ''})`)
+      notify(t('aiProxy.tpl.cliTaskStarted', { action: runAction, taskId: res.taskId || '' }))
       void loadAdminRegister()
       if (res.taskId) openTaskStream(res.taskId)
     } catch (e) {
@@ -828,7 +867,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
     setErr(null)
     try {
       await api.post(`/api/ai_proxies/mistral/admin/tasks/${encodeURIComponent(id)}/stop`, {})
-      notify(`已终止任务 ${id}`)
+      notify(t('aiProxy.tpl.cliTaskStopped', { id }))
       void loadAdminRegister()
     } catch (e) {
       setErr(e)
@@ -853,7 +892,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
         }
       }
       await api.post('/api/ai_proxies/mistral/admin/config/save', { file: selectedCfgFile, patch })
-      notify(`配置文件 ${selectedCfgFile} 已保存`)
+      notify(t('aiProxy.tpl.cfgFileSaved', { file: selectedCfgFile }))
     } catch (e) {
       setErr(e)
     }
@@ -882,7 +921,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
         { text: cardsText },
       )
       if (res.content !== undefined) setCardsText(res.content)
-      notify(`卡池已保存：有效 ${res.valid ?? 0} 张，无效 ${res.invalid ?? 0}，去重 ${res.dup ?? 0}`)
+      notify(t('aiProxy.tpl.cardsSaved', { valid: res.valid ?? 0, invalid: res.invalid ?? 0, dup: res.dup ?? 0 }))
       void loadAdminAssets()
     } catch (e) {
       setErr(e)
@@ -901,7 +940,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
         { content: tokensText },
       )
       if (res.content !== undefined) setTokensText(res.content)
-      notify(`肥猫猫临时邮箱 Token 池已保存：有效 ${res.saved ?? 0} 条`)
+      notify(t('aiProxy.tpl.feimaoSaved', { count: res.saved ?? 0 }))
       void loadAdminAssets()
     } catch (e) {
       setErr(e)
@@ -917,7 +956,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
     try {
       const res = await api.post<unknown>('/api/ai_proxies/mistral/admin/mail/tokens/test', {}, undefined, 60000)
       setTokensTestOut(JSON.stringify(res, null, 2))
-      notify('临时邮箱 Token 连通性与额度测试完成')
+      notify(t('aiProxy.s635'))
     } catch (e) {
       setErr(e)
     } finally {
@@ -968,7 +1007,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
       }
     } catch (e) {
       if ((e as { name?: string })?.name === 'AbortError') {
-        setErr(new Error('MCP 请求超时 (60s)，请检查本地文件 MCP 服务状态'))
+        setErr(new Error(t('aiProxy.s636')))
       } else {
         setErr(e)
       }
@@ -1001,107 +1040,128 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
     setTab(nextTab)
     if (nextTab === 'pool') setGuideStep('pool')
     else if (nextTab === 'usage') setGuideStep('usage')
-    else if (nextTab === 'chat') setGuideStep(enginesReady ? 'chat' : 'service')
-    else setGuideStep('service')
-  }, [enginesReady])
+    else if (nextTab === 'history') setGuideStep('history')
+    else if (nextTab === 'chat') setGuideStep(enginesReady ? 'chat' : (accountsCount > 0 ? 'service' : 'pool'))
+    else setGuideStep('pool')
+  }, [enginesReady, accountsCount])
 
   const handleGuideStepChange = useCallback((step: MistralGuideStep) => {
     userPickedTabRef.current = true
     if (step === 'service') {
       setGuideStep('service')
-      if (!enginesReady) {
+      if (accountsCount === 0) {
+        setTab('pool')
+        setGuideStep('pool')
+        notify(t('aiProxy.s637'))
+      } else if (!enginesReady) {
         heroRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-        notify('请点击上方「▶ 启动双引擎」启动 Mistral 反代与任务引擎')
-      } else if (accountsCount === 0) {
-        setTab('pool')
-        setGuideStep('pool')
-      } else if (isAdmin) {
-        setTab('admin_register')
+        notify(t('aiProxy.s638'))
       } else {
-        setTab('pool')
-        setGuideStep('pool')
+        setTab('chat')
       }
       return
     }
     setGuideStep(step)
     setTab(step)
-  }, [enginesReady, accountsCount, isAdmin, notify])
+  }, [enginesReady, accountsCount, notify])
 
   const guideSteps = useMemo<WizardStepDef<MistralGuideStep>[]>(() => {
     if (!showDetails) {
       return [
         {
-          id: 'service',
-          title: '准备服务',
-          desc: enginesReady ? '服务已就绪，可直接进入下一步' : '点击一键启动 Mistral 服务',
-          done: enginesReady,
-          badge: enginesReady ? '已就绪' : '未启动',
+          id: 'pool',
+          title: t('aiProxy.s24'),
+          desc: accountsCount > 0 ? t('aiProxy.tpl.readyAcctsDesc', { count: accountsCount }) : t('aiProxy.s639'),
+          done: accountsCount > 0,
+          badge: accountsCount > 0 ? t('aiProxy.tpl.countGe', { count: accountsCount }) : t('aiProxy.s640'),
         },
         {
-          id: 'pool',
-          title: '可用账号',
-          desc: '确认当前有可用账号即可开始对话',
-          done: accountsCount > 0,
-          lockReason: '请先在第 1 步启动服务',
-          badge: accountsCount > 0 ? `${accountsCount} 个` : '待准备',
+          id: 'service',
+          title: t('aiProxy.s27'),
+          desc: enginesReady ? t('aiProxy.s641') : t('aiProxy.s642'),
+          done: enginesReady,
+          unlocked: accountsCount > 0,
+          lockReason: t('aiProxy.s643'),
+          badge: enginesReady ? t('aiProxy.s48') : t('aiProxy.s31'),
         },
         {
           id: 'chat',
-          title: '在线对话',
-          desc: '选择模型并支持联网搜索实时问答',
+          title: t('aiProxy.s644'),
+          desc: t('aiProxy.s645'),
           done: messages.length > 0,
-          lockReason: '请先启动服务并确认有可用账号',
-          badge: messages.length > 0 ? `${messages.length} 条对话` : '去对话',
+          lockReason: t('aiProxy.s646'),
+          badge: messages.length > 0 ? t('aiProxy.tpl.chatTurns', { count: messages.length }) : t('aiProxy.s53'),
         },
         {
           id: 'usage',
-          title: '使用记录',
-          desc: '查看近期对话次数与今日用量',
+          title: t('aiProxy.s647'),
+          desc: t('aiProxy.s648'),
           done: usageCount > 0,
-          lockReason: '请先完成对话体验后再查看使用记录',
-          badge: usageCount > 0 ? `${fmtNum(usageCount)} 次` : '暂无',
+          optional: true,
+          unlocked: true,
+          badge: usageCount > 0 ? t('aiProxy.tpl.timesCount', { count: fmtNum(usageCount) }) : t('aiProxy.s649'),
+        },
+        {
+          id: 'history',
+          title: t('aiProxy.s650'),
+          desc: t('aiProxy.s651'),
+          done: false,
+          optional: true,
+          unlocked: true,
+          badge: t('aiProxy.s42'),
         },
       ]
     }
     return [
       {
-        id: 'service',
-        title: '启动双引擎',
-        desc: status?.proxy_running && status?.gui_running
-          ? `反代:${status.proxy_port} · 引擎:${status.gui_port}`
-          : status?.proxy_running
-            ? `反代:${status.proxy_port} 已运行`
-            : '启动反代服务与任务调度双引擎',
-        done: enginesReady,
-        badge: status?.proxy_running && status?.gui_running
-          ? '双引擎在线'
-          : status?.proxy_running
-            ? '反代在线'
-            : '未启动',
+        id: 'pool',
+        title: t('aiProxy.s24'),
+        desc: t('aiProxy.s652'),
+        done: accountsCount > 0,
+        badge: accountsCount > 0 ? t('aiProxy.tpl.countGe', { count: accountsCount }) : t('aiProxy.s653'),
       },
       {
-        id: 'pool',
-        title: '账号入池',
-        desc: '导入账号或自动注册入池并配置轮询策略',
-        done: accountsCount > 0,
-        lockReason: '请先在第 1 步启动 Mistral 双引擎后再管理账号池',
-        badge: accountsCount > 0 ? `${accountsCount} 个` : '待入池',
+        id: 'service',
+        title: t('aiProxy.s654'),
+        desc: status?.proxy_running && status?.gui_running
+          ? t('aiProxy.tpl.mistralDualPorts', { proxyPort: status.proxy_port, guiPort: status.gui_port })
+          : status?.proxy_running
+            ? t('aiProxy.tpl.mistralProxyRunning', { port: status.proxy_port })
+            : t('aiProxy.s655'),
+        done: enginesReady,
+        unlocked: accountsCount > 0,
+        lockReason: t('aiProxy.s643'),
+        badge: status?.proxy_running && status?.gui_running
+          ? t('aiProxy.s656')
+          : status?.proxy_running
+            ? t('aiProxy.s657')
+            : t('aiProxy.s31'),
       },
       {
         id: 'chat',
-        title: '对话测试与接入底座',
-        desc: '验证多模型流式对话、复制接入密钥并同步大模型底座',
+        title: t('aiProxy.s36'),
+        desc: t('aiProxy.s658'),
         done: (isAdmin ? Boolean(proxyKey) : true) && messages.length > 0,
-        lockReason: '请先让至少 1 个 Mistral 账号入池后再进行对话测试',
-        badge: messages.length > 0 ? `${messages.length} 条对话` : '待测试',
+        lockReason: t('aiProxy.s659'),
+        badge: messages.length > 0 ? t('aiProxy.tpl.chatTurns', { count: messages.length }) : t('aiProxy.s39'),
       },
       {
         id: 'usage',
-        title: '用量与审计',
-        desc: '查看持久化请求量、Token 消耗与实时进程用量',
+        title: t('aiProxy.s660'),
+        desc: t('aiProxy.s661'),
         done: usageCount > 0,
-        lockReason: '请先完成对话测试后再查看用量与审计看板',
-        badge: usageCount > 0 ? `${fmtNum(usageCount)} 次` : '暂无用量',
+        optional: true,
+        unlocked: true,
+        badge: usageCount > 0 ? t('aiProxy.tpl.timesCount', { count: fmtNum(usageCount) }) : t('aiProxy.s662'),
+      },
+      {
+        id: 'history',
+        title: t('aiProxy.s40'),
+        desc: t('aiProxy.s663'),
+        done: false,
+        optional: true,
+        unlocked: true,
+        badge: t('aiProxy.s59'),
       },
     ]
   }, [
@@ -1116,109 +1176,121 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
     proxyKey,
     messages.length,
     usageCount,
+    lang,
   ])
 
-  const tabsList = useMemo(() => {
-    const base: { key: MistralTab; label: string; count?: number }[] = [
-      { key: 'chat', label: '💬 模型与对话测试' },
-      { key: 'pool', label: '👥 账号库与调度', count: accountsCount },
-      { key: 'usage', label: '📊 用量看板' },
-      { key: 'history', label: '📜 历史任务与过程' },
-    ]
-    if (isAdmin) {
-      base.push(
-        { key: 'admin_register', label: '🤖 批量注册与流水线' },
-        { key: 'admin_assets', label: '💳 卡池与临时邮箱' },
-        { key: 'admin_mcp', label: '🧰 本地文件 MCP' },
-      )
-    }
-    return base
-  }, [isAdmin, accountsCount])
-
   const body = (
-    <Stack gap={14}>
+    <Stack gap={10}>
       {err ? <ErrorBox error={err} onClose={() => setErr(null)} /> : null}
       {toast ? <div className="aip-toast">✅ {toast}</div> : null}
 
-      {/* 服务控制与双引擎状态 Hero */}
+      {/* 紧凑单行服务控制与双引擎工具栏 */}
       {showDetails ? (
-        <div className="aip-hero" ref={heroRef}>
-          <div className="aip-hero-top">
-            <div className="aip-hero-title">
-              <span style={{ fontSize: 22 }}>🌪️</span>
-              <h2>Mistral 反代网关与账号池工作台</h2>
+        <div className="aip-hero" ref={heroRef} style={{ padding: '10px 12px', gap: 6, minWidth: 0 }}>
+          <div className="aip-hero-top" style={{ gap: 8 }}>
+            <div className="aip-hero-title" style={{ gap: 7, minWidth: 0 }}>
+              <span style={{ fontSize: 19 }}>🌪️</span>
+              <h2 style={{ fontSize: 15.5 }}>{t('aiProxy.s664')}</h2>
+              <HelpTipPopover
+                size="sm"
+                title={t('aiProxy.s63')}
+                items={[
+                  t('aiProxy.s665'),
+                  t('aiProxy.s666'),
+                  t('aiProxy.s667'),
+                ]}
+              />
               <Badge tone={status?.proxy_running ? 'ok' : 'warn'}>
-                反代:{status?.proxy_port || proxyPortInput} {status?.proxy_running ? `运行中 (PID ${status.proxy_pid})` : '未启动'}
+                {t('aiProxy.s668')}{status?.proxy_port || proxyPortInput} {status?.proxy_running ? t('aiProxy.s669') : t('aiProxy.s31')}
               </Badge>
               <Badge tone={status?.gui_running ? 'ok' : 'warn'}>
-                任务引擎:{status?.gui_port || guiPortInput} {status?.gui_running ? `运行中 (PID ${status.gui_pid})` : '未启动'}
+                {t('aiProxy.s670')}{status?.gui_port || guiPortInput} {status?.gui_running ? t('aiProxy.s669') : t('aiProxy.s31')}
               </Badge>
-              {isAdmin ? <Badge tone="info">管理员全权视图</Badge> : <Badge tone="neutral">反代用户视图</Badge>}
-            </div>
-            <div className="aip-hero-actions">
+              <Badge tone="neutral">{t('aiProxy.s139')} {accountsCount}</Badge>
               {isAdmin && (
                 <>
-                  <Input value={proxyPortInput} onChange={setProxyPortInput} placeholder="8799" style={{ width: 78 }} />
-                  <Input value={guiPortInput} onChange={setGuiPortInput} placeholder="8790" style={{ width: 78 }} />
+                  <Input
+                    value={proxyPortInput}
+                    onChange={setProxyPortInput}
+                    placeholder="8799"
+                    style={{ width: 64, padding: '3px 6px', fontSize: 12 }}
+                  />
+                  <Input
+                    value={guiPortInput}
+                    onChange={setGuiPortInput}
+                    placeholder="8790"
+                    style={{ width: 64, padding: '3px 6px', fontSize: 12 }}
+                  />
                 </>
               )}
+            </div>
+            <div className="aip-hero-actions" style={{ gap: 6 }}>
               {!status?.running ? (
                 <Button
                   kind="primary"
                   size="sm"
                   busy={busySvc}
                   disabled={accountsCount === 0}
-                  title={accountsCount === 0 ? '未绑定任何账号，请先导入账号或批量注册后再启动反代' : undefined}
+                  title={accountsCount === 0 ? t('aiProxy.s671') : undefined}
                   onClick={() => void controlService('start')}
                 >
-                  {accountsCount === 0 ? '▶ 启动反代（需先绑号）' : '▶ 启动双引擎'}
+                  {accountsCount === 0 ? t('aiProxy.s140') : t('aiProxy.s672')}
                 </Button>
               ) : isAdmin ? (
                 <>
-                  <Button size="sm" busy={busySvc} onClick={() => void controlService('restart')}>🔄 重启</Button>
-                  <Button kind="danger" size="sm" busy={busySvc} onClick={() => void controlService('stop')}>⏹ 停止</Button>
+                  <Button size="sm" busy={busySvc} onClick={() => void controlService('restart')}>
+                    {busySvc ? t('aiProxy.s141') : t('aiProxy.s142')}
+                  </Button>
+                  <Button kind="danger" size="sm" busy={busySvc} onClick={() => void controlService('stop')}>{t('aiProxy.s143')}</Button>
                 </>
               ) : null}
               {isAdmin && (
-                <Button size="sm" onClick={() => void handleReloadPool()}>♻️ 热重载池</Button>
+                <Button size="sm" kind="ghost" onClick={() => void handleReloadPool()}>{t('aiProxy.s673')}</Button>
               )}
-              <Button size="sm" kind="ghost" onClick={() => void loadStatus()}>刷新</Button>
+              <Button size="sm" kind="ghost" onClick={() => void loadStatus()}>{t('aiProxy.s121')}</Button>
               <Button size="sm" kind="ghost" onClick={() => setShowLogs((v) => !v)}>
-                {showLogs ? '隐藏日志' : '运行日志'}
+                {showLogs ? t('aiProxy.s144') : t('aiProxy.s145')}
               </Button>
               {isAdmin && (
                 <>
-                  <Button size="sm" kind="primary" onClick={() => void handleSyncLlm()}>🔗 接入大模型底座</Button>
-                  <Button size="sm" onClick={() => setShowLocalImport(true)}>📂 从本机目录迁移</Button>
+                  <Button size="sm" kind="primary" onClick={() => void handleSyncLlm()}>{t('aiProxy.s146')}</Button>
+                  <Button size="sm" kind="ghost" onClick={() => setShowLocalImport(true)}>{t('aiProxy.s147')}</Button>
                 </>
               )}
             </div>
           </div>
-          <div className="aip-endpoints">
-            <span className="aip-endpoint-chip">
-              OpenAI Base: {status?.base_url || `http://127.0.0.1:${proxyPortInput}/v1`}
-              <CopyButton text={status?.base_url || `http://127.0.0.1:${proxyPortInput}/v1`} label="复制" />
+          <div className="aip-endpoints" style={{ gap: 6, minWidth: 0 }}>
+            <span className="aip-endpoint-chip" style={{ padding: '2px 8px', fontSize: 11.5, maxWidth: '100%', overflowWrap: 'anywhere' }}>
+              OpenAI: {status?.base_url || `http://127.0.0.1:${proxyPortInput}/v1`}
+              <CopyButton text={status?.base_url || `http://127.0.0.1:${proxyPortInput}/v1`} label={t('aiProxy.s128')} />
             </span>
             {isAdmin && proxyKey && (
-              <span className="aip-endpoint-chip">
-                API Key: {proxyKey.slice(0, 14)}…{proxyKey.slice(-4)}
-                <CopyButton text={proxyKey} label="复制 Key" />
+              <span className="aip-endpoint-chip" style={{ padding: '2px 8px', fontSize: 11.5, maxWidth: '100%', overflowWrap: 'anywhere' }}>
+                Key: {proxyKey.slice(0, 14)}…{proxyKey.slice(-4)}
+                <CopyButton text={proxyKey} label={t('aiProxy.s128')} />
               </span>
             )}
-            <span className="muted">数据目录：{status?.data_dir || 'console/data/plugins/mistral.pool.proxy'}</span>
+            {isAdmin && (
+              <details style={{ fontSize: 11.5, color: 'var(--fg3)', display: 'inline-block' }}>
+                <summary style={{ cursor: 'pointer', userSelect: 'none' }}>{t('aiProxy.s148')}</summary>
+                <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--fg2)', wordBreak: 'break-all' }}>
+                  {t('aiProxy.s674')} {status?.proxy_pid ?? '—'} {t('aiProxy.s675')} {status?.gui_pid ?? '—'} {t('aiProxy.s149')}{status?.data_dir || 'console/data/plugins/mistral.pool.proxy'}
+                </div>
+              </details>
+            )}
           </div>
           {showLogs && (
             <div className="aip-grid-2">
               <div>
-                <div className="muted" style={{ fontSize: 12, marginBottom: 4 }}>反代进程日志 (reverse_proxy.mjs)</div>
+                <div className="muted" style={{ fontSize: 12, marginBottom: 4 }}>{t('aiProxy.s676')}</div>
                 <div className="aip-terminal">
-                  {(status?.proxy_logs_tail || []).join('\n') || '（暂无输出）'}
+                  {(status?.proxy_logs_tail || []).join('\n') || t('aiProxy.s677')}
                 </div>
               </div>
               <div>
-                <div className="muted" style={{ fontSize: 12, marginBottom: 4 }}>任务引擎日志 (gui.mjs)</div>
+                <div className="muted" style={{ fontSize: 12, marginBottom: 4 }}>{t('aiProxy.s678')}</div>
                 <div className="aip-terminal">
-                  {(status?.gui_logs_tail || []).join('\n') || '（暂无输出）'}
+                  {(status?.gui_logs_tail || []).join('\n') || t('aiProxy.s677')}
                 </div>
               </div>
             </div>
@@ -1227,54 +1299,99 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
       ) : (
         <div className="simple-kpi-strip" ref={heroRef}>
           <div className="simple-kpi-item">
-            <span>🌪️ Mistral AI 助手</span>
-            <strong>{status?.running ? '🟢 已就绪' : '⚪ 未启动'}</strong>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span>{t('aiProxy.s679')}</span>
+              <HelpTipPopover
+                size="sm"
+                title={t('aiProxy.s63')}
+                items={[
+                  t('aiProxy.s680'),
+                  t('aiProxy.s681'),
+                ]}
+              />
+            </span>
+            <strong>{status?.running ? t('aiProxy.s682') : t('aiProxy.s476')}</strong>
           </div>
           <div className="simple-kpi-item">
-            <span>可用账号</span>
-            <strong>{accountsCount} 个</strong>
+            <span>{t('aiProxy.s85')}</span>
+            <strong>{accountsCount} {t('aiProxy.s86')}</strong>
           </div>
-          <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             {!status?.running && (
               <Button
                 kind="primary"
                 size="sm"
                 busy={busySvc}
                 disabled={accountsCount === 0}
-                title={accountsCount === 0 ? '未绑定任何账号，禁止启动空反代' : undefined}
+                title={accountsCount === 0 ? t('aiProxy.s683') : undefined}
                 onClick={() => void controlService('start')}
               >
-                {accountsCount === 0 ? '需先绑定账号' : '▶ 一键启动服务'}
+                {accountsCount === 0 ? t('aiProxy.s81') : t('aiProxy.s684')}
               </Button>
             )}
-            <Button size="sm" kind="ghost" onClick={() => void loadStatus()}>🔄 刷新状态</Button>
+            <Button size="sm" kind="ghost" onClick={() => void loadStatus()}>{t('aiProxy.s466')}</Button>
           </div>
         </div>
       )}
 
-      {/* 紧凑型上手引导向导条（极简视图下仅保留单层向导，避免与双 Tab 栏重复） */}
+      {/* 单层紧凑向导 + 管理员扩展工具直达胶囊（消除双 Tab 栏堆叠） */}
       <StepWizardBar
         compact
-        title={showDetails ? 'Mistral 反代上手向导' : '使用步骤'}
+        title={showDetails ? t('aiProxy.s685') : t('aiProxy.s686')}
         steps={guideSteps}
         activeId={guideStep}
         onChange={handleGuideStepChange}
+        extra={
+          isAdmin && showDetails ? (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+              <Button
+                size="sm"
+                kind={tab === 'admin_register' ? 'primary' : 'ghost'}
+                onClick={() => handleTabChange('admin_register')}
+              >
+                {t('aiProxy.s687')}
+              </Button>
+              <Button
+                size="sm"
+                kind={tab === 'admin_assets' ? 'primary' : 'ghost'}
+                onClick={() => handleTabChange('admin_assets')}
+              >
+                {t('aiProxy.s688')}
+              </Button>
+              <Button
+                size="sm"
+                kind={tab === 'admin_mcp' ? 'primary' : 'ghost'}
+                onClick={() => handleTabChange('admin_mcp')}
+              >
+                {t('aiProxy.s689')}
+              </Button>
+            </div>
+          ) : undefined
+        }
       />
 
-      {showDetails && (
-        <Tabs tabs={tabsList} active={tab} onChange={(k) => handleTabChange(k as MistralTab)} />
-      )}
-
       {!status?.running && (
-        <Card title={showDetails ? '服务尚未启动' : '准备服务'}>
+        <Card title={showDetails ? t('aiProxy.s155') : t('aiProxy.s43')}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
             <span className="muted">
-              {showDetails
-                ? '点击上方「▶ 启动双引擎」拉起 Mistral 纯协议反代服务与任务引擎（支持 0 账号空池先启动，再导入或注册账号）。'
-                : '点击右侧「▶ 一键启动服务」，等待几秒即可开始使用 Mistral AI 对话，无需复杂配置。'}
+              {accountsCount === 0
+                ? t('aiProxy.s690')
+                : showDetails
+                  ? t('aiProxy.s691')
+                  : t('aiProxy.s692')}
             </span>
-            <Button kind="primary" busy={busySvc} onClick={() => void controlService('start')}>
-              {showDetails ? '▶ 立即启动 Mistral 反代' : '▶ 一键启动服务'}
+            <Button
+              kind="primary"
+              busy={busySvc}
+              disabled={accountsCount === 0}
+              title={accountsCount === 0 ? t('aiProxy.s637') : undefined}
+              onClick={() => void controlService('start')}
+            >
+              {accountsCount === 0
+                ? t('aiProxy.s693')
+                : showDetails
+                  ? t('aiProxy.s694')
+                  : t('aiProxy.s684')}
             </Button>
           </div>
         </Card>
@@ -1283,39 +1400,34 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
       {/* ==================== TAB 1: 模型与对话测试 ==================== */}
       {tab === 'chat' && (
         <Stack gap={14}>
-          <SimpleGuideBox
-            step={3}
-            title="选择模型直接开始对话"
-            summary="在下方挑一个模型，输入问题点「发送」即可实时体验回复；需要查最新资料时打开「联网搜索」即可。"
-          />
           <Card
-            title={showDetails ? 'OpenAI 兼容多模型 & 多模态在线测试' : 'Mistral 在线对话体验'}
-            subtitle={showDetails ? '覆盖 Mistral Large 4.0 / Medium / Small / ZAI GLM 5.3 / DeepSeek V4.1 Flash，支持流式输出、推理强度与图片 URL 多模态输入' : undefined}
+            title={showDetails ? t('aiProxy.s695') : t('aiProxy.s696')}
+            subtitle={showDetails ? t('aiProxy.s697') : undefined}
           >
             <Stack gap={12}>
               {showDetails ? (
                 <>
                   <div className="aip-grid-3">
-                    <Field label="模型">
+                    <Field label={t('aiProxy.s291')}>
                       <Select
                         value={selectedModel}
                         onChange={setSelectedModel}
                         options={models.map((m) => ({ value: m, label: m }))}
                       />
                     </Field>
-                    <Field label="推理深度 (reasoning_effort)">
+                    <Field label={t('aiProxy.s698')}>
                       <Select<'' | 'low' | 'medium' | 'high'>
                         value={reasoningEffort}
                         onChange={setReasoningEffort}
                         options={[
-                          { value: '', label: '默认（关闭/自动）' },
+                          { value: '', label: t('aiProxy.s699') },
                           { value: 'low', label: 'low' },
                           { value: 'medium', label: 'medium' },
                           { value: 'high', label: 'high' },
                         ]}
                       />
                     </Field>
-                    <Field label="温度 / 最大 Token">
+                    <Field label={t('aiProxy.s164')}>
                       <div style={{ display: 'flex', gap: 8 }}>
                         <Input value={temperature} onChange={setTemperature} placeholder="0.6" />
                         <Input value={maxTokens} onChange={setMaxTokens} placeholder="2048" />
@@ -1323,21 +1435,21 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                     </Field>
                   </div>
                   <div className="aip-grid-2">
-                    <Field label="System Prompt（可选）">
-                      <Input value={systemPrompt} onChange={setSystemPrompt} placeholder="系统人设指令..." />
+                    <Field label={t('aiProxy.s165')}>
+                      <Input value={systemPrompt} onChange={setSystemPrompt} placeholder={t('aiProxy.s700')} />
                     </Field>
-                    <Field label="多模态图片 URL（可选，随下条消息发送）">
-                      <Input value={imageUrl} onChange={setImageUrl} placeholder="https://... 或 data:image/png;base64,..." />
+                    <Field label={t('aiProxy.s701')}>
+                      <Input value={imageUrl} onChange={setImageUrl} placeholder={t('aiProxy.s702')} />
                     </Field>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
                     <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'center' }}>
-                      <Toggle checked={streamOn} onChange={setStreamOn} label="启用 SSE 流式响应" />
-                      <Toggle checked={webSearchOn} onChange={setWebSearchOn} label="🦆 开启 DuckDuckGo 联网搜索" />
+                      <Toggle checked={streamOn} onChange={setStreamOn} label={t('aiProxy.s703')} />
+                      <Toggle checked={webSearchOn} onChange={setWebSearchOn} label={t('aiProxy.s168')} />
                     </div>
                     <div style={{ display: 'flex', gap: 8 }}>
-                      <Button size="sm" onClick={() => void loadModelsAndKey()}>刷新模型</Button>
-                      <Button size="sm" kind="ghost" onClick={() => setMessages([])}>清空对话</Button>
+                      <Button size="sm" onClick={() => void loadModelsAndKey()}>{t('aiProxy.s704')}</Button>
+                      <Button size="sm" kind="ghost" onClick={() => setMessages([])}>{t('aiProxy.s102')}</Button>
                     </div>
                   </div>
                 </>
@@ -1351,39 +1463,39 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                         options={models.map((m) => ({ value: m, label: m }))}
                       />
                     </div>
-                    <Toggle checked={webSearchOn} onChange={setWebSearchOn} label="🌐 开启联网搜索" />
+                    <Toggle checked={webSearchOn} onChange={setWebSearchOn} label={t('aiProxy.s705')} />
                   </div>
-                  <Button size="sm" kind="ghost" onClick={() => setMessages([])}>清空对话</Button>
+                  <Button size="sm" kind="ghost" onClick={() => setMessages([])}>{t('aiProxy.s102')}</Button>
                 </div>
               )}
 
               <div className="aip-chat-box">
                 {!messages.length ? (
-                  <Empty label="暂无对话" hint="在下方输入问题，立即开始对话体验" />
+                  <Empty label={t('aiProxy.s706')} hint={t('aiProxy.s707')} />
                 ) : (
                   messages.map((m, i) => (
                     <div key={i} className={`aip-msg ${m.role === 'user' ? 'aip-msg-user' : 'aip-msg-assistant'}`}>
                       <div style={{ fontSize: 11, color: 'var(--fg2)', marginBottom: 4 }}>
-                        {m.role === 'user' ? '🧑 你' : `🌪️ ${selectedModel}`}
+                        {m.role === 'user' ? t('aiProxy.s105') : `🌪️ ${selectedModel}`}
                       </div>
                       {m.reasoning ? (
                         <div className="aip-msg-reasoning">
-                          <strong>思考过程：</strong>
+                          <strong>{t('aiProxy.s106')}</strong>
                           {m.reasoning}
                         </div>
                       ) : null}
-                      <div>{m.content || (sending && i === messages.length - 1 ? '思考中...' : '')}</div>
+                      <div>{m.content || (sending && i === messages.length - 1 ? t('aiProxy.s107') : '')}</div>
                     </div>
                   ))
                 )}
               </div>
 
               <div style={{ display: 'flex', gap: 8 }}>
-                <Textarea value={promptInput} onChange={setPromptInput} rows={3} placeholder="输入你想问的内容..." style={{ flex: 1 }} />
+                <Textarea value={promptInput} onChange={setPromptInput} rows={3} placeholder={t('aiProxy.s708')} style={{ flex: 1 }} />
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <Button kind="primary" busy={sending} onClick={() => void sendChat()}>发送</Button>
+                  <Button kind="primary" busy={sending} onClick={() => void sendChat()}>{t('aiProxy.s109')}</Button>
                   {sending && (
-                    <Button kind="danger" size="sm" onClick={() => abortRef.current?.abort()}>中止</Button>
+                    <Button kind="danger" size="sm" onClick={() => abortRef.current?.abort()}>{t('aiProxy.s110')}</Button>
                   )}
                 </div>
               </div>
@@ -1392,10 +1504,10 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
 
           {showDetails && (
             <>
-              <Card title="🦆 DuckDuckGo 联网搜索测试" subtitle="支持 DuckDuckGo HTML / Lite / Instant API，节点超时时自动降级公网搜索">
+              <Card title={t('aiProxy.s709')} subtitle={t('aiProxy.s710')}>
                 <Stack gap={8}>
                   <div style={{ display: 'flex', gap: 8 }}>
-                    <Input value={searchQuery} onChange={setSearchQuery} placeholder="输入联网搜索关键词..." />
+                    <Input value={searchQuery} onChange={setSearchQuery} placeholder={t('aiProxy.s711')} />
                     <Button
                       size="sm"
                       kind="primary"
@@ -1417,18 +1529,15 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                         }
                       }}
                     >
-                      搜索
+                      {t('aiProxy.s179')}
                     </Button>
                   </div>
                   {searchOut && <div className="aip-terminal">{searchOut}</div>}
                 </Stack>
               </Card>
 
-              <Card title="客户端接入配置 (OpenAI 兼容)">
-                <div className="aip-code">{`curl -s "${status?.base_url || `http://127.0.0.1:${proxyPortInput}/v1`}/chat/completions" \\
-  -H "Authorization: Bearer ${proxyKey || '<你的反代 API Key>'}" \\
-  -H "Content-Type: application/json" \\
-  -d '{"model":"${selectedModel}","messages":[{"role":"user","content":"你好"}]}'`}</div>
+              <Card title={t('aiProxy.s712')}>
+                <div className="aip-code">{t('aiProxy.tpl.mistralCurl', { baseUrl: status?.base_url || `http://127.0.0.1:${proxyPortInput}/v1`, apiKey: proxyKey || t('aiProxy.tpl.mistralKeyPlaceholder'), model: selectedModel })}</div>
               </Card>
             </>
           )}
@@ -1438,25 +1547,20 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
       {/* ==================== TAB 2: 账号库与调度 ==================== */}
       {tab === 'pool' && (
         <Stack gap={14}>
-          <SimpleGuideBox
-            step={2}
-            title="查看可用账号状态"
-            summary="只要上方显示至少 1 个可用账号，就可以直接前往下一步开始对话体验。"
-          />
           {showDetails && (
             <>
               <StatRow>
-                <StatTile label="账号库总数" value={fmtNum(accounts.length)} />
-                <StatTile label="Pro 账号数" value={fmtNum(accounts.filter((a) => a.pro).length)} />
-                <StatTile label="有效入池数" value={fmtNum(accounts.filter((a) => a.valid !== false).length)} />
-                <StatTile label="调度策略" value={strategy === 'pro-first' ? 'Pro 优先' : '混合轮询'} />
-                <StatTile label="客户端形态" value={clientProfile === 'desktop' ? 'LeChat-Desktop' : 'Web'} />
+                <StatTile label={t('aiProxy.s713')} value={fmtNum(accounts.length)} />
+                <StatTile label={t('aiProxy.s714')} value={fmtNum(accounts.filter((a) => a.pro).length)} />
+                <StatTile label={t('aiProxy.s715')} value={fmtNum(accounts.filter((a) => a.valid !== false).length)} />
+                <StatTile label={t('aiProxy.s227')} value={strategy === 'pro-first' ? t('aiProxy.s716') : t('aiProxy.s717')} />
+                <StatTile label={t('aiProxy.s718')} value={clientProfile === 'desktop' ? 'LeChat-Desktop' : 'Web'} />
               </StatRow>
 
               <div className={isAdmin ? 'aip-grid-3' : 'aip-grid-2'}>
-                <Card title="账号池调度策略">
+                <Card title={t('aiProxy.s588')}>
                   <Stack gap={10}>
-                    <div className="muted" style={{ fontSize: 12 }}>支持实时热切换，429 触发后自动轮换下一个可用号。</div>
+                    <div className="muted" style={{ fontSize: 12 }}>{t('aiProxy.s719')}</div>
                     {isAdmin ? (
                       <div style={{ display: 'flex', gap: 8 }}>
                         <Button
@@ -1464,30 +1568,30 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                           kind={strategy === 'round-robin' ? 'primary' : 'default'}
                           onClick={() => void handleSaveStrategy('round-robin')}
                         >
-                          Pro + Free 混合轮询
+                          {t('aiProxy.s720')}
                         </Button>
                         <Button
                           size="sm"
                           kind={strategy === 'pro-first' ? 'primary' : 'default'}
                           onClick={() => void handleSaveStrategy('pro-first')}
                         >
-                          Pro 优先 / Free 兜底
+                          {t('aiProxy.s721')}
                         </Button>
                       </div>
                     ) : (
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         <Badge tone="info">
-                          当前策略：{strategy === 'pro-first' ? 'Pro 优先 / Free 兜底' : 'Pro + Free 混合轮询'}
+                          {t('aiProxy.s722')}{strategy === 'pro-first' ? t('aiProxy.s721') : t('aiProxy.s720')}
                         </Badge>
-                        <span className="muted" style={{ fontSize: 12 }}>仅管理员可修改</span>
+                        <span className="muted" style={{ fontSize: 12 }}>{t('aiProxy.s723')}</span>
                       </div>
                     )}
                   </Stack>
                 </Card>
 
-                <Card title="客户端形态 (UA 标识)">
+                <Card title={t('aiProxy.s724')}>
                   <Stack gap={10}>
-                    <div className="muted" style={{ fontSize: 12 }}>热切换反代上报给上游的客户端形态（写入 client_profile.txt）。</div>
+                    <div className="muted" style={{ fontSize: 12 }}>{t('aiProxy.s725')}</div>
                     {isAdmin ? (
                       <div style={{ display: 'flex', gap: 8 }}>
                         <Button
@@ -1495,7 +1599,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                           kind={clientProfile === 'web' ? 'primary' : 'default'}
                           onClick={() => void handleSaveProfile('web')}
                         >
-                          🌐 Web 浏览器形态
+                          {t('aiProxy.s726')}
                         </Button>
                         <Button
                           size="sm"
@@ -1508,22 +1612,22 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                     ) : (
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         <Badge tone="info">
-                          当前形态：{clientProfile === 'desktop' ? '💻 LeChat-Desktop' : '🌐 Web 浏览器形态'}
+                          {t('aiProxy.s727')}{clientProfile === 'desktop' ? '💻 LeChat-Desktop' : t('aiProxy.s726')}
                         </Badge>
-                        <span className="muted" style={{ fontSize: 12 }}>仅管理员可修改</span>
+                        <span className="muted" style={{ fontSize: 12 }}>{t('aiProxy.s723')}</span>
                       </div>
                     )}
                   </Stack>
                 </Card>
 
                 {isAdmin && (
-                  <Card title="反代 API Key (proxy_key.txt)">
+                  <Card title={t('aiProxy.s728')}>
                     <Stack gap={8}>
-                      <Input value={customKeyInput} onChange={setCustomKeyInput} placeholder="8-64 位字母数字._-" />
+                      <Input value={customKeyInput} onChange={setCustomKeyInput} placeholder={t('aiProxy.s729')} />
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        <Button size="sm" kind="primary" onClick={() => void handleSaveKey(false)}>保存自定义 Key</Button>
-                        <Button size="sm" onClick={() => void handleSaveKey(true)}>🎲 随机生成</Button>
-                        {proxyKey && <CopyButton text={proxyKey} label="复制" />}
+                        <Button size="sm" kind="primary" onClick={() => void handleSaveKey(false)}>{t('aiProxy.s730')}</Button>
+                        <Button size="sm" onClick={() => void handleSaveKey(true)}>{t('aiProxy.s731')}</Button>
+                        {proxyKey && <CopyButton text={proxyKey} label={t('aiProxy.s128')} />}
                       </div>
                     </Stack>
                   </Card>
@@ -1533,34 +1637,34 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
           )}
 
           <Card
-            title={showDetails ? 'Mistral 账号库列表（脱敏视图）' : '可用账号列表'}
+            title={showDetails ? t('aiProxy.s732') : t('aiProxy.s733')}
             actions={
               <div style={{ display: 'flex', gap: 8 }}>
                 {isAdmin && showDetails && (
                   <>
-                    <Button size="sm" kind="primary" onClick={() => setShowAcctImport(true)}>📥 导入账号 / Cookie</Button>
-                    <Button size="sm" onClick={() => void handleReloadPool()}>♻️ 热重载池</Button>
+                    <Button size="sm" kind="primary" onClick={() => setShowAcctImport(true)}>{t('aiProxy.s734')}</Button>
+                    <Button size="sm" onClick={() => void handleReloadPool()}>{t('aiProxy.s735')}</Button>
                   </>
                 )}
-                <Button size="sm" kind="ghost" busy={loadingPool} onClick={() => void loadPoolAndAccounts()}>刷新</Button>
+                <Button size="sm" kind="ghost" busy={loadingPool} onClick={() => void loadPoolAndAccounts()}>{t('aiProxy.s121')}</Button>
               </div>
             }
           >
             {!accounts.length ? (
               <Empty
-                label="账号池为空"
-                hint={isAdmin ? '点击「📥 导入账号 / Cookie」粘贴 accounts.json 或 Cookie 行立即入池' : '请联系管理员导入 Mistral 反代账号'}
+                label={t('aiProxy.s194')}
+                hint={isAdmin ? t('aiProxy.s736') : t('aiProxy.s737')}
               />
             ) : (
               <div className="aip-table-wrap">
                 <table className="aip-table">
                   <thead>
                     <tr>
-                      <th>邮箱</th>
-                      <th>套餐等级</th>
-                      <th>状态</th>
-                      {showDetails && <th>卡尾号</th>}
-                      {showDetails && <th>注册 / 巡检时间</th>}
+                      <th>{t('aiProxy.s738')}</th>
+                      <th>{t('aiProxy.s739')}</th>
+                      <th>{t('aiProxy.s127')}</th>
+                      {showDetails && <th>{t('aiProxy.s740')}</th>}
+                      {showDetails && <th>{t('aiProxy.s741')}</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -1580,7 +1684,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                                 {hasRawJson && (
                                   <details style={{ marginTop: 2 }}>
                                     <summary style={{ fontSize: 11, color: 'var(--fg3)', cursor: 'pointer', userSelect: 'none' }}>
-                                      查看原始 JSON（仅管理员）
+                                      {t('aiProxy.s201')}
                                     </summary>
                                     <pre
                                       style={{
@@ -1607,7 +1711,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                           <td><Badge tone={a.pro ? 'ok' : 'neutral'}>{a.pro ? (a.pro_plan || 'Pro') : 'Free'}</Badge></td>
                           <td>
                             <Badge tone={a.valid === false ? 'bad' : 'ok'}>
-                              {a.valid === false ? '失效' : a.in_pool === false ? '未入池' : '可用'}
+                              {a.valid === false ? t('aiProxy.s742') : a.in_pool === false ? t('aiProxy.s743') : t('aiProxy.s131')}
                             </Badge>
                           </td>
                           {showDetails && <td>{(a.cardLast4 || a.card_last4) ? `**** ${a.cardLast4 || a.card_last4}` : '-'}</td>}
@@ -1627,24 +1731,24 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
 
           {isAdmin && showDetails ? (
             <div className="aip-grid-2">
-              <Card title="反代运行时实时池快照 (/admin/pool · 仅管理员)">
+              <Card title={t('aiProxy.s744')}>
                 <div className="aip-terminal">
-                  {poolSnap ? JSON.stringify(poolSnap, null, 2) : '（反代未启动或暂无池快照）'}
+                  {poolSnap ? JSON.stringify(poolSnap, null, 2) : t('aiProxy.s745')}
                 </div>
               </Card>
-              <Card title="Vibe 桌面端登录态 & 账号深度体检报告（仅管理员）">
+              <Card title={t('aiProxy.s746')}>
                 <div className="aip-terminal">
                   {JSON.stringify({ vibe: vibeInfo, inspect_report: inspectReport }, null, 2)}
                 </div>
               </Card>
             </div>
           ) : (
-            <Card title="账号池运行状态摘要">
+            <Card title={t('aiProxy.s747')}>
               <div className="muted" style={{ fontSize: 13 }}>
-                当前共收录 {accounts.length} 个账号，有效可用 {accounts.filter((a) => a.valid !== false && a.in_pool !== false).length} 个
+                {t('aiProxy.s748')} {accounts.length} {t('aiProxy.s749')} {accounts.filter((a) => a.valid !== false && a.in_pool !== false).length} {t('aiProxy.s86')}
                 {accounts.some((a) => a.valid === false)
-                  ? `，其中 ${accounts.filter((a) => a.valid === false).length} 个存在异常（上方列表已展示具体原因）。`
-                  : '，全部运行正常。'}
+                  ? t('aiProxy.tpl.mistralInvalidSummary', { count: accounts.filter((a) => a.valid === false).length })
+                  : t('aiProxy.s750')}
               </div>
             </Card>
           )}
@@ -1654,17 +1758,12 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
       {/* ==================== TAB 3: 用量看板 ==================== */}
       {tab === 'usage' && (
         <Stack gap={14}>
-          <SimpleGuideBox
-            step={4}
-            title="查看近期使用次数与消耗"
-            summary="这里展示你的 Mistral 对话请求次数与今日使用情况。"
-          />
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <Button size="sm" busy={loadingUsage} onClick={() => void loadUsage()}>刷新用量统计</Button>
+            <Button size="sm" busy={loadingUsage} onClick={() => void loadUsage()}>{t('aiProxy.s751')}</Button>
           </div>
           <StatRow>
             <StatTile
-              label="累计请求"
+              label={t('aiProxy.s752')}
               value={fmtNum(
                 (usageData?.file?.total as Record<string, unknown>)?.requests ??
                 (usageData?.live?.total as Record<string, unknown>)?.requests ??
@@ -1673,12 +1772,12 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
               )}
               hint={
                 (usageData?.file?.total as Record<string, unknown>)?.ok != null
-                  ? `成功 ${fmtNum((usageData?.file?.total as Record<string, unknown>)?.ok)} 次`
+                  ? t('aiProxy.tpl.okTimes', { count: fmtNum((usageData?.file?.total as Record<string, unknown>)?.ok) })
                   : undefined
               }
             />
             <StatTile
-              label="累计总 Tokens (估算)"
+              label={t('aiProxy.s753')}
               value={fmtNum(
                 (usageData?.file?.total as Record<string, unknown>)?.estTotalTokens ??
                 (usageData?.live?.total as Record<string, unknown>)?.estTotalTokens ??
@@ -1687,12 +1786,12 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
               )}
               hint={
                 (usageData?.file?.total as Record<string, unknown>)?.estCachedTokens != null
-                  ? `缓存命中 ${fmtNum((usageData?.file?.total as Record<string, unknown>)?.estCachedTokens)}`
+                  ? t('aiProxy.tpl.cachedHits', { count: fmtNum((usageData?.file?.total as Record<string, unknown>)?.estCachedTokens) })
                   : undefined
               }
             />
             <StatTile
-              label="今日请求"
+              label={t('aiProxy.s754')}
               value={fmtNum(
                 (usageData?.file?.today as Record<string, unknown>)?.requests ??
                 (usageData?.live?.today as Record<string, unknown>)?.requests ??
@@ -1700,7 +1799,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
               )}
             />
             <StatTile
-              label="今日 Tokens (估算)"
+              label={t('aiProxy.s755')}
               value={fmtNum(
                 (usageData?.file?.today as Record<string, unknown>)?.estTotalTokens ??
                 (usageData?.live?.today as Record<string, unknown>)?.estTotalTokens ??
@@ -1711,14 +1810,14 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
           </StatRow>
           {showDetails && (
             <div className="aip-grid-2">
-              <Card title="持久化用量汇总 (usage_stats.json)">
+              <Card title={t('aiProxy.s756')}>
                 <div className="aip-terminal">
-                  {usageData?.file ? JSON.stringify(usageData.file, null, 2) : '暂无历史用量数据'}
+                  {usageData?.file ? JSON.stringify(usageData.file, null, 2) : t('aiProxy.s757')}
                 </div>
               </Card>
-              <Card title="反代进程实时用量 (/admin/usage)">
+              <Card title={t('aiProxy.s758')}>
                 <div className="aip-terminal">
-                  {usageData?.live ? JSON.stringify(usageData.live, null, 2) : '反代未运行或暂无实时用量'}
+                  {usageData?.live ? JSON.stringify(usageData.live, null, 2) : t('aiProxy.s759')}
                 </div>
               </Card>
             </div>
@@ -1730,36 +1829,36 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
       {isAdmin && tab === 'admin_register' && (
         <Stack gap={14}>
           <div className="aip-admin-banner">
-            <span>🛡️ <strong>系统管理员专属：批量自动注册与任务流水线</strong> — 涵盖内置引擎即时自动注册 (Free/Pro/升Pro) 与全套 CLI 自动化脚本（批量注册、单号流水线、Cookie 登录、Pro 巡检、账号体检、待复测重检、Vibe 注入）。</span>
-            <Button size="sm" onClick={() => void loadAdminRegister()}>刷新任务状态</Button>
+            <span>🛡️ <strong>{t('aiProxy.s760')}</strong> {t('aiProxy.s761')}</span>
+            <Button size="sm" onClick={() => void loadAdminRegister()}>{t('aiProxy.s762')}</Button>
           </div>
 
           <div className="aip-grid-2">
             {/* A: Pool-Engine 内置注册 */}
-            <Card title="🚀 内置反代引擎实时自动注册 (/admin/register)" subtitle="纯协议自动创建临时邮箱、注册 Mistral、可选自动绑卡升 Pro 并直接热入反代池">
+            <Card title={t('aiProxy.s763')} subtitle={t('aiProxy.s764')}>
               <Stack gap={10}>
                 <div className="aip-grid-3">
-                  <Field label="注册模式">
+                  <Field label={t('aiProxy.s765')}>
                     <Select<'auto' | 'pro' | 'free' | 'upgrade'>
                       value={regMode}
                       onChange={setRegMode}
                       options={[
-                        { value: 'auto', label: 'auto (有卡升Pro/无卡Free)' },
-                        { value: 'pro', label: 'pro (强制绑卡升Pro)' },
-                        { value: 'free', label: 'free (仅注册Free入池)' },
-                        { value: 'upgrade', label: 'upgrade (已有Free升Pro)' },
+                        { value: 'auto', label: t('aiProxy.s766') },
+                        { value: 'pro', label: t('aiProxy.s767') },
+                        { value: 'free', label: t('aiProxy.s768') },
+                        { value: 'upgrade', label: t('aiProxy.s769') },
                       ]}
                     />
                   </Field>
-                  <Field label="目标数量">
+                  <Field label={t('aiProxy.s770')}>
                     <Input value={regCount} onChange={setRegCount} />
                   </Field>
-                  <Field label="并发数">
+                  <Field label={t('aiProxy.s771')}>
                     <Input value={regConc} onChange={setRegConc} />
                   </Field>
                 </div>
                 <Button kind="primary" size="sm" onClick={() => void handleStartPoolRegister()}>
-                  立即发起内置自动注册
+                  {t('aiProxy.s772')}
                 </Button>
                 {regJobs.length > 0 && (
                   <div className="aip-table-wrap">
@@ -1767,9 +1866,9 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                       <thead>
                         <tr>
                           <th>Job ID</th>
-                          <th>状态</th>
-                          <th>成功/失败</th>
-                          <th>操作</th>
+                          <th>{t('aiProxy.s127')}</th>
+                          <th>{t('aiProxy.s773')}</th>
+                          <th>{t('aiProxy.s200')}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1782,7 +1881,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                               <td>{fmtNum(j.succeeded ?? j.success ?? 0)} / {fmtNum(j.failed ?? 0)}</td>
                               <td>
                                 {j.status === 'running' && (
-                                  <Button size="sm" kind="danger" onClick={() => void handleStopPoolRegister(jid)}>停止</Button>
+                                  <Button size="sm" kind="danger" onClick={() => void handleStopPoolRegister(jid)}>{t('aiProxy.s774')}</Button>
                                 )}
                               </td>
                             </tr>
@@ -1796,65 +1895,65 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
             </Card>
 
             {/* B: CLI 流水线任务调度 */}
-            <Card title="⚙️ CLI 自动化流水线调度 (/api/run)" subtitle="完整封装 batch_register / pipeline / mistral_login / pro_check / account_inspect / retest_pending / vibe_login">
+            <Card title={t('aiProxy.s775')} subtitle={t('aiProxy.s776')}>
               <Stack gap={10}>
                 <div className="aip-grid-2">
-                  <Field label="执行脚本">
+                  <Field label={t('aiProxy.s777')}>
                     <Select<'batch' | 'pipeline' | 'login' | 'procheck' | 'inspect' | 'retest' | 'vibelogin'>
                       value={runAction}
                       onChange={setRunAction}
                       options={[
-                        { value: 'batch', label: 'batch — 批量自动注册 (batch_register.mjs)' },
-                        { value: 'pipeline', label: 'pipeline — 单号全流程 (pipeline.mjs)' },
-                        { value: 'login', label: 'login — 刷新登录 Cookie (mistral_login.mjs)' },
-                        { value: 'procheck', label: 'procheck — Pro 订阅状态巡检 (pro_check.mjs)' },
-                        { value: 'inspect', label: 'inspect — 深度体检额度/知识库 (account_inspect.mjs)' },
-                        { value: 'retest', label: 'retest — 待复测账号重检 (retest_pending.mjs)' },
-                        { value: 'vibelogin', label: 'vibelogin — 同步登录 Vibe 桌面端 (vibe_login.mjs)' },
+                        { value: 'batch', label: t('aiProxy.s778') },
+                        { value: 'pipeline', label: t('aiProxy.s779') },
+                        { value: 'login', label: t('aiProxy.s780') },
+                        { value: 'procheck', label: t('aiProxy.s781') },
+                        { value: 'inspect', label: t('aiProxy.s782') },
+                        { value: 'retest', label: t('aiProxy.s783') },
+                        { value: 'vibelogin', label: t('aiProxy.s784') },
                       ]}
                     />
                   </Field>
-                  <Field label="配置文件（单号脚本用）">
+                  <Field label={t('aiProxy.s785')}>
                     <Select
                       value={runConfig}
                       onChange={setRunConfig}
                       options={
                         configs.length
                           ? configs.map((c) => ({ value: c.file, label: c.file }))
-                          : [{ value: '', label: '（暂无配置文件）' }]
+                          : [{ value: '', label: t('aiProxy.s786') }]
                       }
                     />
                   </Field>
                 </div>
                 <div className="aip-grid-3">
-                  <Field label="批量数量">
+                  <Field label={t('aiProxy.s787')}>
                     <Input value={runCount} onChange={setRunCount} />
                   </Field>
-                  <Field label="并发数">
+                  <Field label={t('aiProxy.s771')}>
                     <Input value={runConc} onChange={setRunConc} />
                   </Field>
-                  <Field label="优惠码 (promo)">
+                  <Field label={t('aiProxy.s788')}>
                     <Input value={runPromo} onChange={setRunPromo} />
                   </Field>
                 </div>
                 <div className="aip-grid-2">
-                  <Field label="指定账号邮箱（可选，login/procheck/inspect/vibelogin）">
-                    <Input value={runEmail} onChange={setRunEmail} placeholder="留空则按配置或全量执行" />
+                  <Field label={t('aiProxy.s789')}>
+                    <Input value={runEmail} onChange={setRunEmail} placeholder={t('aiProxy.s790')} />
                   </Field>
-                  <Field label="上游 HTTP/SOCKS 代理（可选）">
+                  <Field label={t('aiProxy.s791')}>
                     <Input value={runProxy} onChange={setRunProxy} placeholder="http://127.0.0.1:7890" />
                   </Field>
                 </div>
                 {runAction === 'batch' && (
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
-                    <Toggle checked={runSkipCard} onChange={setRunSkipCard} label="跳过绑卡 (Free)" />
-                    <Toggle checked={runSkipAddress} onChange={setRunSkipAddress} label="跳过地址填写" />
-                    <Toggle checked={runSkipRedeem} onChange={setRunSkipRedeem} label="跳过兑换优惠码" />
-                    <Toggle checked={runDryRun} onChange={setRunDryRun} label="Dry-Run 演练" />
+                    <Toggle checked={runSkipCard} onChange={setRunSkipCard} label={t('aiProxy.s792')} />
+                    <Toggle checked={runSkipAddress} onChange={setRunSkipAddress} label={t('aiProxy.s793')} />
+                    <Toggle checked={runSkipRedeem} onChange={setRunSkipRedeem} label={t('aiProxy.s794')} />
+                    <Toggle checked={runDryRun} onChange={setRunDryRun} label={t('aiProxy.s795')} />
                   </div>
                 )}
                 <Button kind="primary" size="sm" onClick={() => void handleRunCliTask()}>
-                  ▶ 启动脚本任务
+                  {t('aiProxy.s796')}
                 </Button>
               </Stack>
             </Card>
@@ -1862,38 +1961,38 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
 
           {/* 实时任务列表 + SSE 日志终端 */}
           <div className="aip-grid-2">
-            <Card title="任务队列与执行历史">
+            <Card title={t('aiProxy.s797')}>
               {!tasks.length ? (
-                <Empty label="暂无执行任务" />
+                <Empty label={t('aiProxy.s798')} />
               ) : (
                 <div className="aip-table-wrap">
                   <table className="aip-table">
                     <thead>
                       <tr>
-                        <th>任务 ID / 动作</th>
-                        <th>状态</th>
-                        <th>开始时间</th>
-                        <th>操作</th>
+                        <th>{t('aiProxy.s799')}</th>
+                        <th>{t('aiProxy.s127')}</th>
+                        <th>{t('aiProxy.s800')}</th>
+                        <th>{t('aiProxy.s200')}</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {tasks.map((t) => (
-                        <tr key={t.id}>
+                      {tasks.map((taskItem) => (
+                        <tr key={taskItem.id}>
                           <td>
-                            <strong>{t.action}</strong>
-                            <div className="muted" style={{ fontSize: 11 }}>{t.id}</div>
+                            <strong>{taskItem.action}</strong>
+                            <div className="muted" style={{ fontSize: 11 }}>{taskItem.id}</div>
                           </td>
                           <td>
-                            <Badge tone={t.status === 'running' ? 'info' : t.status === 'done' ? 'ok' : 'bad'}>
-                              {t.status}{t.exitCode != null ? ` (${t.exitCode})` : ''}
+                            <Badge tone={taskItem.status === 'running' ? 'info' : taskItem.status === 'done' ? 'ok' : 'bad'}>
+                              {taskItem.status}{taskItem.exitCode != null ? ` (${taskItem.exitCode})` : ''}
                             </Badge>
                           </td>
-                          <td className="muted" style={{ fontSize: 12 }}>{fmtTime(t.startedAt)}</td>
+                          <td className="muted" style={{ fontSize: 12 }}>{fmtTime(taskItem.startedAt)}</td>
                           <td>
                             <div className="aip-row-actions">
-                              <Button size="sm" kind="ghost" onClick={() => openTaskStream(t.id)}>实时日志</Button>
-                              {t.status === 'running' && (
-                                <Button size="sm" kind="danger" onClick={() => void handleStopCliTask(t.id)}>终止</Button>
+                              <Button size="sm" kind="ghost" onClick={() => openTaskStream(taskItem.id)}>{t('aiProxy.s801')}</Button>
+                              {taskItem.status === 'running' && (
+                                <Button size="sm" kind="danger" onClick={() => void handleStopCliTask(taskItem.id)}>{t('aiProxy.s802')}</Button>
                               )}
                             </div>
                           </td>
@@ -1905,9 +2004,9 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
               )}
             </Card>
 
-            <Card title={`实时 SSE 日志终端 ${streamTaskId ? `(${streamTaskId} · ${streamStatus})` : ''}`}>
+            <Card title={t('aiProxy.tpl.sseLogTerm', { info: streamTaskId ? `(${streamTaskId} · ${streamStatus})` : '' })}>
               <div className="aip-terminal">
-                {streamLines.length ? streamLines.join('\n') : '点击左侧任务的「实时日志」即可订阅实时输出流'}
+                {streamLines.length ? streamLines.join('\n') : t('aiProxy.s803')}
               </div>
             </Card>
           </div>
@@ -1915,18 +2014,18 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
           {/* 配置文件编辑 + 批量结果与历史日志 */}
           <div className="aip-grid-2">
             <Card
-              title="单号配置文件编辑 (mistral_config / test_*_config.json)"
-              actions={<Button size="sm" kind="primary" disabled={!selectedCfgFile} onClick={() => void handleSaveConfig()}>保存配置</Button>}
+              title={t('aiProxy.s804')}
+              actions={<Button size="sm" kind="primary" disabled={!selectedCfgFile} onClick={() => void handleSaveConfig()}>{t('aiProxy.s225')}</Button>}
             >
               <Stack gap={10}>
-                <Field label="选择配置文件">
+                <Field label={t('aiProxy.s805')}>
                   <Select
                     value={selectedCfgFile}
                     onChange={setSelectedCfgFile}
                     options={
                       configs.length
                         ? configs.map((c) => ({ value: c.file, label: c.file }))
-                        : [{ value: '', label: '（数据目录暂无配置文件，可从本机目录迁移）' }]
+                        : [{ value: '', label: t('aiProxy.s806') }]
                     }
                   />
                 </Field>
@@ -1936,8 +2035,8 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                   <Field label="Promo Code"><Input value={cfgPromo} onChange={setCfgPromo} /></Field>
                 </div>
                 <div className="aip-grid-2">
-                  <Field label="替换卡号（留空保持原卡）"><Input value={cfgCardNum} onChange={setCfgCardNum} placeholder="12-19 位卡号" /></Field>
-                  <Field label="月 / 年 / CVC">
+                  <Field label={t('aiProxy.s807')}><Input value={cfgCardNum} onChange={setCfgCardNum} placeholder={t('aiProxy.s808')} /></Field>
+                  <Field label={t('aiProxy.s809')}>
                     <div style={{ display: 'flex', gap: 6 }}>
                       <Input value={cfgCardMonth} onChange={setCfgCardMonth} placeholder="MM" />
                       <Input value={cfgCardYear} onChange={setCfgCardYear} placeholder="YY" />
@@ -1948,11 +2047,11 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
               </Stack>
             </Card>
 
-            <Card title="最近批量注册结果 & batch_logs 归档">
+            <Card title={t('aiProxy.s810')}>
               <Stack gap={10}>
                 {batchResults && (
                   <div className="aip-code">
-                    最近汇总：成功 {String(batchResults.success ?? 0)} / 失败 {String(batchResults.failed ?? 0)}（开始于 {String(batchResults.started_at || '-')}）
+                    {t('aiProxy.s811')} {String(batchResults.success ?? 0)} {t('aiProxy.s812')} {String(batchResults.failed ?? 0)}{t('aiProxy.s813')} {String(batchResults.started_at || '-')}）
                   </div>
                 )}
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -1966,7 +2065,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                       {lg.name}
                     </Button>
                   ))}
-                  {!batchLogs.length && <span className="muted">暂无 batch_logs 文件</span>}
+                  {!batchLogs.length && <span className="muted">{t('aiProxy.s814')}</span>}
                 </div>
                 {logContent && <div className="aip-terminal">{logContent}</div>}
               </Stack>
@@ -1979,54 +2078,54 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
       {isAdmin && tab === 'admin_assets' && (
         <Stack gap={14}>
           <div className="aip-admin-banner">
-            <span>🛡️ <strong>系统管理员专属：银行卡池 (cards.txt) 与肥猫猫临时邮箱接码 Token 池 (feimao_tokens.txt)</strong> — 仅存放在本插件私有隔离数据目录，不进入代码仓库，普通用户无权查看或写入。</span>
-            <Button size="sm" busy={busyAssets} onClick={() => void loadAdminAssets()}>刷新</Button>
+            <span>🛡️ <strong>{t('aiProxy.s815')}</strong> {t('aiProxy.s816')}</span>
+            <Button size="sm" busy={busyAssets} onClick={() => void loadAdminAssets()}>{t('aiProxy.s121')}</Button>
           </div>
 
           <div className="aip-grid-2">
             <Card
-              title="💳 银行卡池管理 (cards.txt)"
-              subtitle="支持每行 卡号|月|年|CVC（自动执行 Luhn 校验、去重与已用卡跳过）"
-              actions={<Button size="sm" kind="primary" busy={busyAssets} onClick={() => void handleSaveCards()}>保存卡池</Button>}
+              title={t('aiProxy.s817')}
+              subtitle={t('aiProxy.s818')}
+              actions={<Button size="sm" kind="primary" busy={busyAssets} onClick={() => void handleSaveCards()}>{t('aiProxy.s819')}</Button>}
             >
               <Stack gap={10}>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <Badge tone="ok">可用卡：{fmtNum(cardsMeta?.pool ?? 0)}</Badge>
-                  <Badge tone="neutral">已用跳过：{fmtNum(cardsMeta?.used ?? 0)}</Badge>
-                  <Badge tone="info">有效录入：{fmtNum(cardsMeta?.valid ?? 0)}</Badge>
+                  <Badge tone="ok">{t('aiProxy.s820')}{fmtNum(cardsMeta?.pool ?? 0)}</Badge>
+                  <Badge tone="neutral">{t('aiProxy.s821')}{fmtNum(cardsMeta?.used ?? 0)}</Badge>
+                  <Badge tone="info">{t('aiProxy.s822')}{fmtNum(cardsMeta?.valid ?? 0)}</Badge>
                   {Array.isArray(cardsMeta?.usedCards) && (
-                    <Badge tone="neutral">绑卡记录：{fmtNum((cardsMeta?.usedCards as unknown[]).length)}</Badge>
+                    <Badge tone="neutral">{t('aiProxy.s823')}{fmtNum((cardsMeta?.usedCards as unknown[]).length)}</Badge>
                   )}
                 </div>
                 <Textarea
                   value={cardsText}
                   onChange={setCardsText}
                   rows={12}
-                  placeholder="# 每行一张：卡号|月|年|CVC&#10;4242424242424242|12|29|123"
+                  placeholder={t('aiProxy.s824')}
                 />
               </Stack>
             </Card>
 
             <Card
-              title="📧 肥猫猫临时邮箱接码 Token 池 (feimao_tokens.txt)"
-              subtitle="每行一个站点登录 Token（# 注释），注册流水线自动轮询并支持实时连通与额度探活"
+              title={t('aiProxy.s825')}
+              subtitle={t('aiProxy.s826')}
               actions={
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <Button size="sm" busy={busyAssets} onClick={() => void handleTestTokens()}>🧪 探活测额</Button>
-                  <Button size="sm" kind="primary" busy={busyAssets} onClick={() => void handleSaveTokens()}>保存 Token 池</Button>
+                  <Button size="sm" busy={busyAssets} onClick={() => void handleTestTokens()}>{t('aiProxy.s827')}</Button>
+                  <Button size="sm" kind="primary" busy={busyAssets} onClick={() => void handleSaveTokens()}>{t('aiProxy.s828')}</Button>
                 </div>
               }
             >
               <Stack gap={10}>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <Badge tone="ok">有效 Token：{fmtNum(tokensMeta?.count ?? 0)}</Badge>
-                  <Badge tone="warn">格式无效：{fmtNum(tokensMeta?.invalid ?? 0)}</Badge>
+                  <Badge tone="ok">{t('aiProxy.s829')}{fmtNum(tokensMeta?.count ?? 0)}</Badge>
+                  <Badge tone="warn">{t('aiProxy.s830')}{fmtNum(tokensMeta?.invalid ?? 0)}</Badge>
                 </div>
                 <Textarea
                   value={tokensText}
                   onChange={setTokensText}
                   rows={10}
-                  placeholder="# 每行一个肥猫猫邮箱登录 Token"
+                  placeholder={t('aiProxy.s831')}
                 />
                 {tokensTestOut && <div className="aip-terminal">{tokensTestOut}</div>}
               </Stack>
@@ -2039,11 +2138,11 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
       {isAdmin && tab === 'admin_mcp' && (
         <Stack gap={14}>
           <div className="aip-admin-banner">
-            <span>⚠️ <strong>高危管理员专属：内置本地文件系统 MCP (local-fs-mcp)</strong> — 可通过 JSON-RPC Streamable HTTP 读写宿主机本地文件与目录，仅允许系统管理员在后端 RBAC 校验通过后调用。</span>
+            <span>⚠️ <strong>{t('aiProxy.s832')}</strong> {t('aiProxy.s833')}</span>
           </div>
 
           <Card
-            title="🧰 Streamable HTTP MCP 调试台 (/mcp)"
+            title={t('aiProxy.s834')}
             actions={
               <div style={{ display: 'flex', gap: 8 }}>
                 <Button
@@ -2057,10 +2156,10 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                     })
                   }
                 >
-                  1. initialize 握手
+                  {t('aiProxy.s835')}
                 </Button>
                 <Button size="sm" kind="primary" busy={busyMcp} onClick={() => void callMcp('tools/list', {})}>
-                  2. 枚举工具 (tools/list)
+                  {t('aiProxy.s836')}
                 </Button>
               </div>
             }
@@ -2069,24 +2168,24 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
               <div className="aip-endpoints">
                 <span className="aip-endpoint-chip">
                   MCP Endpoint: {status?.mcp_url || `http://127.0.0.1:${proxyPortInput}/mcp`}
-                  <CopyButton text={status?.mcp_url || `http://127.0.0.1:${proxyPortInput}/mcp`} label="复制" />
+                  <CopyButton text={status?.mcp_url || `http://127.0.0.1:${proxyPortInput}/mcp`} label={t('aiProxy.s128')} />
                 </span>
                 {mcpSessionId && <Badge tone="ok">Session: {mcpSessionId}</Badge>}
               </div>
 
               <div className="aip-grid-2">
-                <Field label="目标 MCP 工具名 (tools/call)">
+                <Field label={t('aiProxy.s837')}>
                   {mcpTools.length ? (
                     <Select
                       value={mcpSelectedTool}
                       onChange={setMcpSelectedTool}
-                      options={mcpTools.map((t) => ({ value: t.name, label: `${t.name}${t.description ? ` — ${t.description.slice(0, 36)}` : ''}` }))}
+                      options={mcpTools.map((toolItem) => ({ value: toolItem.name, label: `${toolItem.name}${toolItem.description ? ` — ${toolItem.description.slice(0, 36)}` : ''}` }))}
                     />
                   ) : (
                     <Input value={mcpSelectedTool} onChange={setMcpSelectedTool} placeholder="list_dir / read_file / write_file ..." />
                   )}
                 </Field>
-                <Field label="调用参数 JSON (arguments)">
+                <Field label={t('aiProxy.s838')}>
                   <Input value={mcpArgsJson} onChange={setMcpArgsJson} placeholder='{"path": "."}' />
                 </Field>
               </div>
@@ -2101,16 +2200,16 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                       const args = JSON.parse(mcpArgsJson || '{}') as Record<string, unknown>
                       void callMcp('tools/call', { name: mcpSelectedTool, arguments: args })
                     } catch (e) {
-                      setErr(new Error(`arguments JSON 格式错误: ${errMsg(e)}`))
+                      setErr(new Error(t('aiProxy.tpl.argsJsonErr', { msg: errMsg(e) })))
                     }
                   }}
                 >
-                  ▶ 执行 tools/call
+                  {t('aiProxy.s839')}
                 </Button>
               </div>
 
               <div className="aip-terminal">
-                {mcpOutput || '点击上方「1. initialize 握手」或「2. 枚举工具」开始调试本地文件 MCP'}
+                {mcpOutput || t('aiProxy.s840')}
               </div>
             </Stack>
           </Card>
@@ -2119,10 +2218,10 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
 
       {/* ==================== 弹窗 ==================== */}
       {isAdmin && (
-        <Modal open={showAcctImport} title="导入 Mistral 账号或 Cookie" onClose={() => setShowAcctImport(false)}>
+        <Modal open={showAcctImport} title={t('aiProxy.s841')} onClose={() => setShowAcctImport(false)}>
           <Stack gap={10}>
             <div className="muted" style={{ fontSize: 12.5 }}>
-              支持直接粘贴 <code>accounts.json</code> 完整 JSON 对象/数组，或每行一条 Mistral 网页端 Cookie 字符串；导入后自动触发反代账号池热重载。
+              {t('aiProxy.s842')} <code>accounts.json</code> {t('aiProxy.s843')}
             </div>
             <Textarea
               value={importAcctText}
@@ -2131,8 +2230,8 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
               placeholder='{"user@example.com": {"email": "user@example.com", "pro": true, "session": {"cookies": {...}}}}'
             />
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <Button onClick={() => setShowAcctImport(false)}>取消</Button>
-              <Button kind="primary" onClick={() => void handleImportAccounts()}>确认导入并热重载</Button>
+              <Button onClick={() => setShowAcctImport(false)}>{t('aiProxy.s322')}</Button>
+              <Button kind="primary" onClick={() => void handleImportAccounts()}>{t('aiProxy.s844')}</Button>
             </div>
           </Stack>
         </Modal>
@@ -2141,23 +2240,23 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
       {tab === 'history' && (
         <ProxyTaskHistoryPanel
           provider="mistral"
-          title="📜 Mistral 反代 · 历史任务与详细过程"
-          subtitle="记录所有 Mistral 对话与联网搜索任务，点击可查看逐阶段执行过程、参数与完整响应"
+          title={t('aiProxy.s845')}
+          subtitle={t('aiProxy.s846')}
         />
       )}
 
       {isAdmin && (
-        <Modal open={showLocalImport} title="从宿主机目录迁移 Mistral 数据" onClose={() => setShowLocalImport(false)}>
+        <Modal open={showLocalImport} title={t('aiProxy.s847')} onClose={() => setShowLocalImport(false)}>
           <Stack gap={10}>
             <div className="muted" style={{ fontSize: 12.5 }}>
-              将把源目录中的 <code>accounts.json</code>、<code>cards.txt</code>、<code>feimao_tokens.txt</code>、<code>proxy_key.txt</code>、<code>cookies/</code>、配置文件与用量统计复制到本插件隔离数据目录（自动备份旧文件），不修改源目录。
+              {t('aiProxy.s340')} <code>accounts.json</code>、<code>cards.txt</code>、<code>feimao_tokens.txt</code>、<code>proxy_key.txt</code>、<code>cookies/</code>{t('aiProxy.s848')}
             </div>
-            <Field label="源目录路径">
+            <Field label={t('aiProxy.s343')}>
               <Input value={localImportDir} onChange={setLocalImportDir} placeholder="C:\path\to\mistral-data" />
             </Field>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <Button onClick={() => setShowLocalImport(false)}>取消</Button>
-              <Button kind="primary" busy={busyLocalImport} disabled={!localImportDir.trim()} onClick={() => void handleImportLocal()}>开始迁移</Button>
+              <Button onClick={() => setShowLocalImport(false)}>{t('aiProxy.s322')}</Button>
+              <Button kind="primary" busy={busyLocalImport} disabled={!localImportDir.trim()} onClick={() => void handleImportLocal()}>{t('aiProxy.s344')}</Button>
             </div>
           </Stack>
         </Modal>
@@ -2167,7 +2266,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
 
   if (props.embedded) return body
   return (
-    <Page fullWidth title="🌪️ Mistral 反代网关" desc="多账号 Pro/Free 轮询池、OpenAI 兼容反代、批量自动注册、卡池邮箱与本地文件 MCP">
+    <Page fullWidth title={t('aiProxy.s849')} desc={t('aiProxy.s850')}>
       {body}
     </Page>
   )

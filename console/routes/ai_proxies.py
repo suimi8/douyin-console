@@ -22,7 +22,7 @@ import socket
 import time
 import uuid
 from typing import Any, Dict, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -65,6 +65,22 @@ def _actor(request: Request) -> Tuple[str, str, bool]:
         raise HTTPException(status_code=401, detail="需要登录")
     if not uid and is_admin:
         uid = "admin"
+    # 设置开关 (ai.ai_proxy_hub_enabled, 2026-12-12): 管理员可手动整体停用
+    # 反代网关中心服务, 对所有角色 (含 admin) fail-closed。
+    # 只读已加载的 Settings, 不触发 _settings() 懒初始化 —— 否则会顺带
+    # 创建真实 Store, 使下方 get_user_plugins 门禁在原本无 store 的场景
+    # (如测试环境) 也开始生效, 误伤未安装插件的普通用户。未加载时按
+    # DEFAULTS 默认值 True 放行。
+    try:
+        _sg = h._state.get("settings")
+        _hub_enabled = bool(_sg.get("ai.ai_proxy_hub_enabled", True)) if _sg is not None else True
+    except Exception:
+        _hub_enabled = True
+    if not _hub_enabled:
+        raise HTTPException(
+            status_code=403,
+            detail="AI 反代网关中心服务已在设置中手动关闭 (ai.ai_proxy_hub_enabled=false)",
+        )
     if not is_admin:
         st = h._state.get("store")
         if st is not None and hasattr(st, "get_plugin_policy"):
@@ -325,6 +341,8 @@ def _validate_public_fetch_url(url_str: str) -> str:
     u = str(url_str or "").strip()
     if not u:
         raise HTTPException(status_code=400, detail="url 不能为空")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in u):
+        raise HTTPException(status_code=400, detail="URL 包含非法控制字符")
     try:
         p = urlparse(u)
         _ = p.port
@@ -341,7 +359,11 @@ def _validate_public_fetch_url(url_str: str) -> str:
         if not ok:
             raise HTTPException(status_code=403, detail=f"SSRF 拦截：禁止抓取内网地址 ({why})")
         return u
-    if "." not in host or host == "localhost" or host.endswith((".localhost", ".local", ".internal", ".home.arpa")):
+    if (
+        "." not in host
+        or host == "localhost"
+        or host.endswith((".localhost", ".local", ".internal", ".home.arpa", ".lan", ".localdomain"))
+    ):
         raise HTTPException(status_code=403, detail=f"SSRF 拦截：禁止抓取本地/内网域名 ({host})")
     ok, why = netguard.resolved_ips_ok(host)
     if ok:
@@ -358,6 +380,40 @@ def _validate_public_fetch_url(url_str: str) -> str:
     except Exception:
         pass
     raise HTTPException(status_code=403, detail=f"SSRF 拦截：目标主机不安全或不可解析 ({why})")
+
+
+async def _check_fetch_redirects(
+    url_str: str,
+    *,
+    max_hops: int = 5,
+    client: Optional[httpx.AsyncClient] = None,
+) -> str:
+    """对公网抓取目标执行逐跳重定向 SSRF 预检，阻断公网 3xx 跳转至内网/元数据地址。"""
+    cur = _validate_public_fetch_url(url_str)
+    owns_client = client is None
+    hc = client or httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=4.0)
+    try:
+        for hop in range(max_hops + 1):
+            try:
+                resp = await hc.head(cur, follow_redirects=False)
+            except httpx.HTTPError:
+                # 直连预检超时或上游仅经 sidecar 代理可达时，不误杀合法公网 URL；
+                # 后续转发仍显式关闭重定向 (follow_redirects=False)。
+                return cur
+            if resp.status_code in (301, 302, 303, 307, 308):
+                loc = (resp.headers.get("location") or "").strip()
+                if not loc:
+                    raise HTTPException(status_code=502, detail="目标重定向缺少 Location 头")
+                if hop >= max_hops:
+                    raise HTTPException(status_code=400, detail="目标重定向次数过多")
+                next_url = urljoin(cur, loc)
+                cur = _validate_public_fetch_url(next_url)
+                continue
+            return cur
+        raise HTTPException(status_code=400, detail="目标重定向次数过多")
+    finally:
+        if owns_client:
+            await hc.aclose()
 
 
 def _safe_proxy_err(exc: Exception) -> HTTPException:
@@ -1090,7 +1146,17 @@ async def claude_tools_search(request: Request) -> Response:
 async def claude_tools_fetch(request: Request) -> Response:
     uid, uname, _ = _actor(request)
     body = await _read_json_optional(request)
-    _validate_public_fetch_url(str(body.get("url") or ""))
+    safe_url = await _check_fetch_redirects(str(body.get("url") or ""))
+    fwd_body = dict(body)
+    fwd_body["url"] = safe_url
+    if isinstance(fwd_body.get("urls"), list):
+        fwd_body["urls"] = [
+            await _check_fetch_redirects(str(item or ""))
+            for item in fwd_body["urls"]
+        ]
+    # 强制禁止上游侧盲目跟随 3xx 跳转，消除 TOCTOU 重定向绕过
+    fwd_body["follow_redirects"] = False
+    fwd_body["max_redirects"] = 0
     tid = await ptasks.start_task(
         owner_id=uid,
         username=uname,
@@ -1098,12 +1164,12 @@ async def claude_tools_fetch(request: Request) -> Response:
         task_type="fetch",
         endpoint="/claude/v1/tools/fetch",
         model="web-fetch",
-        title=ptasks.extract_prompt_summary(body, "Claude 网页抓取"),
-        request_payload=body,
-        initial_step="通过 SSRF 校验，转发至 Claude 网页抓取工具",
+        title=ptasks.extract_prompt_summary(fwd_body, "Claude 网页抓取"),
+        request_payload=fwd_body,
+        initial_step="通过 SSRF 与重定向校验，转发至 Claude 网页抓取工具",
     )
     try:
-        code, headers, content = await get_ai_proxy_manager().claude.request("POST", "/v1/tools/fetch", json_body=body, use_admin=True, timeout=60.0)
+        code, headers, content = await get_ai_proxy_manager().claude.request("POST", "/v1/tools/fetch", json_body=fwd_body, use_admin=True, timeout=60.0)
         await ptasks.finish_task(
             tid,
             status="completed" if code < 400 else "failed",
@@ -2176,7 +2242,7 @@ async def deepseek_plugin_status(request: Request, provider_id: str = "deepseek_
             "configured": proxy_provider is not None,
             "enabled": bool((proxy_provider or {}).get("enabled", False)),
             "provider_id": "deepseek_proxy",
-            "base_url": proxy_url,
+            "base_url": proxy_url if is_admin else "",
             "reachable": proxy_reachable,
             "latency_ms": proxy_latency_ms,
             "models": proxy_models,

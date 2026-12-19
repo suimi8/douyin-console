@@ -1,7 +1,9 @@
+import { t, useLang } from '../i18n'
 import QRCode from 'qrcode'
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { api, getConsoleToken } from '../api'
-import { useViewMode, SimpleGuideBox } from '../hooks/useViewMode'
+import { useViewMode } from '../hooks/useViewMode'
+import { HelpTipPopover } from './HelpTip'
 import { useAccount } from '../AccountContext'
 import AdBanner from './AdBanner'
 import { toast } from './Toast'
@@ -135,6 +137,7 @@ function removeMonitoredRoom(roomId: string): MonitoredRoom[] {
 }
 
 export default function LiveCartRanker(props: { initialRoomId?: string }) {
+  const [lang] = useLang()
   const { showDetails } = useViewMode()
   const { activeAccountId } = useAccount()
 
@@ -175,7 +178,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
       })
       setFollowedRooms(res?.rooms_slim || [])
     } catch (err) {
-      console.warn('获取关注开播列表失败:', err)
+      console.warn(t('liveStd.k1602'), err)
     } finally {
       setLoadingFollowed(false)
     }
@@ -185,7 +188,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
     loadFollowFeed()
   }, [loadFollowFeed])
 
-  // Resolve raw input (URL / web_rid) to 19-digit room_id
+    // Resolve raw input (URL / web_rid) to 19-digit room_id
   const resolveTargetRoomId = async (input: string): Promise<string> => {
     const raw = (input || '').trim()
     if (!raw) return ''
@@ -201,17 +204,21 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
       if (res && res.ok && res.room_id) {
         return String(res.room_id)
       }
+      // 解析器明确失败: 把原因透传给用户, 不要把整条 URL 当 room_id 再发一次,
+      // 否则后端会收到一个非法的 room_id, 报出误导性的错误。
+      throw new Error((res as any)?.error || t('liveStd.k1601'))
     } catch (e) {
-      console.warn('解析直播间URL异常:', e)
+      const msg = (e as any)?.message || t('liveStd.k1600')
+      console.warn(t('liveStd.k1599'), e)
+      throw new Error(msg)
     }
-    return raw
   }
 
   // Fetch Cart Analytics (100% Real Douyin Data)
   const fetchAnalytics = useCallback(async (targetRoom: string) => {
     const cleanRid = targetRoom.trim()
     if (!cleanRid) {
-      setError('请输入带货直播间链接或 19 位 Room ID')
+      setError(t('liveStd.k1594'))
       return
     }
     setLoading(true)
@@ -227,10 +234,10 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
         setCurrentPage(1)
 
         // Auto save to user's monitored rooms list
-        const anchor = res.anchor_name || res.shop_info?.name || '带货主播'
+        const anchor = res.anchor_name || res.shop_info?.name || t('liveStd.k1543')
         const title = res.products?.[0]?.title
-          ? `在售 ${res.total_products} 款商品 (含 ${res.products[0].title.slice(0, 14)}...)`
-          : `直播间 ${cleanRid}`
+          ? t('liveStd.k1598', { v0: res.total_products, v1: res.products[0].title.slice(0, 14) })
+          : t('liveStd.k1597', { v0: cleanRid })
         const item: MonitoredRoom = {
           room_id: cleanRid,
           title,
@@ -243,11 +250,11 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
         }
       } else {
         setData(null)
-        setError(res?.note || (res as any)?.error || '未能获取该直播间小黄车数据（可能当前未开播或未挂载小黄车）')
+        setError(res?.note || (res as any)?.error || t('liveStd.k1596'))
       }
     } catch (err: any) {
       setData(null)
-      setError(err?.message || '抓取小黄车全量商品失败')
+      setError(err?.message || t('liveStd.k1595'))
     } finally {
       setLoading(false)
     }
@@ -257,7 +264,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
   const handleStartScrape = async (targetInput?: string) => {
     const raw = (targetInput ?? roomId).trim()
     if (!raw) {
-      setError('请输入带货直播间链接或 19 位 Room ID')
+      setError(t('liveStd.k1594'))
       return
     }
     setLoading(true)
@@ -269,7 +276,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
       }
       await fetchAnalytics(resolvedRid || raw)
     } catch (err: any) {
-      setError(err?.message || '解析或抓取失败')
+      setError(err?.message || t('liveStd.k1593'))
       setLoading(false)
     }
   }
@@ -319,11 +326,11 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
 
   const getCategoryEmoji = (category?: string) => {
     const c = category || ''
-    if (c.includes('服饰') || c.includes('女装')) return '👗'
-    if (c.includes('美妆') || c.includes('个护')) return '💄'
-    if (c.includes('食品') || c.includes('生鲜')) return '🍎'
-    if (c.includes('数码') || c.includes('家电')) return '🎧'
-    if (c.includes('家居') || c.includes('日用')) return '🧴'
+    if (c.includes('\u670d\u9970') || c.includes('\u5973\u88c5')) return '👗'
+    if (c.includes('\u7f8e\u5986') || c.includes('\u4e2a\u62a4')) return '💄'
+    if (c.includes('\u98df\u54c1') || c.includes('\u751f\u9c9c')) return '🍎'
+    if (c.includes('\u6570\u7801') || c.includes('\u5bb6\u7535')) return '🎧'
+    if (c.includes('\u5bb6\u5c45') || c.includes('\u65e5\u7528')) return '🧴'
     return '🛍️'
   }
 
@@ -381,7 +388,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
   const handleExportCsv = async () => {
     const target = roomId.trim()
     if (!target) {
-      toast.warn('请先抓取目标直播间数据后再导出')
+      toast.warn(t('liveStd.k1592'))
       return
     }
     try {
@@ -401,7 +408,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
           const j = JSON.parse(msg)
           if (j.detail) msg = j.detail
         } catch {}
-        toast.error(`导出失败: ${msg}`)
+        toast.error(t('liveStd.k1591', { v0: msg }))
         return
       }
       const blob = await res.blob()
@@ -417,7 +424,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
       document.body.removeChild(a)
       URL.revokeObjectURL(url)
     } catch (e: any) {
-      toast.error(`导出出错: ${e.message || String(e)}`)
+      toast.error(t('liveStd.k1590', { v0: e.message || String(e) }))
     } finally {
       setExporting(false)
     }
@@ -451,56 +458,56 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
         ? [
             {
               id: 'pick',
-              title: '选取带货直播间抓取商品',
-              desc: '输入直播间链接/Room ID，或从历史监控/关注主播一键抓取小黄车',
+              title: t('liveStd.k1556'),
+              desc: t('liveStd.k1589'),
               done: hasFetchedProducts,
-              badge: data?.products?.length ? `${data.products.length} 件商品` : '待抓取',
+              badge: data?.products?.length ? t('liveStd.k1588', { v0: data.products.length }) : t('liveStd.k1587'),
             },
             {
               id: 'rank',
-              title: '销量梯队筛选与爆品排行',
-              desc: '浏览 5 大核心 KPI，按 S/A/B/C 销量梯队筛选排序并透视商品详情',
+              title: t('liveStd.k1516'),
+              desc: t('liveStd.k1586'),
               done: displayProducts.length > 0,
-              badge: data?.bestsellers_count ? `爆品 ${data.bestsellers_count}` : `${displayProducts.length} 款`,
-              lockReason: '请先在第 1 步选择直播间并抓取小黄车商品榜单',
+              badge: data?.bestsellers_count ? t('liveStd.k1585', { v0: data.bestsellers_count }) : t('liveStd.k1575', { v0: displayProducts.length }),
+              lockReason: t('liveStd.k1584'),
             },
             {
               id: 'export',
-              title: '导出数据与 AI 复盘联动',
-              desc: '复核 S 级爆款与 GMV 汇总，导出 CSV 报表并一键跳转数据分析/AI 复盘',
+              title: t('liveStd.k1422'),
+              desc: t('liveStd.k1583'),
               unlocked: hasFetchedProducts,
               done: hasFetchedProducts,
-              badge: '可导出',
-              lockReason: '请先在第 1 步完成直播间商品抓取',
+              badge: t('liveStd.k1571'),
+              lockReason: t('liveStd.k1582'),
             },
           ]
         : [
             {
               id: 'pick',
-              title: '选择直播间',
-              desc: '粘贴直播间链接，或点选我关注的开播主播',
+              title: t('liveStd.k1581'),
+              desc: t('liveStd.k1580'),
               done: hasFetchedProducts,
-              badge: data?.products?.length ? `${data.products.length} 款商品` : '待选择',
+              badge: data?.products?.length ? t('liveStd.k1579', { v0: data.products.length }) : t('liveStd.k0236'),
             },
             {
               id: 'rank',
-              title: '查看热销榜单',
-              desc: '按销量和预估销售额排行，快速找出爆款商品',
+              title: t('liveStd.k1578'),
+              desc: t('liveStd.k1577'),
               done: displayProducts.length > 0,
-              badge: data?.bestsellers_count ? `爆款 ${data.bestsellers_count} 款` : `${displayProducts.length} 款`,
-              lockReason: '请先在第 1 步选择一个直播间',
+              badge: data?.bestsellers_count ? t('liveStd.k1576', { v0: data.bestsellers_count }) : t('liveStd.k1575', { v0: displayProducts.length }),
+              lockReason: t('liveStd.k1574'),
             },
             {
               id: 'export',
-              title: '导出表格',
-              desc: '查看本场热销总结，一键导出表格文件保存',
+              title: t('liveStd.k1573'),
+              desc: t('liveStd.k1572'),
               unlocked: hasFetchedProducts,
               done: hasFetchedProducts,
-              badge: '可导出',
-              lockReason: '请先在第 1 步选择直播间并加载商品榜单',
+              badge: t('liveStd.k1571'),
+              lockReason: t('liveStd.k1570'),
             },
           ],
-    [showDetails, hasFetchedProducts, data?.products?.length, data?.bestsellers_count, displayProducts.length],
+    [showDetails, hasFetchedProducts, data?.products?.length, data?.bestsellers_count, displayProducts.length, lang],
   )
 
   return (
@@ -511,8 +518,17 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800, color: 'var(--fg)' }}>
-                {showDetails ? '🛍️ 直播小黄车全量商品透视与统计 (真实数据)' : '🛍️ 直播带货热销榜'}
+                {showDetails ? t('liveStd.k1569') : t('liveStd.k1568')}
               </h2>
+              <HelpTipPopover
+                size="sm"
+                title={t('liveStd.k1567')}
+                items={[
+                  t('liveStd.k1566'),
+                  t('liveStd.k1565'),
+                  t('liveStd.k1564'),
+                ]}
+              />
               {showDetails && (
                 <span style={{
                   padding: '2px 8px',
@@ -522,7 +538,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                   background: 'rgba(59, 130, 246, 0.15)',
                   color: '#2563eb',
                 }}>
-                  官方插件 · live.cart.ranker
+                  {t('liveStd.k1563')}
                 </span>
               )}
               {data && (
@@ -536,16 +552,11 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                   border: '1px solid rgba(16, 185, 129, 0.3)',
                 }}>
                   {showDetails
-                    ? `🟢 抖音官方实时数据 (Room ID: ${data.room_id})`
-                    : `🟢 当前：${data.anchor_name || data.shop_info?.name || '已选直播间'} · ${data.total_products} 款商品`}
+                    ? t('liveStd.k1562', { v0: data.room_id })
+                    : t('liveStd.k1560', { v0: data.anchor_name || data.shop_info?.name || t('liveStd.k1561'), v1: data.total_products })}
                 </span>
               )}
             </div>
-            <p style={{ margin: '6px 0 0', fontSize: 12.5, color: 'var(--fg2)', lineHeight: 1.45 }}>
-              {showDetails
-                ? '直连抖音官方小黄车接口 · 3 步完成「选直播间抓取 → 梯队爆品排行 → CSV 导出与 AI 复盘联动」'
-                : '3 步看清直播间卖得最好的商品：选择直播间 → 查看热销榜单 → 导出表格'}
-            </p>
           </div>
 
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -564,7 +575,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                 background: 'var(--bg2)',
               }}
             >
-              🛍️ 浏览自营好物专区 ↗
+              {t('liveStd.k1559')}
             </button>
           </div>
         </div>
@@ -572,7 +583,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
 
       {/* 3 步顺序向导导航条 */}
       <StepWizardBar
-        title={showDetails ? '直播间小黄车爆品榜 · 分步选品向导' : '3 步查看直播热销榜'}
+        title={showDetails ? t('liveStd.k1558') : t('liveStd.k1557')}
         steps={wizardSteps}
         activeId={step}
         onChange={setStep}
@@ -581,16 +592,11 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
       {/* ======================================================== 第 1 步：选取带货直播间抓取商品 ======================================================== */}
       {step === 'pick' && (
         <div className="wiz-panel-stage">
-          {showDetails ? (
+          {showDetails && (
             <StepStageBanner
               stepNumber={1}
-              title="选取带货直播间抓取商品"
-              subtitle="粘贴抖音带货直播间链接或 19 位 Room ID，或从历史监控、关注开播主播中一键抓取（抓取成功后自动进入第 2 步排行）"
-            />
-          ) : (
-            <SimpleGuideBox
-              title="第 1 步 · 选择直播间"
-              tip="把抖音带货直播间的分享链接粘贴到下方点「查看热销榜」，或者直接点击下方你关注的正在开播的主播。"
+              title={t('liveStd.k1556')}
+              subtitle={t('liveStd.k1555')}
             />
           )}
 
@@ -608,8 +614,8 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                   }}
                   placeholder={
                     showDetails
-                      ? '输入目标直播间链接 (如 live.douyin.com/xxx) 或 19 位真实 Room ID...'
-                      : '粘贴抖音带货直播间分享链接...'
+                      ? t('liveStd.k1554')
+                      : t('liveStd.k1553')
                   }
                   style={{ flex: 1 }}
                   disabled={loading}
@@ -622,8 +628,8 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                   style={{ fontSize: 13, padding: '0 22px', whiteSpace: 'nowrap' }}
                 >
                   {loading
-                    ? (showDetails ? '正在全量抓取真实小黄车...' : '正在加载热销榜...')
-                    : (showDetails ? '🚀 开始全量抓取并排行' : '🔍 查看热销榜')}
+                    ? (showDetails ? t('liveStd.k1552') : t('liveStd.k1551'))
+                    : (showDetails ? t('liveStd.k1550') : t('liveStd.k1549'))}
                 </button>
               </div>
             </div>
@@ -632,7 +638,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
             {savedRooms.length > 0 && (
               <div style={{ marginTop: 14, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--fg2)', whiteSpace: 'nowrap' }}>
-                  {showDetails ? '📌 我添加的监控直播间:' : '📌 最近查看的直播间:'}
+                  {showDetails ? t('liveStd.k1548') : t('liveStd.k1547')}
                 </span>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                   {savedRooms.map((sr) => {
@@ -664,9 +670,9 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                             cursor: 'pointer',
                             fontWeight: isSelected ? 700 : 500,
                           }}
-                          title={showDetails ? `点击立即透视 ${sr.anchor_name} (${sr.room_id})` : `点击查看 ${sr.anchor_name || '该直播间'} 的热销榜`}
+                          title={showDetails ? t('liveStd.k1546', { v0: sr.anchor_name, v1: sr.room_id }) : t('liveStd.k1544', { v0: sr.anchor_name || t('liveStd.k1545') })}
                         >
-                          {showDetails ? `${sr.anchor_name} · ${sr.room_id.slice(-6)}` : (sr.anchor_name || '带货主播')}
+                          {showDetails ? `${sr.anchor_name} · ${sr.room_id.slice(-6)}` : (sr.anchor_name || t('liveStd.k1543'))}
                         </button>
                         <button
                           type="button"
@@ -682,7 +688,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                             cursor: 'pointer',
                             fontSize: 11,
                           }}
-                          title={showDetails ? '从监控列表中移除' : '移除记录'}
+                          title={showDetails ? t('liveStd.k1542') : t('liveStd.k1541')}
                         >
                           ✕
                         </button>
@@ -705,7 +711,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                 fontSize: 13,
                 lineHeight: 1.5,
               }}>
-                <strong>⚠️ {showDetails ? '抓取反馈:' : '提示:'}</strong> {error}
+                <strong>⚠️ {showDetails ? t('liveStd.k1509') : t('liveStd.k1508')}</strong> {error}
               </div>
             )}
 
@@ -722,12 +728,12 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
               }}>
                 <div style={{ fontSize: 22, marginBottom: 6 }}>⏳</div>
                 <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--fg)', marginBottom: 4 }}>
-                  {showDetails ? '正在直连抖音官方接口抓取全量小黄车商品...' : '正在获取直播间热销商品...'}
+                  {showDetails ? t('liveStd.k1540') : t('liveStd.k1539')}
                 </div>
                 <div style={{ fontSize: 12 }}>
                   {showDetails
-                    ? '系统正在自动穿透分页拉取商品清单、真实在售标价与累计成交销量，完成后将自动进入第 2 步爆品榜。'
-                    : '加载完成后将自动进入第 2 步查看热销榜单，请稍候。'}
+                    ? t('liveStd.k1538')
+                    : t('liveStd.k1537')}
                 </div>
               </div>
             )}
@@ -739,11 +745,11 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span style={{ fontSize: 16 }}>⭐</span>
                 <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: 'var(--fg)' }}>
-                  {showDetails ? `我的关注开播主播 (${followedRooms.length})` : `我关注的开播主播 (${followedRooms.length})`}
+                  {showDetails ? t('liveStd.k1536', { v0: followedRooms.length }) : t('liveStd.k1535', { v0: followedRooms.length })}
                 </h3>
                 {showDetails && (
                   <span style={{ fontSize: 12, color: 'var(--fg2)' }}>
-                    从您关注的主播中一键直通小黄车商品库
+                    {t('liveStd.k1534')}
                   </span>
                 )}
               </div>
@@ -755,13 +761,13 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                 className="btn btn-secondary"
                 style={{ fontSize: 12, padding: '5px 12px' }}
               >
-                {loadingFollowed ? '⏳ 正在刷新...' : (showDetails ? '🔄 刷新关注开播动态' : '🔄 刷新列表')}
+                {loadingFollowed ? t('liveStd.k1533') : (showDetails ? t('liveStd.k1532') : t('liveStd.k1531'))}
               </button>
             </div>
 
             {loadingFollowed && followedRooms.length === 0 ? (
               <div style={{ padding: '24px 0', textAlign: 'center', color: 'var(--fg2)', fontSize: 13 }}>
-                ⏳ 正在获取您关注的主播实时开播状态...
+                {t('liveStd.k1530')}
               </div>
             ) : followedRooms.length === 0 ? (
               <div style={{
@@ -773,9 +779,9 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                 color: 'var(--fg2)',
                 fontSize: 13,
               }}>
-                <span>当前关注的主播暂未开播。</span>
+                <span>{t('liveStd.k1529')}</span>
                 <span style={{ marginLeft: 8, color: 'var(--fg3)' }}>
-                  您可以在上方输入框直接粘贴任意带货直播间链接，或者在手机抖音关注带货主播后点击刷新。
+                  {t('liveStd.k1528')}
                 </span>
               </div>
             ) : (
@@ -817,7 +823,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                           <strong style={{ fontSize: 13, color: 'var(--fg)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {room.owner?.nickname || '关注的主播'}
+                            {room.owner?.nickname || t('liveStd.k1527')}
                           </strong>
                           <span style={{
                             padding: '1px 5px',
@@ -827,7 +833,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                             background: 'rgba(239, 68, 68, 0.15)',
                             color: '#ef4444',
                           }}>
-                            🔴 直播中
+                            {t('liveStd.k1526')}
                           </span>
                         </div>
                         <div style={{
@@ -838,11 +844,11 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                           textOverflow: 'ellipsis',
                           whiteSpace: 'nowrap',
                         }}>
-                          {room.title || '正在直播带货'}
+                          {room.title || t('liveStd.k1525')}
                         </div>
                         <div style={{ fontSize: 11, color: 'var(--fg3)', marginTop: 2 }}>
-                          👥 在线: {room.user_count || 0} 人
-                          {hasGoods && <span style={{ marginLeft: 6, color: '#10b981', fontWeight: 600 }}>🛍️ 挂车在售</span>}
+                          {t('liveStd.k1524')} {room.user_count || 0} {t('liveStd.k1194')}
+                          {hasGoods && <span style={{ marginLeft: 6, color: '#10b981', fontWeight: 600 }}>{t('liveStd.k1523')}</span>}
                         </div>
                       </div>
 
@@ -861,7 +867,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                           flexShrink: 0,
                         }}
                       >
-                        {showDetails ? '🛒 透视小黄车' : '🛒 看热销榜'}
+                        {showDetails ? t('liveStd.k1522') : t('liveStd.k1521')}
                       </button>
                     </div>
                   )
@@ -879,13 +885,13 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
             onChange={setStep}
             pendingHint={
               showDetails
-                ? '请输入带货直播间链接/Room ID 并点击「开始全量抓取并排行」，或点击关注主播一键透视'
-                : '粘贴带货直播间链接点「查看热销榜」，或点击上方关注的开播主播'
+                ? t('liveStd.k1520')
+                : t('liveStd.k1519')
             }
             readyHint={
               showDetails
-                ? `已抓取 Room ${data?.room_id} 共 ${data?.products?.length ?? 0} 件在售商品，可进入第 2 步查看爆品排行`
-                : `已加载 ${data?.products?.length ?? 0} 款热销商品，点击下一步查看排行榜`
+                ? t('liveStd.k1518', { v0: data?.room_id, v1: data?.products?.length ?? 0 })
+                : t('liveStd.k1517', { v0: data?.products?.length ?? 0 })
             }
           />
         </div>
@@ -897,8 +903,8 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
           {showDetails ? (
             <StepStageBanner
               stepNumber={2}
-              title="销量梯队筛选与爆品排行"
-              subtitle="结合 5 大核心指标与 S/A/B/C 销量梯队快速定位爆款，点击任意商品即可打开 3 页签官方规格详情"
+              title={t('liveStd.k1516')}
+              subtitle={t('liveStd.k1515')}
               actions={
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                   <button
@@ -910,7 +916,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                       if (data?.room_id) void fetchAnalytics(data.room_id)
                     }}
                   >
-                    {loading ? '⏳ 刷新中...' : '🔄 重新抓取本场'}
+                    {loading ? t('liveStd.k1512') : t('liveStd.k1514')}
                   </button>
                   <button
                     type="button"
@@ -918,50 +924,44 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                     style={{ fontSize: 12, padding: '5px 12px' }}
                     onClick={() => setStep('pick')}
                   >
-                    ← 更换直播间
+                    {t('liveStd.k1513')}
                   </button>
                 </div>
               }
             />
           ) : (
-            <SimpleGuideBox
-              title="第 2 步 · 查看热销榜单"
-              tip="商品已按销量从高到低排好，可以按爆款梯队筛选，点击任意商品查看详情，也可以直接导出表格。"
-              action={
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                  {data && (
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      style={{ fontSize: 12, padding: '5px 12px', background: '#10b981', borderColor: '#10b981', opacity: exporting ? 0.7 : 1 }}
-                      disabled={exporting}
-                      onClick={() => void handleExportCsv()}
-                    >
-                      {exporting ? '⏳ 导出中...' : '📥 导出表格'}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    style={{ fontSize: 12, padding: '5px 12px' }}
-                    disabled={loading || !data?.room_id}
-                    onClick={() => {
-                      if (data?.room_id) void fetchAnalytics(data.room_id)
-                    }}
-                  >
-                    {loading ? '⏳ 刷新中...' : '🔄 刷新数据'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    style={{ fontSize: 12, padding: '5px 12px' }}
-                    onClick={() => setStep('pick')}
-                  >
-                    ← 换直播间
-                  </button>
-                </div>
-              }
-            />
+            <div className="hstack" style={{ justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+              {data && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ fontSize: 12, padding: '5px 12px', background: '#10b981', borderColor: '#10b981', opacity: exporting ? 0.7 : 1 }}
+                  disabled={exporting}
+                  onClick={() => void handleExportCsv()}
+                >
+                  {exporting ? t('liveStd.k1448') : t('liveStd.k1386')}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ fontSize: 12, padding: '5px 12px' }}
+                disabled={loading || !data?.room_id}
+                onClick={() => {
+                  if (data?.room_id) void fetchAnalytics(data.room_id)
+                }}
+              >
+                {loading ? t('liveStd.k1512') : t('liveStd.k1511')}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ fontSize: 12, padding: '5px 12px' }}
+                onClick={() => setStep('pick')}
+              >
+                {t('liveStd.k1510')}
+              </button>
+            </div>
           )}
 
           {error && (
@@ -973,7 +973,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
               color: '#ef4444',
               fontSize: 13,
             }}>
-              <strong>⚠️ {showDetails ? '抓取反馈:' : '提示:'}</strong> {error}
+              <strong>⚠️ {showDetails ? t('liveStd.k1509') : t('liveStd.k1508')}</strong> {error}
             </div>
           )}
 
@@ -981,19 +981,19 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
             <div className="card" style={{ padding: 50, textAlign: 'center', color: 'var(--fg2)' }}>
               <div style={{ fontSize: 30, marginBottom: 10 }}>⏳</div>
               <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--fg)', marginBottom: 6 }}>
-                {showDetails ? '正在直连抖音官方接口刷新小黄车商品...' : '正在刷新直播间热销商品...'}
+                {showDetails ? t('liveStd.k1507') : t('liveStd.k1506')}
               </div>
               <div style={{ fontSize: 12.5 }}>
                 {showDetails
-                  ? '系统正在自动穿透分页拉取商品清单、真实在售标价与累计成交销量，请稍候。'
-                  : '请稍候，马上为你展示最新销量排行。'}
+                  ? t('liveStd.k1505')
+                  : t('liveStd.k1504')}
               </div>
             </div>
           ) : !data ? (
             <div className="card" style={{ padding: 40, textAlign: 'center', color: 'var(--fg2)' }}>
               <div style={{ fontSize: 32, marginBottom: 8 }}>🔍</div>
               <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--fg)', marginBottom: 6 }}>
-                {showDetails ? '尚未抓取直播间小黄车数据' : '还没有加载直播间商品数据'}
+                {showDetails ? t('liveStd.k1503') : t('liveStd.k1502')}
               </div>
               <button
                 type="button"
@@ -1001,7 +1001,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                 style={{ fontSize: 12, padding: '6px 14px', marginTop: 8 }}
                 onClick={() => setStep('pick')}
               >
-                {showDetails ? '返回第 1 步选取带货直播间' : '返回第 1 步选择直播间'}
+                {showDetails ? t('liveStd.k1501') : t('liveStd.k1500')}
               </button>
             </div>
           ) : (
@@ -1023,7 +1023,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                   <strong style={{ color: 'var(--fg)', fontSize: 13.5 }}>
-                    🎙️ {data.anchor_name || data.shop_info?.name || '当前带货直播间'}
+                    🎙️ {data.anchor_name || data.shop_info?.name || t('liveStd.k1499')}
                   </strong>
                   {showDetails && (
                     <span style={{ color: 'var(--fg2)' }}>
@@ -1031,11 +1031,11 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                     </span>
                   )}
                   {data.shop_info?.score && (
-                    <span style={{ color: 'var(--fg3)' }}>店铺口碑分: {data.shop_info.score}</span>
+                    <span style={{ color: 'var(--fg3)' }}>{t('liveStd.k1498')} {data.shop_info.score}</span>
                   )}
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--fg2)' }}>
-                  在售 <strong>{data.total_products}</strong> 款 · 爆款 <strong>{data.bestsellers_count}</strong> 款 · {showDetails ? '预估 GMV' : '预估销售额'} <strong style={{ color: '#10b981' }}>{data.total_gmv_str}</strong>
+                  {t('liveStd.k1497')} <strong>{data.total_products}</strong> {t('liveStd.k1496')} <strong>{data.bestsellers_count}</strong> {t('liveStd.k1495')} {showDetails ? t('liveStd.k1494') : t('liveStd.k1356')} <strong style={{ color: '#10b981' }}>{data.total_gmv_str}</strong>
                 </div>
               </div>
 
@@ -1047,70 +1047,70 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
               }}>
                 <div className="card" style={{ padding: 18 }}>
                   <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 4 }}>
-                    {showDetails ? '📦 小黄车在售商品总数' : '📦 在售商品'}
+                    {showDetails ? t('liveStd.k1493') : t('liveStd.k1492')}
                   </div>
                   <div style={{ fontSize: 24, fontWeight: 800, color: 'var(--fg)' }}>
-                    {data.total_products} <span style={{ fontSize: 13, fontWeight: 500 }}>件</span>
+                    {data.total_products} <span style={{ fontSize: 13, fontWeight: 500 }}>{t('liveStd.k1491')}</span>
                   </div>
                   {showDetails && (
                     <div style={{ fontSize: 11, color: 'var(--fg3)', marginTop: 4 }}>
-                      全量分页扫描 · 真实在售款数
+                      {t('liveStd.k1490')}
                     </div>
                   )}
                 </div>
 
                 <div className="card" style={{ padding: 18 }}>
                   <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 4 }}>
-                    {showDetails ? '🔥 全场累计总销量' : '🔥 累计总销量'}
+                    {showDetails ? t('liveStd.k1489') : t('liveStd.k1488')}
                   </div>
                   <div style={{ fontSize: 24, fontWeight: 800, color: '#ef4444' }}>
                     {data.total_sales_str}
                   </div>
                   {showDetails && (
                     <div style={{ fontSize: 11, color: 'var(--fg3)', marginTop: 4 }}>
-                      小黄车在售商品历史累积成交
+                      {t('liveStd.k1487')}
                     </div>
                   )}
                 </div>
 
                 <div className="card" style={{ padding: 18 }}>
                   <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 4 }}>
-                    {showDetails ? '💰 预估带货总额 (GMV)' : '💰 预估销售额'}
+                    {showDetails ? t('liveStd.k1486') : t('liveStd.k1485')}
                   </div>
                   <div style={{ fontSize: 24, fontWeight: 800, color: '#10b981' }}>
                     {data.total_gmv_str}
                   </div>
                   {showDetails && (
                     <div style={{ fontSize: 11, color: 'var(--fg3)', marginTop: 4 }}>
-                      基于现标价与销量的加权总成交
+                      {t('liveStd.k1484')}
                     </div>
                   )}
                 </div>
 
                 <div className="card" style={{ padding: 18 }}>
                   <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 4 }}>
-                    {showDetails ? '🌟 核心爆款单品数' : '🌟 热销爆款'}
+                    {showDetails ? t('liveStd.k1483') : t('liveStd.k1482')}
                   </div>
                   <div style={{ fontSize: 24, fontWeight: 800, color: '#f59e0b' }}>
-                    {data.bestsellers_count} <span style={{ fontSize: 13, fontWeight: 500 }}>款</span>
+                    {data.bestsellers_count} <span style={{ fontSize: 13, fontWeight: 500 }}>{t('liveStd.k1405')}</span>
                   </div>
                   {showDetails && (
                     <div style={{ fontSize: 11, color: 'var(--fg3)', marginTop: 4 }}>
-                      单品销量突破 1000 件
+                      {t('liveStd.k1481')}
                     </div>
                   )}
                 </div>
 
                 <div className="card" style={{ padding: 18 }}>
                   <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 4 }}>
-                    {showDetails ? '🏷️ 商品平均客单价' : '🏷️ 平均单价'}
+                    {showDetails ? t('liveStd.k1480') : t('liveStd.k1479')}
                   </div>
                   <div style={{ fontSize: 24, fontWeight: 800, color: '#8b5cf6' }}>
                     {data.avg_price_str}
                   </div>
                   {showDetails && (
                     <div style={{ fontSize: 11, color: 'var(--fg3)', marginTop: 4 }}>
-                      全店挂车有效单价均值
+                      {t('liveStd.k1478')}
                     </div>
                   )}
                 </div>
@@ -1129,22 +1129,22 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                   {/* 排序方式 */}
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--fg2)' }}>
-                      {showDetails ? '排序规则:' : '排序:'}
+                      {showDetails ? t('liveStd.k1477') : t('liveStd.k1476')}
                     </span>
                     {(showDetails
                       ? [
-                          { key: 'sales_desc', label: '🔥 销量从高到低 (TOP 1..N)' },
-                          { key: 'gmv_desc', label: '💰 预估销售额最高' },
-                          { key: 'price_desc', label: '💵 单价从高到低' },
-                          { key: 'price_asc', label: '🏷️ 单价从低到高' },
-                          { key: 'cart_index', label: '📑 小黄车原序' },
+                          { key: 'sales_desc', label: t('liveStd.k1475') },
+                          { key: 'gmv_desc', label: t('liveStd.k1474') },
+                          { key: 'price_desc', label: t('liveStd.k1473') },
+                          { key: 'price_asc', label: t('liveStd.k1472') },
+                          { key: 'cart_index', label: t('liveStd.k1471') },
                         ]
                       : [
-                          { key: 'sales_desc', label: '🔥 销量最高' },
-                          { key: 'gmv_desc', label: '💰 销售额最高' },
-                          { key: 'price_desc', label: '💵 价格高到低' },
-                          { key: 'price_asc', label: '🏷️ 价格低到高' },
-                          { key: 'cart_index', label: '📑 默认顺序' },
+                          { key: 'sales_desc', label: t('liveStd.k1470') },
+                          { key: 'gmv_desc', label: t('liveStd.k1469') },
+                          { key: 'price_desc', label: t('liveStd.k1468') },
+                          { key: 'price_asc', label: t('liveStd.k1467') },
+                          { key: 'cart_index', label: t('liveStd.k1466') },
                         ]
                     ).map((s) => (
                       <button
@@ -1177,7 +1177,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                         setSearchKeyword(e.target.value)
                         setCurrentPage(1)
                       }}
-                      placeholder={showDetails ? '搜索商品标题 / 店铺 / ID...' : '搜索商品名称或店铺...'}
+                      placeholder={showDetails ? t('liveStd.k1465') : t('liveStd.k1464')}
                       style={{ width: 220, padding: '6px 12px', fontSize: 12 }}
                     />
                   </div>
@@ -1193,22 +1193,22 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                   borderTop: '1px solid var(--line)',
                 }}>
                   <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--fg2)' }}>
-                    {showDetails ? '梯队筛选:' : '热度筛选:'}
+                    {showDetails ? t('liveStd.k1463') : t('liveStd.k1462')}
                   </span>
                   {(showDetails
                     ? [
-                        { key: 'all', label: `全部商品 (${data.total_products})` },
-                        { key: 'S', label: `🔴 超级爆款 (销量 ≥ 1万 · ${tierCounts.S})` },
-                        { key: 'A', label: `🟠 主力热销 (销量 ≥ 3000 · ${tierCounts.A})` },
-                        { key: 'B', label: `🔵 潜力推荐 (销量 ≥ 800 · ${tierCounts.B})` },
-                        { key: 'C', label: `⚪ 常规平销 (< 800 · ${tierCounts.C})` },
+                        { key: 'all', label: t('liveStd.k1461', { v0: data.total_products }) },
+                        { key: 'S', label: t('liveStd.k1460', { v0: tierCounts.S }) },
+                        { key: 'A', label: t('liveStd.k1459', { v0: tierCounts.A }) },
+                        { key: 'B', label: t('liveStd.k1458', { v0: tierCounts.B }) },
+                        { key: 'C', label: t('liveStd.k1457', { v0: tierCounts.C }) },
                       ]
                     : [
-                        { key: 'all', label: `全部 (${data.total_products})` },
-                        { key: 'S', label: `🔴 超级爆款 (${tierCounts.S})` },
-                        { key: 'A', label: `🟠 主力热销 (${tierCounts.A})` },
-                        { key: 'B', label: `🔵 潜力推荐 (${tierCounts.B})` },
-                        { key: 'C', label: `⚪ 常规 (${tierCounts.C})` },
+                        { key: 'all', label: t('liveStd.k1456', { v0: data.total_products }) },
+                        { key: 'S', label: t('liveStd.k1455', { v0: tierCounts.S }) },
+                        { key: 'A', label: t('liveStd.k1454', { v0: tierCounts.A }) },
+                        { key: 'B', label: t('liveStd.k1453', { v0: tierCounts.B }) },
+                        { key: 'C', label: t('liveStd.k1452', { v0: tierCounts.C }) },
                       ]
                   ).map((tier) => (
                     <button
@@ -1233,7 +1233,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                     </button>
                   ))}
                   <span style={{ fontSize: 11, color: 'var(--fg3)', marginLeft: 'auto' }}>
-                    共 <strong>{totalItems}</strong> 款商品
+                    {t('liveStd.k0011')} <strong>{totalItems}</strong> {t('liveStd.k1451')}
                   </span>
                 </div>
               </div>
@@ -1250,8 +1250,8 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                 }}>
                   <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
                     {showDetails
-                      ? `🏆 小黄车真实商品销量排行数据表 (${displayProducts.length} 款 · 点击任意行查看详情)`
-                      : `🏆 热销商品榜 (${displayProducts.length} 款)`}
+                      ? t('liveStd.k1450', { v0: displayProducts.length })
+                      : t('liveStd.k1449', { v0: displayProducts.length })}
                   </h3>
 
                   <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -1269,10 +1269,10 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                           opacity: exporting ? 0.7 : 1,
                         }}
                       >
-                        {exporting ? '⏳ 导出中...' : '📥 导出表格'}
+                        {exporting ? t('liveStd.k1448') : t('liveStd.k1386')}
                       </button>
                     )}
-                    <span style={{ fontSize: 12, color: 'var(--fg2)' }}>每页显示:</span>
+                    <span style={{ fontSize: 12, color: 'var(--fg2)' }}>{t('liveStd.k1447')}</span>
                     {[20, 50, 100, 0].map((sz) => (
                       <button
                         key={sz}
@@ -1292,7 +1292,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                           color: pageSize === sz ? '#fff' : 'var(--fg2)',
                         }}
                       >
-                        {sz === 0 ? '全部' : `${sz} 条`}
+                        {sz === 0 ? t('liveStd.k0819') : t('liveStd.k1446', { v0: sz })}
                       </button>
                     ))}
                   </div>
@@ -1300,22 +1300,22 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
 
                 {paginatedList.length === 0 ? (
                   <div style={{ padding: 60, textAlign: 'center', color: 'var(--fg2)' }}>
-                    暂无匹配商品。您可以清空筛选词或切换梯队后重新查看。
+                    {t('liveStd.k1445')}
                   </div>
                 ) : (
                   <div style={{ overflowX: 'auto' }}>
                     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, textAlign: 'left' }}>
                       <thead>
                         <tr style={{ borderBottom: '1px solid var(--line)', background: 'var(--bg3)', height: 38, color: 'var(--fg2)' }}>
-                          <th style={{ padding: '8px 12px', width: 70, textAlign: 'center' }}>排名</th>
-                          <th style={{ padding: '8px 10px', width: 70 }}>主图</th>
-                          <th style={{ padding: '8px 10px' }}>{showDetails ? '商品信息 (标题 / ID)' : '商品名称'}</th>
-                          <th style={{ padding: '8px 10px', textAlign: 'right', width: 100 }}>售价</th>
-                          <th style={{ padding: '8px 10px', textAlign: 'right', width: 120 }}>{showDetails ? '累计销量' : '预估销量'}</th>
-                          <th style={{ padding: '8px 10px', textAlign: 'right', width: 130 }}>{showDetails ? '预估销售额 (GMV)' : '预估销售额'}</th>
-                          {showDetails && <th style={{ padding: '8px 10px', width: 90, textAlign: 'center' }}>库存状态</th>}
-                          {showDetails && <th style={{ padding: '8px 10px', width: 120 }}>所属店铺</th>}
-                          <th style={{ padding: '8px 12px', width: 140, textAlign: 'right' }}>操作</th>
+                          <th style={{ padding: '8px 12px', width: 70, textAlign: 'center' }}>{t('liveStd.k1444')}</th>
+                          <th style={{ padding: '8px 10px', width: 70 }}>{t('liveStd.k1443')}</th>
+                          <th style={{ padding: '8px 10px' }}>{showDetails ? t('liveStd.k1442') : t('liveStd.k1441')}</th>
+                          <th style={{ padding: '8px 10px', textAlign: 'right', width: 100 }}>{t('liveStd.k1398')}</th>
+                          <th style={{ padding: '8px 10px', textAlign: 'right', width: 120 }}>{showDetails ? t('liveStd.k1357') : t('liveStd.k1440')}</th>
+                          <th style={{ padding: '8px 10px', textAlign: 'right', width: 130 }}>{showDetails ? t('liveStd.k1439') : t('liveStd.k1356')}</th>
+                          {showDetails && <th style={{ padding: '8px 10px', width: 90, textAlign: 'center' }}>{t('liveStd.k1438')}</th>}
+                          {showDetails && <th style={{ padding: '8px 10px', width: 120 }}>{t('liveStd.k1437')}</th>}
+                          <th style={{ padding: '8px 12px', width: 140, textAlign: 'right' }}>{t('liveStd.k1436')}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1409,8 +1409,8 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                                 {showDetails ? (
                                   <div style={{ fontSize: 11, color: 'var(--fg3)', display: 'flex', gap: 10 }}>
                                     <span>ID: <code>{p.product_id}</code></span>
-                                    <span>序号: #{p.cart_index}</span>
-                                    {p.category && <span>类目: {p.category}</span>}
+                                    <span>{t('liveStd.k1435')}{p.cart_index}</span>
+                                    {p.category && <span>{t('liveStd.k1434')} {p.category}</span>}
                                   </div>
                                 ) : (
                                   (p.shop_name || p.category) && (
@@ -1471,9 +1471,9 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                                     }}
                                     className="btn btn-secondary"
                                     style={{ padding: '4px 8px', fontSize: 11 }}
-                                    title={showDetails ? '查看商品真实规格与图文参数' : '查看商品详情'}
+                                    title={showDetails ? t('liveStd.k1433') : t('liveStd.k1432')}
                                   >
-                                    {showDetails ? '详情' : '查看详情'}
+                                    {showDetails ? t('liveStd.k1431') : t('liveStd.k1430')}
                                   </button>
                                   <a
                                     href={safeExternalUrl(getPcMallUrl(p.title))}
@@ -1489,9 +1489,9 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                                       alignItems: 'center',
                                       gap: 2,
                                     }}
-                                    title="在电脑端抖音商城中直达该商品购买页面"
+                                    title={t('liveStd.k1429')}
                                   >
-                                    直达 ↗
+                                    {t('liveStd.k1428')}
                                   </a>
                                 </div>
                               </td>
@@ -1516,7 +1516,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                     gap: 10,
                   }}>
                     <div style={{ fontSize: 12, color: 'var(--fg2)' }}>
-                      第 <strong>{currentPage}</strong> / {totalPages} 页 (共 {totalItems} 款商品)
+                      {t('liveStd.k1153')} <strong>{currentPage}</strong> / {totalPages} {t('liveStd.k1427')} {totalItems} {t('liveStd.k1426')}
                     </div>
 
                     <div style={{ display: 'flex', gap: 6 }}>
@@ -1527,7 +1527,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                         className="btn btn-secondary"
                         style={{ fontSize: 11, padding: '4px 10px' }}
                       >
-                        上一页
+                        {t('liveStd.k0988')}
                       </button>
 
                       {Array.from({ length: Math.min(5, totalPages) }, (_, i) => {
@@ -1565,7 +1565,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                         className="btn btn-secondary"
                         style={{ fontSize: 11, padding: '4px 10px' }}
                       >
-                        下一页
+                        {t('liveStd.k0987')}
                       </button>
                     </div>
                   </div>
@@ -1578,11 +1578,11 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
             steps={wizardSteps}
             activeId={step}
             onChange={setStep}
-            pendingHint="当前筛选条件下无匹配商品，可清空关键词或切换「全部」查看"
+            pendingHint={t('liveStd.k1425')}
             readyHint={
               showDetails
-                ? `已锁定 ${displayProducts.length} 款商品榜单，可前往第 3 步导出 CSV 或联动 AI 复盘`
-                : `共找到 ${displayProducts.length} 款商品，点击下一步导出表格`
+                ? t('liveStd.k1424', { v0: displayProducts.length })
+                : t('liveStd.k1423', { v0: displayProducts.length })
             }
           />
         </div>
@@ -1594,8 +1594,8 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
           {showDetails ? (
             <StepStageBanner
               stepNumber={3}
-              title="导出数据与 AI 复盘联动"
-              subtitle="汇总本场带货 S 级爆品与 GMV 洞察，一键导出全量 CSV 报表，或直接跳转小黄车数据分析 / AI 带货复盘报告"
+              title={t('liveStd.k1422')}
+              subtitle={t('liveStd.k1421')}
               actions={
                 data ? (
                   <button
@@ -1611,40 +1611,34 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                       opacity: exporting ? 0.7 : 1,
                     }}
                   >
-                    {exporting ? '⏳ 正在导出...' : '📥 导出全量商品 CSV'}
+                    {exporting ? t('liveStd.k1419') : t('liveStd.k1420')}
                   </button>
                 ) : undefined
               }
             />
-          ) : (
-            <SimpleGuideBox
-              title="第 3 步 · 导出表格"
-              tip="点击「导出表格」即可把本场热销商品保存为表格文件，直接用 Excel 或 WPS 打开查看与分享。"
-              action={
-                data ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleExportCsv()}
-                    disabled={exporting}
-                    className="btn btn-primary"
-                    style={{
-                      fontSize: 12,
-                      padding: '6px 14px',
-                      background: '#10b981',
-                      borderColor: '#10b981',
-                      opacity: exporting ? 0.7 : 1,
-                    }}
-                  >
-                    {exporting ? '⏳ 正在导出...' : '📥 导出表格'}
-                  </button>
-                ) : undefined
-              }
-            />
-          )}
+          ) : data ? (
+            <div className="hstack" style={{ justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => void handleExportCsv()}
+                disabled={exporting}
+                className="btn btn-primary"
+                style={{
+                  fontSize: 12,
+                  padding: '6px 14px',
+                  background: '#10b981',
+                  borderColor: '#10b981',
+                  opacity: exporting ? 0.7 : 1,
+                }}
+              >
+                {exporting ? t('liveStd.k1419') : t('liveStd.k1386')}
+              </button>
+            </div>
+          ) : null}
 
           {!data ? (
             <div className="card" style={{ padding: 40, textAlign: 'center', color: 'var(--fg2)' }}>
-              {showDetails ? '尚未抓取直播间商品数据，请先返回第 1 步完成抓取。' : '还没有加载直播间商品数据，请先返回第 1 步选择直播间。'}
+              {showDetails ? t('liveStd.k1418') : t('liveStd.k1417')}
             </div>
           ) : (
             <>
@@ -1653,10 +1647,10 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
                   <div>
                     <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: 'var(--fg)' }}>
-                      {showDetails ? '✨ 本场带货核心洞察与 S 级爆品速览' : '✨ 本场热销总结与爆款速览'}
+                      {showDetails ? t('liveStd.k1416') : t('liveStd.k1415')}
                     </h3>
                     <div style={{ fontSize: 12, color: 'var(--fg2)', marginTop: 4 }}>
-                      主播 / 店铺：<strong>{data.anchor_name || data.shop_info?.name || '带货直播间'}</strong>
+                      {t('liveStd.k1414')}<strong>{data.anchor_name || data.shop_info?.name || t('liveStd.k1413')}</strong>
                       {showDetails && (
                         <>
                           {' '}· Room ID: <code>{data.room_id}</code>
@@ -1671,29 +1665,29 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                       style={{ fontSize: 12, padding: '5px 12px' }}
                       onClick={() => handleCopy(data.room_id, 'handoff_room')}
                     >
-                      {copiedId === 'handoff_room' ? '✓ 已复制 Room ID' : '📋 复制 Room ID 供下游分析'}
+                      {copiedId === 'handoff_room' ? t('liveStd.k1412') : t('liveStd.k1411')}
                     </button>
                   )}
                 </div>
 
                 {/* GMV & 梯队分布摘要 */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: 10, marginBottom: 16 }}>
+                <div className="grid equal-4" style={{ gap: 10, marginBottom: 16 }}>
                   <div style={{ padding: '12px 14px', borderRadius: 8, background: 'var(--bg2)', border: '1px solid var(--line)' }}>
-                    <div style={{ fontSize: 11.5, color: 'var(--fg3)' }}>{showDetails ? '预估带货总额 (GMV)' : '预估销售额'}</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--fg3)' }}>{showDetails ? t('liveStd.k1410') : t('liveStd.k1356')}</div>
                     <div style={{ fontSize: 20, fontWeight: 800, color: '#10b981', marginTop: 2 }}>{data.total_gmv_str}</div>
                   </div>
                   <div style={{ padding: '12px 14px', borderRadius: 8, background: 'var(--bg2)', border: '1px solid var(--line)' }}>
-                    <div style={{ fontSize: 11.5, color: 'var(--fg3)' }}>{showDetails ? '全场累计总销量' : '累计总销量'}</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--fg3)' }}>{showDetails ? t('liveStd.k1409') : t('liveStd.k1408')}</div>
                     <div style={{ fontSize: 20, fontWeight: 800, color: '#ef4444', marginTop: 2 }}>{data.total_sales_str}</div>
                   </div>
                   <div style={{ padding: '12px 14px', borderRadius: 8, background: 'var(--bg2)', border: '1px solid var(--line)' }}>
-                    <div style={{ fontSize: 11.5, color: 'var(--fg3)' }}>{showDetails ? '在售 / 核心爆款' : '在售 / 爆款商品'}</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--fg3)' }}>{showDetails ? t('liveStd.k1407') : t('liveStd.k1406')}</div>
                     <div style={{ fontSize: 20, fontWeight: 800, color: '#f59e0b', marginTop: 2 }}>
-                      {data.total_products} / {data.bestsellers_count} 款
+                      {data.total_products} / {data.bestsellers_count} {t('liveStd.k1405')}
                     </div>
                   </div>
                   <div style={{ padding: '12px 14px', borderRadius: 8, background: 'var(--bg2)', border: '1px solid var(--line)' }}>
-                    <div style={{ fontSize: 11.5, color: 'var(--fg3)' }}>{showDetails ? '梯队分布 (S / A / B / C)' : '热度分布'}</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--fg3)' }}>{showDetails ? t('liveStd.k1404') : t('liveStd.k1403')}</div>
                     <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--fg)', marginTop: 6 }}>
                       🔴{tierCounts.S} · 🟠{tierCounts.A} · 🔵{tierCounts.B} · ⚪{tierCounts.C}
                     </div>
@@ -1703,8 +1697,8 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                 {/* Top S 级 / TOP 爆款速览列表 */}
                 <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--fg)', marginBottom: 8 }}>
                   🔥 {showDetails
-                    ? `${tierCounts.S > 0 ? `S 级超级爆品 TOP ${topHighlightProducts.length}` : `头部销量单品 TOP ${topHighlightProducts.length}`}（点击可查看官方规格弹窗）`
-                    : `本场热销爆款 TOP ${topHighlightProducts.length}（点击查看详情）`}
+                    ? t('liveStd.k1400', { v0: tierCounts.S > 0 ? t('liveStd.k1402', { v0: topHighlightProducts.length }) : t('liveStd.k1401', { v0: topHighlightProducts.length }) })
+                    : t('liveStd.k1399', { v0: topHighlightProducts.length })}
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 10 }}>
                   {topHighlightProducts.map((p) => (
@@ -1757,9 +1751,9 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                           </span>
                         </div>
                         <div style={{ fontSize: 11.5, color: 'var(--fg2)', display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                          <span>售价 <strong>{p.price_str}</strong></span>
-                          <span style={{ color: '#ef4444', fontWeight: 700 }}>销量 {p.sales_str}</span>
-                          <span style={{ color: '#10b981', fontWeight: 700 }}>{showDetails ? 'GMV' : '销售额'} {p.gmv_str}</span>
+                          <span>{t('liveStd.k1398')} <strong>{p.price_str}</strong></span>
+                          <span style={{ color: '#ef4444', fontWeight: 700 }}>{t('liveStd.k1397')} {p.sales_str}</span>
+                          <span style={{ color: '#10b981', fontWeight: 700 }}>{showDetails ? 'GMV' : t('liveStd.k1396')} {p.gmv_str}</span>
                         </div>
                       </div>
                     </div>
@@ -1772,17 +1766,17 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                 <div className="card" style={{ padding: 20, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 12 }}>
                   <div>
                     <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--fg)', marginBottom: 6 }}>
-                      {showDetails ? '📥 导出全量商品销售报表 (CSV)' : '📥 导出商品表格'}
+                      {showDetails ? t('liveStd.k1387') : t('liveStd.k1395')}
                     </div>
                     <p style={{ margin: 0, fontSize: 12.5, color: 'var(--fg2)', lineHeight: 1.55 }}>
                       {showDetails ? (
                         <>
-                          将当前直播间（Room ID: <code>{data.room_id}</code>）全量 <strong>{data.total_products}</strong>{' '}
-                          款商品的售价、累计销量、预估 GMV、梯队标签与店铺信息导出为标准 UTF-8 CSV，可直接导入 Excel / BI 表格二次加工。
+                          {t('liveStd.k1394')} <code>{data.room_id}</code>{t('liveStd.k1393')} <strong>{data.total_products}</strong>{' '}
+                          {t('liveStd.k1392')}
                         </>
                       ) : (
                         <>
-                          将本场全部 <strong>{data.total_products}</strong> 款热销商品的名称、售价、销量和预估销售额保存为表格文件，可直接用 Excel 或 WPS 打开。
+                          {t('liveStd.k1391')} <strong>{data.total_products}</strong> {t('liveStd.k1390')}
                         </>
                       )}
                     </p>
@@ -1802,8 +1796,8 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                       }}
                     >
                       {exporting
-                        ? (showDetails ? '⏳ 正在导出真实商品表...' : '⏳ 正在导出表格...')
-                        : (showDetails ? '📥 导出全量商品销售报表 (CSV)' : '📥 导出表格')}
+                        ? (showDetails ? t('liveStd.k1389') : t('liveStd.k1388'))
+                        : (showDetails ? t('liveStd.k1387') : t('liveStd.k1386'))}
                     </button>
                   </div>
                 </div>
@@ -1811,12 +1805,12 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                 <div className="card" style={{ padding: 20, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 12 }}>
                   <div>
                     <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--fg)', marginBottom: 6 }}>
-                      {showDetails ? '📈 联动 · 小黄车数据分析' : '📈 查看直播数据分析'}
+                      {showDetails ? t('liveStd.k1385') : t('liveStd.k1384')}
                     </div>
                     <p style={{ margin: 0, fontSize: 12.5, color: 'var(--fg2)', lineHeight: 1.55 }}>
                       {showDetails
-                        ? '前往「带货综合分析」工作台，结合实时在线人数曲线、弹幕互动速率与礼物转化趋势，交叉诊断本场爆品的流量承接与成交拐点。'
-                        : '查看本场直播的人气变化、互动情况和销售趋势，了解什么时候卖得最好。'}
+                        ? t('liveStd.k1383')
+                        : t('liveStd.k1382')}
                     </p>
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -1828,7 +1822,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                         window.location.hash = '#/plugins/commerce.insights.suite?tab=analytics'
                       }}
                     >
-                      {showDetails ? '前往小黄车数据分析 ↗' : '去查看数据分析 ↗'}
+                      {showDetails ? t('liveStd.k1381') : t('liveStd.k1380')}
                     </button>
                   </div>
                 </div>
@@ -1836,12 +1830,12 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                 <div className="card" style={{ padding: 20, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 12 }}>
                   <div>
                     <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--fg)', marginBottom: 6 }}>
-                      {showDetails ? '📊 联动 · AI 带货复盘报告' : '📊 生成 AI 复盘报告'}
+                      {showDetails ? t('liveStd.k1379') : t('liveStd.k1378')}
                     </div>
                     <p style={{ margin: 0, fontSize: 12.5, color: 'var(--fg2)', lineHeight: 1.55 }}>
                       {showDetails
-                        ? '一键进入「AI 复盘诊断周报」，由大模型结合选品梯队结构、高转化卖点与场观数据自动生成结构化复盘诊断报告与优化建议。'
-                        : '让 AI 帮你总结这场直播的爆品卖点和改进建议，一键生成易读的复盘报告。'}
+                        ? t('liveStd.k1377')
+                        : t('liveStd.k1376')}
                     </p>
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -1853,7 +1847,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                         window.location.hash = '#/plugins/commerce.insights.suite?tab=reports'
                       }}
                     >
-                      {showDetails ? '前往 AI 带货复盘报告 ↗' : '去生成 AI 复盘 ↗'}
+                      {showDetails ? t('liveStd.k1375') : t('liveStd.k1374')}
                     </button>
                   </div>
                 </div>
@@ -1867,8 +1861,8 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
             onChange={setStep}
             readyHint={
               showDetails
-                ? '本场小黄车爆品分析已完成，可导出 CSV 或一键进入数据分析与 AI 复盘'
-                : '可以点击上方「导出表格」保存数据，或换一个直播间继续查看'
+                ? t('liveStd.k1373')
+                : t('liveStd.k1372')
             }
             finishAction={
               <button
@@ -1877,7 +1871,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                 style={{ fontSize: 12, padding: '6px 14px' }}
                 onClick={() => setStep('pick')}
               >
-                {showDetails ? '🔄 抓取下一个直播间' : '🔄 查看下一个直播间'}
+                {showDetails ? t('liveStd.k1371') : t('liveStd.k1370')}
               </button>
             }
           />
@@ -1922,7 +1916,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <span style={{ fontSize: 18 }}>🛍️</span>
                 <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: 'var(--fg)' }}>
-                  {showDetails ? `商品全量透视 (排名 #${selectedProduct.rank})` : `商品详情 (第 ${selectedProduct.rank} 名)`}
+                  {showDetails ? t('liveStd.k1369', { v0: selectedProduct.rank }) : t('liveStd.k1368', { v0: selectedProduct.rank })}
                 </h3>
                 {showDetails && (
                   <span style={{
@@ -1934,7 +1928,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                     color: '#7c3aed',
                     border: '1px solid rgba(139, 92, 246, 0.3)',
                   }}>
-                    🛡️ 管理员诊断: Web BFF 通道
+                    {t('liveStd.k1367')}
                   </span>
                 )}
               </div>
@@ -1975,7 +1969,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                   cursor: 'pointer',
                 }}
               >
-                {showDetails ? '📊 核心指标与概览' : '📊 商品概览'}
+                {showDetails ? t('liveStd.k1366') : t('liveStd.k1365')}
               </button>
               <button
                 type="button"
@@ -1991,7 +1985,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                   cursor: 'pointer',
                 }}
               >
-                {showDetails ? '📋 官方规格属性' : '📋 商品规格'} ({detailData?.attributes ? detailData.attributes.length : (loadingDetail ? '...' : 0)})
+                {showDetails ? t('liveStd.k1364') : t('liveStd.k1363')} ({detailData?.attributes ? detailData.attributes.length : (loadingDetail ? '...' : 0)})
               </button>
               <button
                 type="button"
@@ -2007,7 +2001,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                   cursor: 'pointer',
                 }}
               >
-                {showDetails ? '🖼️ 高清画册/详情图' : '🖼️ 商品图片'} ({detailData?.images ? detailData.images.length : (loadingDetail ? '...' : 0)})
+                {showDetails ? t('liveStd.k1362') : t('liveStd.k1361')} ({detailData?.images ? detailData.images.length : (loadingDetail ? '...' : 0)})
               </button>
             </div>
 
@@ -2058,7 +2052,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                       background: 'var(--bg3)',
                       color: 'var(--fg2)',
                     }}>
-                      {selectedProduct.category || '综合商品'}
+                      {selectedProduct.category || t('liveStd.k1360')}
                     </span>
                     <span style={{
                       padding: '2px 8px',
@@ -2080,7 +2074,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                     {showDetails && (
                       <div>ID: <code style={{ userSelect: 'all' }}>{selectedProduct.product_id}</code></div>
                     )}
-                    <div>店铺: <strong style={{ color: 'var(--fg)' }}>{selectedProduct.shop_name}</strong></div>
+                    <div>{t('liveStd.k1359')} <strong style={{ color: 'var(--fg)' }}>{selectedProduct.shop_name}</strong></div>
                   </div>
                 </div>
               </div>
@@ -2090,7 +2084,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                 <div>
                   <div style={{
                     display: 'grid',
-                    gridTemplateColumns: 'repeat(3, 1fr)',
+                    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
                     gap: 10,
                     background: 'var(--bg3)',
                     padding: 12,
@@ -2099,15 +2093,15 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                     marginBottom: 16,
                   }}>
                     <div style={{ textAlign: 'center' }}>
-                      <div style={{ fontSize: 11, color: 'var(--fg2)', marginBottom: 2 }}>商品售价</div>
+                      <div style={{ fontSize: 11, color: 'var(--fg2)', marginBottom: 2 }}>{t('liveStd.k1358')}</div>
                       <div style={{ fontSize: 16, fontWeight: 800, color: '#ef4444' }}>{selectedProduct.price_str}</div>
                     </div>
                     <div style={{ textAlign: 'center' }}>
-                      <div style={{ fontSize: 11, color: 'var(--fg2)', marginBottom: 2 }}>累计销量</div>
+                      <div style={{ fontSize: 11, color: 'var(--fg2)', marginBottom: 2 }}>{t('liveStd.k1357')}</div>
                       <div style={{ fontSize: 16, fontWeight: 800, color: '#f59e0b' }}>{selectedProduct.sales_str}</div>
                     </div>
                     <div style={{ textAlign: 'center' }}>
-                      <div style={{ fontSize: 11, color: 'var(--fg2)', marginBottom: 2 }}>预估销售额</div>
+                      <div style={{ fontSize: 11, color: 'var(--fg2)', marginBottom: 2 }}>{t('liveStd.k1356')}</div>
                       <div style={{ fontSize: 16, fontWeight: 800, color: '#3b82f6' }}>{selectedProduct.gmv_str}</div>
                     </div>
                   </div>
@@ -2132,17 +2126,17 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                         alignItems: 'center',
                         flexShrink: 0,
                       }}>
-                        <img src={qrCodeUrl} alt="手机扫码" style={{ width: 88, height: 88, display: 'block' }} />
-                        <span style={{ fontSize: 10, color: '#666', marginTop: 2 }}>手机扫码购买</span>
+                        <img src={qrCodeUrl} alt={t('liveStd.k1355')} style={{ width: 88, height: 88, display: 'block' }} />
+                        <span style={{ fontSize: 10, color: '#666', marginTop: 2 }}>{t('liveStd.k1354')}</span>
                       </div>
                     ) : null}
 
                     <div style={{ fontSize: 12, color: 'var(--fg2)', lineHeight: 1.6, flex: 1 }}>
                       <div style={{ fontWeight: 700, color: 'var(--fg)', marginBottom: 4 }}>
-                        📱 快捷直达与手机购买通道
+                        {t('liveStd.k1353')}
                       </div>
-                      <div>• <strong>电脑浏览器</strong>：点击下方【🛍️ 抖音商城直达】即可直接进入官方商品页面。</div>
-                      <div>• <strong>手机端购买</strong>：使用手机抖音 App 扫描左侧二维码即可直达下单。</div>
+                      <div>• <strong>{t('liveStd.k1352')}</strong>{t('liveStd.k1351')}</div>
+                      <div>• <strong>{t('liveStd.k1350')}</strong>{t('liveStd.k1349')}</div>
                     </div>
                   </div>
                 </div>
@@ -2153,7 +2147,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                 <div>
                   {loadingDetail ? (
                     <div style={{ padding: 40, textAlign: 'center', color: 'var(--fg2)', fontSize: 13 }}>
-                      ⏳ 正在加载商品规格参数...
+                      {t('liveStd.k1348')}
                     </div>
                   ) : detailData && detailData.attributes && detailData.attributes.length > 0 ? (
                     <div>
@@ -2166,44 +2160,46 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                           padding: '6px 10px',
                           borderRadius: 6,
                         }}>
-                          🛡️ [管理员专享] 接口数据源: POST /aweme/v2/shop/promotion/pack/detail/ (官方真实 BFF 链路)
+                          {t('liveStd.k1347')}
                         </div>
                       )}
-                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-                        <tbody>
-                          {detailData.attributes.map((attr, idx) => (
-                            <tr
-                              key={idx}
-                              style={{
-                                borderBottom: '1px solid var(--line)',
-                                background: idx % 2 === 0 ? 'var(--bg3)' : 'transparent',
-                              }}
-                            >
-                              <td style={{
-                                padding: '8px 12px',
-                                width: 130,
-                                fontWeight: 600,
-                                color: 'var(--fg2)',
-                                verticalAlign: 'top',
-                              }}>
-                                {attr.name}
-                              </td>
-                              <td style={{
-                                padding: '8px 12px',
-                                color: 'var(--fg)',
-                                lineHeight: 1.5,
-                              }}>
-                                {attr.value}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                      <div style={{ overflowX: 'auto' }}>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                          <tbody>
+                            {detailData.attributes.map((attr, idx) => (
+                              <tr
+                                key={idx}
+                                style={{
+                                  borderBottom: '1px solid var(--line)',
+                                  background: idx % 2 === 0 ? 'var(--bg3)' : 'transparent',
+                                }}
+                              >
+                                <td style={{
+                                  padding: '8px 12px',
+                                  width: 130,
+                                  fontWeight: 600,
+                                  color: 'var(--fg2)',
+                                  verticalAlign: 'top',
+                                }}>
+                                  {attr.name}
+                                </td>
+                                <td style={{
+                                  padding: '8px 12px',
+                                  color: 'var(--fg)',
+                                  lineHeight: 1.5,
+                                }}>
+                                  {attr.value}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
                   ) : (
                     <div style={{ padding: 40, textAlign: 'center', color: 'var(--fg2)', fontSize: 13 }}>
-                      暂无官方下发的规格属性或该商品已被主播下架。<br />
-                      您可点击右下角【🛍️ 抖音商城直达】在电脑端查看完整商品详情。
+                      {t('liveStd.k1346')}<br />
+                      {t('liveStd.k1345')}
                     </div>
                   )}
                 </div>
@@ -2214,7 +2210,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                 <div>
                   {loadingDetail ? (
                     <div style={{ padding: 40, textAlign: 'center', color: 'var(--fg2)', fontSize: 13 }}>
-                      ⏳ 正在读取官方高清大图与详情图集...
+                      {t('liveStd.k1344')}
                     </div>
                   ) : detailData && detailData.images && detailData.images.length > 0 ? (
                     <div>
@@ -2265,7 +2261,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                     </div>
                   ) : (
                     <div style={{ padding: 40, textAlign: 'center', color: 'var(--fg2)', fontSize: 13 }}>
-                      官方暂未返回该商品扩展轮播大图，可点击【🛍️ 抖音商城直达】查看。
+                      {t('liveStd.k1343')}
                     </div>
                   )}
                 </div>
@@ -2288,7 +2284,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                 className="btn btn-secondary"
                 style={{ fontSize: 12, padding: '7px 14px' }}
               >
-                {copiedId === 'pc_url' ? '✓ 已复制商城链接' : '📋 复制电脑商城链接'}
+                {copiedId === 'pc_url' ? t('liveStd.k1342') : t('liveStd.k1341')}
               </button>
 
               <a
@@ -2305,7 +2301,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
                   gap: 4,
                 }}
               >
-                🛍️ 抖音商城直达 ↗
+                {t('liveStd.k1340')}
               </a>
             </div>
           </div>

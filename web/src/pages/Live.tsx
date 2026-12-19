@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api, getConsoleToken } from '../api'
+import { usePageActive } from '../app/PageActivityContext'
 import { isRankTrigger } from '../lib/rankCast'
 import LivePushPanel from '../components/LivePushPanel'
 import { useAccount } from '../AccountContext'
 import { useAuth } from '../AuthContext'
-import { useViewMode, SimpleGuideBox } from '../hooks/useViewMode'
+import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
+import { useViewMode } from '../hooks/useViewMode'
+import { HelpTipPopover } from '../components/HelpTip'
 import VIPCompareModal from '../components/VIPCompareModal'
-import { t , useLang } from '../i18n'
+import { getLang, getLocaleTag, hasKey, t, useLang } from '../i18n'
 import { Badge, Button, Confirm, Empty, Field, Input, Mono, Modal, Textarea } from '../components/ui'
-import AccountSwitcher from '../components/AccountSwitcher'
 import LiveInsights from '../components/LiveInsights'
 import LivePlayer from '../components/LivePlayer'
 import ThumbCard from '../components/ThumbCard'
@@ -374,7 +376,7 @@ function chatUid(m: ChatMsg): string {
 function fmtWhen(ts?: number): string {
   if (!ts || !Number.isFinite(Number(ts))) return '—'
   const ms = Number(ts) < 1e12 ? Number(ts) * 1000 : Number(ts)
-  return new Date(ms).toLocaleTimeString(undefined, { hour12: false })
+  return new Date(ms).toLocaleTimeString(getLocaleTag(), { hour12: false })
 }
 
 /** 决策徽标: sent/joined 绿, failed 红, skipped 黄, dry_run/其它灰蓝。 */
@@ -390,8 +392,7 @@ function decTone(d?: string): 'ok' | 'bad' | 'warn' | 'info' | 'neutral' {
 function decLabel(d?: string): string {
   if (!d) return '—'
   for (const k of ['live.auto.dec.' + d, 'live.lot.dec.' + d]) {
-    const v = t(k)
-    if (!v.includes('.')) return v
+    if (hasKey(k)) return t(k)
   }
   return d
 }
@@ -422,13 +423,16 @@ const modsMemo = new Map<string, ModsMemo>()
  * 房管消息 —— 只信后端 /api/live/moderators 的 rows, 绝不前端臆造。
  */
 function useModerators(rid: string, accountId: string): { roleOf: Record<string, 'anchor' | 'moderator'>; err?: string } {
+  const pageActive = usePageActive()
   const key = accountId + '|' + rid
   const memo = modsMemo.get(key)
   const [, bump] = useState(0)
   useEffect(() => {
+    if (!pageActive) return
     let dead = false
     let busy = false
     const maybe = async () => {
+      if (document.hidden) return
       const cur = modsMemo.get(key)
       if (busy || (cur && Date.now() - cur.at < MODS_TTL_MS)) return
       busy = true
@@ -456,9 +460,11 @@ function useModerators(rid: string, accountId: string): { roleOf: Record<string,
       if (!dead) bump((x) => x + 1)
     }
     void maybe()
-    const h = window.setInterval(() => void maybe(), 20000)
+    const h = window.setInterval(() => {
+      if (!document.hidden) void maybe()
+    }, 20000)
     return () => { dead = true; window.clearInterval(h) }
-  }, [key])
+  }, [key, pageActive])
   return { roleOf: memo?.map ?? {}, err: memo?.err }
 }
 
@@ -474,6 +480,7 @@ function useGifts(rid: string, enabled: boolean): {
   loading: boolean
   reload: () => void
 } {
+  const pageActive = usePageActive()
   const [data, setData] = useState<LiveGiftsResp | null>(null)
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(false)
@@ -483,11 +490,11 @@ function useGifts(rid: string, enabled: boolean): {
     setErr('')
   }, [rid])
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled || !pageActive) return
     let dead = false
     let busy = false
     const load = async () => {
-      if (busy) return
+      if (busy || document.hidden) return
       busy = true
       setLoading(true)
       try {
@@ -514,7 +521,7 @@ function useGifts(rid: string, enabled: boolean): {
       if (!document.hidden && enabled) void load()
     }, 25000)
     return () => { dead = true; window.clearInterval(h) }
-  }, [rid, enabled, n])
+  }, [rid, enabled, n, pageActive])
   return {
     data,
     err,
@@ -530,6 +537,8 @@ function useGifts(rid: string, enabled: boolean): {
  * 说明: last_error 引擎成功后不主动清除, 只表示"曾经跳过一次", 详情如实展示。
  */
 function EnginePill() {
+  useLang()
+  const pageActive = usePageActive()
   const [open, setOpen] = useState(false)
   const [d, setD] = useState<EngineStatus | null>(null)
   const [err, setErr] = useState('')
@@ -537,10 +546,11 @@ function EnginePill() {
   const loadRef = useRef<() => void>(() => {})
 
   useEffect(() => {
+    if (!pageActive) return
     let dead = false
     let inFlight = false
     const load = async () => {
-      if (inFlight) return
+      if (inFlight || document.hidden) return
       inFlight = true
       setBusy(true)
       try {
@@ -559,7 +569,7 @@ function EnginePill() {
       if (!document.hidden) void load()
     }, 30000)
     return () => { dead = true; window.clearInterval(h) }
-  }, [])
+  }, [pageActive])
 
   const tone: 'ok' | 'bad' | 'warn' | 'neutral' = err || d?.running === false
     ? 'bad'
@@ -670,14 +680,38 @@ export default function Live() {
   const [slots, setSlots] = useState<Record<string, Slot>>({})
   const slotsRef = useRef<Record<string, Slot>>({})
   slotsRef.current = slots
-  const [batchInput, setBatchInput] = useState('')
+  const liveDraftKey = 'live.form'
+  const initLiveDraft = useMemo(
+    () => readSessionDraft<{ batchInput?: string; sec?: 'board' | 'hist'; colWidth?: string }>(user?.id, liveDraftKey, {}),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
+  const [batchInput, setBatchInput] = useState(initLiveDraft.batchInput ?? '')
   // 页面内子分类导航（纯布局分区，调度逻辑与之无关）。
-  const [sec, setSec] = useState<'board' | 'hist'>('board')
+  const [sec, setSec] = useState<'board' | 'hist'>(initLiveDraft.sec === 'hist' ? 'hist' : 'board')
   const [guideStep, setGuideStep] = useState<LiveGuideStep | null>(null)
   const accountBarRef = useRef<HTMLDivElement | null>(null)
   const addBoxRef = useRef<HTMLDivElement | null>(null)
   const boardRef = useRef<HTMLDivElement | null>(null)
-  const [colWidth, setColWidth] = useState('340')
+  const [colWidth, setColWidth] = useState(initLiveDraft.colWidth || '340')
+  const draftOwnerRef = useRef<string | undefined>(user?.id)
+  const skipDraftWriteRef = useRef(false)
+  useEffect(() => {
+    if (draftOwnerRef.current === user?.id) return
+    draftOwnerRef.current = user?.id
+    skipDraftWriteRef.current = true
+    const next = readSessionDraft<{ batchInput?: string; sec?: 'board' | 'hist'; colWidth?: string }>(user?.id, liveDraftKey, {})
+    setBatchInput(next.batchInput ?? '')
+    setSec(next.sec === 'hist' ? 'hist' : 'board')
+    setColWidth(next.colWidth || '340')
+  }, [user?.id])
+  useEffect(() => {
+    if (skipDraftWriteRef.current) {
+      skipDraftWriteRef.current = false
+      return
+    }
+    writeSessionDraft(user?.id, liveDraftKey, { batchInput, sec, colWidth })
+  }, [user?.id, batchInput, sec, colWidth])
   /** 当前打开「直播数据」面板的房间（每列独立管理） */
   const [insightsRid, setInsightsRid] = useState('')
   const [tip, setTip] = useState('')
@@ -695,10 +729,13 @@ export default function Live() {
   const [whaleAudio, setWhaleAudio] = useState<WhaleAudioPrimary>('mute')
   const [rec, setRec] = useState<RecStatus | null>(null)
   const [recBusy, setRecBusy] = useState(false)
+  const pageActive = usePageActive()
 
   useEffect(() => {
+    if (!pageActive) return
     let alive = true
     const tick = async (): Promise<void> => {
+      if (document.hidden) return
       try {
         const r = await api.get<RecStatus>('/api/live/record/status',
           accountId ? { account_id: accountId } : undefined)
@@ -708,12 +745,14 @@ export default function Live() {
       }
     }
     void tick()
-    const timer = window.setInterval(() => void tick(), 5000)
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void tick()
+    }, 5000)
     return () => {
       alive = false
       window.clearInterval(timer)
     }
-  }, [accountId])
+  }, [accountId, pageActive])
 
   // 切换账号必须断开旧账号的所有 SSE，并清空看板，避免旧账号数据继续流入。
   useEffect(() => {
@@ -731,12 +770,13 @@ export default function Live() {
   const spRid = spRidRaw ? parseRoomInput(spRidRaw) : ''
   const spDoneRef = useRef('')
   useEffect(() => {
+    if (!pageActive) return
     if (!spRid || spDoneRef.current === spRid) return
     spDoneRef.current = spRid
     void addToPoolLive([spRid]).then((addedN) => {
       setTip(addedN ? t('live.board.added', { n: addedN }) : t('live.board.already'))
     })
-  }, [spRid])
+  }, [spRid, pageActive])
 
   /** 把房间记进历史（按 rid 去重, 更新名字与时间）。 */
   function rememberRoom(rid: string, room?: Room): void {
@@ -1002,7 +1042,7 @@ export default function Live() {
           // 单次 reset/refused 多为服务重启或 SSE 到期重连，不立刻吓用户；
           // 连续失败两次才显示“重连中”，成功连接后自动清除。
           if (fails >= 2) {
-            patch(rid, { cErr: `连接中断，正在重连（第 ${fails} 次）` })
+            patch(rid, { cErr: t('liveStd.k0242', { v0: fails }) })
           }
           // HTTP 4xx (鉴权/参数) 重连也没用; 网络抖动/超时才退避重连
           if (/^HTTP 4/.test(msg)) {
@@ -1012,7 +1052,7 @@ export default function Live() {
           if (ctl.signal.aborted) return
           await new Promise((r) => window.setTimeout(r, Math.min(30000, 3000 * fails)))
           if (ctl.signal.aborted || fails >= 10) {
-            if (fails >= 10) patch(rid, { cErr: '实时连接重连 10 次失败，已停止；请点刷新重试' })
+            if (fails >= 10) patch(rid, { cErr: t('liveStd.k0241') })
             return
           }
           continue
@@ -1154,8 +1194,9 @@ export default function Live() {
 
   const n = Object.keys(slots).length
   useEffect(() => {
-    if (n === 0) return
+    if (n === 0 || !pageActive) return
     const timer = window.setInterval(() => {
+      if (document.hidden) return
       const now = Date.now()
       const cur = slotsRef.current
       // ① 先清理卡死的 loading: 请求 25 秒不返回就判死。
@@ -1167,7 +1208,7 @@ export default function Live() {
             now - s.loadingSince > 25000) {
           patch(s.rid, {
             state: 'error',
-            err: '请求超时 (25s)',
+            err: t('liveStd.k0240'),
             fails: (s.fails || 0) + 1,
             loadingSince: undefined,
             nextAt: now + 8000,
@@ -1185,7 +1226,7 @@ export default function Live() {
       for (const s of due) void refreshRoom(s.rid)
     }, 1000)
     return () => window.clearInterval(timer)
-  }, [n])
+  }, [n, pageActive])
 
   const list = useMemo(() => Object.values(slots), [slots])
   const w = Math.max(260, Math.min(560, Number(colWidth) || 340))
@@ -1266,50 +1307,50 @@ export default function Live() {
     () => [
       {
         id: 'account',
-        title: '选定托管账号',
-        desc: '在顶部切换用于多房采集与伴侣推流的抖音账号',
+        title: t('liveStd.k0239'),
+        desc: t('liveStd.k0238'),
         done: Boolean(accountId),
-        badge: accountId ? '已选定' : '待选择',
+        badge: accountId ? t('liveStd.k0237') : t('liveStd.k0236'),
       },
       {
         id: 'rooms',
-        title: '添加或导入直播间',
-        desc: '输入房间号/分享链接，或一键导入关注在播间',
+        title: t('liveStd.k0235'),
+        desc: t('liveStd.k0234'),
         done: list.length > 0,
         unlocked: Boolean(accountId) || list.length > 0,
-        lockReason: '请先在顶部选定一个已登录的托管账号',
-        badge: list.length > 0 ? `${list.length} 房间` : '待添加',
+        lockReason: t('liveStd.k0233'),
+        badge: list.length > 0 ? t('liveStd.k0232', { v0: list.length }) : t('liveStd.k0231'),
       },
       {
         id: 'stream',
-        title: '启动开播推流 / 实时采集',
-        desc: '开启伴侣推流面板或刷新各列实时弹幕流',
+        title: t('liveStd.k0230'),
+        desc: t('liveStd.k0229'),
         done: liveRoomCount > 0 || showPush,
         unlocked: list.length > 0 || showPush,
-        lockReason: '请先在第 2 步添加或导入至少 1 个直播间',
+        lockReason: t('liveStd.k0228'),
         badge: showPush
-          ? '推流已开'
+          ? t('liveStd.k0227')
           : liveRoomCount > 0
-            ? `${liveRoomCount} 路实时`
-            : '待启动',
+            ? t('liveStd.k0226', { v0: liveRoomCount })
+            : t('liveStd.k0225'),
       },
       {
         id: 'interact',
-        title: '弹幕互动、录制与洞察',
-        desc: '在下方多房看板中播放、录制或查看直播数据洞察',
+        title: t('liveStd.k0224'),
+        desc: t('liveStd.k0223'),
         done: anyRecording || Boolean(insightsRid),
         unlocked: list.length > 0 || liveRoomCount > 0 || showPush,
-        lockReason: '请先添加直播间并进入实时监控看板',
+        lockReason: t('liveStd.k0222'),
         badge: anyRecording
-          ? `录制 ${rec?.running ?? 1} 路`
+          ? t('liveStd.k0221', { v0: rec?.running ?? 1 })
           : insightsRid
-            ? '洞察中'
+            ? t('liveStd.k0220')
             : list.length > 0
-              ? '就绪'
-              : '待进入',
+              ? t('liveStd.k0219')
+              : t('liveStd.k0218'),
       },
     ],
-    [accountId, list.length, liveRoomCount, showPush, anyRecording, insightsRid, rec?.running],
+    [accountId, list.length, liveRoomCount, showPush, anyRecording, insightsRid, rec?.running, getLang()],
   )
 
   const handleGuideStep = (id: LiveGuideStep): void => {
@@ -1332,7 +1373,7 @@ export default function Live() {
           void startLive(s.rid)
           void refreshRoom(s.rid)
         }
-        setTip(`已启动 ${idleRooms.length} 个直播间的实时采集与状态刷新；再次点击可切换推流伴侣面板`)
+        setTip(t('liveStd.k0217', { v0: idleRooms.length }))
       } else {
         setShowPush((v) => !v)
       }
@@ -1355,12 +1396,23 @@ export default function Live() {
     >
       <div ref={accountBarRef} className="hstack" style={{ gap: 8 }}>
         <span className="muted" style={{ fontSize: 12.5 }}>
-          {t('live.account')}
+          {t('live.account')}：{accountId ? t('liveStd.k0216') : t('liveStd.k0215')}
         </span>
-        <div style={{ width: 260, maxWidth: '100%' }}>
-          <AccountSwitcher compact />
-        </div>
+        {!accountId && (
+          <Button size="sm" kind="ghost" onClick={() => navigate('/user/accounts')}>
+            {t('liveStd.k0214')}
+          </Button>
+        )}
         <span style={{ flex: '1 1 auto' }} />
+        <HelpTipPopover
+          size="sm"
+          label={t('liveStd.k0213')}
+          title={t('liveStd.k0212')}
+          items={[
+            t('liveStd.k0211'),
+            t('liveStd.k0210'),
+          ]}
+        />
         {showDetails && <EnginePill />}
       </div>
       {isVip0 && (
@@ -1378,7 +1430,7 @@ export default function Live() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ fontSize: 16 }}>🔒</span>
             <span style={{ fontSize: 13, color: '#dc2626', fontWeight: 600 }}>
-              【VIP1 创作者特权】当前免费体验版不可使用直播监控与实时弹幕抓取。升级至 VIP1 即可解锁！
+              {t('liveStd.k0209')}
             </span>
           </div>
           <button
@@ -1394,7 +1446,7 @@ export default function Live() {
               cursor: 'pointer',
             }}
           >
-            升级会员解锁
+            {t('liveStd.k0208')}
           </button>
         </div>
       )}
@@ -1422,22 +1474,17 @@ export default function Live() {
       {/* 紧凑 4 步实时运维引导条 */}
       <StepWizardBar
         compact
-        title={showDetails ? '多房实时监控 & 推流伴侣指引' : '直播监控操作步骤'}
+        title={showDetails ? t('liveStd.k0207') : t('liveStd.k0206')}
         steps={liveGuideSteps}
         activeId={activeGuideStep}
         onChange={handleGuideStep}
       />
 
-      <SimpleGuideBox
-        title="怎么快速盯盘直播间"
-        summary="在下方输入框粘贴直播间链接点「加入看板」（或点「从关注导入」），即可在下方卡片里实时看弹幕、播放画面或一键录制。"
-      />
-
       {/* 顶部一条工具栏 */}
-      <div className="live-toolbar">
+      <div className="live-toolbar" style={{ alignItems: 'center' }}>
         {sec === 'board' && (
         <>
-        <div ref={addBoxRef} style={{ flex: '1 1 320px', minWidth: 220 }}>
+        <div ref={addBoxRef} style={{ flex: '1 1 300px', minWidth: 220 }}>
           <Field label={t('live.board.label', { n: list.length })}>
             <Textarea
               value={batchInput}
@@ -1449,6 +1496,7 @@ export default function Live() {
           </Field>
         </div>
         <Button
+          size="sm"
           kind="primary"
           onClick={() => {
             const rs = batchInput
@@ -1465,22 +1513,38 @@ export default function Live() {
         >
           {t('live.board.add')}
         </Button>
-        <Button kind="ghost" busy={busy} onClick={() => void importFollowing()}>
+        <Button size="sm" kind="ghost" busy={busy} onClick={() => void importFollowing()}>
           {t('live.board.import')}
         </Button>
         {showDetails && (
-          <Field label={t('live.board.colwidth')}>
-            <Input value={colWidth} onChange={setColWidth} placeholder="340" style={{ width: 78 }} />
-          </Field>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              fontSize: 12,
+              color: 'var(--fg2)',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <span>{t('live.board.colwidth')}</span>
+            <Input
+              value={colWidth}
+              onChange={setColWidth}
+              placeholder="340"
+              style={{ width: 72, height: 30, padding: '2px 8px' }}
+            />
+          </label>
         )}
-        <Button kind="ghost" onClick={() => setShowHist(true)}>
+        <Button size="sm" kind="ghost" onClick={() => setShowHist(true)}>
           {t('live.board.history')}{hist.length ? ` (${hist.length})` : ''}
         </Button>
-        <Button kind="ghost" onClick={() => setShowPush(true)}>
+        <Button size="sm" kind="ghost" onClick={() => setShowPush(true)}>
           {t('live.push.open')}
         </Button>
         {list.length ? (
           <Button
+            size="sm"
             kind="ghost"
             onClick={() => {
               for (const s of list) stopLive(s.rid)
@@ -1491,28 +1555,29 @@ export default function Live() {
           </Button>
         ) : null}
         <Button
+          size="sm"
           kind="ghost"
           onClick={() => setPlayers(Object.fromEntries(list.map((s) => [s.rid, true])))} 
           disabled={!list.length}
         >
-          ▶ 全部播放
+          {t('liveStd.k0205')}
         </Button>
-        <Button kind="ghost" onClick={() => setPlayers({})} disabled={!list.length}>
-          ■ 停止播放
+        <Button size="sm" kind="ghost" onClick={() => setPlayers({})} disabled={!list.length}>
+          {t('liveStd.k0204')}
         </Button>
         {!isUnderVip2 && (
           <>
-            <Button kind="ghost" busy={recBusy} onClick={() => void recordAll(true)} disabled={!list.length}>
-              ● 全部录制
+            <Button size="sm" kind="ghost" busy={recBusy} onClick={() => void recordAll(true)} disabled={!list.length}>
+              {t('liveStd.k0203')}
             </Button>
-            <Button kind="ghost" busy={recBusy} onClick={() => void recordAll(false)} disabled={!list.length}>
-              ■ 停止录制
+            <Button size="sm" kind="ghost" busy={recBusy} onClick={() => void recordAll(false)} disabled={!list.length}>
+              {t('liveStd.k0202')}
             </Button>
 
             {showDetails && (
               <span className="muted" style={{ fontSize: 11.5 }}>
-                录制 {rec?.running ?? 0}/{rec?.max_concurrent ?? '—'} · 盘余 {rec?.disk_free_gb ?? '—'}GB
-                {rec && rec.ffmpeg_ok === false ? ' · 缺 ffmpeg' : ''}
+                {t('liveStd.k0016')} {rec?.running ?? 0}/{rec?.max_concurrent ?? '—'} {t('liveStd.k0201')} {rec?.disk_free_gb ?? '—'}GB
+                {rec && rec.ffmpeg_ok === false ? t('liveStd.k0200') : ''}
               </span>
             )}
             <Button size="sm" kind="ghost" onClick={() => navigate('/recordings')}>
@@ -1582,12 +1647,21 @@ export default function Live() {
       </div>
       )}
 
-      {/* 鲸鱼娘抽屉：fixed 右挂，不进 list.map、不参与 .live-board flex，列宽零变化 */}
-      <WhaleDrawer
-        roomId={list[0]?.rid ?? ''}
-        value={whaleAudio}
-        onAudioPrimaryChange={setWhaleAudio}
-      />
+      {/* 鲸鱼娘抽屉：fixed 右挂，不进 list.map、不参与 .live-board flex，列宽零变化；折叠耳贴下移至右下角防遮挡顶部工具栏 */}
+      <style>{`
+        .live-whale-anchor > button[type="button"] {
+          top: auto !important;
+          bottom: 24px !important;
+          transform: none !important;
+        }
+      `}</style>
+      <div className="live-whale-anchor" style={{ display: 'contents' }}>
+        <WhaleDrawer
+          roomId={list[0]?.rid ?? ''}
+          value={whaleAudio}
+          onAudioPrimaryChange={setWhaleAudio}
+        />
+      </div>
 
       {/* 每列独立的「直播数据」面板（小黄车 / 私信用户 / 事件覆盖） */}
       {showPush ? <LivePushPanel open onClose={() => setShowPush(false)} /> : null}
@@ -1671,7 +1745,7 @@ export default function Live() {
                   </div>
                 </div>
                 <span className="muted" style={{ fontSize: 10.5, whiteSpace: 'nowrap' }}>
-                  {new Date(h.ts).toLocaleString(undefined, {
+                  {new Date(h.ts).toLocaleString(getLocaleTag(), {
                     month: '2-digit',
                     day: '2-digit',
                     hour: '2-digit',
@@ -1728,19 +1802,23 @@ function Column(props: {
   /** 主音源非抖音拉流时强制静音（只读，不可被点击解除） */
   forceMuted: boolean
 }) {
+  useLang()
   const { slot: s, width } = props
+  const pageActive = usePageActive()
   const rm = s.room || {}
   const live = rm.status === 2
   const navigate = useNavigate()
-  // 人气榜联动：用当前房间查一次排名/在线人数，30 秒刷新。
+  // 人气榜联动：用当前房间查一次排名/在线人数，30 秒刷新（隐藏或非当前页面时暂停）。
   const [rankInfo, setRankInfo] = useState<{ rank?: number; user_count?: number } | null>(null)
   useEffect(() => {
     if (!live) {
       setRankInfo(null)
       return
     }
+    if (!pageActive) return
     let alive = true
     const load = async (): Promise<void> => {
+      if (document.hidden) return
       try {
         const r = await api.get<{ ok?: boolean; rank?: number; user_count?: number }>(
           '/api/live_rank/room', { room_id: s.rid })
@@ -1750,12 +1828,14 @@ function Column(props: {
       }
     }
     void load()
-    const timer = window.setInterval(() => void load(), 30000)
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void load()
+    }, 30000)
     return () => {
       alive = false
       window.clearInterval(timer)
     }
-  }, [s.rid, live])
+  }, [s.rid, live, pageActive])
   // 失败时 room 仍保留上一次的数据 —— 「异常」不该把已有信息抹掉。
   // 但如果最后一次 room_info 明确说 status≠2（4=已下播/未开播），
   // 就不该吓唬用户「重试中」—— 如实显示「未开播」。
@@ -1813,19 +1893,19 @@ function Column(props: {
           {live ? (
             <button
               title={rankInfo?.rank
-                ? `人气榜第 ${rankInfo.rank} · 在线 ${rankInfo.user_count ?? '—'}（点击查看）`
-                : '查看直播人气榜'}
+                ? t('liveStd.k0199', { v0: rankInfo.rank, v1: rankInfo.user_count ?? '—' })
+                : t('liveStd.k0198')}
               onClick={() => navigate(`/live-rank?room_id=${encodeURIComponent(s.rid)}`)}
               style={btnSm}
             >
-              人气{rankInfo?.rank ? `#${rankInfo.rank}` : '榜'}
+              {t('liveStd.k0197')}{rankInfo?.rank ? `#${rankInfo.rank}` : t('liveStd.k0196')}
             </button>
           ) : null}
           <button title={t('live.col.data_title')} onClick={props.onInsights} style={btnSm}>
             {t('live.col.data')}
           </button>
           <button
-            title={props.playerOpen ? '关闭播放器' : '播放器'}
+            title={props.playerOpen ? t('liveStd.k0195') : t('liveStd.k0194')}
             onClick={props.onTogglePlayer}
             style={{
               ...btnSm,
@@ -1836,7 +1916,7 @@ function Column(props: {
             ▶
           </button>
           <button
-            title={props.rec ? '停止录制' : '开始录制'}
+            title={props.rec ? t('liveStd.k0019') : t('liveStd.k0018')}
             onClick={props.onToggleRecord}
             disabled={props.recBusy}
             style={{
@@ -1845,7 +1925,7 @@ function Column(props: {
               color: props.rec ? '#fff' : 'var(--fg2)',
             }}
           >
-            {props.rec ? '■ 录' : '● 录'}
+            {props.rec ? t('liveStd.k0193') : t('liveStd.k0192')}
           </button>
           <button title={t('live.col.close')} onClick={props.onRemove} style={{ ...btnSm, border: 'none', padding: '0 2px', fontSize: 14 }}>
             ✕
@@ -1888,7 +1968,7 @@ function Column(props: {
         style={{
           flex: '0 0 auto',
           display: 'grid',
-          gridTemplateColumns: 'repeat(3, 1fr)',
+          gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
           gap: 1,
           background: 'var(--line)',
           borderBottom: '1px solid var(--line)',
@@ -1990,6 +2070,7 @@ function ColumnChat(props: {
   onStart: () => void
   onStop: () => void
 }) {
+  useLang()
   const s = props.slot
   const listRef = useRef<HTMLDivElement | null>(null)
   const stickRef = useRef(true)
@@ -2084,7 +2165,7 @@ function ColumnChat(props: {
                 <div key={'l' + i} style={{ marginBottom: 2 }}>
                   {m.t ? (
                     <span style={{ opacity: 0.4, fontSize: 10, marginRight: 4 }}>
-                      {new Date(m.t).toLocaleTimeString(undefined, { hour12: false })}
+                      {new Date(m.t).toLocaleTimeString(getLocaleTag(), { hour12: false })}
                     </span>
                   ) : null}
                   {(() => {
@@ -2270,7 +2351,7 @@ function ColumnChat(props: {
             </div>
             {s.liveSince ? (
               <>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6, marginBottom: 8 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6, marginBottom: 8 }}>
                   {(() => {
                     const mins = Math.max(1, Math.round((Date.now() - s.liveSince!) / 60000))
                     const cnt = s.liveCount || 0
@@ -2293,7 +2374,7 @@ function ColumnChat(props: {
                   {s.liveSrc === 'poll' ? t('live.src.poll') : t('live.src.ws')}
                 </div>
                 <div className="muted" style={{ fontSize: 11, marginBottom: 6 }}>
-                  本场发言人数{' '}
+                  {t('liveStd.k0191')}{' '}
                   {fmt(
                     new Set(
                       s.msgs
@@ -2313,7 +2394,7 @@ function ColumnChat(props: {
             ) : null}
             {s.chat ? (
               <>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginBottom: 8 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6, marginBottom: 8 }}>
                   {[
                     { k: t('live.stat.danmaku'), v: fmt(s.chat.total) },
                     { k: t('live.stat.speakers'), v: fmt(s.chat.unique_speakers) },
@@ -2464,7 +2545,7 @@ function ColumnChat(props: {
         {thumbOpen ? (
           <div
             style={{
-              position: 'absolute', right: 8, bottom: 8, zIndex: 40, width: 300,
+              position: 'absolute', right: 8, bottom: 8, zIndex: 40, width: 300, maxWidth: 'calc(100% - 16px)',
               background: 'var(--bg, #17191d)', border: '1px solid var(--line)',
               borderRadius: 8, boxShadow: '0 8px 28px rgba(0,0,0,.35)', overflow: 'hidden',
             }}
@@ -2499,6 +2580,7 @@ type LotAuto = {
 }
 
 function LotteryButton(props: { open: boolean; onToggle: () => void }) {
+  useLang()
   return (
     <Button size="sm" kind={props.open ? 'primary' : 'ghost'} onClick={props.onToggle}>
       🎁 {t('live.lot.btn')}
@@ -2510,6 +2592,7 @@ function LotteryButton(props: { open: boolean; onToggle: () => void }) {
  * 解码门控+16:9 contain)。这里只保留入口按钮与悬浮窗包装。 */
 /** 画面入口按钮: 标题行的小按钮切换 ThumbCard 显示。 */
 function ThumbButton(props: { open: boolean; onToggle: () => void }) {
+  useLang()
   return (
     <Button size="sm" kind={props.open ? 'primary' : 'ghost'} onClick={props.onToggle}>
       📺 {t('live.thumb.btn')}
@@ -2541,6 +2624,7 @@ function ProductInline(props: {
   head: { product_id: string; title?: string; price_str?: string; stock_state?: string }
   onBack: () => void
 }) {
+  useLang()
   const { rid, head } = props
   const [det, setDet] = useState<ProductDetailResp | null>(null)
   const [busy, setBusy] = useState(false)
@@ -2641,6 +2725,7 @@ function ProductInline(props: {
 }
 
 function RoomTools(props: { rid: string; onClose: () => void }) {
+  useLang()
   const rid = props.rid
   const [sel, setSel] = useState<'share' | 'cart' | 'gates'>('share')
   // 小黄车逐条动态加载: limit 由「加载更多」递增; 换房间/切 tab 才重置并清掉旧结果。
@@ -2725,7 +2810,7 @@ function RoomTools(props: { rid: string; onClose: () => void }) {
       const target = anchor || '78385063547'
       const r = await api.post<{ ok?: boolean; resolved?: boolean }>(
         '/api/im/send_to_uid',
-        { peer_uid: target, text: '可用性自检(dry)', dry_run: true, confirm: false },
+        { peer_uid: target, text: t('liveStd.k0190'), dry_run: true, confirm: false },
       )
       setCopied(false)
       setOut({ ...(out ?? {}), dry_ok: Boolean(r?.ok && r?.resolved) } as ToolResp)
@@ -2805,7 +2890,7 @@ function RoomTools(props: { rid: string; onClose: () => void }) {
                   {cart.total ? t('live.tools.cart_total', { n: cart.total }) : t('live.tools.cart_empty')}
                 </strong>
                 <a
-                  href={`/#/live?tab=cart-rank&room_id=${encodeURIComponent(rid)}`}
+                  href={`/#/plugins/commerce.insights.suite?tab=cart&room_id=${encodeURIComponent(rid)}`}
                   className="btn btn-primary"
                   style={{
                     fontSize: 11,
@@ -2817,9 +2902,9 @@ function RoomTools(props: { rid: string; onClose: () => void }) {
                     background: '#10b981',
                     borderColor: '#10b981',
                   }}
-                  title="在新标签中打开全量 200 商品深度销量排行报表"
+                  title={t('liveStd.k0189')}
                 >
-                  📊 全量200商品销量排行 ↗
+                  {t('liveStd.k0188')}
                 </a>
               </div>
               {(cart.products ?? []).map((p, i) => (
@@ -2884,6 +2969,7 @@ function RoomTools(props: { rid: string; onClose: () => void }) {
 
 /** 工具入口按钮 (分享/小黄车/私信闸门)。 */
 function ToolsButton(props: { open: boolean; onToggle: () => void }) {
+  useLang()
   return (
     <Button size="sm" kind={props.open ? 'primary' : 'ghost'} onClick={props.onToggle}>
       🧰 {t('live.tools.btn')}
@@ -2893,6 +2979,8 @@ function ToolsButton(props: { open: boolean; onToggle: () => void }) {
 
 /** 福袋实时卡: 自动发现 (采集器 push) → 资格 → 一键参与 (POST join confirm). */
 function LotteryCard(props: { rid: string; onClose: () => void }) {
+  useLang()
+  const pageActive = usePageActive()
   const [d, setD] = useState<LotAuto | null>(null)
   const [busy, setBusy] = useState(false)
   const [res, setRes] = useState<string | null>(null)
@@ -2906,10 +2994,12 @@ function LotteryCard(props: { rid: string; onClose: () => void }) {
   const [evalBusy, setEvalBusy] = useState(false)
   const [lotLogs, setLotLogs] = useState<LotteryLogRow[]>([])
 
-  // 打开时每 10s 轮一次 auto (发现 + 资格), 关闭即停。
+  // 打开时每 10s 轮一次 auto (发现 + 资格), 关闭或切后台即停。
   useEffect(() => {
+    if (!pageActive) return
     let dead = false
     const tick = async () => {
+      if (document.hidden) return
       try {
         const r = await api.get<LotAuto>('/api/live/lottery/auto', { room_id: rid })
         if (!dead) {
@@ -2921,17 +3011,21 @@ function LotteryCard(props: { rid: string; onClose: () => void }) {
       }
     }
     void tick()
-    const h = setInterval(tick, 10000)
+    const h = setInterval(() => {
+      if (!document.hidden) void tick()
+    }, 10000)
     return () => {
       dead = true
       clearInterval(h)
     }
-  }, [rid])
+  }, [rid, pageActive])
 
   // R9: 引擎配置(只读展示) + 决策日志轮询
   useEffect(() => {
+    if (!pageActive) return
     let dead = false
     const tick = async () => {
+      if (document.hidden) return
       try {
         const es = await api.get<EngineStatus>('/api/live/engine/status')
         if (!dead) setLotOn(!!es.config?.lottery?.enabled)
@@ -2942,12 +3036,14 @@ function LotteryCard(props: { rid: string; onClose: () => void }) {
       } catch { /* 日志失败忽略 */ }
     }
     void tick()
-    const h = setInterval(tick, 12000)
+    const h = setInterval(() => {
+      if (!document.hidden) void tick()
+    }, 12000)
     return () => {
       dead = true
       clearInterval(h)
     }
-  }, [rid])
+  }, [rid, pageActive])
 
   const toggleLot = async (v: boolean): Promise<void> => {
     if (v) { setAskLot(true); return }
@@ -3167,6 +3263,7 @@ function LotteryCard(props: { rid: string; onClose: () => void }) {
 
 /** 'auto' 标签页: 配置(读写 /api/live/auto_dm) + 决策演练 + 审计列表。 */
 function AutoDmBody(props: { rid: string; accountId: string }) {
+  useLang()
   const [cfg, setCfg] = useState<AutoDmCfg>({})
   const [logs, setLogs] = useState<AutoDmLog[]>([])
   const [stats, setStats] = useState<AutoDmStats>({})
@@ -3257,7 +3354,7 @@ function AutoDmBody(props: { rid: string; accountId: string }) {
         {msg ? <Badge tone="ok">{msg}</Badge> : null}
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
         <Field label={t('live.auto.threshold')}>
           <Input
             value={nNum(cfg.threshold ?? 3)}
@@ -3359,6 +3456,7 @@ function PeerPanel(props: {
   accountId: string
   onClose: () => void
 }) {
+  useLang()
   const role = useModerators(props.rid, props.accountId).roleOf[props.peer.uid]
   const [tpl, setTpl] = useState('')
   const [busy, setBusy] = useState<'' | 'dry' | 'send'>('')
@@ -3437,7 +3535,7 @@ function PeerPanel(props: {
   return (
     <div
       style={{
-        position: 'absolute', left: 8, bottom: 8, zIndex: 41, width: 300,
+        position: 'absolute', left: 8, bottom: 8, zIndex: 41, width: 300, maxWidth: 'calc(100% - 16px)',
         background: 'var(--bg, #17191d)', border: '1px solid var(--line)',
         borderRadius: 8, boxShadow: '0 8px 28px rgba(0,0,0,.35)',
         padding: '8px 10px', display: 'grid', rowGap: 5, fontSize: 12,

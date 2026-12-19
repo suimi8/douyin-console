@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, type CSSProperties } from 'react'
 import QRCode from 'qrcode'
 import { api } from '../api'
 import { usePermissions } from '../hooks/usePermissions'
@@ -10,10 +10,20 @@ import AdProductManageModal, {
 } from '../components/AdProductManageModal'
 import TgContactModal from '../components/TgContactModal'
 import { safeExternalUrl } from '../lib/safeUrl'
+import { t, useLang } from '../i18n'
+import { ACCOUNT_OPS_DICT } from '../i18n/accountOps'
 
-const CATEGORIES = ['全部', '👑 站长自营', '数码配件', '直播设备', '知识实物', '达人选品']
+const CATEGORIES = [
+  { id: 'all', key: 'acctOps.promote.catAll' },
+  { id: 'self', key: 'acctOps.promote.catSelf' },
+  { id: 'digital', key: 'acctOps.promote.catDigital' },
+  { id: 'live', key: 'acctOps.promote.catLive' },
+  { id: 'knowledge', key: 'acctOps.promote.catKnowledge' },
+  { id: 'creator', key: 'acctOps.promote.catCreator' },
+] as const
 
 export default function PromoteCenter() {
+  useLang()
   const { isAdmin } = usePermissions()
 
   // 商城全局配置与总开关
@@ -30,7 +40,7 @@ export default function PromoteCenter() {
   // 商品数据与状态
   const [products, setProducts] = useState<SelfProductItem[]>([])
   const [loading, setLoading] = useState<boolean>(true)
-  const [selectedCategory, setSelectedCategory] = useState<string>('全部')
+  const [selectedCategory, setSelectedCategory] = useState<string>('all')
   const [searchKw, setSearchKw] = useState<string>('')
 
   // 管理后台弹窗
@@ -154,11 +164,15 @@ export default function PromoteCenter() {
       if (!isAdmin && !p.enabled) return false
 
       // 分类筛选
-      if (selectedCategory !== '全部') {
-        if (selectedCategory === '👑 站长自营') {
-          if (!p.tier_tag?.includes('自营')) return false
-        } else if (p.category !== selectedCategory) {
-          return false
+      if (selectedCategory !== 'all') {
+        if (selectedCategory === 'self') {
+          const zhKw = ACCOUNT_OPS_DICT.zh['acctOps.promote.selfKeyword']
+          if (!p.tier_tag?.includes(zhKw) && !p.tier_tag?.toLowerCase().includes('self')) return false
+        } else {
+          const catObj = CATEGORIES.find((c) => c.id === selectedCategory)
+          const zhLabel = catObj ? ACCOUNT_OPS_DICT.zh[catObj.key] : ''
+          const enLabel = catObj ? ACCOUNT_OPS_DICT.en[catObj.key] : ''
+          if (p.category !== selectedCategory && p.category !== zhLabel && p.category !== enLabel) return false
         }
       }
 
@@ -200,18 +214,17 @@ export default function PromoteCenter() {
       >
         <div style={{ fontSize: 48, marginBottom: 16 }}>🛍️</div>
         <h2 style={{ margin: '0 0 8px', fontSize: 22, fontWeight: 900, color: 'var(--fg)' }}>
-          自营优选功能暂未开启或正在维护中
+          {t('acctOps.promote.maintTitle')}
         </h2>
         <p style={{ margin: '0 0 24px', fontSize: 14, color: 'var(--fg2)', lineHeight: 1.6 }}>
-          平台自营商城正在进行选品升级与供应链维护。如有商务推广、一手货源采购或自营商品对接需求，
-          欢迎直接联系站长 Telegram 专属客服！
+          {t('acctOps.promote.maintDesc')}
         </p>
 
         <div style={{ display: 'flex', justifyContent: 'center', gap: 12 }}>
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => handleOpenTgModal('平台业务咨询')}
+            onClick={() => handleOpenTgModal(t('acctOps.promote.bizConsult'))}
             style={{
               padding: '10px 24px',
               fontSize: 14,
@@ -223,7 +236,7 @@ export default function PromoteCenter() {
               gap: 8,
             }}
           >
-            ✈️ 联系站长 Telegram ({mallConfig.contact_tg})
+            {t('acctOps.promote.contactOwnerTg', { tg: mallConfig.contact_tg })}
           </button>
         </div>
 
@@ -240,92 +253,93 @@ export default function PromoteCenter() {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 24, paddingBottom: 40 }}>
-      {/* 管理员停用警告条 */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingBottom: 32 }}>
+      {/* 管理员停用警告条（单行左右对齐） */}
       {!mallConfig.mall_enabled && isAdmin && (
         <div
           style={{
-            padding: '12px 20px',
-            borderRadius: 12,
+            padding: '8px 16px',
+            borderRadius: 10,
             background: 'rgba(239, 68, 68, 0.1)',
             border: '1px solid rgba(239, 68, 68, 0.3)',
             display: 'flex',
-            alignItems: 'center',
+            flexDirection: 'row',
             justifyContent: 'space-between',
+            alignItems: 'center',
             flexWrap: 'wrap',
-            gap: 12,
+            gap: 10,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{ fontSize: 20 }}>⚠️</span>
-            <div style={{ fontSize: 13, color: '#ef4444', fontWeight: 600 }}>
-              <strong>【管理员提示】</strong> 当前自营商城处于<strong>「已全局关闭停用」</strong>状态，前台普通访客无法看到此板块。您当前处于管理模式，可自由添加商品与配置广告位。
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: '1 1 300px' }}>
+            <span style={{ fontSize: 16, flexShrink: 0 }}>⚠️</span>
+            <div style={{ fontSize: 12.5, color: '#ef4444', fontWeight: 600, lineHeight: 1.4 }}>
+              <strong>{t('acctOps.promote.adminBannerLabel')}</strong> {t('acctOps.promote.adminBannerMid')}<strong>{t('acctOps.promote.adminBannerClosed')}</strong>{t('acctOps.promote.adminBannerTail')}
             </div>
           </div>
           <button
             type="button"
             className="btn btn-sm btn-primary"
             onClick={handleToggleMallMaster}
-            style={{ fontWeight: 700, background: '#10b981', borderColor: '#10b981' }}
+            style={{ fontWeight: 700, background: '#10b981', borderColor: '#10b981', flexShrink: 0 }}
           >
-            🟢 立即恢复并全网启用
+            {t('acctOps.promote.enableNow')}
           </button>
         </div>
       )}
 
-      {/* 顶部标题区 */}
+      {/* 顶部标题区（紧凑 Hero） */}
       <div
         className="card"
         style={{
-          padding: '24px 32px',
+          padding: '14px 20px',
           background: 'linear-gradient(135deg, var(--bg2) 0%, var(--bg) 100%)',
-          borderRadius: 16,
+          borderRadius: 12,
           border: '1px solid var(--line)',
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16 }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
-              <span style={{ fontSize: 28 }}>🛍️</span>
-              <h1 style={{ margin: 0, fontSize: 24, fontWeight: 900, color: 'var(--fg)', letterSpacing: -0.5 }}>
-                自营优选 · 商业推广中心
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 20 }}>🛍️</span>
+              <h1 style={{ margin: 0, fontSize: 18, fontWeight: 900, color: 'var(--fg)', letterSpacing: -0.3 }}>
+                {t('acctOps.promote.heroTitle')}
               </h1>
               <span
                 style={{
                   fontSize: 11,
                   fontWeight: 800,
-                  padding: '3px 8px',
+                  padding: '2px 7px',
                   borderRadius: 6,
                   background: 'linear-gradient(135deg, #ec4899 0%, #ef4444 100%)',
                   color: '#fff',
                 }}
               >
-                品质严选
+                {t('acctOps.promote.badgeQuality')}
               </span>
               <span
                 style={{
                   fontSize: 11,
                   fontWeight: 700,
-                  padding: '3px 8px',
+                  padding: '2px 7px',
                   borderRadius: 6,
                   background: 'rgba(14, 165, 233, 0.15)',
                   color: '#0284c7',
                 }}
               >
-                全类型发货 · 平台对接
+                {t('acctOps.promote.badgeDelivery')}
               </span>
             </div>
-            <p style={{ margin: 0, fontSize: 13, color: 'var(--fg2)', maxWidth: 720 }}>
-              站长官方一手货源直供与商业展位 · 支持自动发卡、物流快递、网盘直下与专属人工交付 · 手机扫码或 Telegram 一键直购
+            <p style={{ margin: 0, fontSize: 12, color: 'var(--fg2)', maxWidth: 680 }}>
+              {t('acctOps.promote.heroDesc')}
             </p>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             {/* Telegram 专属客服与商务入口 */}
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => handleOpenTgModal('平台业务咨询')}
+              onClick={() => handleOpenTgModal(t('acctOps.promote.bizConsult'))}
               style={{
                 fontWeight: 700,
                 fontSize: 12,
@@ -339,7 +353,7 @@ export default function PromoteCenter() {
               }}
             >
               <span>✈️</span>
-              <span>联系站长 ({mallConfig.contact_tg})</span>
+              <span>{t('acctOps.promote.contactShort', { tg: mallConfig.contact_tg })}</span>
             </button>
 
             <button
@@ -347,9 +361,9 @@ export default function PromoteCenter() {
               className="btn btn-sm"
               onClick={fetchProducts}
               disabled={loading}
-              title="刷新最新商品与状态"
+              title={t('acctOps.promote.refreshTitle')}
             >
-              🔄 刷新
+              {t('acctOps.promote.refreshBtn')}
             </button>
 
             {isAdmin && (
@@ -360,7 +374,7 @@ export default function PromoteCenter() {
                   onClick={() => handleOpenManage('products')}
                   style={{ fontWeight: 700 }}
                 >
-                  ➕ 上架自营商品
+                  {t('acctOps.promote.addProductBtn')}
                 </button>
                 <button
                   type="button"
@@ -368,7 +382,7 @@ export default function PromoteCenter() {
                   onClick={() => handleOpenManage('config')}
                   style={{ fontWeight: 600 }}
                 >
-                  ⚙️ 功能与总开关 ({mallConfig.mall_enabled ? '运行中' : '已停用'})
+                  {t('acctOps.promote.masterSwitchBtn', { status: mallConfig.mall_enabled ? t('acctOps.promote.statusRunning') : t('acctOps.promote.statusStopped') })}
                 </button>
                 <button
                   type="button"
@@ -383,10 +397,10 @@ export default function PromoteCenter() {
                     alignItems: 'center',
                     gap: 6,
                   }}
-                  title="配置 16688 商家 Open API 网关地址、app_id 与 secret"
+                  title={t('acctOps.promote.merchant16688Title')}
                 >
                   <span>🔌</span>
-                  <span>16688 商家接入</span>
+                  <span>{t('acctOps.promote.merchant16688Btn')}</span>
                 </button>
               </>
             )}
@@ -409,22 +423,22 @@ export default function PromoteCenter() {
           justifyContent: 'space-between',
           alignItems: 'center',
           flexWrap: 'wrap',
-          gap: 16,
+          gap: 12,
           background: 'var(--bg2)',
-          padding: '12px 20px',
-          borderRadius: 14,
+          padding: '9px 14px',
+          borderRadius: 12,
           border: '1px solid var(--line)',
         }}
       >
         {/* 分类胶囊 */}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           {CATEGORIES.map((cat) => {
-            const isSelected = selectedCategory === cat
+            const isSelected = selectedCategory === cat.id
             return (
               <button
-                key={cat}
+                key={cat.id}
                 type="button"
-                onClick={() => setSelectedCategory(cat)}
+                onClick={() => setSelectedCategory(cat.id)}
                 style={{
                   padding: '6px 14px',
                   borderRadius: 20,
@@ -437,7 +451,7 @@ export default function PromoteCenter() {
                   transition: 'all 0.15s ease',
                 }}
               >
-                {cat}
+                {t(cat.key)}
               </button>
             )
           })}
@@ -449,7 +463,7 @@ export default function PromoteCenter() {
             <input
               type="text"
               className="input input-sm"
-              placeholder="搜索商品、发货方式、平台..."
+              placeholder={t('acctOps.promote.searchPh')}
               value={searchKw}
               onChange={(e) => setSearchKw(e.target.value)}
               style={{ paddingLeft: 28, width: 220, borderRadius: 18 }}
@@ -476,7 +490,7 @@ export default function PromoteCenter() {
           </div>
 
           <span style={{ fontSize: 12, color: 'var(--fg2)', whiteSpace: 'nowrap' }}>
-            共 <strong style={{ color: 'var(--fg)' }}>{filteredProducts.length}</strong> 件精选商品
+            {t('acctOps.promote.countSummary', { n: filteredProducts.length })}
           </span>
         </div>
       </div>
@@ -485,7 +499,7 @@ export default function PromoteCenter() {
       {loading ? (
         <div style={{ padding: 60, textAlign: 'center', color: 'var(--fg2)' }}>
           <div style={{ fontSize: 32, marginBottom: 12 }}>⏳</div>
-          <p style={{ margin: 0, fontSize: 14 }}>正在加载自营品质商品库...</p>
+          <p style={{ margin: 0, fontSize: 14 }}>{t('acctOps.promote.loading')}</p>
         </div>
       ) : filteredProducts.length === 0 ? (
         <div
@@ -499,10 +513,10 @@ export default function PromoteCenter() {
         >
           <div style={{ fontSize: 40, marginBottom: 12 }}>🛍️</div>
           <h3 style={{ margin: '0 0 6px', fontSize: 16, fontWeight: 700, color: 'var(--fg)' }}>
-            没有找到匹配的自营商品
+            {t('acctOps.promote.emptyTitle')}
           </h3>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--fg2)' }}>
-            {searchKw ? '尝试换一个关键词搜索，或清除筛选条件' : '暂无上架商品，站长正快马加鞭选品中'}
+            {searchKw ? t('acctOps.promote.emptySearchHint') : t('acctOps.promote.emptyCatalogHint')}
           </p>
           {isAdmin && (
             <button
@@ -511,7 +525,7 @@ export default function PromoteCenter() {
               onClick={() => handleOpenManage('products')}
               style={{ marginTop: 16 }}
             >
-              ➕ 立即上架新商品
+              {t('acctOps.promote.addFirstBtn')}
             </button>
           )}
         </div>
@@ -532,7 +546,7 @@ export default function PromoteCenter() {
             const deliveryBadge =
               DELIVERY_TYPES.find((d) => d.id === prod.delivery_type)?.badge ||
               prod.delivery_type ||
-              '🚚 快递包邮'
+              t('acctOps.promote.defaultDeliveryBadge')
 
             return (
               <div
@@ -578,105 +592,38 @@ export default function PromoteCenter() {
                     onMouseLeave={(e) => (e.currentTarget.style.transform = 'scale(1)')}
                   />
 
-                  {/* 顶部标签 */}
+                  {/* 封面角标：最多保留 2 个核心角标（左上角 1 个 + 右下角 1 个，绝不碰撞） */}
                   <div
                     style={{
                       position: 'absolute',
                       top: 10,
                       left: 10,
-                      display: 'flex',
-                      gap: 6,
-                      flexWrap: 'wrap',
+                      maxWidth: 'calc(100% - 20px)',
                     }}
                   >
                     <span
                       style={{
+                        display: 'inline-block',
                         padding: '3px 8px',
                         borderRadius: 6,
                         fontSize: 11,
                         fontWeight: 800,
-                        background: 'linear-gradient(135deg, #ef4444 0%, #f97316 100%)',
+                        background: isPinned
+                          ? 'linear-gradient(135deg, #f59e0b 0%, #ef4444 100%)'
+                          : 'linear-gradient(135deg, #ef4444 0%, #f97316 100%)',
                         color: '#fff',
                         boxShadow: '0 2px 6px rgba(0,0,0,0.2)',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        maxWidth: '100%',
                       }}
                     >
-                      {prod.tier_tag || '👑 站长自营'}
-                    </span>
-
-                    {/* 发货方式徽章 */}
-                    <span
-                      style={{
-                        padding: '3px 8px',
-                        borderRadius: 6,
-                        fontSize: 11,
-                        fontWeight: 700,
-                        background: 'rgba(14, 165, 233, 0.9)',
-                        color: '#fff',
-                        backdropFilter: 'blur(4px)',
-                      }}
-                    >
-                      {deliveryBadge}
-                    </span>
-
-                    {isPinned && (
-                      <span
-                        style={{
-                          padding: '3px 8px',
-                          borderRadius: 6,
-                          fontSize: 11,
-                          fontWeight: 800,
-                          background: 'rgba(0, 0, 0, 0.65)',
-                          backdropFilter: 'blur(4px)',
-                          color: '#facc15',
-                          border: '1px solid rgba(250, 204, 21, 0.4)',
-                        }}
-                      >
-                        ⭐ 主推
-                      </span>
-                    )}
-                  </div>
-
-                  {/* 右上角库存/平台 */}
-                  <div
-                    style={{
-                      position: 'absolute',
-                      top: 10,
-                      right: 10,
-                      display: 'flex',
-                      gap: 4,
-                      flexDirection: 'column',
-                      alignItems: 'flex-end',
-                    }}
-                  >
-                    <span
-                      style={{
-                        padding: '2px 8px',
-                        borderRadius: 6,
-                        fontSize: 10,
-                        fontWeight: 700,
-                        background: 'rgba(0, 0, 0, 0.65)',
-                        backdropFilter: 'blur(4px)',
-                        color: isEnabled ? '#4ade80' : '#cbd5e1',
-                      }}
-                    >
-                      {prod.stock_state || '正常在售'}
-                    </span>
-
-                    <span
-                      style={{
-                        padding: '2px 6px',
-                        borderRadius: 4,
-                        fontSize: 10,
-                        fontWeight: 600,
-                        background: 'rgba(168, 85, 247, 0.75)',
-                        color: '#fff',
-                      }}
-                    >
-                      {prod.platform || 'Telegram私域'}
+                      {isPinned ? t('acctOps.promote.pinnedTag', { tag: prod.tier_tag || t('acctOps.promote.defaultSelfShort') }) : (prod.tier_tag || t('acctOps.promote.defaultSelfTag'))}
                     </span>
                   </div>
 
-                  {/* 销量徽标 */}
+                  {/* 销量徽标（第 2 个封面角标，右下角） */}
                   {prod.sales_text && (
                     <div
                       style={{
@@ -698,14 +645,53 @@ export default function PromoteCenter() {
                 </div>
 
                 {/* 卡片正文 */}
-                <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', flex: 1 }}>
+                <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', flex: 1 }}>
+                  {/* 封面下移的状态/发货/平台标签条（与封面角标彻底分离防重叠） */}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginBottom: 8 }}>
+                    <span
+                      style={{
+                        padding: '2px 7px',
+                        borderRadius: 5,
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        background: 'rgba(14, 165, 233, 0.12)',
+                        color: '#0284c7',
+                      }}
+                    >
+                      {deliveryBadge}
+                    </span>
+                    <span
+                      style={{
+                        padding: '2px 7px',
+                        borderRadius: 5,
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        background: isEnabled ? 'rgba(16, 185, 129, 0.12)' : 'var(--bg2)',
+                        color: isEnabled ? '#059669' : 'var(--fg2)',
+                      }}
+                    >
+                      {prod.stock_state || t('acctOps.promote.defaultStock')}
+                    </span>
+                    <span
+                      style={{
+                        padding: '2px 7px',
+                        borderRadius: 5,
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        background: 'rgba(168, 85, 247, 0.12)',
+                        color: '#9333ea',
+                      }}
+                    >
+                      {prod.platform || t('acctOps.promote.defaultPlatform')}
+                    </span>
+                  </div>
                   {/* 分类与店铺 */}
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                     <span style={{ fontSize: 11, color: 'var(--primary)', fontWeight: 700 }}>
-                      🏷️ {prod.category || '自选好物'}
+                      🏷️ {prod.category || t('acctOps.promote.defaultCategory')}
                     </span>
                     <span style={{ fontSize: 11, color: 'var(--fg2)', maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {prod.shop_name || '自营旗舰店'}
+                      {prod.shop_name || t('acctOps.promote.defaultShop')}
                     </span>
                   </div>
 
@@ -742,7 +728,7 @@ export default function PromoteCenter() {
                       overflow: 'hidden',
                     }}
                   >
-                    {prod.highlight || '源头精工品质保障 · 官方严选直供'}
+                    {prod.highlight || t('acctOps.promote.defaultHighlight')}
                   </p>
 
                   {/* 发货交付提示条 */}
@@ -762,7 +748,7 @@ export default function PromoteCenter() {
                       }}
                       title={prod.delivery_note}
                     >
-                      📦 交付：{prod.delivery_note}
+                      {t('acctOps.promote.deliveryPrefix', { note: prod.delivery_note })}
                     </div>
                   )}
 
@@ -800,7 +786,7 @@ export default function PromoteCenter() {
                           fontWeight: 700,
                         }}
                       >
-                        省¥{discount}
+                        {t('acctOps.promote.saveYuan', { n: discount })}
                       </span>
                     )}
                   </div>
@@ -827,7 +813,7 @@ export default function PromoteCenter() {
                         padding: '6px 0',
                       }}
                     >
-                      🛍️ 直达购买 ↗
+                      {t('acctOps.promote.buyDirect')}
                     </a>
 
                     {/* Telegram 直聊与咨询 */}
@@ -843,7 +829,7 @@ export default function PromoteCenter() {
                         color: '#0284c7',
                         border: '1px solid rgba(14, 165, 233, 0.25)',
                       }}
-                      title="联系站长 Telegram 咨询或下单"
+                      title={t('acctOps.promote.contactTgTitle')}
                     >
                       ✈️ TG
                     </button>
@@ -859,9 +845,9 @@ export default function PromoteCenter() {
                         padding: '6px 10px',
                         background: 'var(--bg2)',
                       }}
-                      title="手机扫码直达购买"
+                      title={t('acctOps.promote.scanBuyTitle')}
                     >
-                      📱 扫码
+                      {t('acctOps.promote.scanBtn')}
                     </button>
 
                     {/* 参数详情 */}
@@ -874,7 +860,7 @@ export default function PromoteCenter() {
                         background: 'var(--bg2)',
                         fontSize: 12,
                       }}
-                      title="查看商品详情参数"
+                      title={t('acctOps.promote.detailTitleAttr')}
                     >
                       📋
                     </button>
@@ -894,7 +880,7 @@ export default function PromoteCenter() {
                         color: 'var(--fg2)',
                       }}
                     >
-                      <span>对接: {prod.platform || 'TG私域'}</span>
+                      <span>{t('acctOps.promote.channelPrefix', { p: prod.platform || t('acctOps.promote.defaultPlatformShort') })}</span>
                       <button
                         type="button"
                         onClick={() => handleOpenManage('products')}
@@ -907,7 +893,7 @@ export default function PromoteCenter() {
                           fontSize: 11,
                         }}
                       >
-                        ⚙️ 管理配置
+                        {t('acctOps.promote.manageConfigBtn')}
                       </button>
                     </div>
                   )}
@@ -929,7 +915,7 @@ export default function PromoteCenter() {
             bottom: 0,
             background: 'rgba(0,0,0,0.65)',
             backdropFilter: 'blur(4px)',
-            zIndex: 10000,
+            zIndex: 'var(--z-modal, 1300)' as CSSProperties['zIndex'],
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -955,7 +941,7 @@ export default function PromoteCenter() {
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <span style={{ fontSize: 20 }}>📱</span>
                 <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800, color: 'var(--fg)' }}>
-                  手机扫码极速购买
+                  {t('acctOps.promote.qrModalTitle')}
                 </h3>
               </div>
               <button
@@ -969,7 +955,7 @@ export default function PromoteCenter() {
             </div>
 
             <p style={{ margin: '0 0 16px', fontSize: 12, color: 'var(--fg2)', lineHeight: 1.5 }}>
-              支持打开<strong>抖音 App</strong>、<strong>微信/手机浏览器</strong> 或 <strong>Telegram</strong> 扫一扫立即直达官方购买页
+              {t('acctOps.promote.qrModalHint')}
             </p>
 
             {/* 二维码容器 */}
@@ -987,12 +973,12 @@ export default function PromoteCenter() {
               {qrCodeDataUrl ? (
                 <img
                   src={qrCodeDataUrl}
-                  alt="购买二维码"
+                  alt={t('acctOps.promote.qrAlt')}
                   style={{ width: 190, height: 190, display: 'block' }}
                 />
               ) : (
                 <div style={{ width: 190, height: 190, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  生成中...
+                  {t('acctOps.promote.generating')}
                 </div>
               )}
             </div>
@@ -1001,12 +987,12 @@ export default function PromoteCenter() {
               {qrModalItem.title}
             </div>
             <div style={{ fontSize: 16, color: '#ef4444', fontWeight: 800, marginBottom: 8 }}>
-              优惠售价: ¥{Number(qrModalItem.price_yuan).toFixed(2)}
+              {t('acctOps.promote.promoPrice', { price: Number(qrModalItem.price_yuan).toFixed(2) })}
             </div>
 
             {qrModalItem.delivery_note && (
               <div style={{ fontSize: 12, color: '#0284c7', marginBottom: 14 }}>
-                📦 发货说明：{qrModalItem.delivery_note}
+                {t('acctOps.promote.shipNotePrefix', { note: qrModalItem.delivery_note })}
               </div>
             )}
 
@@ -1017,7 +1003,7 @@ export default function PromoteCenter() {
                 onClick={() => handleCopyLink(qrModalItem)}
                 style={{ flex: 1, fontWeight: 600 }}
               >
-                {copiedId === qrModalItem.id ? '✅ 链接已复制' : '📋 复制购买链接'}
+                {copiedId === qrModalItem.id ? t('acctOps.promote.linkCopied') : t('acctOps.promote.copyBuyLink')}
               </button>
 
               <button
@@ -1036,7 +1022,7 @@ export default function PromoteCenter() {
                   border: 'none',
                 }}
               >
-                ✈️ 联系 TG 客服
+                {t('acctOps.promote.contactTgBtn')}
               </button>
             </div>
           </div>
@@ -1054,7 +1040,7 @@ export default function PromoteCenter() {
             bottom: 0,
             background: 'rgba(0,0,0,0.65)',
             backdropFilter: 'blur(4px)',
-            zIndex: 10000,
+            zIndex: 'var(--z-modal, 1300)' as CSSProperties['zIndex'],
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -1092,7 +1078,7 @@ export default function PromoteCenter() {
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span style={{ fontSize: 20 }}>📦</span>
                 <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800, color: 'var(--fg)' }}>
-                  商品全量透视与发货规格说明
+                  {t('acctOps.promote.detailModalTitle')}
                 </h3>
               </div>
               <button
@@ -1116,20 +1102,20 @@ export default function PromoteCenter() {
                 <div style={{ flex: 1, minWidth: 200 }}>
                   <div style={{ display: 'flex', gap: 6, marginBottom: 6, flexWrap: 'wrap' }}>
                     <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, background: 'rgba(59, 130, 246, 0.15)', color: 'var(--primary)', fontWeight: 700 }}>
-                      {detailItem.tier_tag || '👑 站长自营'}
+                      {detailItem.tier_tag || t('acctOps.promote.defaultSelfTag')}
                     </span>
                     <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, background: 'rgba(14, 165, 233, 0.15)', color: '#0284c7', fontWeight: 700 }}>
-                      {DELIVERY_TYPES.find((d) => d.id === detailItem.delivery_type)?.name || detailItem.delivery_type || '🚚 快递物流'}
+                      {DELIVERY_TYPES.find((d) => d.id === detailItem.delivery_type)?.name || detailItem.delivery_type || t('acctOps.promote.defaultDeliveryName')}
                     </span>
                     <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, background: 'rgba(34, 197, 94, 0.15)', color: '#16a34a', fontWeight: 600 }}>
-                      {detailItem.stock_state || '正常在售'}
+                      {detailItem.stock_state || t('acctOps.promote.defaultStock')}
                     </span>
                   </div>
                   <h4 style={{ margin: '0 0 6px', fontSize: 16, fontWeight: 800, color: 'var(--fg)' }}>
                     {detailItem.title}
                   </h4>
                   <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 8 }}>
-                    店铺: <strong>{detailItem.shop_name}</strong> · 对接平台: <strong>{detailItem.platform || 'Telegram私域'}</strong>
+                    {t('acctOps.promote.shopAndPlatform', { shop: detailItem.shop_name || '', platform: detailItem.platform || t('acctOps.promote.defaultPlatform') })}
                   </div>
                   <div style={{ fontSize: 22, color: '#ef4444', fontWeight: 900 }}>
                     ¥{Number(detailItem.price_yuan).toFixed(2)}
@@ -1145,42 +1131,42 @@ export default function PromoteCenter() {
               {/* 发货与交付方式详解 */}
               <div style={{ marginBottom: 20 }}>
                 <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--fg)', marginBottom: 6 }}>
-                  🚚 发货方式与交付保障
+                  {t('acctOps.promote.shipSection')}
                 </div>
                 <div style={{ padding: 12, borderRadius: 10, background: 'rgba(14, 165, 233, 0.06)', border: '1px solid rgba(14, 165, 233, 0.2)', fontSize: 13, color: 'var(--fg)', lineHeight: 1.6 }}>
-                  <div><strong>当前发货方式：</strong> {DELIVERY_TYPES.find((d) => d.id === detailItem.delivery_type)?.name || detailItem.delivery_type || '🚚 快递物流'}</div>
-                  <div style={{ marginTop: 4 }}><strong>交付售后说明：</strong> {detailItem.delivery_note || '下单后极速发货，如有任何问题请随时联系客服'}</div>
-                  <div style={{ marginTop: 4 }}><strong>对接联系方式：</strong> Telegram: <strong style={{ color: '#0ea5e9' }}>{detailItem.contact_tg || mallConfig.contact_tg}</strong></div>
+                  <div><strong>{t('acctOps.promote.currDelivery')}</strong> {DELIVERY_TYPES.find((d) => d.id === detailItem.delivery_type)?.name || detailItem.delivery_type || t('acctOps.promote.defaultDeliveryName')}</div>
+                  <div style={{ marginTop: 4 }}><strong>{t('acctOps.promote.afterSalesLabel')}</strong> {detailItem.delivery_note || t('acctOps.promote.defaultAfterSales')}</div>
+                  <div style={{ marginTop: 4 }}><strong>{t('acctOps.promote.contactLabel')}</strong> Telegram: <strong style={{ color: '#0ea5e9' }}>{detailItem.contact_tg || mallConfig.contact_tg}</strong></div>
                 </div>
               </div>
 
               {/* 核心卖点与亮点 */}
               <div style={{ marginBottom: 20 }}>
                 <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--fg)', marginBottom: 6 }}>
-                  💡 核心卖点 & 产品亮点
+                  {t('acctOps.promote.highlightSection')}
                 </div>
                 <div style={{ padding: 12, borderRadius: 10, background: 'var(--bg2)', fontSize: 13, color: 'var(--fg)', lineHeight: 1.6 }}>
-                  {detailItem.highlight || '源头严选好物，深度优化供应链，为平台创作者及粉丝提供官方专属特惠及保真售后服务。'}
+                  {detailItem.highlight || t('acctOps.promote.defaultDetailHighlight')}
                 </div>
               </div>
 
               {/* 服务承诺与保障 */}
               <div style={{ marginBottom: 20 }}>
                 <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--fg)', marginBottom: 8 }}>
-                  🛡️ 官方自营服务与保障
+                  {t('acctOps.promote.guaranteeSection')}
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10 }}>
                   <div style={{ padding: 10, borderRadius: 8, background: 'var(--bg2)', fontSize: 12 }}>
-                    <div style={{ fontWeight: 700, color: 'var(--fg)' }}>✅ 正品保障</div>
-                    <div style={{ color: 'var(--fg2)', fontSize: 11, marginTop: 2 }}>官方源头严选直供</div>
+                    <div style={{ fontWeight: 700, color: 'var(--fg)' }}>{t('acctOps.promote.guarAuthTitle')}</div>
+                    <div style={{ color: 'var(--fg2)', fontSize: 11, marginTop: 2 }}>{t('acctOps.promote.guarAuthDesc')}</div>
                   </div>
                   <div style={{ padding: 10, borderRadius: 8, background: 'var(--bg2)', fontSize: 12 }}>
-                    <div style={{ fontWeight: 700, color: 'var(--fg)' }}>⚡ 极速发货</div>
-                    <div style={{ color: 'var(--fg2)', fontSize: 11, marginTop: 2 }}>自动发卡/现货直发</div>
+                    <div style={{ fontWeight: 700, color: 'var(--fg)' }}>{t('acctOps.promote.guarFastTitle')}</div>
+                    <div style={{ color: 'var(--fg2)', fontSize: 11, marginTop: 2 }}>{t('acctOps.promote.guarFastDesc')}</div>
                   </div>
                   <div style={{ padding: 10, borderRadius: 8, background: 'var(--bg2)', fontSize: 12 }}>
-                    <div style={{ fontWeight: 700, color: 'var(--fg)' }}>🔄 专属售后</div>
-                    <div style={{ color: 'var(--fg2)', fontSize: 11, marginTop: 2 }}>TG: @suimigg 随时协助</div>
+                    <div style={{ fontWeight: 700, color: 'var(--fg)' }}>{t('acctOps.promote.guarSupportTitle')}</div>
+                    <div style={{ color: 'var(--fg2)', fontSize: 11, marginTop: 2 }}>{t('acctOps.promote.guarSupportDesc')}</div>
                   </div>
                 </div>
               </div>
@@ -1212,7 +1198,7 @@ export default function PromoteCenter() {
                   fontWeight: 700,
                 }}
               >
-                ✈️ 联系 TG 客服
+                {t('acctOps.promote.contactTgBtn')}
               </button>
               <button
                 type="button"
@@ -1223,7 +1209,7 @@ export default function PromoteCenter() {
                   handleOpenQrModal(prod)
                 }}
               >
-                📱 手机扫码购买
+                {t('acctOps.promote.qrBuyBtn')}
               </button>
               <a
                 href={
@@ -1237,7 +1223,7 @@ export default function PromoteCenter() {
                 className="btn btn-primary"
                 style={{ textDecoration: 'none', fontWeight: 700 }}
               >
-                🛍️ 直达购买 ↗
+                {t('acctOps.promote.buyDirect')}
               </a>
             </div>
           </div>

@@ -38,7 +38,7 @@ PLATFORM_VERSION = "1.5.0"
 
 # 插件进程隔离模式: 缺省 inprocess (与宿主同进程, 现有插件零感知);
 # subprocess 是 **opt-in** —— 还需 plugins.sandbox_enabled=true 才真正生效。
-ISOLATION_MODES = ("inprocess", "subprocess")
+ISOLATION_MODES = ("inprocess", "subprocess", "container")
 
 # ====================================================================== 权限
 # dangerous=True 的权限在 full_trust=true 时也**不会**自动获得运行时授权:
@@ -166,6 +166,8 @@ KNOWN_TOP_LEVEL = set(REQUIRED_FIELDS) | {
     # P4 (2026-11-06): 进程隔离声明 (inprocess | subprocess)。登记在已知
     # 顶层键里, 否则每份 subprocess 清单都会多一条"未知顶层字段"警告。
     "isolation",
+    # 强制隔离: 插件显式声明的数据目录白名单 (相对插件目录的相对路径)。
+    "data_dirs",
     # 多平台聚合 Manifest v2: 声明插件归属平台 ("global" | "douyin" | "xiaohongshu" | ...)
     # 以及支持的多平台列表 (["*"] | ["douyin"] | ["douyin", "xiaohongshu"])
     "platform", "platforms",
@@ -461,7 +463,9 @@ def _check_config(value: Any, errors: List[str]) -> Dict[str, Any]:
 
 def validate_manifest(manifest: Any,
                       known_plugin_ids: Optional[Sequence[str]] = None,
-                      platform_version: str = PLATFORM_VERSION
+                      platform_version: str = PLATFORM_VERSION,
+                      *,
+                      allow_internal: bool = False,
                       ) -> Validation:
     """校验一份 manifest 原始 JSON。**纯函数**, 不读盘不联网。
 
@@ -471,6 +475,8 @@ def validate_manifest(manifest: Any,
     known_plugin_ids: 宿主当前已安装的 plugin_id 集合; 传 ``None`` 表示跳过依赖存在性
         校验 (CLI 离线校验用)。
     platform_version: 宿主平台版本, 与 ``requires.platform`` 比对。
+    allow_internal: 仅宿主加载已安装目录 (``installed/``) 时传 ``True``, 兼容并剥离
+        历史落盘的内部保留键 ``installer_owner``; 市场/上传/安装入口默认 ``False`` 严禁伪造。
     """
     v = Validation()
     err, warn = v.errors, v.warnings
@@ -483,7 +489,10 @@ def validate_manifest(manifest: Any,
 
     # 1) 必填字段存在性 & 内部保留字段防伪造 (CRIT-06)
     if "installer_owner" in m:
-        err.append("installer_owner: 禁止在插件清单中声明内部保留字段 installer_owner")
+        if not allow_internal:
+            err.append("installer_owner: 禁止在插件清单中声明内部保留字段 installer_owner")
+        else:
+            m.pop("installer_owner", None)
     for f in REQUIRED_FIELDS:
         if f not in m:
             err.append("%s: 缺少必填字段" % f)
@@ -518,6 +527,22 @@ def validate_manifest(manifest: Any,
     elif not _is_str(iso) or iso not in ISOLATION_MODES:
         err.append("isolation: 取值非法 %r (只允许 %s)"
                    % (iso, " / ".join(ISOLATION_MODES)))
+    # 强制隔离的数据目录白名单: 必须是相对插件目录的相对路径, 禁止越界。
+    # 这里只做**字面量**校验 (纯函数, 不碰文件系统); 真实路径是否落在插件
+    # 目录内由隔离策略在加载时再判一次 (见 console/plugin_isolation.py)。
+    data_dirs = m.get("data_dirs")
+    if data_dirs is not None:
+        if not isinstance(data_dirs, list) or \
+                not all(_is_str(x) for x in data_dirs):
+            err.append("data_dirs: 必须是字符串数组 (相对插件目录的相对路径)")
+        else:
+            for d in data_dirs:
+                norm = d.replace("\\", "/")
+                if (not norm.strip() or norm.startswith("/")
+                        or norm.startswith("~") or ":" in norm
+                        or ".." in norm.split("/")):
+                    err.append("data_dirs: %r 非法 (必须是相对路径且不含 ..)"
+                               % d)
 
     # 4) 权限 (白名单)
     if "permissions" in m:
@@ -559,6 +584,7 @@ def validate_manifest(manifest: Any,
         m["config"] = cfg
         m["requires"] = req
         m["isolation"] = iso
+        m["data_dirs"] = [str(x) for x in (data_dirs or [])]
         m["platform"] = plat_primary
         m["platforms"] = plat_list
         m["plugin_id"] = pid

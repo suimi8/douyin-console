@@ -6,14 +6,18 @@
 //   * 图片外链统一设置 referrerPolicy="no-referrer"，外部跳转链接严格校验 http(s) 协议
 
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ApiError, api } from '../api'
+import { t, useLang } from '../i18n'
 import { useAccount } from '../AccountContext'
+import { usePageActive } from '../app/PageActivityContext'
 import { usePlatform } from '../PlatformContext'
+import { safeExternalUrl } from '../lib/safeUrl'
 import type { PlatformSpec } from '../types'
 import { toast } from '../components/Toast'
 import XhsStudioPanel from '../components/XhsStudioPanel'
 import GenericPlatformPublishFlow from '../components/GenericPlatformPublishFlow'
+import ManifestCompilerCard from '../components/ManifestCompilerCard'
 import MediaAssetLibrary from '../components/MediaAssetLibrary'
 import {
   StepStageBanner,
@@ -45,48 +49,54 @@ import type { Tone } from '../components/ui'
 
 // ---------------------------------------------------------------- 常量与辅助函数
 
-const CAPABILITY_LABELS: Record<string, string> = {
-  parse: '内容解析',
-  batch_scrape: '批量采集',
-  library: '本地资料库',
-  my_content: '我的内容',
-  live_monitor: '直播监控',
-  live_record: '直播录制',
-  im_bot: '私信互动',
-  comment_ai: '评论 AI',
-  lead_radar: '线索雷达',
-  analytics: '数据分析',
-  publish: '协议发布',
-  ai_studio: 'AI 创作工坊',
-  qrcode_login: '协议扫码登录',
-  account_check: '登录态检测',
-  user_profile: '创作者主页',
+function getCapabilityLabels(): Record<string, string> {
+  return {
+    parse: t('pubHub.wb.cap.parse'),
+    batch_scrape: t('pubHub.wb.cap.batch'),
+    library: t('pubHub.wb.cap.library'),
+    my_content: t('pubHub.wb.cap.myContent'),
+    live_monitor: t('pubHub.wb.cap.liveMonitor'),
+    live_record: t('pubHub.wb.cap.liveRecord'),
+    im_bot: t('pubHub.wb.cap.imBot'),
+    comment_ai: t('pubHub.wb.cap.commentAi'),
+    lead_radar: t('pubHub.wb.cap.leadRadar'),
+    analytics: t('pubHub.wb.cap.analytics'),
+    publish: t('pubHub.wb.cap.publish'),
+    ai_studio: t('pubHub.wb.cap.aiStudio'),
+    qrcode_login: t('pubHub.wb.cap.qrLogin'),
+    account_check: t('pubHub.wb.cap.acctCheck'),
+    user_profile: t('pubHub.wb.cap.userProfile'),
+  }
 }
 
-const AUTH_METHOD_LABELS: Record<string, string> = {
-  cookie: '浏览器 Cookie',
-  qr: '扫码登录',
-  protocol: '协议登录',
-  sms: '短信验证码',
-  pc: '桌面客户端导入',
-  oauth: 'OAuth 授权',
+function getAuthMethodLabels(): Record<string, string> {
+  return {
+    cookie: t('pubHub.wb.auth.cookie'),
+    qr: t('pubHub.wb.auth.qr'),
+    protocol: t('pubHub.wb.auth.protocol'),
+    sms: t('pubHub.wb.auth.sms'),
+    pc: t('pubHub.wb.auth.pc'),
+    oauth: t('pubHub.wb.auth.oauth'),
+  }
 }
 
-const CONTENT_TYPE_LABELS: Record<string, string> = {
-  video: '视频',
-  note: '图文笔记',
-  image_text: '图文笔记',
-  image: '图文',
-  normal: '图文笔记',
-  live: '直播间',
-  article: '专栏文章',
-  user: '创作者主页',
+function getContentTypeLabels(): Record<string, string> {
+  return {
+    video: t('pubHub.wb.ct.video'),
+    note: t('pubHub.wb.ct.note'),
+    image_text: t('pubHub.wb.ct.note'),
+    image: t('pubHub.wb.ct.image'),
+    normal: t('pubHub.wb.ct.note'),
+    live: t('pubHub.wb.ct.live'),
+    article: t('pubHub.wb.ct.article'),
+    user: t('pubHub.wb.ct.user'),
+  }
 }
 
 function statusMeta(status?: string): { label: string; tone: Tone } {
-  if (status === 'active') return { label: '已接入', tone: 'ok' }
+  if (status === 'active') return { label: t('pubHub.wb.statusActive'), tone: 'ok' }
   if (status === 'beta') return { label: 'Beta', tone: 'info' }
-  return { label: '扩展槽', tone: 'neutral' }
+  return { label: t('pubHub.wb.statusPlanned'), tone: 'neutral' }
 }
 
 function placeholderForPlatform(platformId: string, platformName: string): string {
@@ -94,9 +104,9 @@ function placeholderForPlatform(platformId: string, platformName: string): strin
     return 'BV1... / av... / https://www.bilibili.com/video/BV... / https://live.bilibili.com/... / b23.tv/...'
   }
   if (platformId === 'xiaohongshu') {
-    return 'https://www.xiaohongshu.com/explore/... / https://xhslink.com/... / 笔记 ID'
+    return t('pubHub.wb.phXhs')
   }
-  return `粘贴 ${platformName} 作品链接、短链或内容 ID...`
+  return t('pubHub.wb.phGeneric', { platform: platformName })
 }
 
 function safeHttpUrl(raw: unknown): string {
@@ -213,22 +223,22 @@ function normalizeParseResponse(res: Record<string, unknown>, fallbackPlatform: 
   const statCandidates: { key: string; label: string; value: number | null }[] = [
     {
       key: 'views',
-      label: '播放 / 浏览',
+      label: t('pubHub.wb.stat.views'),
       value: firstNum(statsObj.views, statsObj.view, statsObj.play, statsObj.plays, src.views),
     },
     {
       key: 'online',
-      label: '在线人气',
+      label: t('pubHub.wb.stat.online'),
       value: firstNum(statsObj.online, src.online),
     },
     {
       key: 'likes',
-      label: '点赞',
+      label: t('pubHub.wb.stat.likes'),
       value: firstNum(statsObj.likes, statsObj.like, statsObj.liked_count, statsObj.digg_count, src.likes),
     },
     {
       key: 'favorites',
-      label: '收藏',
+      label: t('pubHub.wb.stat.favorites'),
       value: firstNum(
         statsObj.favorites,
         statsObj.favorite,
@@ -240,27 +250,27 @@ function normalizeParseResponse(res: Record<string, unknown>, fallbackPlatform: 
     },
     {
       key: 'comments',
-      label: '评论',
+      label: t('pubHub.wb.stat.comments'),
       value: firstNum(statsObj.comments, statsObj.comment, statsObj.comment_count, statsObj.reply, src.comments),
     },
     {
       key: 'coins',
-      label: '投币',
+      label: t('pubHub.wb.stat.coins'),
       value: firstNum(statsObj.coins, statsObj.coin),
     },
     {
       key: 'danmaku',
-      label: '弹幕',
+      label: t('pubHub.wb.stat.danmaku'),
       value: firstNum(statsObj.danmaku, statsObj.danmaku_count),
     },
     {
       key: 'shares',
-      label: '分享',
+      label: t('pubHub.wb.stat.shares'),
       value: firstNum(statsObj.shares, statsObj.share, statsObj.share_count),
     },
     {
       key: 'attention',
-      label: '主播关注',
+      label: t('pubHub.wb.stat.attention'),
       value: firstNum(statsObj.attention, statsObj.followers),
     },
   ]
@@ -336,28 +346,53 @@ function normalizeParseResponse(res: Record<string, unknown>, fallbackPlatform: 
 
 type PlatParseStep = 'context' | 'parse' | 'result'
 
-const PARSE_STAGE_SUBTITLES: Record<PlatParseStep, string> = {
-  context: '确认本平台已开放能力与托管账号状态；匿名模式即可解析公开内容，绑定账号可解锁需登录资源',
-  parse: '粘贴作品链接、短链或内容 ID 发起统一协议解析，成功后自动跳转至第 3 步审阅归档',
-  result: '审阅归一化封面、作者、正文、数据指标与多图画廊，一键复制元数据或归档至本地资料库',
+function getParseStageSubtitle(s: PlatParseStep): string {
+  if (s === 'context') return t('pubHub.wb.sub.context')
+  if (s === 'parse') return t('pubHub.wb.sub.parse')
+  return t('pubHub.wb.sub.result')
 }
 
 function quickHintsForPlatform(platformId: string, platformName: string): string[] {
   if (platformId === 'bilibili') {
-    return ['BV 号（如 BV1xx411c7mD）', 'av 号（如 av170001）', '视频主页 / b23.tv 短链', 'B站直播间链接']
+    return [t('pubHub.wb.hint.biliBv'), t('pubHub.wb.hint.biliAv'), t('pubHub.wb.hint.biliShort'), t('pubHub.wb.hint.biliLive')]
   }
-  return [`${platformName} 作品主页链接`, `${platformName} 分享短链`, `${platformName} 作品 ID`]
+  return [t('pubHub.wb.hint.genericUrl', { platform: platformName }), t('pubHub.wb.hint.genericShort', { platform: platformName }), t('pubHub.wb.hint.genericId', { platform: platformName })]
 }
 
 // ---------------------------------------------------------------- 主页面组件
 
 export default function PlatformWorkbench() {
+  const [lang] = useLang()
+  const capabilityLabels = getCapabilityLabels()
+  const authMethodLabels = getAuthMethodLabels()
+  const contentTypeLabels = getContentTypeLabels()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const pageActive = usePageActive()
   const { activePlatform, activePlatformMeta, platforms, setActivePlatform } = usePlatform()
-  const { accounts, activeAccount, activeAccountId, setActive } = useAccount()
+  const { accounts, activeAccount, activeAccountId, setActive, loading: accountsLoading } = useAccount()
 
-  const [wbTab, setWbTab] = useState<'publish' | 'parse' | 'assets'>('publish')
+  const [wbTab, setWbTab] = useState<'publish' | 'manifest' | 'parse' | 'assets'>('publish')
   const [visitedWbTabs, setVisitedWbTabs] = useState<Record<string, boolean>>({ publish: true })
+
+  useEffect(() => {
+    if (!pageActive || activePlatform === 'xiaohongshu') return
+    const q = (searchParams.get('tab') || '').trim().toLowerCase()
+    const mapped =
+      q === 'assets'
+        ? 'assets'
+        : q === 'manifest'
+          ? 'manifest'
+          : q === 'parse'
+            ? 'parse'
+            : q === 'editor' || q === 'publish'
+              ? 'publish'
+              : null
+    if (mapped) {
+      setWbTab(mapped)
+      setVisitedWbTabs((prev) => (prev[mapped] ? prev : { ...prev, [mapped]: true }))
+    }
+  }, [pageActive, activePlatform, searchParams])
   const [xhsMounted, setXhsMounted] = useState<boolean>(() => activePlatform === 'xiaohongshu')
   const [visitedGenericPlatforms, setVisitedGenericPlatforms] = useState<string[]>(() =>
     activePlatform && activePlatform !== 'douyin' && activePlatform !== 'xiaohongshu' && activePlatform !== 'all'
@@ -396,66 +431,70 @@ export default function PlatformWorkbench() {
     () => [
       {
         id: 'context',
-        title: '确认平台与账号状态',
+        title: t('pubHub.wb.step1Title'),
         desc: activeAccount
-          ? `当前账号：${activeAccount.label || activeAccount.account_id}`
-          : '匿名公开接口可用（也可先绑定托管账号）',
+          ? t('pubHub.wb.step1DescAcct', { acct: activeAccount.label || activeAccount.account_id })
+          : t('pubHub.wb.step1DescAnon'),
         done: !isPlannedMeta,
         unlocked: true,
-        badge: activeAccount ? '已绑号' : '匿名可用',
+        badge: activeAccount ? t('pubHub.wb.badgeBound') : t('pubHub.wb.badgeAnon'),
       },
       {
         id: 'parse',
-        title: '输入链接或 ID 并解析',
+        title: t('pubHub.wb.step2Title'),
         desc: parsed
-          ? `已解析：${(parsed.title || parsed.itemId || '目标内容').slice(0, 16)}`
-          : '输入作品链接、短链或内容 ID 发起解析',
+          ? t('pubHub.wb.step2DescDone', { title: (parsed.title || parsed.itemId || t('pubHub.wb.targetContent')).slice(0, 16) })
+          : t('pubHub.wb.step2DescIdle'),
         done: Boolean(parsed),
         unlocked: !isPlannedMeta,
-        lockReason: '当前平台尚处于扩展槽规划阶段，暂未开放解析能力',
-        badge: parsed ? '已解析' : target.trim() ? '待解析' : '待输入',
+        lockReason: t('pubHub.wb.plannedLock'),
+        badge: parsed ? t('pubHub.wb.badgeParsed') : target.trim() ? t('pubHub.wb.badgePendingParse') : t('pubHub.wb.badgePendingInput'),
       },
       {
         id: 'result',
-        title: '审阅解析结果与归档',
+        title: t('pubHub.wb.step3Title'),
         desc: parsed
           ? parsed.savedToLibrary
-            ? '已解析并存入本地资料库'
-            : '查看结构化元数据、画廊与原始 JSON'
-          : '完成第 2 步解析后审阅结果与归档',
+            ? t('pubHub.wb.step3DescSaved')
+            : t('pubHub.wb.step3DescReady')
+          : t('pubHub.wb.step3DescIdle'),
         done: Boolean(parsed),
         unlocked: Boolean(parsed),
-        lockReason: '请先在第 2 步输入链接或内容 ID 并完成解析',
-        badge: parsed ? (parsed.savedToLibrary ? '已归档' : '已就绪') : '待解析',
+        lockReason: t('pubHub.wb.step3Lock'),
+        badge: parsed ? (parsed.savedToLibrary ? t('pubHub.wb.badgeArchived') : t('pubHub.wiz.ready')) : t('pubHub.wb.badgePendingParse'),
       },
     ],
-    [activeAccount, isPlannedMeta, parsed, target],
+    [activeAccount, isPlannedMeta, parsed, target, lang],
   )
 
   // 兜底：若用户在「全部聚合」或「抖音」作用域直接访问 /platform-hub，提供清晰的平台切换引导
   if (!activePlatformMeta || activePlatform === 'all' || activePlatform === 'douyin') {
     return (
       <Page
-        title="多平台内容解析与运维工作台"
-        desc="请选择下方任意已接入或扩展槽平台，进入该平台的独立内容解析与账号健康体检工作台"
+        title={t('pubHub.wb.hubTitle')}
+        desc={t('pubHub.wb.hubDesc')}
         actions={
           <div className="hstack" style={{ gap: 8 }}>
             <Button size="sm" onClick={() => navigate('/content')}>
-              前往 🎵 抖音内容创作
+              {t('pubHub.wb.goDouyinContent')}
             </Button>
             <Button size="sm" kind="ghost" onClick={() => navigate('/dashboard')}>
-              返回总览
+              {t('pubHub.wb.backDash')}
             </Button>
           </div>
         }
       >
         <Stack gap={16}>
+          <ManifestCompilerCard
+            activePlatform={activePlatform}
+            platformName={activePlatformMeta?.name}
+          />
           <Card
-            title="选择目标平台进入工作台"
-            subtitle="抖音主平台请继续使用左侧「内容创作 / 直播监控 / 智能互动」；其余社媒平台统一通过本工作台执行内容解析与登录态检测"
+            title={t('pubHub.wb.pickPlatTitle')}
+            subtitle={t('pubHub.wb.pickPlatSub')}
           >
             {nonDouyinPlatforms.length === 0 ? (
-              <Empty label="暂无已注册的扩展平台" hint="请联系管理员确认后端平台注册表配置。" />
+              <Empty label={t('pubHub.wb.noExtPlats')} hint={t('pubHub.wb.noExtPlatsHint')} />
             ) : (
               <Grid min={240}>
                 {nonDouyinPlatforms.map((pl) => {
@@ -485,8 +524,8 @@ export default function PlatformWorkbench() {
                         {pl.description || pl.name_en}
                       </div>
                       <div className="hstack" style={{ justifyContent: 'space-between', fontSize: 12 }}>
-                        <span className="muted">托管账号: <strong>{pl.account_count ?? 0}</strong></span>
-                        <span className="muted">可用插件: <strong>{pl.market_plugin_count ?? 0}</strong></span>
+                        <span className="muted">{t('pubHub.wb.managedAcctsColon')}<strong>{pl.account_count ?? 0}</strong></span>
+                        <span className="muted">{t('pubHub.wb.availPluginsColon')}<strong>{pl.market_plugin_count ?? 0}</strong></span>
                       </div>
                       <div style={{ marginTop: 4 }}>
                         <Button
@@ -494,7 +533,7 @@ export default function PlatformWorkbench() {
                           kind={pl.status === 'planned' ? 'default' : 'primary'}
                           onClick={() => setActivePlatform(pl.platform_id)}
                         >
-                          进入 {pl.name} 工作台 →
+                          {t('pubHub.wb.enterWbBtn', { platform: pl.name })}
                         </Button>
                       </div>
                     </div>
@@ -517,7 +556,7 @@ export default function PlatformWorkbench() {
     if (e) e.preventDefault()
     const cleanTarget = target.trim()
     if (!cleanTarget) {
-      toast.warn('请先输入要解析的链接或内容 ID')
+      toast.warn(t('pubHub.wb.needParseTarget'))
       return
     }
     setParseBusy(true)
@@ -534,9 +573,9 @@ export default function PlatformWorkbench() {
         30000,
       )
       if (res && res.ok === false) {
-        const msg = firstStr(res.error, res.message, res.hint, '解析失败')
+        const msg = firstStr(res.error, res.message, res.hint, t('pubHub.wb.parseFailed'))
         setParseErr(new ApiError(200, msg, [msg], 'validation', res))
-        toast.warn(msg, { title: `${meta.name} 解析未成功` })
+        toast.warn(msg, { title: t('pubHub.wb.parseUnsuccessful', { platform: meta.name }) })
         return
       }
       const norm = normalizeParseResponse(res || {}, activePlatform)
@@ -552,9 +591,9 @@ export default function PlatformWorkbench() {
       setParseStep('result')
       toast.success(
         norm.title
-          ? `已解析：${norm.title.slice(0, 36)}${norm.title.length > 36 ? '…' : ''}`
-          : `${meta.name} 内容解析成功`,
-        { title: norm.savedToLibrary ? '解析完成并已写入资料库' : '解析完成' },
+          ? t('pubHub.wb.parsedOkTitle', { title: `${norm.title.slice(0, 36)}${norm.title.length > 36 ? '…' : ''}` })
+          : t('pubHub.wb.parsedOkGeneric', { platform: meta.name }),
+        { title: norm.savedToLibrary ? t('pubHub.wb.parsedSavedToast') : t('pubHub.wb.parsedDoneToast') },
       )
     } catch (err: unknown) {
       const apiErr =
@@ -562,7 +601,7 @@ export default function PlatformWorkbench() {
           ? err
           : new ApiError(0, err instanceof Error ? err.message : String(err), undefined, 'validation')
       setParseErr(apiErr)
-      toast.error(apiErr.message || '内容解析失败', { title: `${meta.name} 解析失败` })
+      toast.error(apiErr.message || t('pubHub.wb.parseErrFallback'), { title: t('pubHub.wb.parseErrTitle', { platform: meta.name }) })
     } finally {
       setParseBusy(false)
     }
@@ -585,22 +624,22 @@ export default function PlatformWorkbench() {
         30000,
       )
       if (res && res.ok === false) {
-        const msg = firstStr(res.error, res.message, res.hint, '归档失败')
+        const msg = firstStr(res.error, res.message, res.hint, t('pubHub.wb.archiveFailed'))
         toast.warn(msg)
         return
       }
       const norm = normalizeParseResponse(res || {}, activePlatform)
       setParsed({ ...norm, savedToLibrary: true })
       setSaveToLibrary(true)
-      toast.success('已将该条解析结果归档至本地资料库')
+      toast.success(t('pubHub.wb.archivedToast'))
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : '归档至本地资料库失败')
+      toast.error(err instanceof Error ? err.message : t('pubHub.wb.archiveErr'))
     } finally {
       setArchiveBusy(false)
     }
   }
 
-  const switchWbTab = (next: 'publish' | 'parse' | 'assets') => {
+  const switchWbTab = (next: 'publish' | 'manifest' | 'parse' | 'assets') => {
     setWbTab(next)
     setVisitedWbTabs((prev) => (prev[next] ? prev : { ...prev, [next]: true }))
   }
@@ -612,20 +651,23 @@ export default function PlatformWorkbench() {
         title={
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <span>📕</span>
-            <span>小红书工作台</span>
-            <Badge tone="ok">已接入</Badge>
+            <span>{t('pubHub.wb.xhsWbTitle')}</span>
+            <Badge tone="ok">{t('pubHub.wb.statusActive')}</Badge>
           </span>
         }
-        desc="小红书 AI 选题、图文/视频 4 步发布、Muse 一键图文/视频、手机实时预览与笔记解析"
+        desc={t('pubHub.wb.xhsWbDesc')}
         actions={
           <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
             <Button size="sm" kind="primary" onClick={() => navigate('/plugins')}>
-              小红书插件市场
+              {t('pubHub.wb.xhsPluginMarket')}
             </Button>
           </div>
         }
       >
-        <XhsStudioPanel />
+        <Stack gap={16}>
+          <XhsStudioPanel />
+          <ManifestCompilerCard activePlatform="xiaohongshu" platformName={t('pubHub.plat.xhs')} />
+        </Stack>
       </Page>
     </div>
   ) : null
@@ -638,15 +680,15 @@ export default function PlatformWorkbench() {
       title={
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span>{meta.icon}</span>
-          <span>{meta.name}工作台</span>
+          <span>{t('pubHub.wb.platWbTitle', { platform: meta.name })}</span>
           <Badge tone={st.tone}>{st.label}</Badge>
         </span>
       }
-      desc={meta.description || `${meta.name} (${meta.name_en}) 独立内容解析、账号登录态检测与插件运维中心`}
+      desc={meta.description || t('pubHub.wb.platWbDescFallback', { name: meta.name, nameEn: meta.name_en })}
       actions={
         <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
           <Button size="sm" kind="primary" onClick={() => navigate('/plugins')}>
-            本平台插件市场
+            {t('pubHub.wb.platPluginMarket')}
           </Button>
         </div>
       }
@@ -668,24 +710,24 @@ export default function PlatformWorkbench() {
         >
           <div className="hstack" style={{ gap: 14, flexWrap: 'wrap', fontSize: 13 }}>
             <span>
-              本平台已绑定账号：<strong>{accounts.length}</strong> 个
+              {t('pubHub.wb.boundCountPrefix')}<strong>{accounts.length}</strong>{t('pubHub.wb.countUnit')}
             </span>
             {activeAccount ? (
               <span className="muted">
-                当前使用账号：<strong style={{ color: 'var(--fg)' }}>{activeAccount.label || activeAccount.account_id}</strong>
+                {t('pubHub.wb.currentAcctPrefix')}<strong style={{ color: 'var(--fg)' }}>{activeAccount.label || activeAccount.account_id}</strong>
               </span>
             ) : (
-              <span className="muted">当前模式：匿名公开接口（绑定账号后可解锁需登录能力）</span>
+              <span className="muted">{t('pubHub.wb.anonModeDesc')}</span>
             )}
             <span>
-              可用插件：<strong>{meta.market_plugin_count ?? 0}</strong> 个
+              {t('pubHub.wb.pluginsCountPrefix')}<strong>{meta.market_plugin_count ?? 0}</strong>{t('pubHub.wb.countUnit')}
             </span>
           </div>
           {meta.capabilities && meta.capabilities.length > 0 && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               {meta.capabilities.map((cap) => (
                 <Badge key={cap} tone={isPlanned ? 'neutral' : 'info'}>
-                  {CAPABILITY_LABELS[cap] || cap}
+                  {capabilityLabels[cap] || cap}
                 </Badge>
               ))}
             </div>
@@ -695,11 +737,12 @@ export default function PlatformWorkbench() {
         {/* 本平台功能切换（与抖音/小红书统一：4 步标准发布 | 内容解析 & 账号体检 | 全平台素材库；切 Tab 保活不清空） */}
         <Tabs
           active={wbTab}
-          onChange={(k) => switchWbTab(k as 'publish' | 'parse' | 'assets')}
+          onChange={(k) => switchWbTab(k as 'publish' | 'manifest' | 'parse' | 'assets')}
           tabs={[
-            { key: 'publish', label: '🚀 作品发布（4 步流程）' },
-            { key: 'assets', label: '📦 统一素材库' },
-            { key: 'parse', label: '🔍 内容解析' },
+            { key: 'publish', label: t('pubHub.wb.tabPublish') },
+            { key: 'manifest', label: t('pubHub.wb.tabManifest') },
+            { key: 'assets', label: t('pubHub.wb.tabAssets') },
+            { key: 'parse', label: t('pubHub.wb.tabParse') },
           ]}
         />
 
@@ -717,11 +760,18 @@ export default function PlatformWorkbench() {
                       platform={pMeta}
                       accounts={isCur ? accounts : []}
                       activeAccount={isCur ? activeAccount : null}
+                      accountsLoading={isCur ? accountsLoading : false}
                       onSelectAccount={setActive}
                     />
                   </div>
                 )
               })}
+          </div>
+        )}
+
+        {(visitedWbTabs.manifest || wbTab === 'manifest') && (
+          <div style={{ display: wbTab === 'manifest' ? 'block' : 'none' }}>
+            <ManifestCompilerCard activePlatform={meta.platform_id} platformName={meta.name} />
           </div>
         )}
 
@@ -736,33 +786,33 @@ export default function PlatformWorkbench() {
         <Stack gap={16}>
         {isPlanned ? (
           <Card
-            title={`${meta.icon} ${meta.name} 扩展槽规划与接入指南`}
-            subtitle={`平台标识: ${meta.platform_id} · 命名空间: ${meta.plugin_namespace || meta.platform_id} · API 前缀: ${meta.api_prefix || `/api/platforms/${meta.platform_id}`}`}
+            title={t('pubHub.wb.plannedTitle', { icon: meta.icon, platform: meta.name })}
+            subtitle={t('pubHub.wb.plannedSub', { id: meta.platform_id, ns: meta.plugin_namespace || meta.platform_id, prefix: meta.api_prefix || `/api/platforms/${meta.platform_id}` })}
           >
             <Stack gap={14}>
               <div style={{ fontSize: 13, color: 'var(--fg2)', lineHeight: 1.65 }}>
-                「{meta.name}」目前处于扩展槽就绪阶段，底层多租户账号加密存储、Cookie 校验规则、事件总线命名空间与平台插件隔离机制均已就绪。您可以提前托管该平台 Cookie 账号，或前往插件市场为「{meta.name}」快速脚手架创建专属插件。
+                {t('pubHub.wb.plannedBody', { platform: meta.name })}
               </div>
 
               <Grid min={240}>
                 <div className="tile" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div className="tile-lb">规划能力路线图</div>
+                  <div className="tile-lb">{t('pubHub.wb.roadmapTitle')}</div>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     {(meta.capabilities || []).length > 0 ? (
                       (meta.capabilities || []).map((c) => (
-                        <Badge key={c} tone="info">{CAPABILITY_LABELS[c] || c}</Badge>
+                        <Badge key={c} tone="info">{capabilityLabels[c] || c}</Badge>
                       ))
                     ) : (
-                      <span className="muted hint">通过平台插件按需扩展</span>
+                      <span className="muted hint">{t('pubHub.wb.extOnDemand')}</span>
                     )}
                   </div>
                 </div>
 
                 <div className="tile" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div className="tile-lb">Cookie 凭据规范</div>
+                  <div className="tile-lb">{t('pubHub.wb.cookieSpecTitle')}</div>
                   <div style={{ fontSize: 12.5, display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <div>
-                      <span className="muted">必填键：</span>
+                      <span className="muted">{t('pubHub.wb.reqKeys')}</span>
                       {(meta.required_cookies || []).length > 0 ? (
                         <span style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap' }}>
                           {(meta.required_cookies || []).map((k) => (
@@ -770,11 +820,11 @@ export default function PlatformWorkbench() {
                           ))}
                         </span>
                       ) : (
-                        <span className="muted">无强制要求</span>
+                        <span className="muted">{t('pubHub.wb.noReqKeys')}</span>
                       )}
                     </div>
                     <div>
-                      <span className="muted">可选键：</span>
+                      <span className="muted">{t('pubHub.wb.optKeys')}</span>
                       {(meta.optional_cookies || []).length > 0 ? (
                         <span style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap' }}>
                           {(meta.optional_cookies || []).map((k) => (
@@ -789,24 +839,24 @@ export default function PlatformWorkbench() {
                 </div>
 
                 <div className="tile" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div className="tile-lb">认证与接入方式</div>
+                  <div className="tile-lb">{t('pubHub.wb.authMethodsTitle')}</div>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     {(meta.auth_methods || ['cookie']).map((m) => (
-                      <Badge key={m} tone="neutral">{AUTH_METHOD_LABELS[m] || m}</Badge>
+                      <Badge key={m} tone="neutral">{authMethodLabels[m] || m}</Badge>
                     ))}
                   </div>
                   <div className="muted hint">
-                    插件命名空间：<Mono>{meta.plugin_namespace || meta.platform_id}</Mono>
+                    {t('pubHub.wb.pluginNs')}<Mono>{meta.plugin_namespace || meta.platform_id}</Mono>
                   </div>
                 </div>
               </Grid>
 
               <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                 <Button size="sm" kind="primary" onClick={() => navigate(`/user/accounts/${encodeURIComponent(meta.platform_id)}`)}>
-                  前往个人中心「托管账号 → {meta.name}」绑定 →
+                  {t('pubHub.wb.goBindPlat', { platform: meta.name })}
                 </Button>
                 <Button size="sm" onClick={() => navigate('/plugins')}>
-                  为 {meta.name} 创建 / 安装插件
+                  {t('pubHub.wb.installPluginFor', { platform: meta.name })}
                 </Button>
               </div>
             </Stack>
@@ -815,7 +865,7 @@ export default function PlatformWorkbench() {
           <Stack gap={12}>
             <StepWizardBar
               compact
-              title={`${meta.name} 内容解析向导`}
+              title={t('pubHub.wb.parseWizTitle', { platform: meta.name })}
               steps={parseSteps}
               activeId={parseStep}
               onChange={setParseStep}
@@ -832,18 +882,18 @@ export default function PlatformWorkbench() {
               const curParseStep = parseSteps[activeParseIdx] ?? parseSteps[0]
               const parsePendingHint =
                 parseStep === 'context'
-                  ? '确认平台能力与账号状态后即可进入第 2 步'
+                  ? t('pubHub.wb.pendContext')
                   : parseStep === 'parse'
-                    ? `粘贴 ${meta.name} 链接或内容 ID 并点击「开始解析」，成功后自动进入第 3 步`
-                    : '请先在第 2 步完成链接解析后再审阅结果'
+                    ? t('pubHub.wb.pendParse', { platform: meta.name })
+                    : t('pubHub.wb.pendResult')
               const parseReadyHint =
                 parseStep === 'context'
-                  ? `${meta.name} 解析通道已就绪，点击进入第 2 步输入链接或内容 ID`
+                  ? t('pubHub.wb.readyContext', { platform: meta.name })
                   : parseStep === 'parse'
-                    ? '已完成内容解析，点击进入第 3 步审阅结构化元数据与归档'
+                    ? t('pubHub.wb.readyParse')
                     : parsed?.savedToLibrary
-                      ? '解析结果已审阅并归档至本地资料库，可继续解析下一条'
-                      : '解析结果已就绪，可复制元数据或点击「存入本地资料库」完成归档'
+                      ? t('pubHub.wb.readyResultSaved')
+                      : t('pubHub.wb.readyResultUnsaved')
               const quickHints = quickHintsForPlatform(activePlatform, meta.name)
 
               return (
@@ -851,20 +901,20 @@ export default function PlatformWorkbench() {
                   <StepStageBanner
                     stepNumber={activeParseIdx + 1}
                     title={curParseStep.title}
-                    subtitle={PARSE_STAGE_SUBTITLES[parseStep]}
+                    subtitle={getParseStageSubtitle(parseStep)}
                     actions={
                       <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
                         <Badge tone={activeAccount ? 'ok' : 'neutral'}>
                           {activeAccount
-                            ? `账号：${activeAccount.label || activeAccount.account_id}`
-                            : '匿名公开模式'}
+                            ? t('pubHub.wb.acctColonBadge', { acct: activeAccount.label || activeAccount.account_id })
+                            : t('pubHub.wb.anonPublicBadge')}
                         </Badge>
                         <Button
                           size="sm"
                           kind="ghost"
                           onClick={() => navigate(`/user/accounts/${encodeURIComponent(activePlatform)}`)}
                         >
-                          管理 {meta.name} 账号 →
+                          {t('pubHub.wb.managePlatAcct', { platform: meta.name })}
                         </Button>
                       </div>
                     }
@@ -873,34 +923,34 @@ export default function PlatformWorkbench() {
                   {/* 第 1 步：确认平台与账号状态 */}
                   {parseStep === 'context' && (
                     <Card
-                      title={`${meta.icon} 确认 ${meta.name} 平台能力与账号状态`}
-                      subtitle={`统一解析端点：POST /api/platforms/${activePlatform}/parse`}
+                      title={t('pubHub.wb.confirmCardTitle', { icon: meta.icon, platform: meta.name })}
+                      subtitle={t('pubHub.wb.confirmCardSub')}
                       actions={
                         <Button
                           size="sm"
                           kind="primary"
                           onClick={() => navigate(`/user/accounts/${encodeURIComponent(activePlatform)}`)}
                         >
-                          前往托管账号 → {meta.name}
+                          {t('pubHub.wb.goManagedPlat', { platform: meta.name })}
                         </Button>
                       }
                     >
                       <Stack gap={12}>
                         <Grid min={240}>
                           <div className="tile" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                            <div className="tile-lb">当前解析身份</div>
+                            <div className="tile-lb">{t('pubHub.wb.curIdentity')}</div>
                             {activeAccount ? (
                               <Stack gap={6}>
                                 <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
-                                  <Badge tone="ok">✓ 已绑定托管账号</Badge>
+                                  <Badge tone="ok">{t('pubHub.wb.boundOkBadge')}</Badge>
                                   <strong>{activeAccount.label || activeAccount.account_id}</strong>
                                 </div>
                                 <div className="muted" style={{ fontSize: 12 }}>
-                                  解析时将自动附带该账号的加密 Cookie 与代理配置。
+                                  {t('pubHub.wb.boundCookieNote')}
                                 </div>
                                 {accounts.length > 1 && (
                                   <div className="hstack" style={{ gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
-                                    <span className="muted" style={{ fontSize: 12 }}>快速切换：</span>
+                                    <span className="muted" style={{ fontSize: 12 }}>{t('pubHub.wb.quickSwitch')}</span>
                                     {accounts.map((acc) => (
                                       <Button
                                         key={acc.account_id}
@@ -917,33 +967,33 @@ export default function PlatformWorkbench() {
                             ) : (
                               <Stack gap={6}>
                                 <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
-                                  <Badge tone="info">匿名公开接口模式</Badge>
-                                  <span style={{ fontSize: 12.5 }}>无需绑号即可直接解析公开作品</span>
+                                  <Badge tone="info">{t('pubHub.wb.anonApiBadge')}</Badge>
+                                  <span style={{ fontSize: 12.5 }}>{t('pubHub.wb.anonNoBindNote')}</span>
                                 </div>
                                 <div className="muted" style={{ fontSize: 12 }}>
-                                  如需解析仅登录可见内容或提升限频配额，可点击右上角一键前往绑定 {meta.name} 账号。
+                                  {t('pubHub.wb.anonUpgradeNote', { platform: meta.name })}
                                 </div>
                               </Stack>
                             )}
                           </div>
 
                           <div className="tile" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                            <div className="tile-lb">{meta.name} 已接入能力</div>
+                            <div className="tile-lb">{t('pubHub.wb.enabledCapsTitle', { platform: meta.name })}</div>
                             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                               {(meta.capabilities || []).length > 0 ? (
                                 (meta.capabilities || []).map((cap) => (
                                   <Badge key={cap} tone="info">
-                                    {CAPABILITY_LABELS[cap] || cap}
+                                    {capabilityLabels[cap] || cap}
                                   </Badge>
                                 ))
                               ) : (
-                                <Badge tone="info">内容解析</Badge>
+                                <Badge tone="info">{t('pubHub.wb.cap.parse')}</Badge>
                               )}
                             </div>
                             <div className="muted hint" style={{ fontSize: 12 }}>
-                              认证方式：
+                              {t('pubHub.wb.authMethodsColon')}
                               {(meta.auth_methods || ['cookie'])
-                                .map((m) => AUTH_METHOD_LABELS[m] || m)
+                                .map((m) => authMethodLabels[m] || m)
                                 .join(' / ')}
                             </div>
                           </div>
@@ -955,10 +1005,10 @@ export default function PlatformWorkbench() {
                             kind="ghost"
                             onClick={() => navigate(`/user/accounts/${encodeURIComponent(activePlatform)}`)}
                           >
-                            🔐 绑定 / 体检 {meta.name} 托管账号 →
+                            {t('pubHub.wb.bindCheckAcctBtn', { platform: meta.name })}
                           </Button>
                           <Button size="sm" kind="primary" onClick={() => setParseStep('parse')}>
-                            确认无误，进入第 2 步输入链接 →
+                            {t('pubHub.wb.confirmGoStep2')}
                           </Button>
                         </div>
                       </Stack>
@@ -968,24 +1018,24 @@ export default function PlatformWorkbench() {
                   {/* 第 2 步：输入链接或 ID 并解析 */}
                   {parseStep === 'parse' && (
                     <Card
-                      title={`🔍 ${meta.name} 统一内容解析`}
+                      title={t('pubHub.wb.parseCardTitle', { platform: meta.name })}
                       subtitle={
                         activeAccount
-                          ? `当前将使用已选账号「${activeAccount.label || activeAccount.account_id}」的 Cookie / 代理发起解析`
-                          : `当前未绑定 ${meta.name} 账号，将使用公开匿名模式解析（部分需登录内容可先导入账号 Cookie）`
+                          ? t('pubHub.wb.parseSubAcct', { acct: activeAccount.label || activeAccount.account_id })
+                          : t('pubHub.wb.parseSubAnon', { platform: meta.name })
                       }
                     >
                       <Stack gap={14}>
                         <form onSubmit={handleParse}>
                           <Stack gap={10}>
                             <Field
-                              label={`${meta.name} 链接或内容 ID`}
+                              label={t('pubHub.wb.inputLabel', { platform: meta.name })}
                               hint={
                                 activePlatform === 'bilibili'
-                                  ? '支持 BV 号、av 号、视频主页链接、直播间链接及 b23.tv 短链（后端内置 SSRF 安全校验）'
+                                  ? t('pubHub.wb.hintBili')
                                   : activePlatform === 'xiaohongshu'
-                                    ? '支持小红书笔记网页链接、xhslink.com 分享短链或 24 位笔记 ID'
-                                    : `粘贴 ${meta.name} 内容链接或作品 ID 即可一键解析结构化元数据`
+                                    ? t('pubHub.wb.hintXhs')
+                                    : t('pubHub.wb.hintGeneric', { platform: meta.name })
                               }
                             >
                               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -1003,7 +1053,7 @@ export default function PlatformWorkbench() {
                                   busy={parseBusy}
                                   disabled={!target.trim()}
                                 >
-                                  开始解析
+                                  {t('pubHub.wb.startParse')}
                                 </Button>
                                 {(target || parsed || parseErr) && (
                                   <Button
@@ -1015,7 +1065,7 @@ export default function PlatformWorkbench() {
                                       setParseErr(null)
                                     }}
                                   >
-                                    清空
+                                    {t('pubHub.wb.clear')}
                                   </Button>
                                 )}
                               </div>
@@ -1039,10 +1089,10 @@ export default function PlatformWorkbench() {
                                   onChange={(e) => setSaveToLibrary(e.target.checked)}
                                   disabled={parseBusy}
                                 />
-                                <span>解析结果保存到本地资料库</span>
+                                <span>{t('pubHub.wb.saveToLibCheck')}</span>
                               </label>
                               <span className="muted hint">
-                                接口端点：<Mono>{`POST /api/platforms/${activePlatform}/parse`}</Mono>
+                                {t('pubHub.wb.ssrfEnabled')}
                               </span>
                             </div>
                           </Stack>
@@ -1050,7 +1100,7 @@ export default function PlatformWorkbench() {
 
                         {/* 支持格式快捷提示 */}
                         <div className="hstack" style={{ gap: 6, flexWrap: 'wrap', fontSize: 12 }}>
-                          <span className="muted">支持输入格式：</span>
+                          <span className="muted">{t('pubHub.wb.supportedFormats')}</span>
                           {quickHints.map((hint) => (
                             <Badge key={hint} tone="neutral">{hint}</Badge>
                           ))}
@@ -1070,7 +1120,7 @@ export default function PlatformWorkbench() {
                             }}
                           >
                             <div className="muted" style={{ fontSize: 12 }}>
-                              最近解析记录（点击一键回填输入框）：
+                              {t('pubHub.wb.recentHistory')}
                             </div>
                             <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
                               {parseHistory.map((h) => (
@@ -1106,10 +1156,10 @@ export default function PlatformWorkbench() {
                             }}
                           >
                             <span>
-                              ✓ 最近已解析：<strong>{parsed.title || parsed.itemId || '目标内容'}</strong>
+                              {t('pubHub.wb.recentlyParsed')}<strong>{parsed.title || parsed.itemId || t('pubHub.wb.targetContent')}</strong>
                             </span>
                             <Button size="sm" kind="primary" onClick={() => setParseStep('result')}>
-                              查看第 3 步解析结果 →
+                              {t('pubHub.wb.viewStep3')}
                             </Button>
                           </div>
                         )}
@@ -1134,18 +1184,18 @@ export default function PlatformWorkbench() {
                             fontSize: 12.5,
                           }}
                         >
-                          <span>⚠️ 前置提醒：尚未完成链接解析，当前暂无结构化解析结果可供审阅。</span>
+                          <span>{t('pubHub.wb.warnNoParsed')}</span>
                           <Button size="sm" kind="primary" onClick={() => setParseStep('parse')}>
-                            前往第 2 步输入链接并解析 →
+                            {t('pubHub.wb.goStep2Parse')}
                           </Button>
                         </div>
                       ) : (
                         <Card
-                          title={`📋 ${meta.name} 解析结果审阅与归档`}
+                          title={t('pubHub.wb.resultCardTitle', { platform: meta.name })}
                           subtitle={
                             parsed.savedToLibrary
-                              ? `已自动写入本地资料库${parsed.libraryId ? ` (#${parsed.libraryId})` : ''}`
-                              : '当前解析结果尚未写入本地资料库，可点击右侧按钮一键补存'
+                              ? t('pubHub.wb.savedLibSub', { id: parsed.libraryId ? ` (#${parsed.libraryId})` : '' })
+                              : t('pubHub.wb.unsavedLibSub')
                           }
                           actions={
                             <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
@@ -1156,11 +1206,11 @@ export default function PlatformWorkbench() {
                                   busy={archiveBusy}
                                   onClick={() => void handleSaveParsedToLibrary()}
                                 >
-                                  📥 存入本地资料库
+                                  {t('pubHub.wb.saveToLibBtn')}
                                 </Button>
                               )}
                               <Button size="sm" kind="ghost" onClick={() => setParseStep('parse')}>
-                                ↻ 解析其他链接
+                                {t('pubHub.wb.parseOtherBtn')}
                               </Button>
                             </div>
                           }
@@ -1178,26 +1228,12 @@ export default function PlatformWorkbench() {
                           >
                             {/* 顶部：封面 + 标题 + 作者 + 快捷操作 */}
                             <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-                              {parsed.cover && (
-                                <a
-                                  href={parsed.cover}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  title="点击查看原图"
-                                  style={{
-                                    flexShrink: 0,
-                                    width: 200,
-                                    maxWidth: '100%',
-                                    borderRadius: 10,
-                                    overflow: 'hidden',
-                                    border: '1px solid var(--line)',
-                                    background: 'var(--bg3)',
-                                    display: 'block',
-                                  }}
-                                >
+                              {parsed.cover && (() => {
+                                const safeCover = safeExternalUrl(parsed.cover)
+                                const coverImg = (
                                   <img
-                                    src={parsed.cover}
-                                    alt={parsed.title || '内容封面'}
+                                    src={safeCover || parsed.cover}
+                                    alt={parsed.title || t('pubHub.wb.coverAlt')}
                                     referrerPolicy="no-referrer"
                                     style={{
                                       width: '100%',
@@ -1206,29 +1242,52 @@ export default function PlatformWorkbench() {
                                       display: 'block',
                                     }}
                                   />
-                                </a>
-                              )}
+                                )
+                                const wrapStyle = {
+                                  flexShrink: 0,
+                                  width: 200,
+                                  maxWidth: '100%',
+                                  borderRadius: 10,
+                                  overflow: 'hidden',
+                                  border: '1px solid var(--line)',
+                                  background: 'var(--bg3)',
+                                  display: 'block',
+                                } as const
+                                return safeCover ? (
+                                  <a
+                                    href={safeCover}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title={t('pubHub.wb.clickOrigImg')}
+                                    style={wrapStyle}
+                                  >
+                                    {coverImg}
+                                  </a>
+                                ) : (
+                                  <div style={wrapStyle}>{coverImg}</div>
+                                )
+                              })()}
 
                               <div style={{ flex: '1 1 280px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
                                 <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
                                   <Badge tone="info">
-                                    {meta.icon} {CONTENT_TYPE_LABELS[parsed.contentType] || parsed.contentType}
+                                    {meta.icon} {contentTypeLabels[parsed.contentType] || parsed.contentType}
                                   </Badge>
-                                  {parsed.isLive === true && <Badge tone="ok">● 直播中</Badge>}
-                                  {parsed.isLive === false && <Badge tone="neutral">未开播</Badge>}
+                                  {parsed.isLive === true && <Badge tone="ok">{t('pubHub.wb.liveOn')}</Badge>}
+                                  {parsed.isLive === false && <Badge tone="neutral">{t('pubHub.wb.liveOff')}</Badge>}
                                   {parsed.categoryLabel && <Badge tone="neutral">{parsed.categoryLabel}</Badge>}
                                   {parsed.durationS !== null && parsed.durationS > 0 && (
-                                    <Badge tone="neutral">时长 {formatDuration(parsed.durationS)}</Badge>
+                                    <Badge tone="neutral">{t('pubHub.wb.durationBadge', { dur: formatDuration(parsed.durationS) })}</Badge>
                                   )}
                                   {parsed.savedToLibrary && (
                                     <Badge tone="ok">
-                                      ✓ 已存入资料库{parsed.libraryId ? ` #${parsed.libraryId}` : ''}
+                                      {t('pubHub.wb.savedBadge', { id: parsed.libraryId ? ` #${parsed.libraryId}` : '' })}
                                     </Badge>
                                   )}
                                 </div>
 
                                 <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: 'var(--fg)', lineHeight: 1.4 }}>
-                                  {parsed.title || '（无标题内容）'}
+                                  {parsed.title || t('pubHub.wb.untitledContent')}
                                 </h3>
 
                                 {/* 作者信息 */}
@@ -1237,7 +1296,7 @@ export default function PlatformWorkbench() {
                                     {parsed.author.avatar && (
                                       <img
                                         src={parsed.author.avatar}
-                                        alt={parsed.author.name || '作者头像'}
+                                        alt={parsed.author.name || t('pubHub.wb.authorAvatar')}
                                         referrerPolicy="no-referrer"
                                         style={{
                                           width: 22,
@@ -1257,7 +1316,7 @@ export default function PlatformWorkbench() {
                                       </span>
                                     )}
                                     {parsed.createdAt && (
-                                      <span className="muted">· 发布于 {fmtTime(parsed.createdAt)}</span>
+                                      <span className="muted">{t('pubHub.wb.publishedAt', { time: fmtTime(parsed.createdAt) })}</span>
                                     )}
                                   </div>
                                 )}
@@ -1301,20 +1360,20 @@ export default function PlatformWorkbench() {
                                 <div className="hstack" style={{ gap: 8, flexWrap: 'wrap', marginTop: 2 }}>
                                   {parsed.itemId && (
                                     <span className="muted" style={{ fontSize: 12 }}>
-                                      内容 ID：<Mono>{parsed.itemId}</Mono>
+                                      {t('pubHub.wb.contentIdColon')}<Mono>{parsed.itemId}</Mono>
                                     </span>
                                   )}
-                                  {parsed.itemId && <CopyButton text={parsed.itemId} label="复制 ID" />}
-                                  {parsed.title && <CopyButton text={parsed.title} label="复制标题" />}
-                                  {parsed.url && <CopyButton text={parsed.url} label="复制链接" />}
-                                  {parsed.url && (
+                                  {parsed.itemId && <CopyButton text={parsed.itemId} label={t('pubHub.wb.copyId')} />}
+                                  {parsed.title && <CopyButton text={parsed.title} label={t('pubHub.wb.copyTitle')} />}
+                                  {parsed.url && <CopyButton text={parsed.url} label={t('pubHub.wb.copyUrl')} />}
+                                  {safeExternalUrl(parsed.url) && (
                                     <a
-                                      href={parsed.url}
+                                      href={safeExternalUrl(parsed.url)}
                                       target="_blank"
                                       rel="noopener noreferrer"
                                       className="btn btn-default btn-sm"
                                     >
-                                      打开原链接 ↗
+                                      {t('pubHub.wb.openOrigUrl')}
                                     </a>
                                   )}
                                 </div>
@@ -1334,7 +1393,7 @@ export default function PlatformWorkbench() {
                             {parsed.images.length > 0 && (
                               <div>
                                 <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
-                                  图片预览（共 {parsed.images.length} 张）
+                                  {t('pubHub.wb.imgGalleryTitle', { n: parsed.images.length })}
                                 </div>
                                 <div
                                   style={{
@@ -1343,24 +1402,19 @@ export default function PlatformWorkbench() {
                                     gap: 8,
                                   }}
                                 >
-                                  {parsed.images.map((imgUrl, idx) => (
-                                    <a
-                                      key={`${imgUrl}-${idx}`}
-                                      href={imgUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      title={`查看第 ${idx + 1} 张原图`}
-                                      style={{
-                                        display: 'block',
-                                        borderRadius: 8,
-                                        overflow: 'hidden',
-                                        border: '1px solid var(--line)',
-                                        background: 'var(--bg3)',
-                                      }}
-                                    >
+                                  {parsed.images.map((imgUrl, idx) => {
+                                    const safeImg = safeExternalUrl(imgUrl)
+                                    const tileStyle = {
+                                      display: 'block',
+                                      borderRadius: 8,
+                                      overflow: 'hidden',
+                                      border: '1px solid var(--line)',
+                                      background: 'var(--bg3)',
+                                    } as const
+                                    const imgEl = (
                                       <img
-                                        src={imgUrl}
-                                        alt={`图 ${idx + 1}`}
+                                        src={safeImg || imgUrl}
+                                        alt={t('pubHub.wb.imgNAlt', { n: idx + 1 })}
                                         referrerPolicy="no-referrer"
                                         style={{
                                           width: '100%',
@@ -1369,15 +1423,31 @@ export default function PlatformWorkbench() {
                                           display: 'block',
                                         }}
                                       />
-                                    </a>
-                                  ))}
+                                    )
+                                    return safeImg ? (
+                                      <a
+                                        key={`${imgUrl}-${idx}`}
+                                        href={safeImg}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        title={t('pubHub.wb.viewOrigImgN', { n: idx + 1 })}
+                                        style={tileStyle}
+                                      >
+                                        {imgEl}
+                                      </a>
+                                    ) : (
+                                      <div key={`${imgUrl}-${idx}`} style={tileStyle}>
+                                        {imgEl}
+                                      </div>
+                                    )
+                                  })}
                                 </div>
                               </div>
                             )}
 
                             {/* 原始响应折叠查看 */}
                             <details style={{ fontSize: 12 }}>
-                              <summary style={{ cursor: 'pointer', color: 'var(--fg3)' }}>查看原始解析 JSON</summary>
+                              <summary style={{ cursor: 'pointer', color: 'var(--fg3)' }}>{t('pubHub.wb.viewRawJson')}</summary>
                               <pre
                                 style={{
                                   marginTop: 8,
@@ -1409,7 +1479,7 @@ export default function PlatformWorkbench() {
                     finishAction={
                       parsed ? (
                         <Button size="sm" kind="ghost" onClick={() => setParseStep('parse')}>
-                          ↻ 解析下一条链接
+                          {t('pubHub.wb.parseNextBtn')}
                         </Button>
                       ) : undefined
                     }

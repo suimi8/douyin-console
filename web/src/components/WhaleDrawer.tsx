@@ -14,7 +14,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getConsoleToken } from '../api'
-import { t } from '../i18n'
+import { t, useLang } from '../i18n'
 import type {
   BridgeMsg,
   WhaleActionPhase,
@@ -45,11 +45,11 @@ type DnsPhase = 'idle' | 'checking' | 'ok' | 'fail'
 type DnsState = { phase: DnsPhase; count: number; reason: string }
 
 /** 子页四个可判定错误码 → 中文逐档提示（design §2.6.2）。 */
-const ERROR_TEXT: Record<WhaleErrorCode, string> = {
-  gateway_unreachable: '网关连不上：请确认本项目（:8848）仍在本机运行',
-  unauthorized: '网关令牌无效：请到「设置 → AI」重新导入 Key',
-  credential_blocked: '请求含凭据字段，已被网关拦截（原文未外发）',
-  tts_failed: '语音合成失败，已回退为不朗读',
+const ERROR_TEXT_KEYS: Record<WhaleErrorCode, string> = {
+  gateway_unreachable: 'outb.whale.errGateway',
+  unauthorized: 'outb.whale.errUnauth',
+  credential_blocked: 'outb.whale.errCredBlocked',
+  tts_failed: 'outb.whale.errTtsFailed',
 }
 
 const SOURCE_KEYS: Record<ContentSource, string> = {
@@ -127,10 +127,10 @@ const VOICE_DEFAULT: VoiceCfg = {
 type VoiceFailCode = 'engine_none' | 'gateway_unreachable' | 'settings_denied'
 
 /** 语音/设置失败逐档中文（design §2.5 / §2.6.2）。 */
-const VOICE_FAIL_TEXT: Record<VoiceFailCode, string> = {
-  engine_none: '语音引擎不可用（engine=none）：不会合成任何语音',
-  gateway_unreachable: '网关连不上：请确认大肥鱼（:8017）仍在本机运行',
-  settings_denied: '设置被拒绝：令牌或权限不足，改动只在内存生效',
+const VOICE_FAIL_KEYS: Record<VoiceFailCode, string> = {
+  engine_none: 'outb.whale.voiceEngineNone',
+  gateway_unreachable: 'outb.whale.voiceGateway',
+  settings_denied: 'outb.whale.voiceDenied',
 }
 
 type TtsState = { engine: string; offline: boolean; queue: number; failures: number }
@@ -210,11 +210,11 @@ function parseTtsState(body: unknown): TtsState | null {
 type FeedFailCode = 'gateway_unreachable' | 'feed_disabled' | 'room_invalid' | 'denied'
 
 /** 服务端订阅失败的逐档中文（禁止空 catch 吞掉）。 */
-const FEED_FAIL_TEXT: Record<FeedFailCode, string> = {
-  gateway_unreachable: VOICE_FAIL_TEXT.gateway_unreachable,
-  feed_disabled: '服务端订阅未启用：大肥鱼仍返回 enabled=false，弹幕只能走抽屉中转',
-  room_invalid: '房间号不合法：仅允许 1~64 位字母、数字、下划线或连字符',
-  denied: VOICE_FAIL_TEXT.settings_denied,
+const FEED_FAIL_KEYS: Record<FeedFailCode, string> = {
+  gateway_unreachable: VOICE_FAIL_KEYS.gateway_unreachable,
+  feed_disabled: 'outb.whale.feedDisabled',
+  room_invalid: 'outb.whale.roomInvalid',
+  denied: VOICE_FAIL_KEYS.settings_denied,
 }
 
 /** 与后端 `_ROOM_RE` 对齐，前端先拦一次以免打出 400。 */
@@ -255,7 +255,7 @@ function feedChannelName(channel: string): string {
   for (const m of FEED_MODES) {
     if (m === channel) return t(FEED_MODE_KEYS[m])
   }
-  return channel === '' ? '未知' : channel
+  return channel === '' ? t('outb.whale.unknown') : channel
 }
 
 function parseSongItem(value: unknown): SongItem | null {
@@ -311,14 +311,14 @@ async function readJson(res: Response): Promise<unknown> {
 
 function netFailText(e: unknown): string {
   if (e instanceof DOMException && e.name === 'AbortError') {
-    return `请求超时（${WHALE_IO_TIMEOUT_MS / 1000} 秒）：大肥鱼（:8017）无响应`
+    return t('outb.whale.timeout', { s: WHALE_IO_TIMEOUT_MS / 1000 })
   }
-  return VOICE_FAIL_TEXT.gateway_unreachable
+  return t(VOICE_FAIL_KEYS.gateway_unreachable)
 }
 
 function statusFailText(status: number): string {
-  if (status === 401 || status === 403) return VOICE_FAIL_TEXT.settings_denied
-  return `${VOICE_FAIL_TEXT.gateway_unreachable}（HTTP ${status}）`
+  if (status === 401 || status === 403) return t(VOICE_FAIL_KEYS.settings_denied)
+  return t('outb.whale.httpStatusSuffix', { msg: t(VOICE_FAIL_KEYS.gateway_unreachable), status })
 }
 
 const URL_OK = /^rtmps?:\/\//i
@@ -352,7 +352,7 @@ function stateLabelOf(st: WhaleState, n: number, reason: string): string {
     case 'degraded':
       return t('live.whale.state.degraded')
     case 'error':
-      return t('live.whale.state.error', { reason: reason || '未知原因' })
+      return t('live.whale.state.error', { reason: reason || t('outb.whale.unknownReason') })
     case 'idle':
       return t('live.whale.state.idle')
     default:
@@ -370,6 +370,7 @@ export default function WhaleDrawer({
   value: WhaleAudioPrimary
   onAudioPrimaryChange: (next: WhaleAudioPrimary) => void
 }) {
+  useLang()
   const [open, setOpen] = useState(false)
   const [mode, setMode] = useState<Mode>('drawer')
   const [uiState, setUiState] = useState<WhaleState>('idle')
@@ -504,7 +505,7 @@ export default function WhaleDrawer({
       return
     }
     setUiState('error')
-    setStateReason('探测失败：端口 8017 无响应')
+    setStateReason(t('outb.whale.probeNoResp'))
   }, [])
 
   /** 展开 / 重新探测：先 `starting`，探测通过才设 iframe `src`（不新增端点）。 */
@@ -544,7 +545,7 @@ export default function WhaleDrawer({
       if (probeSeqRef.current !== seq) return
       if (Date.now() >= deadline) {
         setUiState('error')
-        setStateReason('大肥鱼 8 秒内未就绪（端口 8017 无响应）')
+        setStateReason(t('outb.whale.probeTimeout8s'))
         return
       }
       await delay(600)
@@ -630,7 +631,7 @@ export default function WhaleDrawer({
         case 'whale:state': {
           const code = msg.data.code
           if (code) {
-            setNotice(ERROR_TEXT[code])
+            setNotice(t(ERROR_TEXT_KEYS[code]))
           } else {
             setNotice('')
           }
@@ -690,7 +691,7 @@ export default function WhaleDrawer({
           },
         )
         if (!res.ok || !res.body) {
-          setFallbackNote(`兜底实时流不可用（HTTP ${res.status}）`)
+          setFallbackNote(t('outb.whale.fallbackHttp', { status: res.status }))
           return
         }
         setFallbackNote('')
@@ -715,7 +716,7 @@ export default function WhaleDrawer({
         }
       } catch (e) {
         if (cancelled || (e instanceof DOMException && e.name === 'AbortError')) return
-        setFallbackNote(`兜底实时流中断：${e instanceof Error ? e.message : String(e)}`)
+        setFallbackNote(t('outb.whale.fallbackBroken', { msg: e instanceof Error ? e.message : String(e) }))
       }
     }
     const check = () => {
@@ -785,7 +786,7 @@ export default function WhaleDrawer({
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1500)
     } catch (e) {
-      setNotice(`复制失败：${e instanceof Error ? e.message : String(e)}`)
+      setNotice(t('outb.whale.copyFailed', { msg: e instanceof Error ? e.message : String(e) }))
     }
   }, [pushUrl])
 
@@ -818,7 +819,7 @@ export default function WhaleDrawer({
       const body = await readJson(res)
       if (voiceSeqRef.current !== seq) return
       if (isRecord(body) && body.reason === 'engine_none') {
-        setVoiceErr(VOICE_FAIL_TEXT.engine_none)
+        setVoiceErr(t(VOICE_FAIL_KEYS.engine_none))
       } else {
         setVoiceErr('')
       }
@@ -840,21 +841,21 @@ export default function WhaleDrawer({
         try {
           const res = await whaleSend(TTS_SETTINGS_PATH, next)
           if (res.status === 401 || res.status === 403) {
-            setVoiceErr(VOICE_FAIL_TEXT.settings_denied)
+            setVoiceErr(t(VOICE_FAIL_KEYS.settings_denied))
             return
           }
           if (!res.ok) {
             const body = await readJson(res)
             setVoiceErr(
               isRecord(body) && body.reason === 'engine_none'
-                ? VOICE_FAIL_TEXT.engine_none
+                ? t(VOICE_FAIL_KEYS.engine_none)
                 : statusFailText(res.status),
             )
             return
           }
           setVoiceErr('')
         } catch (e) {
-          setVoiceErr(`${netFailText(e)}（改动只在内存生效，重启后可能丢失）`)
+          setVoiceErr(t('outb.whale.voiceMemOnly', { msg: netFailText(e) }))
         }
       })()
     }, VOICE_SAVE_DEBOUNCE_MS)
@@ -890,7 +891,7 @@ export default function WhaleDrawer({
     try {
       const res = await whaleFetch(SONGS_PATH)
       if (!res.ok) {
-        patch = { ...patch, error: `点歌队列读取失败（HTTP ${res.status}）` }
+        patch = { ...patch, error: t('outb.whale.songLoadErr', { status: res.status }) }
       } else {
         const body = await readJson(res)
         const nowPlaying = isRecord(body) ? parseSongItem(body.now_playing) : null
@@ -931,9 +932,9 @@ export default function WhaleDrawer({
     if (title === '' || songBusy) return
     setSongBusy(true)
     try {
-      const res = await whalePost(SONGS_PATH, { title, requester: '本机观众' })
+      const res = await whalePost(SONGS_PATH, { title, requester: t('outb.whale.localViewer') })
       if (!res.ok) {
-        setSongPanel((prev) => ({ ...prev, error: `入队失败（HTTP ${res.status}）` }))
+        setSongPanel((prev) => ({ ...prev, error: t('outb.whale.songEnqueueErr', { status: res.status }) }))
         return
       }
       setSongTitle('')
@@ -957,7 +958,7 @@ export default function WhaleDrawer({
       const body = await readJson(res)
       const next = parseFeedState(body)
       if (!next) {
-        setFeedPollErr('状态回执格式不符：大肥鱼版本可能不支持 /api/feed/state')
+        setFeedPollErr(t('outb.whale.feedPollBadFmt'))
         return
       }
       setFeedPollErr('')
@@ -974,7 +975,7 @@ export default function WhaleDrawer({
     async (enabled: boolean, roomRaw: string) => {
       const room = roomRaw.trim()
       if (room !== '' && !FEED_ROOM_OK.test(room)) {
-        setFeedErr(FEED_FAIL_TEXT.room_invalid)
+        setFeedErr(t(FEED_FAIL_KEYS.room_invalid))
         return
       }
       feedTouchedRef.current = true
@@ -985,15 +986,15 @@ export default function WhaleDrawer({
         if (!res.ok) {
           const body = await readJson(res)
           const detail = isRecord(body) ? strOr(body.detail, '') : ''
-          if (detail === 'invalid_room_id') setFeedErr(FEED_FAIL_TEXT.room_invalid)
-          else if (res.status === 401 || res.status === 403) setFeedErr(FEED_FAIL_TEXT.denied)
+          if (detail === 'invalid_room_id') setFeedErr(t(FEED_FAIL_KEYS.room_invalid))
+          else if (res.status === 401 || res.status === 403) setFeedErr(t(FEED_FAIL_KEYS.denied))
           else setFeedErr(statusFailText(res.status))
           return
         }
         const body = await readJson(res)
         const accepted = isRecord(body) ? boolOr(body.enable, enabled) : enabled
         setFeedEnabled(accepted)
-        if (enabled && !accepted) setFeedErr(FEED_FAIL_TEXT.feed_disabled)
+        if (enabled && !accepted) setFeedErr(t(FEED_FAIL_KEYS.feed_disabled))
         feedRoomDirtyRef.current = false
         await loadFeedState()
       } catch (e) {
@@ -1064,8 +1065,8 @@ export default function WhaleDrawer({
   const label = stateLabelOf(uiState, elapsed, stateReason)
   const sourceName = t(SOURCE_KEYS[contentSource])
   const audioName = t(AUDIO_KEYS[value])
-  const ttsEngineName = ttsState ? ttsState.engine : '未接入'
-  const ttsOffline = ttsState ? String(ttsState.offline) : '未接入'
+  const ttsEngineName = ttsState ? ttsState.engine : t('outb.whale.notConnected')
+  const ttsOffline = ttsState ? String(ttsState.offline) : t('outb.whale.notConnected')
   const songQueueCount = ttsState ? ttsState.queue : songPanel.queue.length
   const phaseText = actPhase === '' ? '' : t(ACTION_PHASE_KEYS[actPhase])
   const reasonText = actReason === '' ? '' : t(DROP_REASON_KEYS[actReason])
@@ -1090,10 +1091,10 @@ export default function WhaleDrawer({
         : t('live.whale.feed.main_down')
       : ''
   const engineHint = childEngine === '' ? undefined : t('live.whale.feed.engine', { name: childEngine })
-  const feedChannel = feedState ? feedChannelName(feedState.channel) : '未知'
+  const feedChannel = feedState ? feedChannelName(feedState.channel) : t('outb.whale.unknown')
   const feedConnName = feedState
     ? t(feedState.connected ? 'live.whale.feed.connected_yes' : 'live.whale.feed.connected_no')
-    : '未知'
+    : t('outb.whale.unknown')
   const feedDropped = feedState ? feedState.dropped : 0
   const feedRoomBad = feedRoom.trim() !== '' && !FEED_ROOM_OK.test(feedRoom.trim())
 
@@ -1134,21 +1135,21 @@ export default function WhaleDrawer({
         <div className="whale-head">
           <strong style={{ flex: '1 1 auto' }}>{t('live.whale.title')}</strong>
           <Button size="sm" kind="ghost" onClick={() => setMode('drawer')}>
-            抽屉
+            {t('outb.whale.modeDrawer')}
           </Button>
           <Button
             size="sm"
             kind="ghost"
             onClick={() => setMode(mode === 'fullscreen' ? 'drawer' : 'fullscreen')}
           >
-            {mode === 'fullscreen' ? '退出全屏' : '全屏'}
+            {mode === 'fullscreen' ? t('outb.whale.exitFullscreen') : t('outb.whale.fullscreen')}
           </Button>
           <Button
             size="sm"
             kind="ghost"
             onClick={() => setMode(mode === 'pip' ? 'drawer' : 'pip')}
           >
-            {mode === 'pip' ? '退出画中画' : '画中画'}
+            {mode === 'pip' ? t('outb.whale.exitPip') : t('outb.whale.pip')}
           </Button>
           <Button size="sm" kind="ghost" onClick={onClose}>
             {t('live.whale.close')} ✕
@@ -1160,10 +1161,10 @@ export default function WhaleDrawer({
             <span className="whale-state-dot" aria-hidden="true" />
             <span>{label}</span>
             <Button size="sm" kind="ghost" onClick={() => void startProbe()}>
-              重新探测
+              {t('outb.whale.reprobe')}
             </Button>
             <span className="whale-badge" data-primary={value}>
-              主音源：{audioName}
+              {t('outb.whale.primaryAudio', { name: audioName })}
             </span>
           </div>
           <p
@@ -1216,18 +1217,17 @@ export default function WhaleDrawer({
             ) : (
               <div className="whale-frame-empty muted">
                 {uiState === 'starting'
-                  ? '正在探测大肥鱼是否就绪，通过后才加载页面…'
-                  : '尚未接入：点「重新探测」或展开抽屉重新探测'}
+                  ? t('outb.whale.probingHint')
+                  : t('outb.whale.notAttachedHint')}
               </div>
             )}
           </div>
           {src && !loaded && !frameTrouble ? (
-            <p className="whale-line muted">窗口加载中…</p>
+            <p className="whale-line muted">{t('outb.whale.loadingFrame')}</p>
           ) : null}
           {frameTrouble ? (
             <p className="whale-line whale-alert" role="alert">
-              窗口 10 秒仍未加载完成：可能加载慢或被浏览器拦截。请确认大肥鱼已在本机 8017
-              端口运行；若浏览器提示「已阻止此页面」，请允许嵌入后点「重新探测」。
+              {t('outb.whale.frameTrouble')}
             </p>
           ) : null}
           {fallbackNote ? <p className="whale-line muted">{fallbackNote}</p> : null}
@@ -1300,7 +1300,7 @@ export default function WhaleDrawer({
               <p className="whale-line muted">{t('live.whale.voice.muted_hint')}</p>
             ) : null}
             <label className="whale-range">
-              <span>音量 {voice.volume}</span>
+              <span>{t('outb.whale.volume', { n: voice.volume })}</span>
               <input
                 type="range"
                 min={0}
@@ -1311,7 +1311,7 @@ export default function WhaleDrawer({
               />
             </label>
             <label className="whale-range">
-              <span>语速 {voice.rate.toFixed(1)}</span>
+              <span>{t('outb.whale.rate', { n: voice.rate.toFixed(1) })}</span>
               <input
                 type="range"
                 min={0.5}
@@ -1347,7 +1347,7 @@ export default function WhaleDrawer({
                 data-feed-channel={feedState ? feedState.channel : 'unknown'}
                 data-feed-connected={feedState && feedState.connected ? 'true' : 'false'}
               >
-                {`频道 ${feedChannel} · ${feedConnName} · 丢弃 ${feedDropped}`}
+                {t('outb.whale.feedStatus', { channel: feedChannel, conn: feedConnName, dropped: feedDropped })}
               </span>
             </div>
             <div className="whale-song-row" style={{ marginTop: 6 }}>
@@ -1372,18 +1372,18 @@ export default function WhaleDrawer({
                 disabled={feedBusy || feedRoomBad}
                 onClick={() => void applyFeed(feedEnabled, feedRoom)}
               >
-                {feedBusy ? '应用中…' : t('live.whale.feed.apply')}
+                {feedBusy ? t('outb.whale.applying') : t('live.whale.feed.apply')}
               </Button>
             </div>
             {feedRoomBad ? (
-              <p className="whale-line whale-bad">房间号仅允许 1~64 位字母、数字、下划线或连字符</p>
+              <p className="whale-line whale-bad">{t('outb.whale.roomRule')}</p>
             ) : null}
             {feedState && feedState.enabled && feedState.channel === 'none' && feedState.channelReason !== '' ? (
-              <p className="whale-line muted">{`服务端未接入：${feedState.channelReason}`}</p>
+              <p className="whale-line muted">{t('outb.whale.serverNotAttached', { reason: feedState.channelReason })}</p>
             ) : null}
             {feedPollErr ? (
               <p className="whale-line whale-alert" role="alert">
-                {`状态轮询失败：${feedPollErr}`}
+                {t('outb.whale.pollFailed', { err: feedPollErr })}
               </p>
             ) : null}
             {feedErr ? (
@@ -1397,7 +1397,7 @@ export default function WhaleDrawer({
             <div className="whale-section-title">{t('live.whale.ready.title')}</div>
 
             <label className="whale-field">
-              <span>推流地址</span>
+              <span>{t('outb.whale.pushUrl')}</span>
               <input
                 className={urlOk || pushUrl.trim() === '' ? '' : 'whale-invalid'}
                 type="text"
@@ -1406,39 +1406,39 @@ export default function WhaleDrawer({
                 onChange={(e) => setPushUrl(e.target.value)}
               />
               {urlOk || pushUrl.trim() === '' ? null : (
-                <em className="whale-bad">仅支持 rtmp:// 或 rtmps://</em>
+                <em className="whale-bad">{t('outb.whale.rtmpOnly')}</em>
               )}
             </label>
             <div className="whale-field-row">
               <Button size="sm" kind="ghost" onClick={() => void copyPushUrl()}>
-                {copied ? '已复制推流地址' : '复制推流地址'}
+                {copied ? t('outb.whale.copiedPushUrl') : t('outb.whale.copyPushUrl')}
               </Button>
               <Button size="sm" kind="ghost" onClick={() => void runDns(pushHost)}>
-                重新检测域名
+                {t('outb.whale.recheckDns')}
               </Button>
               <span className="muted" style={{ fontSize: 12 }}>
-                推流码不提供复制，也不落任何存储
+                {t('outb.whale.keyNoCopyHint')}
               </span>
             </div>
 
             <label className="whale-field">
-              <span>推流码</span>
+              <span>{t('outb.whale.streamKey')}</span>
               <input
                 type="password"
                 autoComplete="off"
                 spellCheck={false}
                 value={streamKey}
-                placeholder="仅存于本页内存，刷新即丢"
+                placeholder={t('outb.whale.streamKeyPh')}
                 onChange={(e) => setStreamKey(e.target.value)}
               />
               {streamKey !== '' && !keyOk ? (
-                <em className="whale-bad">推流码长度应在 8~256</em>
+                <em className="whale-bad">{t('outb.whale.streamKeyLen')}</em>
               ) : null}
             </label>
 
             <div className="whale-field">
-              <span>内容源</span>
-              <div className="whale-audio-opts" role="radiogroup" aria-label="内容源">
+              <span>{t('outb.whale.contentSource')}</span>
+              <div className="whale-audio-opts" role="radiogroup" aria-label={t('outb.whale.contentSource')}>
                 {(Object.keys(SOURCE_KEYS) as ContentSource[]).map((opt) => (
                   <label key={opt} className="whale-audio-opt">
                     <input
@@ -1458,12 +1458,12 @@ export default function WhaleDrawer({
               <li className={urlOk ? 'ok' : 'bad'}>
                 <span>{urlOk ? '✓' : '✗'}</span>
                 {t('live.whale.ready.item.url')}
-                {urlOk ? null : <em>仅支持 rtmp:// 或 rtmps://</em>}
+                {urlOk ? null : <em>{t('outb.whale.rtmpOnly')}</em>}
               </li>
               <li className={keyOk ? 'ok' : 'bad'}>
                 <span>{keyOk ? '✓' : '✗'}</span>
                 {t('live.whale.ready.item.key')}
-                {keyOk ? null : <em>推流码长度应在 8~256</em>}
+                {keyOk ? null : <em>{t('outb.whale.streamKeyLen')}</em>}
               </li>
               <li className="ok">
                 <span>✓</span>
@@ -1472,7 +1472,7 @@ export default function WhaleDrawer({
               <li className={hostOk ? 'ok' : 'bad'}>
                 <span>{hostOk ? '✓' : '✗'}</span>
                 {t('live.whale.ready.item.host')}
-                {hostOk ? null : <em>当前状态：{label || '未启动'}</em>}
+                {hostOk ? null : <em>{t('outb.whale.hostStatus', { status: label || t('outb.whale.notStarted') })}</em>}
               </li>
               <li className={dnsOk ? 'ok' : 'bad'}>
                 <span>{dnsOk ? '✓' : dns.phase === 'checking' ? '…' : '✗'}</span>
@@ -1480,10 +1480,13 @@ export default function WhaleDrawer({
                 {dnsOk ? null : (
                   <em>
                     {dns.phase === 'checking'
-                      ? '检测中（3 秒超时）'
+                      ? t('outb.whale.dnsChecking')
                       : dns.phase === 'idle'
-                        ? '推流地址不合法，未发起检测'
-                        : `检测失败：${dns.reason || 'unknown'}${dns.count ? `（${dns.count} 条地址）` : ''}`}
+                        ? t('outb.whale.dnsInvalidUrl')
+                        : t('outb.whale.dnsFail', {
+                            reason: dns.reason || 'unknown',
+                            extra: dns.count ? t('outb.whale.dnsAddrCount', { n: dns.count }) : '',
+                          })}
                   </em>
                 )}
               </li>
@@ -1498,7 +1501,7 @@ export default function WhaleDrawer({
           <section className="whale-song">
             <div className="whale-section-title">{t('live.whale.song.title')}</div>
             {songPanel.provider === 'ready' ? (
-              <p className="whale-line muted">音源：{songPanel.providerId || '已配置'}</p>
+              <p className="whale-line muted">{t('outb.whale.songProvider', { id: songPanel.providerId || t('outb.whale.configured') })}</p>
             ) : (
               <p className="whale-line muted">{t('live.whale.song.provider.disabled')}</p>
             )}
@@ -1509,18 +1512,18 @@ export default function WhaleDrawer({
                 <span className="whale-badge">
                   {songPanel.now.audio_state === 'no_audio'
                     ? t('live.whale.song.only_queued')
-                    : '播放中'}
+                    : t('outb.whale.playing')}
                 </span>
                 {songPanel.now.inserted ? (
                   <span className="whale-badge whale-badge-inserted">{t('live.whale.song.inserted')}</span>
                 ) : null}
               </div>
             ) : (
-              <p className="whale-line muted">当前无播放</p>
+              <p className="whale-line muted">{t('outb.whale.nothingPlaying')}</p>
             )}
             <ul className="whale-song-queue">
               {songPanel.queue.length === 0 ? (
-                <li className="muted">队列为空</li>
+                <li className="muted">{t('outb.whale.queueEmpty')}</li>
               ) : (
                 songPanel.queue.slice(0, 5).map((s, i) => (
                   <li key={`${s.id}-${i}`}>
@@ -1540,7 +1543,7 @@ export default function WhaleDrawer({
                 type="text"
                 value={songTitle}
                 maxLength={100}
-                placeholder="输入歌名（只入队，不自动播放）"
+                placeholder={t('outb.whale.songPh')}
                 onChange={(e) => setSongTitle(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void submitSong()
@@ -1552,7 +1555,7 @@ export default function WhaleDrawer({
                 disabled={songBusy || songTitle.trim() === ''}
                 onClick={() => void submitSong()}
               >
-                {songBusy ? '入队中…' : '点歌'}
+                {songBusy ? t('outb.whale.enqueuing') : t('outb.whale.requestSong')}
               </Button>
             </div>
             {songPanel.error ? (
@@ -1564,9 +1567,9 @@ export default function WhaleDrawer({
 
           <p className="whale-line muted">{t('live.whale.hint.manual')}</p>
           <div className="whale-line muted">
-            <div>{t('live.whale.hint.push')}（需你本机手动执行）</div>
-            <pre className="whale-code">{`ffmpeg -re -i <你的文件或摄像头> -c copy -f flv "<推流地址><推流码>"`}</pre>
-            <pre className="whale-code">{`OBS：设置 → 直播 → 服务「自定义」→ 服务器填推流地址，串流密钥填推流码`}</pre>
+            <div>{t('live.whale.hint.push')}{t('outb.whale.manualRunHint')}</div>
+            <pre className="whale-code">{t('outb.whale.ffmpegCmd')}</pre>
+            <pre className="whale-code">{t('outb.whale.obsGuide')}</pre>
           </div>
         </div>
       </aside>

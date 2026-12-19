@@ -1,0 +1,13 @@
+# Cross-platform line-ending hygiene for Docker, POSIX scripts, and Windows launchers
+* text=auto
+
+# POSIX shell scripts and container definitions MUST stay LF
+*.sh text eol=lf
+scripts/creator-ctl text eol=lf
+Dockerfile text eol=lf
+docker-compose.yml text eol=lf
+
+# Windows batch and PowerShell launchers MUST stay CRLF
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf

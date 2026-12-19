@@ -11,6 +11,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -132,10 +133,13 @@ export function AccountProvider(props: { children: ReactNode }) {
 
   const effectiveLoading = authLoading || (Boolean(userId) && (loading || !scopeMatches))
 
-  // 如果渲染时检测到租户切换或退出，立刻同步清掉 api.ts 的全局 currentAccountId，杜绝子组件抢跑发旧 ID。
-  if (ownerRef.current !== userId) {
-    setActiveAccountId('')
-  }
+  // 在 commit 后的 layout 阶段同步清掉 api.ts 的全局 currentAccountId，
+  // 既避免 render 期间产生模块副作用，又确保任何子组件 useEffect 发起请求前旧租户账号已归零。
+  useLayoutEffect(() => {
+    if (ownerRef.current !== userId) {
+      setActiveAccountId('')
+    }
+  }, [userId])
 
   useEffect(() => {
     clearLegacySharedKey()

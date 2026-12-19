@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, useAction, useQuery } from '../api'
+import { usePageActive } from '../app/PageActivityContext'
 import { useAccount } from '../AccountContext'
 import { t , useLang } from '../i18n'
 import PageSettings from '../components/settings/PageSettings'
@@ -169,19 +170,23 @@ export default function Discover() {
   const [hotBusy, setHotBusy] = useState(false)
   const [feedBusy, setFeedBusy] = useState(false)
   const [feedElapsed, setFeedElapsed] = useState(0)
+  const feedStartAtRef = useRef(0)
+  const pageActive = usePageActive()
 
   useEffect(() => {
-    let timer: any = null
-    if (feedQ.loading) {
+    if (!feedQ.loading) {
+      feedStartAtRef.current = 0
       setFeedElapsed(0)
-      timer = setInterval(() => setFeedElapsed((s) => s + 1), 1000)
-    } else {
-      setFeedElapsed(0)
+      return
     }
-    return () => {
-      if (timer) clearInterval(timer)
-    }
-  }, [feedQ.loading])
+    if (!feedStartAtRef.current) feedStartAtRef.current = Date.now()
+    if (!pageActive) return
+    const syncElapsed = () =>
+      setFeedElapsed(Math.max(1, Math.floor((Date.now() - feedStartAtRef.current) / 1000)))
+    syncElapsed()
+    const timer = window.setInterval(syncElapsed, 1000)
+    return () => window.clearInterval(timer)
+  }, [feedQ.loading, pageActive])
   useEffect(() => {
     if (hotQ.data) setHotAt(Date.now())
   }, [hotQ.data])
@@ -358,22 +363,22 @@ export default function Discover() {
                 return (
                   <div style={{ display: 'grid', justifyItems: 'center', rowGap: 14, padding: '24px 16px' }}>
                     <div style={{ fontSize: 40 }}>🛡️</div>
-                    <div style={{ fontSize: 17, fontWeight: 700 }}>触发抖音安全验证 (verify_check)</div>
+                    <div style={{ fontSize: 17, fontWeight: 700 }}>{t('opsEx.dsc.verifyTitle')}</div>
                     <div className="muted" style={{ maxWidth: 560, textAlign: 'center', fontSize: 13, lineHeight: 1.7 }}>
-                      当前服务器部署于云机房公网 IP，抖音平台对云机房发起的关键词搜索实行极其严格的反爬与验证码风控。如遇滑块验证后依然无法直接搜索，建议您优先使用不受机房 IP 限制的<strong>「推荐流」</strong>与<strong>「热搜榜」</strong>，或在「账号管理」中更新浏览器原生已验 Cookie。
+                      {t('opsEx.dsc.verifyBodyPre')}<strong>{t('opsEx.dsc.verifyFeedStrong')}</strong>{t('opsEx.dsc.verifyAnd')}<strong>{t('opsEx.dsc.verifyHotStrong')}</strong>{t('opsEx.dsc.verifyBodyPost')}
                     </div>
                     <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
                       <Button kind="primary" onClick={() => setTab('feed')}>
-                        ✨ 切换到热门推荐流 (不受限制)
+                        {t('opsEx.dsc.toFeedBtn')}
                       </Button>
                       <Button kind="ghost" onClick={() => setTab('hot')}>
-                        🔥 查看实时热搜榜
+                        {t('opsEx.dsc.toHotBtn')}
                       </Button>
                       <Button kind="ghost" onClick={() => setSliderOpen(true)}>
-                        🧩 手动过滑块验证
+                        {t('opsEx.dsc.sliderBtn')}
                       </Button>
                       <Button kind="ghost" onClick={() => nav('/user/accounts')}>
-                        去「托管抖音账号」管理 Cookie
+                        {t('opsEx.dsc.goAccountsBtn')}
                       </Button>
                     </div>
                   </div>
@@ -441,11 +446,11 @@ export default function Discover() {
               >
                 <div style={{ display: 'inline-block', animation: 'spin 1.5s linear infinite' }}>⏳</div>
                 <div style={{ fontWeight: 600 }}>
-                  ✨ 正在连接抖音推荐引擎获取最新热门流...
-                  {feedElapsed > 0 && <span style={{ color: 'var(--primary)', marginLeft: 8 }}>已耗时 {feedElapsed} 秒</span>}
+                  {t('opsEx.dsc.feedLoading')}
+                  {feedElapsed > 0 && <span style={{ color: 'var(--primary)', marginLeft: 8 }}>{t('opsEx.dsc.elapsed', { s: feedElapsed })}</span>}
                 </div>
                 <div style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--fg3)' }}>
-                  首次获取约需 1~3 秒，加载完成后支持即时播放与解析
+                  {t('opsEx.dsc.feedHint')}
                 </div>
               </div>
 
@@ -505,8 +510,8 @@ export default function Discover() {
           }}
           accountId={accountId}
           scene="search"
-          title="抖音搜索安全验证 (手动过滑块)"
-          hint="拖动滑块完成拼图，验证通过后将自动重新发起搜索"
+          title={t('opsEx.dsc.sliderTitle')}
+          hint={t('opsEx.dsc.sliderHint')}
         />
       </Stack>
     </Page>

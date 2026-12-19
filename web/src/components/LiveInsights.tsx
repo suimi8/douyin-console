@@ -6,7 +6,7 @@
 // 礼物目录 / 互动配置 / 直播配置 / 装扮 / 端点探测 已删除：接口不稳定或耗时数十秒。
 import { useEffect, useMemo, useState } from 'react'
 import { api, useAction, useQuery } from '../api'
-import { t } from '../i18n'
+import { getLocaleTag, t, useLang } from '../i18n'
 import AiAnalyzeButton from './AiAnalyzeButton'
 import { Markdown } from './Markdown'
 import { safeExternalUrl } from '../lib/safeUrl'
@@ -152,6 +152,7 @@ export default function LiveInsights(props: {
   anchorId?: string
   adminIds?: string[]
 }) {
+  useLang()
   const [tab, setTab] = useState<TabKey>('events')
   // 默认全局：单个房间的 topic 覆盖往往很少，全局才看得出采集器到底在收什么。
   const [onlyRoom, setOnlyRoom] = useState(false)
@@ -441,7 +442,7 @@ export default function LiveInsights(props: {
                         width: 170,
                         shrink: true,
                         render: (r) =>
-                          r.last_ts ? new Date(r.last_ts * 1000).toLocaleString() : '—',
+                          r.last_ts ? new Date(r.last_ts * 1000).toLocaleString(getLocaleTag()) : '—',
                       },
                     ]}
                   />
@@ -594,12 +595,12 @@ export default function LiveInsights(props: {
             justifyContent: 'space-between', flexWrap: 'wrap',
           }}>
             <span className="muted hint">
-              已加载 {speakersQ.data?.speakers?.length ?? 0} /{' '}
+              {t('liveStd.k0105')} {speakersQ.data?.speakers?.length ?? 0} /{' '}
               {speakersQ.data?.unique_speakers ?? speakersQ.data?.speakers?.length ?? 0}
             </span>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <Button size="sm" kind="ghost" onClick={toggleAll}>
-                全选已加载
+                {t('liveStd.k0110')}
               </Button>
               <Button
                 size="sm"
@@ -607,10 +608,10 @@ export default function LiveInsights(props: {
                 busy={selectAllBusy}
                 onClick={() => void selectAllUsers()}
               >
-                全选全部
+                {t('liveStd.k0109')}
               </Button>
               <Button size="sm" kind="ghost" onClick={() => setSelected({})}>
-                清空选择
+                {t('liveStd.k0108')}
               </Button>
               {(speakersQ.data?.speakers?.length ?? 0) <
                 (speakersQ.data?.unique_speakers ?? 0) && (
@@ -620,14 +621,14 @@ export default function LiveInsights(props: {
                     kind="ghost"
                     onClick={() => setSpeakerLimit((n) => Math.min(n + 200, SPEAKER_MAX))}
                   >
-                    加载更多
+                    {t('liveStd.k0104')}
                   </Button>
                   <Button
                     size="sm"
                     kind="primary"
                     onClick={() => setSpeakerLimit(SPEAKER_MAX)}
                   >
-                    加载全部
+                    {t('liveStd.k0107')}
                   </Button>
                 </>
               )}
@@ -726,7 +727,7 @@ export default function LiveInsights(props: {
                         render: (r) => <span>{ago(r.last_ts)}</span>,
                       },
                       {
-                        key: 'act', label: '私信', width: 64, shrink: true,
+                        key: 'act', label: t('liveStd.k0106'), width: 64, shrink: true,
                         render: (r) => (
                           <Button
                             size="sm"
@@ -737,7 +738,7 @@ export default function LiveInsights(props: {
                               sendOne.clear()
                             }}
                           >
-                            私信
+                            {t('liveStd.k0106')}
                           </Button>
                         ),
                       },
@@ -749,7 +750,7 @@ export default function LiveInsights(props: {
                     alignItems: 'center',
                   }}>
                     <span className="muted hint">
-                      已加载 {rows.length} / {d.unique_speakers ?? rows.length}
+                      {t('liveStd.k0105')} {rows.length} / {d.unique_speakers ?? rows.length}
                     </span>
                     {rows.length < (d.unique_speakers ?? 0) && (
                       <Button
@@ -757,7 +758,7 @@ export default function LiveInsights(props: {
                         kind="ghost"
                         onClick={() => setSpeakerLimit((n) => Math.min(n + 200, SPEAKER_MAX))}
                       >
-                        加载更多
+                        {t('liveStd.k0104')}
                       </Button>
                     )}
                   </div>
@@ -835,7 +836,7 @@ export default function LiveInsights(props: {
                 kind="ghost"
                 onClick={() => { window.location.hash = '#/settings' }}
               >
-                去开启发送闸门
+                {t('liveStd.k0103')}
               </Button>
             </div>
           )}
@@ -949,23 +950,23 @@ export default function LiveInsights(props: {
 
       <Modal
         open={!!sendUser}
-        title={`私信 · ${sendUser?.nickname || sendUser?.user_id || ''}`}
+        title={t('liveStd.k0102', { v0: sendUser?.nickname || sendUser?.user_id || '' })}
         onClose={() => setSendUser(null)}
         width={560}
       >
-        <Field label="消息内容" hint="默认演练；真实发送需要发送闸门已开启">
+        <Field label={t('liveStd.k0101')} hint={t('liveStd.k0100')}>
           <Textarea
             value={sendText}
             onChange={setSendText}
             rows={4}
-            placeholder="输入要发送的私信内容"
+            placeholder={t('liveStd.k0099')}
           />
         </Field>
         <Toggle
           checked={sendDry}
           onChange={setSendDry}
-          label={sendDry ? '演练（不发送）' : '真实发送'}
-          hint={sendDry ? '只解析会话，不发送消息' : '会真实发送，请确认内容'}
+          label={sendDry ? t('liveStd.k0098') : t('liveStd.k0097')}
+          hint={sendDry ? t('liveStd.k0096') : t('liveStd.k0095')}
         />
         {sendOne.error && <ErrorBox error={sendOne.error} />}
         {sendOne.result && (
@@ -977,14 +978,14 @@ export default function LiveInsights(props: {
           </pre>
         )}
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-          <Button onClick={() => setSendUser(null)}>关闭</Button>
+          <Button onClick={() => setSendUser(null)}>{t('liveStd.k0040')}</Button>
           <Button
             kind={sendDry ? 'primary' : 'danger'}
             busy={sendOne.busy}
             disabled={!sendText.trim()}
             onClick={() => void sendOne.run(sendDry)}
           >
-            {sendDry ? '演练' : '发送'}
+            {sendDry ? t('liveStd.k0094') : t('liveStd.k0093')}
           </Button>
         </div>
       </Modal>

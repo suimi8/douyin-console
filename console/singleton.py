@@ -28,13 +28,14 @@ Windows 的 ``msvcrt.locking`` 会阻止其他进程读取被锁区域, 把 JSON
 ``handle.ok`` 判定, ``handle.holder`` 里是持有者 ``{pid, port, started_at}``。
 锁随 :func:`LockHandle.release` 与 ``atexit`` 释放。
 
-⚠ 只允许在入口 ``__main__`` (``console/run.py``) 与 desktop 主流程里
-调用 :func:`acquire`, 不要放进 FastAPI 的 ``lifespan`` —— 多测试进程会
-抢同一把锁, 直接把测试套件拖垮。
+直接启动时由 HTTP 进程持主锁；桌面和热重载模式由父进程跨重启持主锁，
+子进程校验启动标识并独占后端锁。lifespan 重入时看到的是当前 HTTP 进程
+已持有的锁，父进程异常退出也不会放行另一份后端。
 """
 from __future__ import annotations
 
 import atexit
+import errno
 import json
 import os
 import time
@@ -260,16 +261,79 @@ class LockHandle:
         self.release()
 
 
-def acquire(path: Optional[Any] = None, port: Optional[int] = None) -> LockHandle:
-    """非阻塞获取单实例锁。
+def locked_holder(path: Path) -> Optional[Dict[str, Any]]:
+    """只探测 OS 锁。None 表示空闲，空字典表示有锁但元数据不可读。"""
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "r+b", buffering=0) as stream:
+        try:
+            _lock_nonblocking(stream)
+        except OSError as exc:
+            if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                raise
+            return _read_info(stream)
+        _unlock(stream)
+        return None
 
-    :param path: 锁文件路径; 默认 ``console/data/console.lock``。
-    :param port: 本实例服务端口, 写入锁内容供后续实例提示。
-    :returns: :class:`LockHandle`; ``handle.ok`` 为 False 时
-              ``handle.holder`` 是当前持有者的 ``{pid, port, started_at}``。
-              任何异常都被收敛成失败结果, 不会向上抛。
-    """
+
+def backend_path(path: Path) -> Path:
+    return path.with_name(path.stem + ".backend.lock")
+
+
+def acquire(path: Optional[Any] = None, port: Optional[int] = None, *,
+            launch_id: Optional[str] = None) -> LockHandle:
+    """获取主锁。分进程运行时同时检查后端锁，不能取代仍存活的孤儿后端。"""
     p = Path(path) if path is not None else DEFAULT_LOCK_PATH
+    if p != DEFAULT_LOCK_PATH and not launch_id:
+        return _acquire_file(p, port)  # 控制菜单等独立锁不参与后端互斥
+    secondary = backend_path(p)
+    try:
+        # 先检查后端，避免覆盖孤儿进程的主锁记录。lifespan 重入收到实际 HTTP PID。
+        backend = locked_holder(secondary)
+        if backend is not None:
+            return LockHandle(secondary, False, backend)
+        lock = _acquire_file(p, port, launch_id)
+        if lock:
+            # 先前的父进程可能刚拉起子进程就退出；取得主锁后重新确认。
+            try:
+                backend = locked_holder(secondary)
+            except OSError:
+                lock.release()
+                raise
+            if backend is not None:
+                lock.release()
+                return LockHandle(secondary, False, backend)
+        return lock
+    except OSError as exc:
+        return LockHandle(p, False, {"error": str(exc)})
+
+
+def acquire_backend(port: int, launch_id: str) -> LockHandle:
+    """仅为仍持主锁的匹配实例启动一个后端；不信任已解锁文件中的残留信息。"""
+    path = DEFAULT_LOCK_PATH
+    try:
+        parent = locked_holder(path)
+        if (not launch_id or not parent or parent.get("launch_id") != launch_id
+                or parent.get("port") != port):
+            return LockHandle(path, False, parent)
+        child = _acquire_file(backend_path(path), port, launch_id)
+        if not child:
+            return child
+        try:
+            if locked_holder(path) == parent:
+                return child
+        except OSError:
+            child.release()
+            raise
+        child.release()
+        return LockHandle(path, False)
+    except OSError as exc:
+        return LockHandle(path, False, {"error": str(exc)})
+
+
+def _acquire_file(p: Path, port: Optional[int], launch_id: Optional[str] = None) -> LockHandle:
 
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -287,7 +351,6 @@ def acquire(path: Optional[Any] = None, port: Optional[int] = None) -> LockHandl
         return LockHandle(p, False, {"error": "%s: %s" % (type(e).__name__, e)})
 
     try:
-        _ensure_layout(f)
         _lock_nonblocking(f)
     except OSError:
         holder = _read_info(f)
@@ -304,7 +367,10 @@ def acquire(path: Optional[Any] = None, port: Optional[int] = None) -> LockHandl
         "port": int(port) if port is not None else None,
         "started_at": _now(),
     }
+    if launch_id:
+        info["launch_id"] = launch_id
     try:
+        _ensure_layout(f)
         _write_info(f, info)
     except OSError:
         _unlock(f)

@@ -7,6 +7,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, KeyboardEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
+import { t, useLang } from '../i18n'
+import { useAuth } from '../AuthContext'
+import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
+import { consumePublishHandoff, PUBLISH_HANDOFF_EVENT } from '../lib/handoffStore'
 import type { Account, PlatformSpec } from '../types'
 import { useMediaUpload } from '../MediaUploadContext'
 import { toast } from './Toast'
@@ -17,7 +21,9 @@ import {
   type MediaAssetItem,
 } from './MediaAssetLibrary'
 import MuseOneClickCard from './MuseOneClickCard'
+import { HelpTipPopover } from './HelpTip'
 import { PublishFlowShell, type PublishFlowStepId } from './PublishFlowWizard'
+import PublishPreflightCard from './PublishPreflightCard'
 import {
   Badge,
   Button,
@@ -43,24 +49,56 @@ interface PlatformRule {
   supports_direct_submit: boolean
 }
 
-const DEFAULT_STYLES = [
-  { value: '爆款干货拆解', label: '爆款干货拆解' },
-  { value: '真实测评体验', label: '真实测评体验' },
-  { value: '轻松日常记录', label: '轻松日常记录' },
-  { value: '知识科普教程', label: '知识科普教程' },
-]
+const VIS_PUBLIC = '\u516c\u5f00\u53ef\u89c1'
+const VIS_FRIENDS = '\u4ec5\u4e92\u5173\u597d\u53cb\u53ef\u89c1'
+const VIS_PRIVATE = '\u4ec5\u81ea\u5df1\u53ef\u89c1'
+function getDefaultStyles() {
+  return [
+    { value: t('pubHub.gen.style.viral'), label: t('pubHub.gen.style.viral') },
+    { value: t('pubHub.gen.style.review'), label: t('pubHub.gen.style.review') },
+    { value: t('pubHub.gen.style.daily'), label: t('pubHub.gen.style.daily') },
+    { value: t('pubHub.gen.style.edu'), label: t('pubHub.gen.style.edu') },
+  ]
+}
+function visLabel(v: string): string {
+  if (v === VIS_PUBLIC) return t('pubHub.vis.publicText')
+  if (v === VIS_FRIENDS) return t('pubHub.vis.friendsText')
+  if (v === VIS_PRIVATE) return t('pubHub.vis.privateText')
+  return v
+}
 
 export default function GenericPlatformPublishFlow(props: {
   platform: PlatformSpec
   accounts: Account[]
   activeAccount: Account | null
+  accountsLoading?: boolean
   onSelectAccount: (id: string) => void
 }) {
-  const { platform, accounts, activeAccount, onSelectAccount } = props
+  const [lang] = useLang()
+  const { platform, accounts, activeAccount, accountsLoading = false, onSelectAccount } = props
   const navigate = useNavigate()
+  const { user } = useAuth()
+  const draftKey = `generic.publish.${platform.platform_id}`
+  const initialDraft = useMemo(
+    () =>
+      readSessionDraft<{
+        flowStep?: PublishFlowStepId
+        publishType?: 'video' | 'image_text'
+        selectedMedia?: MediaAssetItem[]
+        coverAsset?: MediaAssetItem | null
+        title?: string
+        content?: string
+        tags?: string[]
+        visibility?: string
+        scheduleEnabled?: boolean
+        scheduleAt?: string
+      }>(user?.id, draftKey, {}),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
 
-  const [flowStep, setFlowStep] = useState<PublishFlowStepId>('account')
-  const [publishType, setPublishType] = useState<'video' | 'image_text'>('video')
+  const [flowStep, setFlowStep] = useState<PublishFlowStepId>(initialDraft.flowStep || 'account')
+  const [publishType, setPublishType] = useState<'video' | 'image_text'>(initialDraft.publishType || 'video')
   const [rule, setRule] = useState<PlatformRule>({
     platform_id: platform.platform_id,
     name: platform.name,
@@ -69,32 +107,141 @@ export default function GenericPlatformPublishFlow(props: {
     content_max_len: 1500,
     max_images: 9,
     max_tags: 10,
-    visibility_options: ['公开可见', '仅自己可见'],
-    schedule_hint: '北京时间 2 小时后 ~ 14 天内',
+    visibility_options: [VIS_PUBLIC, VIS_PRIVATE],
+    schedule_hint: t('pubHub.gen.schedHint'),
     supports_direct_submit: false,
   })
 
-  const [selectedMedia, setSelectedMedia] = useState<MediaAssetItem[]>([])
-  const [coverAsset, setCoverAsset] = useState<MediaAssetItem | null>(null)
+  const [selectedMedia, setSelectedMedia] = useState<MediaAssetItem[]>(
+    Array.isArray(initialDraft.selectedMedia) ? initialDraft.selectedMedia : [],
+  )
+  const [coverAsset, setCoverAsset] = useState<MediaAssetItem | null>(initialDraft.coverAsset ?? null)
   const [museVideoRendering, setMuseVideoRendering] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [coverPickerOpen, setCoverPickerOpen] = useState(false)
   const { enqueueUploads, activeCount: bgUploadCount, setTrayOpen, setTrayMinimized } = useMediaUpload()
 
-  const [title, setTitle] = useState('')
-  const [content, setContent] = useState('')
-  const [tags, setTags] = useState<string[]>([])
+  const [title, setTitle] = useState(initialDraft.title ?? '')
+  const [content, setContent] = useState(initialDraft.content ?? '')
+  const [tags, setTags] = useState<string[]>(Array.isArray(initialDraft.tags) ? initialDraft.tags : [])
   const [tagInput, setTagInput] = useState('')
   const [complianceScore, setComplianceScore] = useState<number | null>(null)
   const [complianceLevel, setComplianceLevel] = useState<string>('safe')
   const [complianceBusy, setComplianceBusy] = useState(false)
 
-  const [visibility, setVisibility] = useState('公开可见')
-  const [scheduleEnabled, setScheduleEnabled] = useState(false)
-  const [scheduleAt, setScheduleAt] = useState('')
+  const [visibility, setVisibility] = useState(initialDraft.visibility || VIS_PUBLIC)
+  const [scheduleEnabled, setScheduleEnabled] = useState(Boolean(initialDraft.scheduleEnabled))
+  const [scheduleAt, setScheduleAt] = useState(initialDraft.scheduleAt ?? '')
   const [preflightBusy, setPreflightBusy] = useState(false)
 
+  // 自动持久化当前平台编辑草稿（按租户 userId + platform_id 隔离，切换 Tab / 平台或刷新不丢失）
+  useEffect(() => {
+    writeSessionDraft(user?.id, draftKey, {
+      flowStep,
+      publishType,
+      selectedMedia,
+      coverAsset,
+      title,
+      content,
+      tags,
+      visibility,
+      scheduleEnabled,
+      scheduleAt,
+    })
+  }, [
+    user?.id,
+    draftKey,
+    flowStep,
+    publishType,
+    selectedMedia,
+    coverAsset,
+    title,
+    content,
+    tags,
+    visibility,
+    scheduleEnabled,
+    scheduleAt,
+  ])
+
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  // 接收来自「AI 自动剪辑工坊」或其他模块的当前平台一键投递交接包
+  useEffect(() => {
+    let cancelled = false
+    const applyHandoff = () => {
+      const h = consumePublishHandoff(user?.id, platform.platform_id)
+      if (!h) return
+      if (h.title) setTitle(h.title.slice(0, rule.title_max_len))
+      if (h.desc) setContent(h.desc.slice(0, rule.content_max_len))
+      if (Array.isArray(h.tags) && h.tags.length > 0) {
+        setTags((prev) => Array.from(new Set([...prev, ...h.tags!])).slice(0, rule.max_tags))
+      }
+
+      const rawIds = Array.isArray(h.mediaAssetIds)
+        ? h.mediaAssetIds.map((x) => String(x || '').trim()).filter(Boolean)
+        : []
+      const coverId = String(h.coverAssetId || '').trim()
+
+      if (rawIds.length === 0 && !coverId) {
+        toast.success(t('pubHub.gen.handoffCopy', { source: h.sourceLabel, platform: platform.name }))
+        return
+      }
+
+      const expectedKind: 'video' | 'image' = h.mediaType === 'images' ? 'image' : 'video'
+      if (h.mediaType === 'video') setPublishType('video')
+      else if (h.mediaType === 'images') setPublishType('image_text')
+
+      const makeFallback = (id: string, kind: 'video' | 'image'): MediaAssetItem => ({
+        id,
+        kind,
+        title: h.title || id,
+        tags: [],
+        source: h.source || 'auto_edit',
+        source_platform: platform.platform_id,
+        mime: kind === 'video' ? 'video/mp4' : 'image/jpeg',
+        size_bytes: 0,
+        url: `/api/media_assets/${encodeURIComponent(id)}/file`,
+        created_at: Math.floor(Date.now() / 1000),
+      })
+
+      const applyResolved = (resolved: MediaAssetItem[], cover: MediaAssetItem | null) => {
+        const isVideo =
+          h.mediaType === 'video' ||
+          (h.mediaType !== 'images' && resolved.some((m) => m.kind === 'video'))
+        if (isVideo) {
+          setPublishType('video')
+          if (resolved.length > 0) setSelectedMedia(resolved.slice(0, 1))
+          if (cover) setCoverAsset(cover)
+        } else if (resolved.length > 0) {
+          setPublishType('image_text')
+          setSelectedMedia(resolved.slice(0, rule.max_images))
+        }
+        toast.success(t('pubHub.gen.handoffMedia', { source: h.sourceLabel, platform: platform.name, mediaKind: isVideo ? t('pubHub.gen.mediaVideo') : t('pubHub.gen.mediaImageText') }))
+      }
+
+      void api
+        .get<{ ok?: boolean; items?: MediaAssetItem[] }>('/api/media_assets', { limit: 200 })
+        .then((res) => {
+          if (cancelled) return
+          const byId = new Map((Array.isArray(res?.items) ? res.items : []).map((it) => [it.id, it]))
+          const resolved = rawIds.map((id) => byId.get(id) ?? makeFallback(id, expectedKind))
+          const cover = coverId ? byId.get(coverId) ?? makeFallback(coverId, 'image') : null
+          applyResolved(resolved, cover)
+        })
+        .catch(() => {
+          if (cancelled) return
+          const fallbackList = rawIds.map((id) => makeFallback(id, expectedKind))
+          const cover = coverId ? makeFallback(coverId, 'image') : null
+          applyResolved(fallbackList, cover)
+        })
+    }
+    applyHandoff()
+    window.addEventListener(PUBLISH_HANDOFF_EVENT, applyHandoff)
+    return () => {
+      cancelled = true
+      window.removeEventListener(PUBLISH_HANDOFF_EVENT, applyHandoff)
+    }
+  }, [user?.id, platform.platform_id, platform.name, rule.title_max_len, rule.content_max_len, rule.max_tags, rule.max_images])
 
   useEffect(() => {
     api
@@ -121,39 +268,39 @@ export default function GenericPlatformPublishFlow(props: {
   const scheduleCheck = useMemo(() => {
     if (!scheduleEnabled) return { ok: true, msg: '' }
     const ts = Date.parse(scheduleAt)
-    if (!scheduleAt || Number.isNaN(ts)) return { ok: false, msg: '请选择合法的定时发布时间' }
+    if (!scheduleAt || Number.isNaN(ts)) return { ok: false, msg: t('pubHub.gen.schedInvalid') }
     const diff = ts - Date.now()
-    if (diff < 2 * 3600 * 1000) return { ok: false, msg: '定时发布时间须至少在当前时间 2 小时之后' }
-    if (diff > 14 * 86400 * 1000) return { ok: false, msg: '定时发布时间不能超过 14 天' }
+    if (diff < 2 * 3600 * 1000) return { ok: false, msg: t('pubHub.gen.schedTooSoon') }
+    if (diff > 14 * 86400 * 1000) return { ok: false, msg: t('pubHub.gen.schedTooFar') }
     return { ok: true, msg: '' }
-  }, [scheduleEnabled, scheduleAt])
+  }, [scheduleEnabled, scheduleAt, lang])
 
   const gate = useMemo(
     () => ({
       platformName: platform.name,
-      publishTypeLabel: publishType === 'video' ? '视频作品' : '图文动态',
+      publishTypeLabel: publishType === 'video' ? t('pubHub.gen.typeVideo') : t('pubHub.gen.typeImageText'),
       accountReady,
-      accountBadge: activeAccount?.label || activeAccount?.account_id || '已就绪',
-      accountMissingReason: `尚未绑定${platform.name}账号，请前往「个人管理面板 → 托管账号 → ${platform.name}」完成登录`,
+      accountBadge: activeAccount?.label || activeAccount?.account_id || t('pubHub.wiz.ready'),
+      accountMissingReason: t('pubHub.gen.bindAccount', { platform: platform.name }),
       mediaReady,
       mediaBadge:
         selectedMedia[0]?.kind === 'video'
-          ? `视频已就绪${coverAsset ? ' + 封面' : ''}`
+          ? t('pubHub.gen.videoReady', { cover: coverAsset ? t('pubHub.gen.plusCover') : '' })
           : selectedMedia.length > 0
-            ? `${selectedMedia.length} 张图`
+            ? t('pubHub.gen.imgCount', { n: selectedMedia.length })
             : undefined,
       mediaMissingReason: museVideoRendering
-        ? 'Muse 正在渲染视频，请等待渲染完成后自动进入下一步'
+        ? t('pubHub.gen.museRendering')
         : publishType === 'video'
-          ? '请先准备 1 段视频素材（全平台素材库 / 本地上传 / Muse 一键生视频）'
-          : '请至少准备 1 张图片素材（全平台素材库 / 本地上传 / Muse 一键图文）',
+          ? t('pubHub.gen.needVideo')
+          : t('pubHub.gen.needImage'),
       copyReady,
-      copyBadge: complianceScore !== null ? `合规 ${complianceScore}分` : `${title.length || content.length}字`,
+      copyBadge: complianceScore !== null ? t('pubHub.gen.complianceScore', { score: complianceScore }) : t('pubHub.cover.charsBadge', { n: title.length || content.length }),
       copyMissingReason: !copyHasText
-        ? '请填写作品标题或正文描述'
+        ? t('pubHub.gen.needCopy')
         : title.length > rule.title_max_len
-          ? `${platform.name}标题不能超过 ${rule.title_max_len} 字`
-          : '文案检出高危违禁词，请修改后再进入第 4 步',
+          ? t('pubHub.gen.titleTooLong', { max: rule.title_max_len })
+          : t('pubHub.gen.needSafeFix'),
       scheduleReady: scheduleCheck.ok,
       scheduleMissingReason: scheduleCheck.msg,
     }),
@@ -173,6 +320,7 @@ export default function GenericPlatformPublishFlow(props: {
       copyHasText,
       rule.title_max_len,
       scheduleCheck,
+      lang,
     ],
   )
 
@@ -204,7 +352,7 @@ export default function GenericPlatformPublishFlow(props: {
       return
     }
     if (tags.length >= rule.max_tags) {
-      toast.warn(`${platform.name}最多添加 ${rule.max_tags} 个标签`)
+      toast.warn(t('pubHub.gen.maxTags', { platform: platform.name, max: rule.max_tags }))
       return
     }
     setTags((prev) => [...prev, clean])
@@ -239,10 +387,10 @@ export default function GenericPlatformPublishFlow(props: {
       const lv = r.compliance?.level ?? 'safe'
       setComplianceScore(sc)
       setComplianceLevel(lv)
-      if (lv === 'safe') toast.success(`合规体检满分 (${sc} 分)`)
-      else toast.warn(`合规分 ${sc} 分，请修改风险词汇后再发布`)
+      if (lv === 'safe') toast.success(t('pubHub.gen.compPerfect', { score: sc }))
+      else toast.warn(t('pubHub.gen.compWarn', { score: sc }))
     } catch (e) {
-      toast.warn(e instanceof Error ? e.message : '合规体检失败')
+      toast.warn(e instanceof Error ? e.message : t('pubHub.gen.compFailed'))
     } finally {
       setComplianceBusy(false)
     }
@@ -268,7 +416,7 @@ export default function GenericPlatformPublishFlow(props: {
       )
       if (!pf.can_publish) {
         const blk = pf.steps.find((s) => !s.done)
-        toast.warn(blk?.issues?.[0] || '前置校验未通过，请补齐条件后再提交')
+        toast.warn(blk?.issues?.[0] || t('pubHub.gen.preflightFail'))
         return
       }
       const bundle = {
@@ -293,9 +441,9 @@ export default function GenericPlatformPublishFlow(props: {
       a.download = `${platform.platform_id}_${publishType}_ready_${Date.now()}.json`
       a.click()
       URL.revokeObjectURL(u)
-      toast.success(`已通过服务端 4 步全检并导出「${platform.name}」标准发布包 JSON！`)
+      toast.success(t('pubHub.gen.exportSuccess', { platform: platform.name }))
     } catch (e) {
-      toast.warn(e instanceof Error ? e.message : '校验失败')
+      toast.warn(e instanceof Error ? e.message : t('pubHub.gen.verifyFailed'))
     } finally {
       setPreflightBusy(false)
     }
@@ -307,6 +455,7 @@ export default function GenericPlatformPublishFlow(props: {
         gate={gate}
         activeStep={flowStep}
         onStepChange={setFlowStep}
+        accountsLoading={accountsLoading}
         preflightPayload={{
           platform: platform.platform_id,
           publish_type: publishType,
@@ -327,7 +476,7 @@ export default function GenericPlatformPublishFlow(props: {
             disabled={!accountReady || !mediaReady || !copyReady || !scheduleCheck.ok}
             onClick={() => void handleExportVerifiedBundle()}
           >
-            ✅ 全检通过 · 导出 {platform.name} 标准发布包
+            {t('pubHub.gen.exportBtn', { platform: platform.name })}
           </Button>
         }
       >
@@ -335,8 +484,16 @@ export default function GenericPlatformPublishFlow(props: {
         {flowStep === 'account' && (
           <Stack gap={12}>
             <Card
-              title={`① 选择${platform.name}发布账号`}
-              subtitle="所有平台账号登录与管理统一位于「个人管理面板 → 托管账号」，此处仅选择已绑定账号"
+              title={
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span>{t('pubHub.gen.step1AccountTitle', { platform: platform.name })}</span>
+                  <HelpTipPopover
+                    size="sm"
+                    title={t('pubHub.gen.acctHelpTitle')}
+                    content={t('pubHub.gen.acctHelpContent')}
+                  />
+                </span>
+              }
               actions={
                 accounts.length === 0 ? (
                   <Button
@@ -344,7 +501,7 @@ export default function GenericPlatformPublishFlow(props: {
                     kind="primary"
                     onClick={() => navigate(`/user/accounts/${encodeURIComponent(platform.platform_id)}`)}
                   >
-                    前往个人中心「托管账号 → {platform.name}」登录 →
+                    {t('pubHub.gen.goBindBtn', { platform: platform.name })}
                   </Button>
                 ) : undefined
               }
@@ -357,26 +514,37 @@ export default function GenericPlatformPublishFlow(props: {
                       onChange={onSelectAccount}
                       options={accounts.map((a) => ({
                         value: a.account_id,
-                        label: `${a.label || a.account_id}${a.is_default ? ' (默认)' : ''}`,
+                        label: `${a.label || a.account_id}${a.is_default ? t('pubHub.gen.defaultTag') : ''}`,
                       }))}
                     />
                   </div>
-                  <Badge tone="ok">✓ 本平台账号已就绪</Badge>
+                  <Badge tone="ok">{t('pubHub.gen.acctReadyBadge')}</Badge>
                 </div>
               ) : (
                 <Empty
-                  label={`尚未绑定任何${platform.name}账号`}
-                  hint={`请前往「个人管理面板 → 托管账号 → ${platform.name}」完成登录后返回，自动解锁后续发布步骤。`}
+                  label={t('pubHub.gen.noAccountTitle', { platform: platform.name })}
+                  hint={t('pubHub.gen.noAccountHint', { platform: platform.name })}
                 />
               )}
             </Card>
 
-            <Card title="② 选择发布形态">
+            <Card
+              title={
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span>{t('pubHub.gen.step1FormatTitle')}</span>
+                  <HelpTipPopover
+                    size="sm"
+                    title={t('pubHub.gen.formatHelpTitle')}
+                    content={t('pubHub.gen.formatHelpContent', { max: rule.max_images })}
+                  />
+                </span>
+              }
+            >
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
                 {(
                   [
-                    { k: 'video' as const, icon: '🎬', t: '发布视频', d: '单段 MP4/MOV/WebM（≤200MB）+ 可选封面' },
-                    { k: 'image_text' as const, icon: '🖼', t: '发布图文动态', d: `1~${rule.max_images} 张高清图片` },
+                    { k: 'video' as const, icon: '🎬', t: t('pubHub.gen.fmtVideo'), d: t('pubHub.gen.fmtVideoDesc') },
+                    { k: 'image_text' as const, icon: '🖼', t: t('pubHub.gen.fmtImage'), d: t('pubHub.gen.fmtImageDesc', { max: rule.max_images }) },
                   ]
                 ).map((item) => {
                   const active = publishType === item.k
@@ -408,7 +576,7 @@ export default function GenericPlatformPublishFlow(props: {
                       <div className="hstack" style={{ gap: 6 }}>
                         <span>{item.icon}</span>
                         <strong>{item.t}</strong>
-                        {active && <Badge tone="info">当前</Badge>}
+                        {active && <Badge tone="info">{t('pubHub.gen.current')}</Badge>}
                       </div>
                       <span className="muted" style={{ fontSize: 12 }}>{item.d}</span>
                     </button>
@@ -423,9 +591,10 @@ export default function GenericPlatformPublishFlow(props: {
         {/* Muse 一键生成卡片常驻挂载（切步/切Tab 不销毁、后台视频渲染轮询不中断） */}
         <div style={{ display: flowStep === 'media' ? 'block' : 'none' }}>
           <MuseOneClickCard
-            platform="douyin"
+            platform={platform.platform_id}
+            platformName={platform.name}
             defaultMode={publishType === 'image_text' ? 'image_text' : 'video'}
-            styleOptions={DEFAULT_STYLES}
+            styleOptions={getDefaultStyles()}
             onVideoRenderingChange={setMuseVideoRendering}
             onImageTextReady={(bundle) => {
               setPublishType('image_text')
@@ -451,8 +620,18 @@ export default function GenericPlatformPublishFlow(props: {
         {flowStep === 'media' && (
           <Stack gap={12}>
             <Card
-              title={publishType === 'video' ? `视频素材（${selectedMedia.length}/1）` : `图文素材（${selectedMedia.length}/${rule.max_images}）`}
-              subtitle="与小红书、抖音、Muse 共用同一个租户隔离媒体素材库"
+              title={
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span>
+                    {publishType === 'video' ? t('pubHub.gen.videoMediaTitle', { n: selectedMedia.length }) : t('pubHub.gen.imageMediaTitle', { n: selectedMedia.length, max: rule.max_images })}
+                  </span>
+                  <HelpTipPopover
+                    size="sm"
+                    title={t('pubHub.gen.libHelpTitle')}
+                    content={t('pubHub.gen.libHelpContent')}
+                  />
+                </span>
+              }
               actions={
                 <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
                   <input
@@ -468,10 +647,10 @@ export default function GenericPlatformPublishFlow(props: {
                     onChange={handleUploadLocal}
                   />
                   <Button size="sm" kind="primary" onClick={() => setPickerOpen(true)}>
-                    📦 从全平台素材库选用
+                    {t('pubHub.gen.pickFromLib')}
                   </Button>
                   <Button size="sm" kind="ghost" onClick={() => fileInputRef.current?.click()}>
-                    📤 本地上传（后台异步）
+                    {t('pubHub.gen.uploadLocalAsync')}
                   </Button>
                   {bgUploadCount > 0 && (
                     <Button
@@ -482,7 +661,7 @@ export default function GenericPlatformPublishFlow(props: {
                         setTrayMinimized(false)
                       }}
                     >
-                      ⏳ 后台上传中 ({bgUploadCount})
+                      {t('pubHub.gen.bgUploading', { n: bgUploadCount })}
                     </Button>
                   )}
                 </div>
@@ -490,14 +669,16 @@ export default function GenericPlatformPublishFlow(props: {
             >
               <Stack gap={10}>
                 {selectedMedia.length === 0 ? (
-                  <Empty label="尚未选入媒体素材" hint="从全平台素材库选用、本地上传或使用上方 Muse 一键生成后自动解锁第 3 步。" />
+                  <Empty label={t('pubHub.gen.noMediaLabel')} hint={t('pubHub.gen.noMediaHint')} />
                 ) : selectedMedia[0].kind === 'video' ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     <MediaAuthPreview
                       kind="video"
                       src={selectedMedia[0].url}
+                      signedUrl={selectedMedia[0].signed_url}
+                      posterUrl={selectedMedia[0].poster_url}
                       controls
-                      style={{ width: '100%', maxHeight: 320, borderRadius: 10, display: 'block' }}
+                      style={{ width: '100%', maxHeight: 320, objectFit: 'contain', background: '#000', borderRadius: 10, display: 'block' }}
                     />
                     <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                       <div className="hstack" style={{ gap: 6 }}>
@@ -506,9 +687,9 @@ export default function GenericPlatformPublishFlow(props: {
                       </div>
                       <div className="hstack" style={{ gap: 6 }}>
                         <Button size="sm" kind="ghost" onClick={() => setCoverPickerOpen(true)}>
-                          🖼 {coverAsset ? `封面: ${coverAsset.title.slice(0, 12)}` : '选视频封面'}
+                          🖼 {coverAsset ? t('pubHub.gen.coverLabel', { title: coverAsset.title.slice(0, 12) }) : t('pubHub.gen.pickVideoCover')}
                         </Button>
-                        <Button size="sm" kind="ghost" onClick={() => setSelectedMedia([])}>移除</Button>
+                        <Button size="sm" kind="ghost" onClick={() => setSelectedMedia([])}>{t('pubHub.gen.remove')}</Button>
                       </div>
                     </div>
                   </div>
@@ -519,12 +700,13 @@ export default function GenericPlatformPublishFlow(props: {
                         <MediaAuthPreview
                           kind="image"
                           src={m.url}
+                          signedUrl={m.signed_url}
                           alt={m.title}
                           style={{ width: '100%', aspectRatio: '3 / 4', objectFit: 'cover', display: 'block' }}
                         />
                         <div style={{ padding: 4, textAlign: 'center' }}>
                           <Button size="sm" kind="ghost" onClick={() => setSelectedMedia((p) => p.filter((_, i) => i !== idx))}>
-                            移除
+                            {t('pubHub.gen.remove')}
                           </Button>
                         </div>
                       </div>
@@ -539,41 +721,50 @@ export default function GenericPlatformPublishFlow(props: {
         {/* 第 3 步：完善文案与合规 */}
         {flowStep === 'copy' && (
           <Card
-            title={`完善${platform.name}标题、正文与合规体检`}
+            title={
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span>{t('pubHub.gen.step3CardTitle', { platform: platform.name })}</span>
+                <HelpTipPopover
+                  size="sm"
+                  title={t('pubHub.gen.copyHelpTitle')}
+                  content={t('pubHub.gen.copyHelpContent', { titleMax: rule.title_max_len, contentMax: rule.content_max_len, tagMax: rule.max_tags })}
+                />
+              </span>
+            }
             actions={
               <Button size="sm" kind="ghost" busy={complianceBusy} onClick={() => void handleCheckCompliance()}>
-                🛡 执行合规体检
+                {t('pubHub.gen.runCompliance')}
               </Button>
             }
           >
             <Stack gap={10}>
-              <Field label={`作品标题（${title.length} / ${rule.title_max_len} 字）`}>
+              <Field label={t('pubHub.gen.titleLabel', { n: title.length, max: rule.title_max_len })}>
                 <Input
                   value={title}
                   onChange={(v) => setTitle(v.slice(0, rule.title_max_len))}
-                  placeholder={`输入${platform.name}作品标题...`}
+                  placeholder={t('pubHub.gen.titlePh', { platform: platform.name })}
                 />
               </Field>
-              <Field label={`作品简介 / 正文（${content.length} / ${rule.content_max_len} 字）`}>
+              <Field label={t('pubHub.gen.contentLabel', { n: content.length, max: rule.content_max_len })}>
                 <Textarea
                   rows={5}
                   value={content}
                   onChange={(v) => setContent(v.slice(0, rule.content_max_len))}
-                  placeholder="输入作品简介、分P说明或互动引导..."
+                  placeholder={t('pubHub.gen.contentPh')}
                 />
               </Field>
-              <Field label={`标签（Enter 添加，${tags.length}/${rule.max_tags}）`}>
+              <Field label={t('pubHub.gen.tagsLabel', { n: tags.length, max: rule.max_tags })}>
                 <Stack gap={6}>
                   <div style={{ display: 'flex', gap: 8 }}>
                     <input
                       className="input"
                       style={{ flex: 1 }}
                       value={tagInput}
-                      placeholder="输入话题标签后回车"
+                      placeholder={t('pubHub.gen.tagsPh')}
                       onChange={(e) => setTagInput(e.target.value)}
                       onKeyDown={handleTagKeyDown}
                     />
-                    <Button size="sm" onClick={addTag} disabled={!tagInput.trim()}>+ 添加</Button>
+                    <Button size="sm" onClick={addTag} disabled={!tagInput.trim()}>{t('pubHub.gen.addBtn')}</Button>
                   </div>
                   {tags.length > 0 && (
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -600,19 +791,42 @@ export default function GenericPlatformPublishFlow(props: {
         {/* 第 4 步：配置选项并导出/发布 */}
         {flowStep === 'publish' && (
           <Card
-            title={`配置${platform.name}发布选项`}
-            subtitle={`所有 4 步前置门禁已全部满足；可导出标准发布包 JSON，或安装「${platform.name}直连发布插件」后一键直发`}
+            title={
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span>{t('pubHub.gen.step4CardTitle', { platform: platform.name })}</span>
+                <HelpTipPopover
+                  size="sm"
+                  title={t('pubHub.gen.pubHelpTitle')}
+                  items={[
+                    t('pubHub.gen.pubHelp1', { platform: platform.name }),
+                    t('pubHub.gen.pubHelp2', { platform: platform.name }),
+                  ]}
+                />
+              </span>
+            }
           >
             <Stack gap={10}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 1fr) minmax(200px, 1fr)', gap: 10 }}>
-                <Field label="可见范围">
+              <PublishPreflightCard
+                platform={platform.platform_id}
+                publishType={publishType}
+                accountId={activeAccount?.account_id || ''}
+                mediaRefs={selectedMedia.map((m) => m.id)}
+                coverRef={coverAsset?.id || ''}
+                title={title}
+                content={content}
+                tags={tags}
+                visibility={visibility}
+                scheduleAt={scheduleEnabled ? scheduleAt : ''}
+              />
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: 10 }}>
+                <Field label={t('pubHub.gen.visibilityLabel')}>
                   <Select
                     value={visibility}
                     onChange={setVisibility}
-                    options={rule.visibility_options.map((v) => ({ value: v, label: v }))}
+                    options={rule.visibility_options.map((v) => ({ value: v, label: visLabel(v) }))}
                   />
                 </Field>
-                <Field label={`⏰ 定时发布（${rule.schedule_hint}）`}>
+                <Field label={t('pubHub.gen.scheduleLabel', { hint: rule.schedule_hint })}>
                   <div className="hstack" style={{ gap: 8 }}>
                     <input type="checkbox" checked={scheduleEnabled} onChange={(e) => setScheduleEnabled(e.target.checked)} />
                     <input
@@ -625,18 +839,6 @@ export default function GenericPlatformPublishFlow(props: {
                     />
                   </div>
                 </Field>
-              </div>
-              <div
-                style={{
-                  padding: '9px 12px',
-                  borderRadius: 9,
-                  background: 'var(--bg2)',
-                  border: '1px solid var(--line)',
-                  fontSize: 12.5,
-                  color: 'var(--fg2)',
-                }}
-              >
-                💡 当前平台「{platform.name}」与抖音、小红书完全遵循同一套 4 步前置门禁（账号 → 素材 → 文案合规 → 选项与校验）。点击右下角即可通过服务端全检并导出标准发布包 JSON（或前往插件市场接入直连投递器）。
               </div>
             </Stack>
           </Card>
@@ -661,7 +863,7 @@ export default function GenericPlatformPublishFlow(props: {
         acceptKind="image"
         multiple={false}
         maxSelect={1}
-        title={`🖼 选取${platform.name}视频封面`}
+        title={t('pubHub.gen.pickCoverTitle', { platform: platform.name })}
         sourcePlatform={platform.platform_id}
         onClose={() => setCoverPickerOpen(false)}
         onSelect={(picked) => {

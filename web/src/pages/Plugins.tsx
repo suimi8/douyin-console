@@ -25,6 +25,7 @@
 //   * 卸载一定会删本机安装目录, 必须 Confirm 且写明后果。
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { ApiError, api, useAction, useQuery } from '../api'
 import { useAuth } from '../AuthContext'
@@ -33,8 +34,9 @@ import {
   pluginMatchesPlatform,
   usePlatform,
 } from '../PlatformContext'
-import { t , useLang } from '../i18n'
+import { t, useLang } from '../i18n'
 import { Markdown } from '../components/Markdown'
+import { HelpTipPopover } from '../components/HelpTip'
 import PluginWizard from '../components/PluginWizard'
 import PageSettings from '../components/settings/PageSettings'
 import {
@@ -458,7 +460,7 @@ export default function Plugins() {
   // 订阅语言切换：让 t() 的文案随中/EN 切换重渲染
   useLang()
   const { user } = useAuth()
-  const { platforms, activePlatform } = usePlatform()
+  const { platforms, activePlatform, activePlatformMeta } = usePlatform()
   const isAdmin = user?.role === 'admin'
   const [tab, setTab] = useState<'market' | 'installed'>('market')
   const [platformFilter, setPlatformFilter] = useState<string>(activePlatform || 'all')
@@ -468,6 +470,12 @@ export default function Plugins() {
     setPlatformFilter(activePlatform || 'all')
   }, [activePlatform])
 
+  // 子平台视图下严格锁定仅允许当前平台或「全平台通用」，绝不泄露其他无关平台插件
+  const effectivePlatformFilter =
+    activePlatform !== 'all' && platformFilter !== 'global' && platformFilter !== activePlatform
+      ? activePlatform
+      : platformFilter
+
   const listQ = useQuery<PluginsListResp>(() => api.get<PluginsListResp>('/api/plugins'), [])
   // catalog 是权限说明的唯一出处, 单独拉一次; 拉不到时退回 /api/plugins 里附的那份。
   const catalogQ = useQuery<Catalog>(() => api.get<Catalog>('/api/plugins/catalog'), [])
@@ -475,12 +483,12 @@ export default function Plugins() {
   const plugins = listQ.data?.plugins ?? []
   const filteredInstalledPlugins = useMemo(
     () =>
-      platformFilter === 'all'
+      effectivePlatformFilter === 'all'
         ? plugins
         : plugins.filter((p) =>
-            pluginMatchesPlatform(p, platformFilter, platformFilter === 'global'),
+            pluginMatchesPlatform(p, effectivePlatformFilter, effectivePlatformFilter === 'global'),
           ),
-    [plugins, platformFilter],
+    [plugins, effectivePlatformFilter],
   )
   const catalog = catalogQ.data?.permissions ? catalogQ.data : listQ.data?.catalog
   const host = listQ.data?.host
@@ -493,15 +501,32 @@ export default function Plugins() {
 
   return (
     <Page
-      title="插件与市场"
-      desc={
-        isAdmin
-          ? '多平台聚合插件治理中心：按平台筛选与管理全局通用插件及各平台专属插件套件，支持放行策略、全局启停、卸载重装与底层导入'
-          : '多平台个人插件工作台：按目标平台按需安装、停用、删除或一键重新安装插件（严格按租户与平台隔离，不影响他人）'
+      title={
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <span>{t('liveStd.k0529')}</span>
+          <Badge tone={isAdmin ? 'info' : 'ok'}>
+            {isAdmin ? t('liveStd.k0528') : t('liveStd.k0527')}
+          </Badge>
+          <HelpTipPopover
+            size="sm"
+            title={isAdmin ? t('liveStd.k0526') : t('liveStd.k0525')}
+            items={
+              isAdmin
+                ? [
+                    t('liveStd.k0524'),
+                    t('liveStd.k0523'),
+                  ]
+                : [
+                    t('liveStd.k0522'),
+                    t('liveStd.k0521'),
+                  ]
+            }
+          />
+        </span>
       }
       actions={
         <>
-          {isAdmin && <PageSettings prefixes={['plugins.']} />}
+          {isAdmin && <PageSettings prefixes={['plugins.']} buttonKind="default" />}
           {isAdmin && (
             <Button size="sm" onClick={() => setWizard(true)}>
               {t('plugin.btn.new')}
@@ -510,37 +535,13 @@ export default function Plugins() {
         </>
       }
     >
-      <Stack>
-      <div
-        style={{
-          padding: '10px 14px',
-          borderRadius: 10,
-          border: '1px solid var(--line)',
-          background: isAdmin ? 'rgba(139, 92, 246, 0.08)' : 'rgba(59, 130, 246, 0.08)',
-          fontSize: 12.5,
-          color: 'var(--fg)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 8,
-        }}
-      >
-        <span>
-          {isAdmin
-            ? '🛡️ 管理员最高管理权限：您可直接控制插件对普通用户的开放/禁用策略、全局启停、物理卸载与一键重装。'
-            : '👤 多租户自定义插件空间：您可以自由决定安装、停用、删除或从市场重新安装插件；被管理员全局禁用的插件将自动锁定。'}
-        </span>
-        <Badge tone={isAdmin ? 'info' : 'ok'}>
-          {isAdmin ? '全局最高权限 (admin)' : '个人自选模式 (user)'}
-        </Badge>
-      </div>
+      <Stack gap={10}>
       <Tabs
         tabs={[
-          { key: 'market', label: '🛍️ 插件市场' },
+          { key: 'market', label: t('liveStd.k0346') },
           {
             key: 'installed',
-            label: isAdmin ? '🧩 全局插件管理' : '🧩 我的已装插件',
+            label: isAdmin ? t('liveStd.k0520') : t('liveStd.k0519'),
             count: filteredInstalledPlugins.length,
           },
         ]}
@@ -548,46 +549,68 @@ export default function Plugins() {
         onChange={(k) => setTab(k as 'market' | 'installed')}
       />
 
-      {/* 多平台筛选胶囊栏：按「全部 / 全平台通用 / 抖音 / 小红书 / B站 / 快手 / 视频号」快速切换插件生态 */}
+      {/* 多平台筛选胶囊栏：全平台聚合视图展示全部平台；具体子平台视图严格隔离，仅显示当前平台与全平台通用 */}
       <div
         className="hstack"
         style={{
           flexWrap: 'wrap',
           gap: 6,
-          padding: '8px 12px',
-          borderRadius: 10,
+          padding: '6px 10px',
+          borderRadius: 8,
           border: '1px solid var(--line)',
           background: 'var(--bg2)',
         }}
       >
         <span className="muted hint" style={{ fontWeight: 600, marginRight: 4 }}>
-          按平台筛选：
+          {t('liveStd.k0518')}
         </span>
-        <Button
-          size="sm"
-          kind={platformFilter === 'all' ? 'primary' : 'ghost'}
-          onClick={() => setPlatformFilter('all')}
-        >
-          🌐 全部平台
-        </Button>
-        <Button
-          size="sm"
-          kind={platformFilter === 'global' ? 'primary' : 'ghost'}
-          onClick={() => setPlatformFilter('global')}
-        >
-          ✨ 全平台通用
-        </Button>
-        {platforms.map((pl) => (
-          <Button
-            key={pl.platform_id}
-            size="sm"
-            kind={platformFilter === pl.platform_id ? 'primary' : 'ghost'}
-            onClick={() => setPlatformFilter(pl.platform_id)}
-          >
-            {pl.icon} {pl.name}
-            {pl.status === 'planned' ? ' (扩展槽)' : ''}
-          </Button>
-        ))}
+        {activePlatform === 'all' ? (
+          <>
+            <Button
+              size="sm"
+              kind={effectivePlatformFilter === 'all' ? 'primary' : 'ghost'}
+              onClick={() => setPlatformFilter('all')}
+            >
+              {t('liveStd.k0517')}
+            </Button>
+            <Button
+              size="sm"
+              kind={effectivePlatformFilter === 'global' ? 'primary' : 'ghost'}
+              onClick={() => setPlatformFilter('global')}
+            >
+              {t('liveStd.k0515')}
+            </Button>
+            {platforms.map((pl) => (
+              <Button
+                key={pl.platform_id}
+                size="sm"
+                kind={effectivePlatformFilter === pl.platform_id ? 'primary' : 'ghost'}
+                onClick={() => setPlatformFilter(pl.platform_id)}
+              >
+                {pl.icon} {pl.name}
+                {pl.status === 'planned' ? t('liveStd.k0516') : ''}
+              </Button>
+            ))}
+          </>
+        ) : (
+          <>
+            <Button
+              size="sm"
+              kind={effectivePlatformFilter === activePlatform ? 'primary' : 'ghost'}
+              onClick={() => setPlatformFilter(activePlatform)}
+            >
+              {activePlatformMeta?.icon || '🧩'} {activePlatformMeta?.name || activePlatform}
+              {activePlatformMeta?.status === 'planned' ? t('liveStd.k0516') : ''}
+            </Button>
+            <Button
+              size="sm"
+              kind={effectivePlatformFilter === 'global' ? 'primary' : 'ghost'}
+              onClick={() => setPlatformFilter('global')}
+            >
+              {t('liveStd.k0515')}
+            </Button>
+          </>
+        )}
       </div>
 
       {tab === 'market' ? (
@@ -595,7 +618,7 @@ export default function Plugins() {
           isAdmin={isAdmin}
           catalog={catalog}
           installed={plugins}
-          platformFilter={platformFilter}
+          platformFilter={effectivePlatformFilter}
           onInstalled={refreshAll}
         />
       ) : (
@@ -630,6 +653,7 @@ export default function Plugins() {
 
 /** 任务 12: 本地路径或 GitHub 仓库一键导插件 (后端统一走校验+安全解包管线)。 */
 function ImportCard(props: { onInstalled: () => void }) {
+  useLang()
   const [localPath, setLocalPath] = useState('')
   const [ghRepo, setGhRepo] = useState('')
   const [ghSubdir, setGhSubdir] = useState('')
@@ -670,12 +694,17 @@ function ImportCard(props: { onInstalled: () => void }) {
 
   return (
     <Card
-      title={t('plugin.imp.title')}
-      subtitle={t('plugin.imp.subtitle')}
+      title={
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span>{t('plugin.imp.title')}</span>
+          <HelpTipPopover
+            size="sm"
+            title={t('liveStd.k0514')}
+            items={[t('plugin.imp.subtitle'), t('plugin.imp.enable_note'), t('plugin.imp.warn')]}
+          />
+        </span>
+      }
     >
-      <div className="muted hint" style={{ fontSize: 12, marginBottom: 8 }}>
-        {t('plugin.imp.enable_note')}
-      </div>
       <div className="hstack" style={{ gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
         <div style={{ flex: '1 1 260px', minWidth: 200 }}>
           <Field label={t('plugin.imp.local_label')}>
@@ -700,9 +729,6 @@ function ImportCard(props: { onInstalled: () => void }) {
         <Button size="sm" busy={gh.busy} onClick={okGh}>
           {t('plugin.imp.btn_gh')}
         </Button>
-      </div>
-      <div className="muted hint" style={{ fontSize: 12, marginTop: 6 }}>
-        {t('plugin.imp.warn')}
       </div>
       {(local.error || gh.error) ? (
         <ErrorBox
@@ -731,11 +757,50 @@ function InstalledTab(props: {
   onChanged: () => void
   onGoMarket: () => void
 }) {
+  useLang()
   const navigate = useNavigate()
   const { platforms } = usePlatform()
   const plugins = props.plugins ?? []
   const [selected, setSelected] = useState<string | null>(null)
   const [uninstallId, setUninstallId] = useState<string | null>(null)
+  const [rowMenu, setRowMenu] = useState<{ plugin: InstalledPlugin; top: number; left: number; openUp: boolean } | null>(null)
+
+  const openRowMenu = (p: InstalledPlugin, anchorEl: HTMLButtonElement) => {
+    if (rowMenu?.plugin.plugin_id === p.plugin_id) {
+      setRowMenu(null)
+      return
+    }
+    const rect = anchorEl.getBoundingClientRect()
+    const menuWidth = 156
+    const menuHeight = 196
+    const openUp = rect.bottom + menuHeight + 12 > window.innerHeight && rect.top > menuHeight + 12
+    const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8))
+    const top = openUp ? rect.top - 6 : rect.bottom + 6
+    setRowMenu({ plugin: p, top, left, openUp })
+  }
+
+  useEffect(() => {
+    if (!rowMenu) return
+    const close = () => setRowMenu(null)
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('[data-plugin-action-menu="true"]')) return
+      setRowMenu(null)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRowMenu(null)
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('resize', close)
+    window.addEventListener('scroll', close, true)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', close, true)
+    }
+  }, [rowMenu])
 
   // 列表里没有"重启次数"和"是否健康", 只有 /health 有 —— 为每行各拉一次。
   // 单个插件 health 失败不该让整张表变红, 所以逐个 catch 后置 null。
@@ -845,18 +910,18 @@ function InstalledTab(props: {
         </Card>
       ) : (
         <Card
-          title="我的工作区插件概览"
-          subtitle="仅展示您自己在插件市场安装的插件；停用或删除仅作用于您个人账号"
+          title={t('liveStd.k0513')}
+          subtitle={t('liveStd.k0512')}
           actions={
             <Button size="sm" kind="primary" onClick={props.onGoMarket}>
-              🛍️ 前往市场挑选安装
+              {t('liveStd.k0511')}
             </Button>
           }
         >
           <StatRow>
-            <StatTile label="已安装插件" value={plugins.length} />
-            <StatTile label="启用中" value={enabledCount} />
-            <StatTile label="已停用 / 锁定" value={Math.max(0, plugins.length - enabledCount)} />
+            <StatTile label={t('liveStd.k0510')} value={plugins.length} />
+            <StatTile label={t('liveStd.k0509')} value={enabledCount} />
+            <StatTile label={t('liveStd.k0508')} value={Math.max(0, plugins.length - enabledCount)} />
           </StatRow>
         </Card>
       )}
@@ -879,7 +944,7 @@ function InstalledTab(props: {
           title={t('plugin.installed.title')}
           subtitle={t('plugin.installed.subtitle')}
           actions={
-            <Button size="sm" kind="ghost" busy={props.loading || healthQ.loading} onClick={refresh}>
+            <Button size="sm" kind="default" busy={props.loading || healthQ.loading} onClick={refresh}>
               {t('plugin.btn.refresh')}
             </Button>
           }
@@ -887,208 +952,323 @@ function InstalledTab(props: {
           {props.error ? (
             <ErrorBox error={props.error} onRetry={props.onChanged} />
           ) : (
-            <Table<InstalledPlugin>
-              rows={plugins}
-              rowKey={(p) => p.plugin_id}
-              empty={<Empty label={t('plugin.installed.empty_label')} hint={t('plugin.installed.empty_hint')} />}
-              columns={[
-                {
-                  key: 'plugin_id',
-                  label: 'plugin_id',
-                  shrink: true,
-                  clip: 26,
-                  render: (p) => <Mono>{p.plugin_id}</Mono>,
-                },
-                {
-                  key: 'name',
-                  label: t('plugin.col.name'),
-                  clip: 24,
-                  render: (p) => {
-                    const pb = formatPlatformBadge(p.platform, platforms, p.platforms)
-                    return (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                        <span className="clip2">{p.name || p.plugin_id}</span>
-                        <div>
-                          <Badge tone={pb.tone}>
-                            {pb.icon} {pb.label}
-                          </Badge>
-                        </div>
-                      </div>
-                    )
-                  },
-                },
-                {
-                  key: 'description',
-                  label: t('plugin.col.desc'),
-                  clip: 40,
-                  render: (p) => (
-                    <span className="muted clip2" style={{ fontSize: 12.5 }}>
-                      {p.description || t('plugin.no_desc')}
-                    </span>
-                  ),
-                },
-                {
-                  key: 'version',
-                  label: t('plugin.col.version'),
-                  shrink: true,
-                  clip: 10,
-                  render: (p) => <span className="muted">v{p.version ?? '—'}</span>,
-                },
-                {
-                  key: 'permissions',
-                  label: t('plugin.col.perms'),
-                  shrink: true,
-                  clip: 18,
-                  render: (p) => {
-                    const perms = p.permissions ?? []
-                    const danger = perms.filter((n) => isDangerous(props.catalog, n))
-                    if (!perms.length) return <span className="muted">{t('plugin.none')}</span>
-                    return (
-                      <span title={perms.join(', ')}>
-                        {t('plugin.n_items', { n: perms.length })}
-                        {danger.length > 0 && (
-                          <span style={{ color: 'var(--bad)' }}>
-                            {' '}
-                            {t('plugin.danger_n', { n: danger.length })}
+            <div style={{ overflowX: 'auto', width: '100%' }}>
+              <Table<InstalledPlugin>
+                rows={plugins}
+                rowKey={(p) => p.plugin_id}
+                empty={<Empty label={t('plugin.installed.empty_label')} hint={t('plugin.installed.empty_hint')} />}
+                columns={[
+                  {
+                    key: 'name',
+                    label: t('plugin.col.name'),
+                    render: (p) => {
+                      const pb = formatPlatformBadge(p.platform, platforms, p.platforms)
+                      return (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 3, maxWidth: 180, minWidth: 140 }}>
+                          <span className="clamp-1" style={{ fontWeight: 600 }} title={p.name || p.plugin_id}>
+                            {p.name || p.plugin_id}
                           </span>
-                        )}
-                      </span>
-                    )
-                  },
-                },
-                {
-                  key: 'state',
-                  label: t('plugin.col.state'),
-                  shrink: true,
-                  render: (p) => {
-                    if (p.blocked_by_admin && !props.isAdmin) {
-                      return <Badge tone="bad">管理员禁用</Badge>
-                    }
-                    const s = stateOf(p)
-                    return (
-                      <div className="hstack" style={{ gap: 4 }}>
-                        <Badge tone={s.tone}>{s.text}</Badge>
-                        {props.isAdmin && p.allow_users === false && (
-                          <Badge tone="warn">仅管理员</Badge>
-                        )}
-                      </div>
-                    )
-                  },
-                },
-                {
-                  key: 'crashes',
-                  label: t('plugin.col.crash_restart'),
-                  shrink: true,
-                  num: true,
-                  render: (p) => {
-                    const h = healths[p.plugin_id]
-                    const crashes = p.crashes ?? 0
-                    const restarts = h?.restarts ?? 0
-                    const loopish = crashes > CRASH_LOOP_HINT || restarts > CRASH_LOOP_HINT
-                    return (
-                      <span className={loopish ? '' : 'muted'} style={loopish ? { color: 'var(--bad)' } : undefined}>
-                        {crashes} / {h ? restarts : '—'}
-                      </span>
-                    )
-                  },
-                },
-                {
-                  key: 'health',
-                  label: t('plugin.col.health'),
-                  shrink: true,
-                  render: (p) => {
-                    const h = healths[p.plugin_id]
-                    if (!h) return <span className="muted">—</span>
-                    if (h.ok === false)
-                      return <Badge tone="bad">{t('plugin.health.unreadable')}</Badge>
-                    return h.healthy ? (
-                      <Badge tone="ok">{t('plugin.health.ok')}</Badge>
-                    ) : (
-                      <Badge tone="bad">{t('plugin.health.bad')}</Badge>
-                    )
-                  },
-                },
-                {
-                  key: 'act',
-                  label: t('plugin.col.actions'),
-                  shrink: true,
-                  render: (p) => {
-                    const id = p.plugin_id
-                    const blockedUser = !props.isAdmin && Boolean(p.blocked_by_admin)
-                    return (
-                      <div className="hstack">
-                        <Button
-                          size="sm"
-                          kind="primary"
-                          disabled={blockedUser || !p.enabled}
-                          onClick={() => navigate(`/plugins/${encodeURIComponent(id)}`)}
-                        >
-                          打开
-                        </Button>
-                        <Button
-                          size="sm"
-                          busy={busyOf(id, p.enabled ? 'disable' : 'enable')}
-                          disabled={blockedUser || (act.busy && !busyOf(id, p.enabled ? 'disable' : 'enable'))}
-                          onClick={() => runAct(id, p.enabled ? 'disable' : 'enable')}
-                        >
-                          {p.enabled ? t('plugin.btn.disable') : t('plugin.btn.enable')}
-                        </Button>
-                        {props.isAdmin && (
-                          <>
-                            <Button
-                              size="sm"
-                              kind="ghost"
-                              busy={busyOf(id, 'policy')}
-                              disabled={act.busy && !busyOf(id, 'policy')}
-                              onClick={() => runAct(id, 'policy', p.allow_users === false)}
-                              title="管理员最高权限：控制普通用户是否可安装与使用该插件"
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <Badge tone={pb.tone}>
+                              {pb.icon} {pb.label}
+                            </Badge>
+                            <span
+                              style={{
+                                fontSize: 11,
+                                color: 'var(--fg3)',
+                                maxWidth: 120,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                              title={p.plugin_id}
                             >
-                              {p.allow_users === false ? '🌐 开放用户' : '🚫 禁普通用户'}
-                            </Button>
-                            <Button
-                              size="sm"
-                              busy={busyOf(id, 'reload')}
-                              disabled={act.busy && !busyOf(id, 'reload')}
-                              onClick={() => runAct(id, 'reload')}
-                            >
-                              {t('plugin.btn.reload')}
-                            </Button>
-                            <Button
-                              size="sm"
-                              kind="ghost"
-                              busy={busyOf(id, 'upgrade')}
-                              disabled={act.busy && !busyOf(id, 'upgrade')}
-                              onClick={() => runAct(id, 'upgrade')}
-                              title="从市场检查最新代码并覆盖升级"
-                            >
-                              ⚡ 升级
-                            </Button>
-                            <Button
-                              size="sm"
-                              kind="ghost"
-                              onClick={() => setSelected((cur) => (cur === id ? null : id))}
-                            >
-                              {selected === id ? t('plugin.btn.collapse') : t('plugin.btn.details')}
-                            </Button>
-                          </>
-                        )}
-                        <Button
-                          size="sm"
-                          kind="danger"
-                          disabled={act.busy}
-                          onClick={() => {
-                            act.clear()
-                            setUninstallId(id)
+                              <Mono>{p.plugin_id}</Mono>
+                            </span>
+                          </div>
+                        </div>
+                      )
+                    },
+                  },
+                  {
+                    key: 'description',
+                    label: t('plugin.col.desc'),
+                    render: (p) => {
+                      const desc = p.description || t('plugin.no_desc')
+                      return (
+                        <div
+                          className="muted"
+                          style={{
+                            fontSize: 12.5,
+                            maxWidth: 180,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
                           }}
+                          title={desc}
                         >
-                          {props.isAdmin ? t('plugin.btn.uninstall') : '删除'}
-                        </Button>
-                      </div>
-                    )
+                          {desc}
+                        </div>
+                      )
+                    },
                   },
-                },
-              ]}
-            />
+                  {
+                    key: 'version',
+                    label: t('plugin.col.version'),
+                    shrink: true,
+                    render: (p) => (
+                      <span className="muted" style={{ whiteSpace: 'nowrap' }}>
+                        v{p.version ?? '—'}
+                      </span>
+                    ),
+                  },
+                  {
+                    key: 'permissions',
+                    label: t('plugin.col.perms'),
+                    shrink: true,
+                    render: (p) => {
+                      const perms = p.permissions ?? []
+                      const danger = perms.filter((n) => isDangerous(props.catalog, n))
+                      if (!perms.length) {
+                        return (
+                          <span className="muted" style={{ whiteSpace: 'nowrap' }}>
+                            {t('plugin.none')}
+                          </span>
+                        )
+                      }
+                      return (
+                        <span style={{ whiteSpace: 'nowrap' }} title={perms.join(', ')}>
+                          {t('plugin.n_items', { n: perms.length })}
+                          {danger.length > 0 && (
+                            <span style={{ color: 'var(--bad)' }}>
+                              {' '}
+                              {t('plugin.danger_n', { n: danger.length })}
+                            </span>
+                          )}
+                        </span>
+                      )
+                    },
+                  },
+                  {
+                    key: 'state',
+                    label: t('plugin.col.state'),
+                    shrink: true,
+                    render: (p) => {
+                      if (p.blocked_by_admin && !props.isAdmin) {
+                        return (
+                          <span style={{ whiteSpace: 'nowrap' }}>
+                            <Badge tone="bad">{t('liveStd.k0355')}</Badge>
+                          </span>
+                        )
+                      }
+                      const s = stateOf(p)
+                      return (
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
+                          <Badge tone={s.tone}>{s.text}</Badge>
+                          {props.isAdmin && p.allow_users === false && (
+                            <Badge tone="warn">{t('liveStd.k0507')}</Badge>
+                          )}
+                        </div>
+                      )
+                    },
+                  },
+                  {
+                    key: 'crashes',
+                    label: t('plugin.col.crash_restart'),
+                    shrink: true,
+                    num: true,
+                    render: (p) => {
+                      const h = healths[p.plugin_id]
+                      const crashes = p.crashes ?? 0
+                      const restarts = h?.restarts ?? 0
+                      const loopish = crashes > CRASH_LOOP_HINT || restarts > CRASH_LOOP_HINT
+                      return (
+                        <span
+                          className={loopish ? '' : 'muted'}
+                          style={{ whiteSpace: 'nowrap', ...(loopish ? { color: 'var(--bad)' } : {}) }}
+                        >
+                          {crashes} / {h ? restarts : '—'}
+                        </span>
+                      )
+                    },
+                  },
+                  {
+                    key: 'health',
+                    label: t('plugin.col.health'),
+                    shrink: true,
+                    render: (p) => {
+                      const h = healths[p.plugin_id]
+                      if (!h) return <span className="muted" style={{ whiteSpace: 'nowrap' }}>—</span>
+                      if (h.ok === false)
+                        return (
+                          <span style={{ whiteSpace: 'nowrap' }}>
+                            <Badge tone="bad">{t('plugin.health.unreadable')}</Badge>
+                          </span>
+                        )
+                      return (
+                        <span style={{ whiteSpace: 'nowrap' }}>
+                          {h.healthy ? (
+                            <Badge tone="ok">{t('plugin.health.ok')}</Badge>
+                          ) : (
+                            <Badge tone="bad">{t('plugin.health.bad')}</Badge>
+                          )}
+                        </span>
+                      )
+                    },
+                  },
+                  {
+                    key: 'act',
+                    label: t('plugin.col.actions'),
+                    shrink: true,
+                    render: (p) => {
+                      const id = p.plugin_id
+                      const blockedUser = !props.isAdmin && Boolean(p.blocked_by_admin)
+                      return (
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap', whiteSpace: 'nowrap' }}>
+                          <Button
+                            size="sm"
+                            kind="primary"
+                            disabled={blockedUser || !p.enabled}
+                            onClick={() => navigate(`/plugins/${encodeURIComponent(id)}`)}
+                          >
+                            {t('liveStd.k0506')}
+                          </Button>
+                          <Button
+                            size="sm"
+                            busy={busyOf(id, p.enabled ? 'disable' : 'enable')}
+                            disabled={blockedUser || (act.busy && !busyOf(id, p.enabled ? 'disable' : 'enable'))}
+                            onClick={() => runAct(id, p.enabled ? 'disable' : 'enable')}
+                          >
+                            {p.enabled ? t('plugin.btn.disable') : t('plugin.btn.enable')}
+                          </Button>
+                          {props.isAdmin ? (
+                            <button
+                              type="button"
+                              data-plugin-action-menu="true"
+                              aria-haspopup="menu"
+                              aria-expanded={rowMenu?.plugin.plugin_id === id}
+                              className="btn ui-button btn-default btn-sm"
+                              onClick={(e) => openRowMenu(p, e.currentTarget)}
+                              title={t('liveStd.k0505')}
+                            >
+                              {t('liveStd.k0504')}
+                            </button>
+                          ) : (
+                            <Button
+                              size="sm"
+                              kind="danger"
+                              disabled={act.busy}
+                              onClick={() => {
+                                act.clear()
+                                setUninstallId(id)
+                              }}
+                            >
+                              {t('liveStd.k0503')}
+                            </Button>
+                          )}
+                        </div>
+                      )
+                    },
+                  },
+                ]}
+              />
+            </div>
+          )}
+
+          {rowMenu && createPortal(
+            <div
+              data-plugin-action-menu="true"
+              role="menu"
+              style={{
+                position: 'fixed',
+                top: rowMenu.top,
+                left: rowMenu.left,
+                transform: rowMenu.openUp ? 'translateY(-100%)' : undefined,
+                width: 156,
+                zIndex: 99999,
+                background: 'var(--bg2)',
+                border: '1px solid var(--line-strong, var(--line))',
+                borderRadius: 8,
+                boxShadow: '0 10px 28px rgba(0, 0, 0, 0.28)',
+                padding: 4,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2,
+              }}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="btn btn-ghost btn-sm"
+                style={{ width: '100%', justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12 }}
+                disabled={act.busy && !busyOf(rowMenu.plugin.plugin_id, 'policy')}
+                onClick={() => {
+                  const target = rowMenu.plugin
+                  setRowMenu(null)
+                  runAct(target.plugin_id, 'policy', target.allow_users === false)
+                }}
+              >
+                {rowMenu.plugin.allow_users === false ? t('liveStd.k0502') : t('liveStd.k0442')}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="btn btn-ghost btn-sm"
+                style={{ width: '100%', justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12 }}
+                disabled={act.busy && !busyOf(rowMenu.plugin.plugin_id, 'reload')}
+                onClick={() => {
+                  const id = rowMenu.plugin.plugin_id
+                  setRowMenu(null)
+                  runAct(id, 'reload')
+                }}
+              >
+                🔄 {t('plugin.btn.reload')}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="btn btn-ghost btn-sm"
+                style={{ width: '100%', justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12 }}
+                disabled={act.busy && !busyOf(rowMenu.plugin.plugin_id, 'upgrade')}
+                onClick={() => {
+                  const id = rowMenu.plugin.plugin_id
+                  setRowMenu(null)
+                  runAct(id, 'upgrade')
+                }}
+              >
+                {t('liveStd.k0501')}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="btn btn-ghost btn-sm"
+                style={{ width: '100%', justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12 }}
+                onClick={() => {
+                  const id = rowMenu.plugin.plugin_id
+                  setRowMenu(null)
+                  setSelected((cur) => (cur === id ? null : id))
+                }}
+              >
+                📋 {selected === rowMenu.plugin.plugin_id ? t('plugin.btn.collapse') : t('plugin.btn.details')}
+              </button>
+              <div style={{ height: 1, background: 'var(--line)', margin: '3px 6px' }} />
+              <button
+                type="button"
+                role="menuitem"
+                className="btn btn-ghost btn-sm"
+                style={{ width: '100%', justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12, color: '#ef4444' }}
+                disabled={act.busy}
+                onClick={() => {
+                  const id = rowMenu.plugin.plugin_id
+                  setRowMenu(null)
+                  act.clear()
+                  setUninstallId(id)
+                }}
+              >
+                🗑️ {t('plugin.btn.uninstall')}
+              </button>
+            </div>,
+            document.body,
           )}
 
           {act.error && (
@@ -1146,7 +1326,7 @@ function InstalledTab(props: {
               </>
             ) : (
               <p>
-                将从您的个人插件列表中删除 <strong>{uninstallTarget?.name || uninstallTarget?.plugin_id}</strong>（不会删除系统文件或影响其他用户），随时可在「插件市场」一键重新安装。
+                {t('liveStd.k0500')} <strong>{uninstallTarget?.name || uninstallTarget?.plugin_id}</strong>{t('liveStd.k0499')}
               </p>
             )}
             {(uninstallTarget?.permissions ?? []).length > 0 && (
@@ -1181,6 +1361,7 @@ function PluginDetail(props: {
   health: Health | null
   onClose: () => void
 }) {
+  useLang()
   const p = props.plugin
   const [panelKey, setPanelKey] = useState<string | null>(null)
   const h = props.health
@@ -1392,6 +1573,7 @@ function PluginDetail(props: {
 // ------------------------------------------------------------ 面板渲染
 
 export function PanelViewer(props: { pluginId: string; panelKey: string }) {
+  useLang()
   const [intervalMs, setIntervalMs] = useState(30000)
   const q = useQuery<PanelsResp>(
     () => api.get<PanelsResp>(`/api/plugins/${encodeURIComponent(props.pluginId)}/ui`),
@@ -1411,14 +1593,7 @@ export function PanelViewer(props: { pluginId: string; panelKey: string }) {
   }, [q.data, props.panelKey])
 
   return (
-    <div
-      style={{
-        marginTop: 8,
-        border: '1px solid var(--line)',
-        borderRadius: 'var(--radius)',
-        padding: 10,
-      }}
-    >
+    <div style={{ marginTop: 4 }}>
       <Async loading={q.loading} error={q.error} data={q.data} onRetry={q.reload}>
         {(d) => {
           if (d.ok === false) {
@@ -1461,27 +1636,53 @@ export function PanelViewer(props: { pluginId: string; panelKey: string }) {
               </div>
             )
           }
+          const components = panel.components ?? []
+          const panelDebugMeta = t('plugin.ui.panel_meta', {
+            key: panel.panel_key ?? '',
+            n: components.length,
+            id: props.pluginId,
+          })
           return (
             <div
               className="plugin-themed"
               style={themeStyle(panel.theme)}
             >
-              <Row gap={6}>
-                <strong>{panel.title || panel.panel_key}</strong>
-                <span className="muted hint">
-                  {t('plugin.ui.panel_meta', {
-                    key: panel.panel_key ?? '',
-                    n: (panel.components ?? []).length,
-                    id: props.pluginId,
-                  })}
-                </span>
-              </Row>
-              {panel.description && <div className="muted hint">{panel.description}</div>}
-              <div style={{ marginTop: 8 }}>
-                {(panel.components ?? []).map((c) => (
-                  <PanelComp key={c.key} c={c} pluginId={props.pluginId} />
-                ))}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '6px 12px',
+                  marginBottom: 12,
+                  paddingBottom: 10,
+                  borderBottom: '1px solid var(--line)',
+                }}
+              >
+                <div style={{ minWidth: 0, flex: '1 1 240px' }}>
+                  <div
+                    style={{ fontSize: 15, fontWeight: 700, color: 'var(--fg)', lineHeight: 1.3 }}
+                    title={panelDebugMeta}
+                  >
+                    {panel.title || panel.panel_key}
+                  </div>
+                  {panel.description && (
+                    <div className="muted" style={{ fontSize: 12.5, marginTop: 3 }}>
+                      {panel.description}
+                    </div>
+                  )}
+                </div>
+                <Button
+                  size="sm"
+                  kind="ghost"
+                  busy={q.loading}
+                  title={panelDebugMeta}
+                  onClick={q.reload}
+                >
+                  {t('plugin.btn.refresh')}
+                </Button>
               </div>
+              <div>{renderPanelComponents(components, props.pluginId)}</div>
             </div>
           )
         }}
@@ -1490,20 +1691,128 @@ export function PanelViewer(props: { pluginId: string; panelKey: string }) {
   )
 }
 
+function buildCompDebugMeta(c: PanelComponent): string {
+  const interval = c.refresh_interval_s ?? 0
+  return [
+    c.key,
+    c.type,
+    interval > 0 ? t('plugin.ui.auto_refresh', { n: interval }).replace(/^\s*·\s*/, '') : t('plugin.ui.manual_only').replace(/^\s*·\s*/, ''),
+    c.data_source ? `data_source=${c.data_source}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+/** 自动将连续的 card 型数值 KPI 组件合并为响应式横向多列网格，其余组件保持独立区块 */
+function renderPanelComponents(components: PanelComponent[], pluginId: string) {
+  const nodes: React.ReactNode[] = []
+  let i = 0
+  while (i < components.length) {
+    if (components[i].type === 'card') {
+      const cardRun: PanelComponent[] = []
+      while (i < components.length && components[i].type === 'card') {
+        cardRun.push(components[i])
+        i++
+      }
+      nodes.push(
+        <div
+          key={`kpi-grid-${cardRun.map((x) => x.key).join('|')}`}
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',
+            gap: 14,
+            marginBottom: 14,
+          }}
+        >
+          {cardRun.map((c) => (
+            <PanelKpiCard key={c.key} c={c} />
+          ))}
+        </div>,
+      )
+      continue
+    }
+    const comp = components[i]
+    nodes.push(<PanelComp key={comp.key} c={comp} pluginId={pluginId} />)
+    i++
+  }
+  return nodes
+}
+
+function PanelKpiCard(props: { c: PanelComponent }) {
+  const c = props.c
+  const debugMeta = buildCompDebugMeta(c)
+  if (c.error) {
+    return (
+      <div
+        className="errbox"
+        role="alert"
+        title={debugMeta}
+        style={{ margin: 0, height: '100%' }}
+      >
+        <div className="errbox-hd">
+          <strong>{c.title || c.key}</strong>
+        </div>
+        <ul>
+          <li>{c.error}</li>
+        </ul>
+      </div>
+    )
+  }
+  return (
+    <div title={debugMeta} style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+      <PanelCard
+        data={c.data}
+        props={c.props}
+        fallbackLabel={c.title || c.key}
+        fallbackHint={c.description}
+      />
+    </div>
+  )
+}
+
 /** 组件外壳: 标题 + 取数错误 + 具体内容。取数失败只坏一个组件, 不影响同面板其它组件。 */
 function PanelComp(props: { c: PanelComponent; pluginId: string }) {
+  useLang()
   const c = props.c
   const interval = c.refresh_interval_s ?? 0
+  const debugMeta = buildCompDebugMeta(c)
   return (
-    <div style={{ marginBottom: 12 }}>
-      <div className="muted hint">
-        <strong>{c.title || c.key}</strong> · {c.type}
-        {interval > 0
-          ? t('plugin.ui.auto_refresh', { n: interval })
-          : t('plugin.ui.manual_only')}
-        {c.data_source ? ` · data_source=${c.data_source}` : ''}
+    <div
+      style={{
+        marginBottom: 14,
+        padding: '12px 14px',
+        borderRadius: 'var(--radius)',
+        border: '1px solid var(--line)',
+        background: 'var(--bg2)',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '4px 10px',
+          marginBottom: c.description ? 3 : 8,
+        }}
+      >
+        <strong
+          style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--fg)' }}
+          title={debugMeta}
+        >
+          {c.title || c.key}
+        </strong>
+        {interval > 0 && (
+          <span className="muted hint" style={{ fontSize: 11 }} title={debugMeta}>
+            {t('liveStd.k0498')} {interval}{t('liveStd.k0497')}
+          </span>
+        )}
       </div>
-      {c.description && <div className="muted hint">{c.description}</div>}
+      {c.description && (
+        <div className="muted hint" style={{ fontSize: 12, marginBottom: 8 }}>
+          {c.description}
+        </div>
+      )}
       {c.error ? (
         <div className="errbox" role="alert">
           <div className="errbox-hd">
@@ -1515,9 +1824,9 @@ function PanelComp(props: { c: PanelComponent; pluginId: string }) {
           </ul>
         </div>
       ) : (
-        <div style={{ marginTop: 4 }}>
+        <div>
           {c.type === 'tabs' ? (
-            (c.items ?? []).map((it) => <PanelComp key={it.key} c={it} pluginId={props.pluginId} />)
+            renderPanelComponents(c.items ?? [], props.pluginId)
           ) : (
             <PanelBody c={c} pluginId={props.pluginId} />
           )}
@@ -1528,6 +1837,7 @@ function PanelComp(props: { c: PanelComponent; pluginId: string }) {
 }
 
 function PanelBody(props: { c: PanelComponent; pluginId: string }) {
+  useLang()
   const c = props.c
   switch (c.type) {
     case 'table':
@@ -1571,6 +1881,7 @@ function cellText(v: unknown): string {
 }
 
 function PanelTable(props: { data: unknown }) {
+  useLang()
   const d = (props.data ?? {}) as PanelTableData
   const cols = d.columns ?? []
   const rows = d.rows ?? []
@@ -1607,6 +1918,7 @@ interface ChartData {
  * line/bar 用一段 SVG 折线/柱, pie 用百分比条。够看清趋势即可。
  */
 function MiniChart(props: { data: unknown; chartType?: string | null }) {
+  useLang()
   const d = (props.data ?? {}) as ChartData
   const labels = (d.labels ?? []).map((x) => String(x ?? ''))
   const series = d.series ?? []
@@ -1703,7 +2015,13 @@ interface CardData {
   delta?: number | null
 }
 
-function PanelCard(props: { data: unknown; props?: Record<string, unknown> }) {
+function PanelCard(props: {
+  data: unknown
+  props?: Record<string, unknown>
+  fallbackLabel?: string
+  fallbackHint?: string
+}) {
+  useLang()
   const d = (props.data ?? {}) as CardData
   const fmt = typeof props.props?.format === 'string' ? props.props.format : ''
   let shown: string
@@ -1721,7 +2039,7 @@ function PanelCard(props: { data: unknown; props?: Record<string, unknown> }) {
   }
   return (
     <StatTile
-      label={d.label || (typeof props.props?.label === 'string' ? props.props.label : 'KPI')}
+      label={d.label || (typeof props.props?.label === 'string' ? props.props.label : props.fallbackLabel || t('liveStd.k0496'))}
       value={
         <span>
           {shown}
@@ -1729,7 +2047,7 @@ function PanelCard(props: { data: unknown; props?: Record<string, unknown> }) {
         </span>
       }
       delta={typeof d.delta === 'number' ? d.delta : null}
-      hint={d.hint || undefined}
+      hint={d.hint || props.fallbackHint || undefined}
     />
   )
 }
@@ -1741,6 +2059,7 @@ interface LogData {
 const LEVEL_TONE: Record<string, Tone> = { debug: 'neutral', info: 'info', warn: 'warn', error: 'bad' }
 
 function PanelLog(props: { data: unknown }) {
+  useLang()
   const d = (props.data ?? {}) as LogData
   const lines = d.lines ?? []
   if (!lines.length) return <Empty label={t('plugin.ui.no_log_lines')} />
@@ -1819,6 +2138,7 @@ function parseValues(fields: FormField[], raw: Record<string, string>): Record<s
 }
 
 function PanelForm(props: { pluginId: string; data: unknown }) {
+  useLang()
   const d = (props.data ?? {}) as FormData
   const fields = d.fields ?? []
   const [values, setValues] = useState<Record<string, string>>(() => initValues(fields, d.values))
@@ -1843,57 +2163,79 @@ function PanelForm(props: { pluginId: string; data: unknown }) {
 
   const set = (k: string, v: string) => setValues((cur) => ({ ...cur, [k]: v }))
 
+  const saveDebugMeta = `${t('plugin.ui.save_to')} plugin_config.${props.pluginId}${d.save_key ? ` · save_key=${d.save_key}` : ''}`
+
   return (
     <>
-      {fields.map((f) => (
-        <div key={f.key} style={{ marginBottom: 6 }}>
-          <div className="muted hint">
-            {f.label || f.key} <Mono>{f.key}</Mono>
-            {f.type ? ` · ${f.type}` : ''}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))',
+          gap: 12,
+          marginBottom: 12,
+        }}
+      >
+        {fields.map((f) => (
+          <div
+            key={f.key}
+            style={f.type === 'textarea' ? { gridColumn: '1 / -1', minWidth: 0 } : { minWidth: 0 }}
+          >
+            <div
+              style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--fg)', marginBottom: 5 }}
+              title={`${f.key}${f.type ? ` · ${f.type}` : ''}`}
+            >
+              {f.label || f.key}
+            </div>
+            {f.type === 'select' ? (
+              <Select
+                value={values[f.key] ?? ''}
+                options={normalizeOptions(f.options)}
+                onChange={(v) => set(f.key, v)}
+              />
+            ) : f.type === 'bool' ? (
+              <Select
+                value={values[f.key] === 'true' ? 'true' : 'false'}
+                options={[
+                  { value: 'true', label: t('plugin.ui.yes') },
+                  { value: 'false', label: t('plugin.ui.no') },
+                ]}
+                onChange={(v) => set(f.key, v)}
+              />
+            ) : f.type === 'textarea' ? (
+              <Textarea value={values[f.key] ?? ''} onChange={(v) => set(f.key, v)} rows={3} />
+            ) : (
+              <Input
+                value={values[f.key] ?? ''}
+                onChange={(v) => set(f.key, v)}
+                type={f.type === 'number' ? 'number' : f.type === 'password' ? 'password' : 'text'}
+              />
+            )}
           </div>
-          {f.type === 'select' ? (
-            <Select
-              value={values[f.key] ?? ''}
-              options={normalizeOptions(f.options)}
-              onChange={(v) => set(f.key, v)}
-            />
-          ) : f.type === 'bool' ? (
-            <Select
-              value={values[f.key] === 'true' ? 'true' : 'false'}
-              options={[
-                { value: 'true', label: t('plugin.ui.yes') },
-                { value: 'false', label: t('plugin.ui.no') },
-              ]}
-              onChange={(v) => set(f.key, v)}
-            />
-          ) : f.type === 'textarea' ? (
-            <Textarea value={values[f.key] ?? ''} onChange={(v) => set(f.key, v)} rows={3} />
-          ) : (
-            <Input
-              value={values[f.key] ?? ''}
-              onChange={(v) => set(f.key, v)}
-              type={f.type === 'number' ? 'number' : f.type === 'password' ? 'password' : 'text'}
-            />
-          )}
-        </div>
-      ))}
-      <Row gap={6}>
-        <Button size="sm" kind="primary" busy={save.busy} onClick={() => void save.run()}>
+        ))}
+      </div>
+      <Row gap={8}>
+        <Button
+          size="sm"
+          kind="primary"
+          busy={save.busy}
+          title={saveDebugMeta}
+          onClick={() => void save.run()}
+        >
           {d.submit_label || t('plugin.btn.save')}
         </Button>
-        <span className="muted hint">
-          {t('plugin.ui.save_to')} <Mono>plugin_config.{props.pluginId}</Mono>
-          {d.save_key ? ` · save_key=${d.save_key}` : ''}
-        </span>
+        {save.result && !save.error && (
+          <span
+            className="muted hint"
+            style={{ color: 'var(--ok)', fontSize: 12 }}
+            title={save.result.path ?? saveDebugMeta}
+          >
+            {t('liveStd.k0495')}
+          </span>
+        )}
       </Row>
       {save.error && (
-        <div style={{ marginTop: 6 }}>
+        <div style={{ marginTop: 8 }}>
           <ErrorBox error={save.error} onClose={save.clear} />
-        </div>
-      )}
-      {save.result && !save.error && (
-        <div className="muted hint" style={{ marginTop: 6 }}>
-          {t('plugin.ui.saved', { path: save.result.path ?? '—' })}
         </div>
       )}
     </>
@@ -1912,10 +2254,12 @@ function MarketTab(props: {
   platformFilter: string
   onInstalled: () => void
 }) {
+  useLang()
   const navigate = useNavigate()
   const { platforms } = usePlatform()
   const [flowMode, setFlowMode] = useStepFlowMode(MARKET_INSTALL_FLOW_KEY, 'sequential')
   const [wizardStep, setWizardStep] = useState<MarketInstallStepId>('select')
+  const [wizardExpanded, setWizardExpanded] = useState(false)
   const inspectRef = useRef<HTMLDivElement | null>(null)
   const [q, setQ] = useState('')
   const [query, setQuery] = useState('')
@@ -1928,6 +2272,7 @@ function MarketTab(props: {
   const [installTarget, setInstallTarget] = useState<MarketEntry | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<MarketEntry | null>(null)
   const [cardBusyKey, setCardBusyKey] = useState<string | null>(null)
+  const [openManageId, setOpenManageId] = useState<string | null>(null)
 
   const listQ = useQuery<{ entries?: MarketEntry[] }>(
     () =>
@@ -2009,57 +2354,57 @@ function MarketTab(props: {
     return [
       {
         id: 'select',
-        title: '选择插件与权限检视',
+        title: t('liveStd.k0494'),
         desc: s1Done
-          ? `${entry?.name || sid} · v${entry?.version ?? '—'}${dangerCount > 0 ? ` · 高危权限 ${dangerCount}` : ''}`
-          : '点击下方任意插件的「按流程安装 / 审计」检视清单与权限',
+          ? `${entry?.name || sid} · v${entry?.version ?? '—'}${dangerCount > 0 ? t('liveStd.k0493', { v0: dangerCount }) : ''}`
+          : t('liveStd.k0492'),
         done: s1Done,
         unlocked: true,
-        badge: s1Done ? (dangerCount > 0 ? `高危 ${dangerCount}` : '已检视') : '待选择',
+        badge: s1Done ? (dangerCount > 0 ? t('liveStd.k0491', { v0: dangerCount }) : t('liveStd.k0490')) : t('liveStd.k0236'),
       },
       {
         id: 'static_check',
-        title: '静态安全检查 (SHA256)',
+        title: t('liveStd.k0489'),
         desc: s2Done
-          ? `校验通过 · SHA256 ${shortSha(chk?.sha256 || entry?.sha256)}`
-          : '执行只读 manifest、权限白名单与源码安全检查',
+          ? t('liveStd.k0488', { v0: shortSha(chk?.sha256 || entry?.sha256) })
+          : t('liveStd.k0487'),
         done: s2Done,
         unlocked: s1Done,
-        lockReason: '请先在第 1 步选择清单有效的市场插件',
-        badge: chk ? (chk.ok ? '通过' : '未通过') : '待检查',
+        lockReason: t('liveStd.k0486'),
+        badge: chk ? (chk.ok ? t('liveStd.k0485') : t('liveStd.k0484')) : t('liveStd.k0483'),
       },
       {
         id: 'ai_review',
-        title: 'AI 安全研判',
+        title: t('liveStd.k0482'),
         optional: !needAi,
         desc: s3Done
-          ? verdict?.text || 'AI 研判已通过'
+          ? verdict?.text || t('liveStd.k0481')
           : needAi
-            ? '当前安全策略要求官方/远端插件安装前完成 AI 安全研判'
-            : '可选步骤：调用大模型辅助审阅插件清单与权限风险',
+            ? t('liveStd.k0480')
+            : t('liveStd.k0479'),
         done: s3Done,
         unlocked: s1Done && s2Done,
         lockReason: !s1Done
-          ? '请先在第 1 步选择市场插件'
-          : '请先完成第 2 步静态安全检查 (SHA256)',
-        badge: verdict ? verdict.text.split(' ')[0] : needAi ? '必选' : '可选',
+          ? t('liveStd.k0472')
+          : t('liveStd.k0471'),
+        badge: verdict ? verdict.text.split(' ')[0] : needAi ? t('liveStd.k0478') : t('liveStd.k0477'),
       },
       {
         id: 'install',
-        title: '确认安装、启用并进入',
+        title: t('liveStd.k0476'),
         desc: s4Done
-          ? '插件已安装并启用，可直接进入工作台'
+          ? t('liveStd.k0475')
           : installed
-            ? '插件已安装，启用后即可进入工作台'
-            : '二次确认权限与 SHA256 后安装、启用并进入',
+            ? t('liveStd.k0474')
+            : t('liveStd.k0473'),
         done: s4Done,
         unlocked: s1Done && s2Done && (!needAi || s3Done),
         lockReason: !s1Done
-          ? '请先在第 1 步选择市场插件'
+          ? t('liveStd.k0472')
           : !s2Done
-            ? '请先完成第 2 步静态安全检查 (SHA256)'
-            : '策略要求先完成第 3 步 AI 安全研判后再安装',
-        badge: s4Done ? '运行中' : installed ? '待启用' : '待安装',
+            ? t('liveStd.k0471')
+            : t('liveStd.k0470'),
+        badge: s4Done ? t('liveStd.k0469') : installed ? t('liveStd.k0468') : t('liveStd.k0467'),
       },
     ]
   }
@@ -2152,12 +2497,14 @@ function MarketTab(props: {
   }
 
   const openWizardFor = (entry: MarketEntry, targetStep: MarketInstallStepId = 'select') => {
+    setWizardExpanded(true)
     setActiveId(entry.plugin_id)
     setWizardStep(targetStep)
     scrollToInspect()
   }
 
   const runCheck = async (id: string) => {
+    setWizardExpanded(true)
     setActiveId(id)
     setWizardStep('static_check')
     scrollToInspect()
@@ -2167,6 +2514,7 @@ function MarketTab(props: {
     if (r) setChecks((cur) => ({ ...cur, [id]: r }))
   }
   const runAi = async (id: string) => {
+    setWizardExpanded(true)
     setActiveId(id)
     setWizardStep('ai_review')
     scrollToInspect()
@@ -2183,31 +2531,57 @@ function MarketTab(props: {
 
   return (
     <>
-      <Card
-        title={t('plugin.market.title')}
-        subtitle={t('plugin.market.subtitle')}
-        actions={
-          <Button size="sm" kind="ghost" busy={listQ.loading} onClick={listQ.reload}>
-            {t('plugin.btn.refresh')}
-          </Button>
-        }
-      >
-        <StatRow>
-          <StatTile label={t('plugin.market.stat_entries')} value={entries.length} />
-          <StatTile
-            label={t('plugin.market.stat_valid')}
-            value={entries.filter((e) => e.valid).length}
-          />
-          <StatTile
-            label={t('plugin.market.stat_installed')}
-            value={entries.filter((e) => isInstalled(e)).length}
-          />
-          <StatTile
-            label={t('plugin.market.danger_filter')}
-            value={dangerousEntries}
-            hint={t('plugin.market.danger_filter_hint')}
-          />
-        </StatRow>
+      <Card>
+        {/* 紧凑单行 KPI 摘要条（替代过高的 4 列大磁贴，节省首屏纵向空间） */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '6px 16px',
+            padding: '7px 12px',
+            minHeight: 36,
+            borderRadius: 8,
+            background: 'var(--bg3)',
+            border: '1px solid var(--line)',
+            fontSize: 12.5,
+            marginBottom: 8,
+          }}
+        >
+          <span className="hstack" style={{ gap: 6 }}>
+            <span className="muted">{t('plugin.market.stat_entries')}</span>
+            <strong style={{ fontSize: 14, color: 'var(--fg)', fontVariantNumeric: 'tabular-nums' }}>
+              {entries.length}
+            </strong>
+          </span>
+          <span style={{ color: 'var(--line)' }} aria-hidden>|</span>
+          <span className="hstack" style={{ gap: 6 }}>
+            <span className="muted">{t('plugin.market.stat_valid')}</span>
+            <strong style={{ fontSize: 14, color: 'var(--ok)', fontVariantNumeric: 'tabular-nums' }}>
+              {entries.filter((e) => e.valid).length}
+            </strong>
+          </span>
+          <span style={{ color: 'var(--line)' }} aria-hidden>|</span>
+          <span className="hstack" style={{ gap: 6 }}>
+            <span className="muted">{t('plugin.market.stat_installed')}</span>
+            <strong style={{ fontSize: 14, color: 'var(--accent)', fontVariantNumeric: 'tabular-nums' }}>
+              {entries.filter((e) => isInstalled(e)).length}
+            </strong>
+          </span>
+          <span style={{ color: 'var(--line)' }} aria-hidden>|</span>
+          <span className="hstack" style={{ gap: 6 }} title={t('plugin.market.danger_filter_hint')}>
+            <span className="muted">{t('plugin.market.danger_filter')}</span>
+            <strong
+              style={{
+                fontSize: 14,
+                color: dangerousEntries > 0 ? 'var(--bad)' : 'var(--fg)',
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              {dangerousEntries}
+            </strong>
+          </span>
+        </div>
 
         {/* 搜索 + 刷新同一行: 条目多时不必滚动回顶 */}
         <div className="hstack">
@@ -2227,27 +2601,62 @@ function MarketTab(props: {
           <span className="muted hint">{t('plugin.market.count', { n: entries.length })}</span>
         </div>
 
-        {/* 未选中具体插件时，在市场顶部展示精简 4 步向导引导条；选中后展开完整 4 步审计与安装向导 */}
-        <div ref={inspectRef} style={{ marginTop: 10, marginBottom: 10 }}>
+        {/* 未选中具体插件时默认折叠为紧凑单行提示条，一键可展开 4 步向导；选中插件后自动展开并定位 */}
+        <div ref={inspectRef} style={{ marginTop: 8, marginBottom: 8 }}>
           {!activeEntry ? (
-            <Stack gap={8}>
-              <StepWizardBar
-                compact
-                title="插件安装与装前安全审计向导（支持顺序 / 自定义）"
-                steps={activeWizardSteps}
-                activeId="select"
-                onChange={() => {
-                  if (entries[0]) openWizardFor(entries[0], 'select')
+            !wizardExpanded ? (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '6px 12px',
+                  padding: '7px 12px',
+                  borderRadius: 8,
+                  background: 'var(--bg3)',
+                  border: '1px solid var(--line)',
+                  fontSize: 12,
+                  color: 'var(--fg2)',
                 }}
-                flowKey={MARKET_INSTALL_FLOW_KEY}
-                mode={flowMode}
-                onModeChange={setFlowMode}
-                allowFreeMode
-              />
-              <div className="muted hint" style={{ fontSize: 12 }}>
-                💡 在下方插件市场点击任意卡片的 <strong>「🧭 按流程安装 / 审计」</strong>，即可按 4 步完成权限检视、SHA256 静态检查、AI 安全研判与二次确认安装。
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                  <span>🧭 <strong style={{ color: 'var(--fg)' }}>{t('liveStd.k0466')}</strong></span>
+                  <HelpTipPopover
+                    size="sm"
+                    title={t('liveStd.k0465')}
+                    content={t('liveStd.k0464')}
+                  />
+                </span>
+                <Button size="sm" kind="ghost" onClick={() => setWizardExpanded(true)}>
+                  {t('liveStd.k0463')}
+                </Button>
               </div>
-            </Stack>
+            ) : (
+              <Stack gap={6}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span className="muted hint" style={{ fontSize: 12 }}>
+                    {t('liveStd.k0462')} <strong>{t('liveStd.k0461')}</strong> {t('liveStd.k0460')}
+                  </span>
+                  <Button size="sm" kind="ghost" onClick={() => setWizardExpanded(false)}>
+                    {t('liveStd.k0459')}
+                  </Button>
+                </div>
+                <StepWizardBar
+                  compact
+                  title={t('liveStd.k0458')}
+                  steps={activeWizardSteps}
+                  activeId="select"
+                  onChange={() => {
+                    if (entries[0]) openWizardFor(entries[0], 'select')
+                  }}
+                  flowKey={MARKET_INSTALL_FLOW_KEY}
+                  mode={flowMode}
+                  onModeChange={setFlowMode}
+                  allowFreeMode
+                />
+              </Stack>
+            )
           ) : (
             <MarketInspect
               key={activeEntry.plugin_id}
@@ -2293,7 +2702,10 @@ function MarketTab(props: {
               onOpenWorkbench={() =>
                 navigate(`/plugins/${encodeURIComponent(canonicalIdOf(activeEntry))}`)
               }
-              onClose={() => setActiveId(null)}
+              onClose={() => {
+                setActiveId(null)
+                setWizardExpanded(false)
+              }}
             />
           )}
         </div>
@@ -2335,7 +2747,7 @@ function MarketTab(props: {
                           background: isSelectedCard ? 'color-mix(in srgb, var(--accent) 4%, var(--bg))' : undefined,
                         }}
                       >
-                        {/* 头部: id + 所属平台 + 版本 + 状态 + 管理员策略 */}
+                        {/* 头部: id + 所属平台 + 版本 + 作者 + 状态 + 管理员策略 */}
                         <div className="hstack" style={{ flexWrap: 'wrap', gap: 6 }}>
                           <strong style={{ minWidth: 0 }} className="clamp-1">
                             {e.name || e.plugin_id}
@@ -2345,12 +2757,13 @@ function MarketTab(props: {
                           </Badge>
                           <Mono>{cid}</Mono>
                           <span className="muted hint shrink">v{e.version ?? '—'}</span>
-                          <span className="muted hint shrink">sha {shortSha(e.sha256)}</span>
+                          <span className="muted hint shrink">· {e.author || t('plugin.unknown_author')}</span>
+                          <span className="muted hint shrink">· sha {shortSha(e.sha256)}</span>
                           {blockedByAdmin ? (
-                            <Badge tone="bad">🚫 管理员已全局禁用</Badge>
+                            <Badge tone="bad">{t('liveStd.k0457')}</Badge>
                           ) : installed ? (
                             <Badge tone={enabled ? 'ok' : 'warn'}>
-                              {enabled ? `${t('plugin.market.installed')} · 运行中` : `${t('plugin.market.installed')} · 已停用`}
+                              {enabled ? t('liveStd.k0456', { v0: t('plugin.market.installed') }) : t('liveStd.k0455', { v0: t('plugin.market.installed') })}
                             </Badge>
                           ) : e.valid === false ? (
                             <Badge tone="bad">{t('plugin.market.invalid')}</Badge>
@@ -2359,7 +2772,7 @@ function MarketTab(props: {
                           )}
                           {props.isAdmin && (
                             <Badge tone={e.allow_users === false ? 'warn' : 'info'}>
-                              {e.allow_users === false ? '🔒 仅管理员可用' : '🌐 开放普通用户'}
+                              {e.allow_users === false ? t('liveStd.k0454') : t('liveStd.k0453')}
                             </Badge>
                           )}
                           {verdict && <Badge tone={verdict.tone}>AI {verdict.text.split(' ')[0]}</Badge>}
@@ -2387,26 +2800,44 @@ function MarketTab(props: {
                               : t('plugin.market.no_desc'))}
                         </div>
 
-                        <div className="hstack" style={{ marginTop: 9, flexWrap: 'wrap', gap: 6 }}>
-                          <Button
-                            size="sm"
-                            kind={isSelectedCard ? 'primary' : 'default'}
-                            onClick={() => openWizardFor(e, 'select')}
-                          >
-                            🧭 按流程安装 / 审计
-                          </Button>
-                          {installed && enabled && !blockedByAdmin && (
+                        {block ? (
+                          <div className="muted hint" style={{ marginTop: 6, fontSize: 11.5, color: 'var(--warn)' }}>
+                            ⚠️ {block}
+                          </div>
+                        ) : null}
+
+                        {/* 卡片底栏：左侧主操作，右侧收拢二次运维与治理操作 */}
+                        <div
+                          style={{
+                            marginTop: 10,
+                            paddingTop: 9,
+                            borderTop: '1px solid var(--line)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            flexWrap: 'wrap',
+                            gap: 8,
+                          }}
+                        >
+                          <div className="hstack" style={{ flexWrap: 'wrap', gap: 6 }}>
+                            {installed && enabled && !blockedByAdmin && (
+                              <Button
+                                size="sm"
+                                kind="primary"
+                                onClick={() => navigate(`/plugins/${encodeURIComponent(cid)}`)}
+                              >
+                                {t('liveStd.k0452')}
+                              </Button>
+                            )}
                             <Button
                               size="sm"
-                              kind="primary"
-                              onClick={() => navigate(`/plugins/${encodeURIComponent(cid)}`)}
+                              kind={isSelectedCard ? 'primary' : 'default'}
+                              onClick={() => openWizardFor(e, 'select')}
                             >
-                              打开工作台
+                              {t('liveStd.k0451')}
                             </Button>
-                          )}
-                          {installed ? (
-                            <>
-                              {!blockedByAdmin && (
+                            {installed ? (
+                              !blockedByAdmin && (
                                 <Button
                                   size="sm"
                                   busy={cardBusyKey === `${cid}:${enabled ? 'disable' : 'enable'}`}
@@ -2415,21 +2846,109 @@ function MarketTab(props: {
                                     void lifecycleA.run({ cid, kind: enabled ? 'disable' : 'enable' })
                                   }
                                 >
-                                  {enabled ? '停用' : '启用'}
+                                  {enabled ? t('liveStd.k0450') : t('liveStd.k0449')}
                                 </Button>
-                              )}
+                              )
+                            ) : (
                               <Button
                                 size="sm"
-                                kind="ghost"
+                                kind="primary"
                                 disabled={block !== null || blockedByAdmin}
-                                title={block ?? '重新安装 / 覆盖更新'}
+                                title={blockedByAdmin ? t('liveStd.k0377') : (block ?? t('plugin.market.install_title'))}
                                 onClick={() => {
                                   installA.clear()
                                   setInstallTarget(e)
                                 }}
                               >
-                                重新安装
+                                {t('plugin.market.btn_install')}
                               </Button>
+                            )}
+                          </div>
+
+                          <Button
+                            size="sm"
+                            kind="ghost"
+                            onClick={() =>
+                              setOpenManageId((cur) => (cur === e.plugin_id ? null : e.plugin_id))
+                            }
+                          >
+                            {openManageId === e.plugin_id
+                              ? t('liveStd.k0448')
+                              : props.isAdmin
+                                ? t('liveStd.k0447')
+                                : t('liveStd.k0446')}
+                          </Button>
+                        </div>
+
+                        {openManageId === e.plugin_id && (
+                          <div
+                            className="hstack"
+                            style={{
+                              marginTop: 8,
+                              padding: '8px 10px',
+                              borderRadius: 8,
+                              background: 'var(--bg2)',
+                              border: '1px solid var(--line)',
+                              justifyContent: 'space-between',
+                              flexWrap: 'wrap',
+                              gap: 6,
+                            }}
+                          >
+                            <div className="hstack" style={{ flexWrap: 'wrap', gap: 6 }}>
+                              {installed && (
+                                <Button
+                                  size="sm"
+                                  kind="ghost"
+                                  disabled={block !== null || blockedByAdmin}
+                                  title={block ?? t('liveStd.k0445')}
+                                  onClick={() => {
+                                    installA.clear()
+                                    setInstallTarget(e)
+                                  }}
+                                >
+                                  {t('liveStd.k0444')}
+                                </Button>
+                              )}
+                              <Button
+                                size="sm"
+                                kind="ghost"
+                                busy={checkBusy === e.plugin_id}
+                                disabled={checkA.busy && checkBusy !== e.plugin_id}
+                                onClick={() => void runCheck(e.plugin_id)}
+                              >
+                                {t('plugin.market.btn_static_check')}
+                              </Button>
+                              {props.isAdmin && (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    kind="ghost"
+                                    busy={aiBusy === e.plugin_id}
+                                    disabled={aiA.busy && aiBusy !== e.plugin_id}
+                                    onClick={() => void runAi(e.plugin_id)}
+                                  >
+                                    {t('plugin.market.btn_ai_review')}
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    kind="ghost"
+                                    busy={cardBusyKey === `${cid}:policy`}
+                                    disabled={lifecycleA.busy}
+                                    onClick={() =>
+                                      void lifecycleA.run({
+                                        cid,
+                                        kind: 'policy',
+                                        allowUsers: e.allow_users === false,
+                                      })
+                                    }
+                                  >
+                                    {e.allow_users === false ? t('liveStd.k0443') : t('liveStd.k0442')}
+                                  </Button>
+                                </>
+                              )}
+                            </div>
+
+                            {installed && (
                               <Button
                                 size="sm"
                                 kind="danger"
@@ -2439,71 +2958,11 @@ function MarketTab(props: {
                                   setDeleteTarget(e)
                                 }}
                               >
-                                {props.isAdmin ? '全局卸载' : '删除插件'}
+                                {props.isAdmin ? t('liveStd.k0349') : t('liveStd.k0348')}
                               </Button>
-                            </>
-                          ) : (
-                            <Button
-                              size="sm"
-                              kind="primary"
-                              disabled={block !== null || blockedByAdmin}
-                              title={blockedByAdmin ? '管理员已全局禁用该插件' : (block ?? t('plugin.market.install_title'))}
-                              onClick={() => {
-                                installA.clear()
-                                setInstallTarget(e)
-                              }}
-                            >
-                              {t('plugin.market.btn_install')}
-                            </Button>
-                          )}
-
-                          {props.isAdmin && (
-                            <Button
-                              size="sm"
-                              kind="ghost"
-                              busy={cardBusyKey === `${cid}:policy`}
-                              disabled={lifecycleA.busy}
-                              onClick={() =>
-                                void lifecycleA.run({
-                                  cid,
-                                  kind: 'policy',
-                                  allowUsers: e.allow_users === false,
-                                })
-                              }
-                            >
-                              {e.allow_users === false ? '🌐 允许普通用户' : '🚫 禁普通用户'}
-                            </Button>
-                          )}
-
-                          <Button
-                            size="sm"
-                            kind="ghost"
-                            busy={checkBusy === e.plugin_id}
-                            disabled={checkA.busy && checkBusy !== e.plugin_id}
-                            onClick={() => void runCheck(e.plugin_id)}
-                          >
-                            {t('plugin.market.btn_static_check')}
-                          </Button>
-                          {props.isAdmin && (
-                            <Button
-                              size="sm"
-                              kind="ghost"
-                              busy={aiBusy === e.plugin_id}
-                              disabled={aiA.busy && aiBusy !== e.plugin_id}
-                              onClick={() => void runAi(e.plugin_id)}
-                            >
-                              {t('plugin.market.btn_ai_review')}
-                            </Button>
-                          )}
-                          <span className="muted hint">
-                            {e.author || t('plugin.unknown_author')}
-                          </span>
-                          {block ? (
-                            <span className="muted hint" style={{ fontSize: 11 }}>
-                              {block}
-                            </span>
-                          ) : null}
-                        </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )
                   })}
@@ -2567,10 +3026,10 @@ function MarketTab(props: {
         danger
         title={
           props.isAdmin
-            ? `全局卸载 ${deleteTarget ? canonicalIdOf(deleteTarget) : ''}`
-            : `删除个人插件 ${deleteTarget ? canonicalIdOf(deleteTarget) : ''}`
+            ? t('liveStd.k0441', { v0: deleteTarget ? canonicalIdOf(deleteTarget) : '' })
+            : t('liveStd.k0344', { v0: deleteTarget ? canonicalIdOf(deleteTarget) : '' })
         }
-        confirmLabel={props.isAdmin ? '确认全局卸载' : '确认删除'}
+        confirmLabel={props.isAdmin ? t('liveStd.k0343') : t('liveStd.k0342')}
         busy={lifecycleA.busy}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => {
@@ -2581,8 +3040,8 @@ function MarketTab(props: {
           <>
             <p>
               {props.isAdmin
-                ? '将从宿主机 installed 目录卸载并停止该插件，它仍保留在插件市场中，随时可一键重新安装。'
-                : '仅从您个人工作区移除该插件（不影响管理员和其他用户），您随时可以在插件市场一键重新安装。'}
+                ? t('liveStd.k0440')
+                : t('liveStd.k0439')}
             </p>
             {lifecycleA.error && (
               <div style={{ marginTop: 8 }}>
@@ -2615,6 +3074,7 @@ function InstallConfirmBody(props: {
   error: unknown
   onCloseError?: () => void
 }) {
+  useLang()
   const perms = props.entry.permissions ?? []
   const danger = perms.filter((n) => isDangerous(props.catalog, n))
   const verdict = aiVerdict(props.review?.review)
@@ -2625,7 +3085,7 @@ function InstallConfirmBody(props: {
     <Stack>
       <StepWizardBar
         compact
-        title="安装前 4 步安全审计进度"
+        title={t('liveStd.k0438')}
         steps={props.steps}
         activeId="install"
         onChange={(target) => {
@@ -2640,20 +3100,20 @@ function InstallConfirmBody(props: {
       {(!staticOk || (props.needAiReview && !aiOk)) && (
         <div className="wiz-custom-banner">
           <span>
-            ⚠️ 装前审计提示：
-            {!staticOk ? '尚未在前端执行静态检查 (SHA256)' : ''}
+            {t('liveStd.k0437')}
+            {!staticOk ? t('liveStd.k0436') : ''}
             {!staticOk && props.needAiReview && !aiOk ? '；' : ''}
-            {props.needAiReview && !aiOk ? '当前策略要求完成 AI 安全研判（未研判或变更时后端将拦截）' : ''}
+            {props.needAiReview && !aiOk ? t('liveStd.k0435') : ''}
           </span>
           <Row gap={6}>
             {!staticOk && props.onJumpStep && (
               <Button size="sm" kind="ghost" onClick={() => props.onJumpStep?.('static_check')}>
-                去做静态检查
+                {t('liveStd.k0434')}
               </Button>
             )}
             {props.needAiReview && !aiOk && props.onJumpStep && (
               <Button size="sm" kind="ghost" onClick={() => props.onJumpStep?.('ai_review')}>
-                去做 AI 研判
+                {t('liveStd.k0433')}
               </Button>
             )}
           </Row>
@@ -2718,7 +3178,7 @@ function InstallConfirmBody(props: {
 
       {verdict && (
         <div className="hstack" style={{ gap: 6 }}>
-          <span className="muted hint">AI 研判结论：</span>
+          <span className="muted hint">{t('liveStd.k0432')}</span>
           <Badge tone={verdict.tone}>{verdict.text}</Badge>
         </div>
       )}
@@ -2727,8 +3187,7 @@ function InstallConfirmBody(props: {
         <div>
           <ErrorBox error={props.error} onClose={props.onCloseError} />
           <div className="muted hint">
-            HTTP 428 = 请求缺 confirm (本页只在二次确认后才发 confirm:true, 出现说明请求被中间层改过);
-            HTTP 400 = 后端跑了静态校验或 sha256 比对并失败, 文件没有被复制。
+            {t('liveStd.k0431')}
           </div>
         </div>
       ) : null}
@@ -2772,6 +3231,7 @@ function MarketInspect(props: {
   onOpenWorkbench: () => void
   onClose: () => void
 }) {
+  useLang()
   const e = props.entry
   const c = props.check
   const ai = props.review?.review
@@ -2792,35 +3252,35 @@ function MarketInspect(props: {
   const curStep = props.steps[activeIdx]
 
   const stageSubtitles: Record<MarketInstallStepId, string> = {
-    select: '核对插件元数据、适用平台、版本指纹以及所有申请的运行时权限与高危权限告警',
-    static_check: '只读扫描 manifest 清单、白名单权限、事件订阅与 Python AST，核验 SHA256 文件摘要',
+    select: t('liveStd.k0430'),
+    static_check: t('liveStd.k0429'),
     ai_review: props.needAiReview
-      ? '当前策略要求安装前完成 AI 安全研判并绑定 SHA256 存证'
-      : '调用大模型辅助审阅插件风险与安全隐患（当前为可选增强步骤，可跳过直达安装）',
-    install: '复核安全审计前置状态，执行带二次确认与 SHA256 锁定的安装，并一键启用进入插件工作台',
+      ? t('liveStd.k0428')
+      : t('liveStd.k0427'),
+    install: t('liveStd.k0426'),
   }
 
   const pendingHint =
     props.activeStep === 'select'
-      ? '当前所选插件清单存在错误，请更换有效的市场插件'
+      ? t('liveStd.k0425')
       : props.activeStep === 'static_check'
-        ? '请点击「执行静态安全检查 (SHA256)」完成确定性安全校验'
+        ? t('liveStd.k0424')
         : props.activeStep === 'ai_review'
           ? props.needAiReview
-            ? '当前策略要求完成 AI 安全研判后方可安装'
-            : '可选步骤：可点击执行 AI 安全研判，也可直接进入第 4 步安装'
+            ? t('liveStd.k0423')
+            : t('liveStd.k0422')
           : props.installed
-            ? '插件已安装，点击「启用插件」后即可进入工作台'
-            : '请点击「确认安装插件」完成二次确认安装'
+            ? t('liveStd.k0421')
+            : t('liveStd.k0420')
 
   const readyHint =
     props.activeStep === 'select'
-      ? '插件清单与权限已检视，可进入第 2 步执行静态安全检查'
+      ? t('liveStd.k0419')
       : props.activeStep === 'static_check'
-        ? 'SHA256 静态安全检查已通过，可继续推进'
+        ? t('liveStd.k0418')
         : props.activeStep === 'ai_review'
-          ? 'AI 安全研判已完成，可进入第 4 步确认安装并启用'
-          : '插件已安装并启用，点击右侧按钮直接进入插件工作台'
+          ? t('liveStd.k0417')
+          : t('liveStd.k0416')
 
   const canTriggerInstall = !props.blockedByAdmin && props.installBlockReason === null && step1Done
 
@@ -2846,7 +3306,7 @@ function MarketInspect(props: {
             </span>
             {e.tier && (
               <Badge tone={e.tier === 'imported' ? 'info' : 'neutral'}>
-                {e.tier === 'imported' ? '本地导入 (imported)' : e.tier === 'remote' ? '远端市场 (remote)' : '官方内置 (official)'}
+                {e.tier === 'imported' ? t('liveStd.k0415') : e.tier === 'remote' ? t('liveStd.k0414') : t('liveStd.k0413')}
               </Badge>
             )}
           </div>
@@ -2857,7 +3317,7 @@ function MarketInspect(props: {
 
         <StepWizardBar
           compact
-          title="装前安全审计与安装流程"
+          title={t('liveStd.k0412')}
           steps={props.steps}
           activeId={props.activeStep}
           onChange={props.onStepChange}
@@ -2900,7 +3360,7 @@ function MarketInspect(props: {
             {e.valid === false && (
               <div className="errbox" role="alert">
                 <div className="errbox-hd">
-                  <strong>插件清单校验失败</strong>
+                  <strong>{t('liveStd.k0411')}</strong>
                 </div>
                 <div style={{ marginTop: 4 }}>
                   {t('plugin.market.manifest_unreadable', {
@@ -2953,9 +3413,9 @@ function MarketInspect(props: {
           <div className="wiz-panel-stage">
             {!step1Done && (
               <div className="wiz-custom-banner">
-                <span>⚠️ 当前插件清单无效，请返回第 1 步核查清单错误或选择其他插件。</span>
+                <span>{t('liveStd.k0410')}</span>
                 <Button size="sm" kind="ghost" onClick={() => props.onStepChange('select')}>
-                  ← 返回第 1 步
+                  {t('liveStd.k0405')}
                 </Button>
               </div>
             )}
@@ -2969,7 +3429,7 @@ function MarketInspect(props: {
                 disabled={props.checkDisabled}
                 onClick={props.onRunCheck}
               >
-                🔍 {c ? '重新执行静态安全检查' : t('plugin.market.btn_static_check')}
+                🔍 {c ? t('liveStd.k0409') : t('plugin.market.btn_static_check')}
               </Button>
             </div>
 
@@ -3033,20 +3493,20 @@ function MarketInspect(props: {
             {(!step1Done || !step2Done) && (
               <div className="wiz-custom-banner">
                 <span>
-                  ⚠️ 前置步骤未完成：
-                  {!step1Done ? '【第 1 步 插件检视】' : ''}
-                  {!step2Done ? '【第 2 步 静态安全检查】' : ''}
-                  ，建议先完成静态 SHA256 检查后再进行 AI 研判。
+                  {t('liveStd.k0408')}
+                  {!step1Done ? t('liveStd.k0398') : ''}
+                  {!step2Done ? t('liveStd.k0407') : ''}
+                  {t('liveStd.k0406')}
                 </span>
                 <Row gap={6}>
                   {!step1Done && (
                     <Button size="sm" kind="ghost" onClick={() => props.onStepChange('select')}>
-                      ← 返回第 1 步
+                      {t('liveStd.k0405')}
                     </Button>
                   )}
                   {!step2Done && (
                     <Button size="sm" kind="ghost" onClick={() => props.onStepChange('static_check')}>
-                      ← 前往第 2 步静态检查
+                      {t('liveStd.k0404')}
                     </Button>
                   )}
                 </Row>
@@ -3058,8 +3518,8 @@ function MarketInspect(props: {
                 <span className="muted hint">{t('plugin.review.ai_title')}</span>
                 <Badge tone={props.needAiReview ? 'warn' : 'info'}>
                   {props.needAiReview
-                    ? '当前策略：必选 (require_ai_review)'
-                    : '当前策略：可选步骤（不阻塞顺序安装）'}
+                    ? t('liveStd.k0403')
+                    : t('liveStd.k0402')}
                 </Badge>
               </div>
               {props.isAdmin ? (
@@ -3070,10 +3530,10 @@ function MarketInspect(props: {
                   disabled={props.aiDisabled}
                   onClick={props.onRunAi}
                 >
-                  🤖 {ai ? '重新执行 AI 安全研判' : t('plugin.market.btn_ai_review')}
+                  🤖 {ai ? t('liveStd.k0401') : t('plugin.market.btn_ai_review')}
                 </Button>
               ) : (
-                <span className="muted hint">AI 研判仅限系统管理员触发，普通用户可直接前往第 4 步安装</span>
+                <span className="muted hint">{t('liveStd.k0400')}</span>
               )}
             </div>
 
@@ -3160,26 +3620,26 @@ function MarketInspect(props: {
             {(!step1Done || !step2Done || (props.needAiReview && !step3Done)) && (
               <div className="wiz-custom-banner">
                 <span>
-                  ⚠️ 仍有待完成的装前安全检查：
-                  {!step1Done ? '【第 1 步 插件检视】' : ''}
-                  {!step2Done ? '【第 2 步 静态安全检查 (SHA256)】' : ''}
-                  {props.needAiReview && !step3Done ? '【第 3 步 AI 安全研判】' : ''}
-                  （后端安装接口同样会强制校验清单、SHA256 与策略闸门）。
+                  {t('liveStd.k0399')}
+                  {!step1Done ? t('liveStd.k0398') : ''}
+                  {!step2Done ? t('liveStd.k0397') : ''}
+                  {props.needAiReview && !step3Done ? t('liveStd.k0396') : ''}
+                  {t('liveStd.k0395')}
                 </span>
                 <Row gap={6}>
                   {!step1Done && (
                     <Button size="sm" kind="ghost" onClick={() => props.onStepChange('select')}>
-                      去第 1 步
+                      {t('liveStd.k0394')}
                     </Button>
                   )}
                   {!step2Done && (
                     <Button size="sm" kind="ghost" onClick={() => props.onStepChange('static_check')}>
-                      去第 2 步静态检查
+                      {t('liveStd.k0393')}
                     </Button>
                   )}
                   {props.needAiReview && !step3Done && (
                     <Button size="sm" kind="ghost" onClick={() => props.onStepChange('ai_review')}>
-                      去第 3 步 AI 研判
+                      {t('liveStd.k0392')}
                     </Button>
                   )}
                 </Row>
@@ -3188,30 +3648,30 @@ function MarketInspect(props: {
 
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <Badge tone={step1Done ? 'ok' : 'warn'}>
-                {step1Done ? '✓ 第 1 步 清单与权限有效' : '⏳ 第 1 步 清单未通过'}
+                {step1Done ? t('liveStd.k0391') : t('liveStd.k0390')}
               </Badge>
               <Badge tone={step2Done ? 'ok' : 'warn'}>
-                {step2Done ? `✓ 第 2 步 SHA256 (${shortSha(c?.sha256 || e.sha256)}) 通过` : '⏳ 第 2 步 静态检查待执行'}
+                {step2Done ? t('liveStd.k0389', { v0: shortSha(c?.sha256 || e.sha256) }) : t('liveStd.k0388')}
               </Badge>
               <Badge tone={step3Done ? 'ok' : props.needAiReview ? 'warn' : 'neutral'}>
                 {step3Done
-                  ? `✓ 第 3 步 AI 研判 (${verdict?.text ?? '已完成'})`
+                  ? t('liveStd.k0386', { v0: verdict?.text ?? t('liveStd.k0387') })
                   : props.needAiReview
-                    ? '⏳ 第 3 步 AI 研判（策略必选）'
-                    : '— 第 3 步 AI 研判（可选）'}
+                    ? t('liveStd.k0385')
+                    : t('liveStd.k0384')}
               </Badge>
               <Badge tone={step4Done ? 'ok' : props.installed ? 'warn' : 'neutral'}>
-                {step4Done ? '✓ 已安装并运行中' : props.installed ? '已安装 · 待启用' : '待二次确认安装'}
+                {step4Done ? t('liveStd.k0383') : props.installed ? t('liveStd.k0382') : t('liveStd.k0381')}
               </Badge>
             </div>
 
             {props.blockedByAdmin && (
               <div className="errbox" role="alert">
                 <div className="errbox-hd">
-                  <strong>🚫 管理员已全局禁用该插件</strong>
+                  <strong>{t('liveStd.k0380')}</strong>
                 </div>
                 <div style={{ marginTop: 4 }}>
-                  {e.policy_note || '当前普通用户工作区不可安装或启用该插件，请联系系统管理员放行。'}
+                  {e.policy_note || t('liveStd.k0379')}
                 </div>
               </div>
             )}
@@ -3219,7 +3679,7 @@ function MarketInspect(props: {
             {props.installBlockReason && (
               <div className="errbox" role="alert">
                 <div className="errbox-hd">
-                  <strong>安装前安全拦截</strong>
+                  <strong>{t('liveStd.k0378')}</strong>
                 </div>
                 <div style={{ marginTop: 4 }}>{props.installBlockReason}</div>
               </div>
@@ -3232,12 +3692,12 @@ function MarketInspect(props: {
                 disabled={!canTriggerInstall}
                 title={
                   props.blockedByAdmin
-                    ? '管理员已全局禁用该插件'
-                    : (props.installBlockReason ?? '打开二次确认弹窗并带 confirm:true + SHA256 安装')
+                    ? t('liveStd.k0377')
+                    : (props.installBlockReason ?? t('liveStd.k0376'))
                 }
                 onClick={props.onRequestInstall}
               >
-                {props.installed ? '🔄 重新安装 / 覆盖更新 (需二次确认)' : `📥 ${t('plugin.market.btn_install')} (需二次确认)`}
+                {props.installed ? t('liveStd.k0375') : t('liveStd.k0374', { v0: t('plugin.market.btn_install') })}
               </Button>
 
               {props.installed && !props.enabled && !props.blockedByAdmin && (
@@ -3248,13 +3708,13 @@ function MarketInspect(props: {
                   disabled={props.lifecycleBusy}
                   onClick={props.onEnable}
                 >
-                  ▶ 立即启用插件
+                  {t('liveStd.k0371')}
                 </Button>
               )}
 
               {props.installed && props.enabled && !props.blockedByAdmin && (
                 <Button size="sm" kind="primary" onClick={props.onOpenWorkbench}>
-                  🚀 进入插件工作台
+                  {t('liveStd.k0373')}
                 </Button>
               )}
             </div>
@@ -3272,7 +3732,7 @@ function MarketInspect(props: {
           finishAction={
             props.installed && props.enabled && !props.blockedByAdmin ? (
               <Button size="sm" kind="primary" onClick={props.onOpenWorkbench}>
-                🚀 进入插件工作台 →
+                {t('liveStd.k0372')}
               </Button>
             ) : props.installed && !props.enabled && !props.blockedByAdmin ? (
               <Button
@@ -3282,7 +3742,7 @@ function MarketInspect(props: {
                 disabled={props.lifecycleBusy}
                 onClick={props.onEnable}
               >
-                ▶ 立即启用插件
+                {t('liveStd.k0371')}
               </Button>
             ) : (
               <Button
@@ -3291,7 +3751,7 @@ function MarketInspect(props: {
                 disabled={!canTriggerInstall}
                 onClick={props.onRequestInstall}
               >
-                📥 二次确认并安装
+                {t('liveStd.k0370')}
               </Button>
             )
           }
@@ -3304,6 +3764,7 @@ function MarketInspect(props: {
 // ================================================================= 事件日志
 
 function EventLogSection() {
+  useLang()
   const [open, setOpen] = useState(false)
   const q = useQuery<EventsResp>(
     () => api.get<EventsResp>('/api/plugins/events', { limit: 100 }),

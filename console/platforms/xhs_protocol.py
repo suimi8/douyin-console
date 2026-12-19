@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import struct
 import time
 import urllib.parse
@@ -33,9 +34,177 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from .. import netguard
+from .. import publish_handoff
 from . import xhs_sign
 
 logger = logging.getLogger("console.platforms.xhs_protocol")
+
+PUBLISH_EVIDENCE_ROOT = Path(__file__).resolve().parents[2] / "data" / "publish_evidence"
+_XHS_BJ_TZ = timezone(timedelta(hours=8))
+_XHS_TOPIC_SUGGEST_SELECTORS = (
+    ".mention-suggest-item",
+    ".topic-item",
+    ".ql-mention-list-item",
+    '[class*="topic"] [class*="item"]',
+    '[class*="mention"] [class*="item"]',
+    'div[role="option"]',
+)
+
+
+def _xhs_safe_path_token(raw: str, default: str = "default") -> str:
+    tok = re.sub(r"[^a-zA-Z0-9._-]+", "_", str(raw or "").strip()).strip("._-")
+    return tok[:64] if tok else default
+
+
+async def _xhs_accept_dialog_safe(dialog: Any) -> None:
+    try:
+        await dialog.accept()
+    except Exception:
+        pass
+
+
+def _xhs_attach_dialog_guard(page: Any) -> None:
+    def _on_dialog(dialog: Any) -> None:
+        try:
+            asyncio.create_task(_xhs_accept_dialog_safe(dialog))
+        except Exception:
+            pass
+
+    try:
+        page.on("dialog", _on_dialog)
+    except Exception:
+        pass
+
+
+async def _xhs_capture_publish_evidence(
+    page: Any,
+    owner_id: str = "default",
+    account_id: str = "",
+    stage: str = "pre_publish",
+) -> str:
+    """点击发布前或命中风控停步时截屏留证（失败容错不阻断发布）。"""
+    if page is None or not hasattr(page, "screenshot"):
+        return ""
+    try:
+        safe_owner = _xhs_safe_path_token(owner_id, "default")
+        safe_acct = _xhs_safe_path_token(account_id, "acct")
+        safe_stage = _xhs_safe_path_token(stage, "pre_publish")
+        out_dir = PUBLISH_EVIDENCE_ROOT / safe_owner
+        out_dir.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now(_XHS_BJ_TZ).strftime("%Y%m%d_%H%M%S")
+        out_path = out_dir / f"xhs_{safe_acct}_{safe_stage}_{ts}_{secrets.token_hex(4)}.png"
+        await page.screenshot(path=str(out_path))
+        return str(out_path)
+    except Exception:
+        return ""
+
+
+async def _xhs_fill_body_and_topics(
+    page: Any,
+    body_loc: Any,
+    body: str,
+    tags: List[str],
+) -> Dict[str, Any]:
+    """小红书正文填入 + 真实键盘键入 #话题 + 下拉候选/回车 + DOM [data-mention] 回读核验。"""
+    clean_body = (body or "").strip()
+    clean_tags = [re.sub(r"[\s#]+", "", str(t)).strip() for t in (tags or []) if str(t).strip()][:10]
+    warnings: List[str] = []
+
+    await body_loc.click()
+    if clean_body:
+        await body_loc.fill(clean_body)
+
+    keyboard = getattr(page, "keyboard", None)
+    fallback_tags: List[str] = []
+    for idx, tag in enumerate(clean_tags):
+        sep = "\n" if (idx == 0 and clean_body) else (" " if idx > 0 else "")
+        if sep and keyboard is not None:
+            try:
+                if sep == "\n" and hasattr(keyboard, "press"):
+                    await keyboard.press("Enter")
+                elif hasattr(keyboard, "type"):
+                    await keyboard.type(sep, delay=20)
+            except Exception:
+                pass
+        token = f"#{tag}"
+        typed = False
+        for method in ("type", "insert_text"):
+            if keyboard is not None and hasattr(keyboard, method):
+                try:
+                    fn = getattr(keyboard, method)
+                    await (fn(token, delay=40) if method == "type" else fn(token))
+                    typed = True
+                    break
+                except Exception:
+                    continue
+        if not typed and hasattr(body_loc, "type"):
+            try:
+                await body_loc.type(token)
+                typed = True
+            except Exception:
+                typed = False
+        if not typed:
+            fallback_tags.append(tag)
+            continue
+        if hasattr(page, "wait_for_timeout"):
+            await page.wait_for_timeout(350)
+        picked = False
+        for sel in _XHS_TOPIC_SUGGEST_SELECTORS:
+            try:
+                cand = page.locator(sel).first
+                if await cand.is_visible(timeout=500):
+                    await cand.click()
+                    picked = True
+                    break
+            except Exception:
+                continue
+        if not picked and keyboard is not None and hasattr(keyboard, "press"):
+            try:
+                await keyboard.press("Enter")
+                await keyboard.press("Space")
+            except Exception:
+                pass
+
+    fallback_used = False
+    if fallback_tags:
+        tag_str = " ".join(f"#{t}" for t in clean_tags)
+        combined = f"{clean_body}\n{tag_str}".strip() if clean_body else tag_str
+        try:
+            await body_loc.fill(combined)
+            fallback_used = True
+        except Exception:
+            pass
+
+    recognized = 0
+    verified_topics: List[str] = []
+    if clean_tags:
+        for sel in ("[data-mention]", "a.tag", "[data-topic]"):
+            try:
+                mloc = body_loc.locator(sel) if hasattr(body_loc, "locator") else page.locator(sel)
+                cnt = int(await mloc.count())
+                if cnt > 0:
+                    recognized = cnt
+                    if hasattr(mloc, "all_inner_texts"):
+                        raw_txts = await mloc.all_inner_texts()
+                        verified_topics = [re.sub(r"[\s#]+", "", str(t)).strip() for t in (raw_txts or []) if str(t).strip()]
+                    break
+            except Exception:
+                continue
+        if recognized > 0 and not verified_topics:
+            verified_topics = clean_tags[:recognized]
+        if recognized < len(clean_tags):
+            warnings.append(
+                f"小红书话题识别不完整：预期 {len(clean_tags)} 个话题，页面仅识别 {recognized} 个 [data-mention] 节点"
+            )
+
+    return {
+        "expected_topics": len(clean_tags),
+        "recognized_topics": recognized,
+        "verified_topics": verified_topics,
+        "verified_topics_count": recognized,
+        "fallback_used": fallback_used,
+        "warnings": warnings,
+    }
 
 XHS_HOME = "https://www.xiaohongshu.com/"
 API_BASE = "https://edith.xiaohongshu.com"
@@ -1264,6 +1433,11 @@ class XHSProtocolSession:
         visibility: str = "仅自己可见",
         is_original: bool = False,
         schedule_at: str = "",
+        *,
+        conservative_mode: bool = False,
+        owner_id: str = "",
+        account_id: str = "",
+        handoff_ttl_s: float = publish_handoff.DEFAULT_HANDOFF_TTL_S,
     ) -> Dict[str, Any]:
         """协议化发布小红书图文笔记（permit -> COS PUT -> POST ``/web_api/sns/v2/note``）。"""
         await self.ensure_ready()
@@ -1403,14 +1577,45 @@ class XHSProtocolSession:
             "video_info": None,
         }
 
+        verified_topics = [str(t.get("name") or "").strip() for t in hash_tag if str(t.get("name") or "").strip()]
+        if conservative_mode:
+            eff_owner = str(owner_id or self.owner_id or "").strip() or "default"
+            hoff = publish_handoff.register_handoff(
+                owner_id=eff_owner,
+                platform="xiaohongshu",
+                account_id=str(account_id or ""),
+                reason="conservative_mode",
+                status="awaiting_user",
+                detail="已开启保守模式：图片已上传且话题已校验，未提交最终发布请求，请人工确认",
+                ttl_s=handoff_ttl_s,
+                metadata={"publish_type": "image_text", "image_count": len(images)},
+            )
+            return {
+                "ok": True,
+                "status": "awaiting_user",
+                "awaiting_user": True,
+                "conservative_mode": True,
+                "need_verify": False,
+                "handoff_id": hoff["handoff_id"],
+                "note_id": "",
+                "share_link": "",
+                "verified_topics": verified_topics,
+                "verified_topics_count": len(verified_topics),
+                "warn": "；".join(warns),
+                "detail": "已开启保守模式：图文素材与话题已准备就绪，待人工确认发布",
+            }
+
         r = await self.call(self.NOTE_PATH, body)
         raw = json.dumps(r, ensure_ascii=False)[:400]
         ok = (r.get("result") == 0) or (r.get("success") is True)
         d = r.get("data") or {}
         out: Dict[str, Any] = {
             "ok": bool(ok),
+            "awaiting_user": False,
             "note_id": str(d.get("id") or ""),
             "share_link": str(r.get("share_link") or ""),
+            "verified_topics": verified_topics,
+            "verified_topics_count": len(verified_topics),
             "raw": raw,
         }
         if warns:
@@ -1441,6 +1646,13 @@ class XHSProtocolSession:
         is_original: bool = False,
         schedule_at: str = "",
         location: str = "",
+        *,
+        safe_mode: bool = False,
+        conservative_mode: bool = False,
+        keep_session_on_verify: bool = False,
+        owner_id: str = "",
+        account_id: str = "",
+        handoff_ttl_s: float = publish_handoff.DEFAULT_HANDOFF_TTL_S,
     ) -> Dict[str, Any]:
         """发布小红书视频笔记（基于小红书创作服务平台视频上传流，支持自定义封面、定时发布、可见性与原创声明）。"""
         vp = Path(video_path or "")
@@ -1478,10 +1690,10 @@ class XHSProtocolSession:
             }
 
         clean_tags = [re.sub(r"[\s#]+", "", str(t)).strip() for t in (tags or []) if str(t).strip()]
-        full_desc = (desc or "").strip()
-        if clean_tags:
-            tag_str = " ".join(f"#{t}" for t in clean_tags[:10])
-            full_desc = f"{full_desc}\n{tag_str}".strip() if full_desc else tag_str
+        clean_desc = (desc or "").strip()
+        eff_owner = str(owner_id or self.owner_id or "").strip() or "default"
+        eff_conservative = bool(safe_mode or conservative_mode)
+        keep_on_verify = bool(keep_session_on_verify or eff_conservative)
 
         pw_cookies: List[Dict[str, Any]] = []
         for k, v in cookies_dict.items():
@@ -1496,6 +1708,9 @@ class XHSProtocolSession:
 
         captured_note_id = ""
         warns: List[str] = []
+        evidence_screenshot = ""
+        verified_topics: List[str] = []
+        verified_topics_count = 0
 
         async def _check_blocked(page: Any) -> Optional[str]:
             try:
@@ -1515,12 +1730,87 @@ class XHSProtocolSession:
                 pass
             return None
 
-        async with async_playwright() as pw:
+        pw_cm = async_playwright()
+        pw = await pw_cm.__aenter__()
+        keep_alive = False
+        session_closed = False
+        browser: Any = None
+        context: Any = None
+        page: Any = None
+
+        async def _close_session() -> None:
+            nonlocal session_closed
+            if session_closed:
+                return
+            session_closed = True
+            try:
+                if page is not None:
+                    await publish_handoff.safe_close_page_cdp(page)
+            except Exception:
+                pass
+            for obj in (context, browser):
+                if obj is not None:
+                    try:
+                        await obj.close()
+                    except Exception:
+                        pass
+            try:
+                await pw_cm.__aexit__(None, None, None)
+            except Exception:
+                pass
+
+        async def _register_awaiting_user(
+            *,
+            ok: bool,
+            need_verify: bool,
+            reason: str,
+            detail: str,
+            stage: str,
+            shot_path: str = "",
+        ) -> Dict[str, Any]:
+            nonlocal keep_alive, evidence_screenshot
+            shot = shot_path or await _xhs_capture_publish_evidence(page, eff_owner, account_id, stage=stage)
+            if shot:
+                evidence_screenshot = shot
+            hoff = publish_handoff.register_handoff(
+                owner_id=eff_owner,
+                platform="xiaohongshu",
+                account_id=str(account_id or ""),
+                reason=reason,
+                status="awaiting_user",
+                screenshot_path=evidence_screenshot,
+                detail=detail,
+                page_url=str(getattr(page, "url", "") or ""),
+                ttl_s=handoff_ttl_s,
+                close_cb=_close_session,
+                page=page,
+                metadata={"publish_type": "video", "conservative_mode": eff_conservative},
+            )
+            keep_alive = True
+            return {
+                "ok": ok,
+                "status": "awaiting_user",
+                "awaiting_user": True,
+                "safe_mode": eff_conservative,
+                "conservative_mode": eff_conservative,
+                "need_verify": need_verify,
+                "handoff_id": hoff["handoff_id"],
+                "evidence_screenshot": evidence_screenshot,
+                "verified_topics": list(verified_topics),
+                "verified_topics_count": verified_topics_count,
+                "note_id": "",
+                "share_link": "",
+                "scheduled_at": sched_shown,
+                "warnings": list(warns),
+                "warn": "；".join(warns),
+                "detail": detail,
+            }
+
+        try:
             browser = await pw.chromium.launch(
                 headless=True,
                 args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
             )
-            context = None
             try:
                 ctx_kw: Dict[str, Any] = {
                     "user_agent": (
@@ -1536,6 +1826,7 @@ class XHSProtocolSession:
                 if pw_cookies:
                     await context.add_cookies(pw_cookies)
                 page = await context.new_page()
+                _xhs_attach_dialog_guard(page)
 
                 async def _on_resp(resp: Any) -> None:
                     nonlocal captured_note_id
@@ -1559,8 +1850,17 @@ class XHSProtocolSession:
                 await page.wait_for_timeout(2500)
                 blocked = await _check_blocked(page)
                 if blocked:
+                    if keep_on_verify:
+                        return await _register_awaiting_user(
+                            ok=False,
+                            need_verify=True,
+                            reason="need_verify",
+                            detail=blocked,
+                            stage="need_verify_init",
+                        )
                     return {
                         "ok": False,
+                        "awaiting_user": False,
                         "need_verify": True,
                         "note_id": "",
                         "share_link": "",
@@ -1602,8 +1902,17 @@ class XHSProtocolSession:
 
                 blocked = await _check_blocked(page)
                 if blocked:
+                    if keep_on_verify:
+                        return await _register_awaiting_user(
+                            ok=False,
+                            need_verify=True,
+                            reason="need_verify",
+                            detail=blocked,
+                            stage="need_verify_upload",
+                        )
                     return {
                         "ok": False,
+                        "awaiting_user": False,
                         "need_verify": True,
                         "note_id": "",
                         "share_link": "",
@@ -1645,14 +1954,16 @@ class XHSProtocolSession:
                         except Exception:
                             continue
 
-                # 填写正文 + 话题
-                if full_desc:
+                # 填写正文 + 模拟真实键入 #话题并核验 [data-mention]
+                if clean_desc or clean_tags:
                     for sel in ('div[contenteditable="true"]', '.ql-editor', 'textarea[placeholder*="正文"]'):
                         try:
                             loc = page.locator(sel).first
                             if await loc.is_visible(timeout=2000):
-                                await loc.click()
-                                await loc.fill(full_desc)
+                                topic_res = await _xhs_fill_body_and_topics(page, loc, clean_desc, clean_tags[:10])
+                                verified_topics = list(topic_res.get("verified_topics") or [])
+                                verified_topics_count = int(topic_res.get("verified_topics_count") or 0)
+                                warns.extend(topic_res.get("warnings") or [])
                                 break
                         except Exception:
                             continue
@@ -1713,6 +2024,23 @@ class XHSProtocolSession:
                     if not sched_ok:
                         warns.append(f"未能定位小红书定时输入框（目标时间 {sched_shown}），请在创作者后台核对")
 
+                # 发前截屏留证（保守/安全模式或正式点击发布前均保存）
+                evidence_screenshot = await _xhs_capture_publish_evidence(
+                    page,
+                    eff_owner,
+                    account_id,
+                    stage="safe_mode" if eff_conservative else "pre_publish",
+                )
+                if eff_conservative:
+                    return await _register_awaiting_user(
+                        ok=True,
+                        need_verify=False,
+                        reason="conservative_mode" if (conservative_mode and not safe_mode) else "safe_mode",
+                        detail="已开启安全模式：小红书视频素材与文案已填入并截屏留证，未点击发布按钮，请人工确认后完成发布",
+                        stage="safe_mode",
+                        shot_path=evidence_screenshot,
+                    )
+
                 # 点击发布
                 pub_clicked = False
                 for sel in ('button:has-text("发布")', 'button.publishBtn'):
@@ -1727,20 +2055,38 @@ class XHSProtocolSession:
                 if not pub_clicked:
                     return {
                         "ok": False,
+                        "awaiting_user": False,
                         "need_verify": False,
                         "note_id": "",
                         "share_link": "",
+                        "evidence_screenshot": evidence_screenshot,
+                        "verified_topics": list(verified_topics),
+                        "verified_topics_count": verified_topics_count,
+                        "warnings": list(warns),
                         "detail": "视频与文案已填入，但未找到可点击的「发布」按钮（可能视频仍在转码中）",
                     }
 
                 await page.wait_for_timeout(4500)
                 post_blocked = await _check_blocked(page)
                 if post_blocked:
+                    if keep_on_verify:
+                        return await _register_awaiting_user(
+                            ok=False,
+                            need_verify=True,
+                            reason="need_verify",
+                            detail=post_blocked,
+                            stage="need_verify_post",
+                        )
                     return {
                         "ok": False,
+                        "awaiting_user": False,
                         "need_verify": True,
                         "note_id": "",
                         "share_link": "",
+                        "evidence_screenshot": evidence_screenshot,
+                        "verified_topics": list(verified_topics),
+                        "verified_topics_count": verified_topics_count,
+                        "warnings": list(warns),
                         "detail": post_blocked,
                     }
 
@@ -1756,23 +2102,24 @@ class XHSProtocolSession:
                 )
                 return {
                     "ok": ok_flag,
+                    "awaiting_user": False,
                     "need_verify": False,
                     "note_id": captured_note_id,
                     "share_link": share_link,
                     "scheduled_at": sched_shown,
+                    "evidence_screenshot": evidence_screenshot,
+                    "verified_topics": list(verified_topics),
+                    "verified_topics_count": verified_topics_count,
+                    "warnings": list(warns),
                     "warn": warn_str,
                     "detail": detail,
                 }
             finally:
-                try:
-                    if context is not None:
-                        await context.close()
-                except Exception:
-                    pass
-                try:
-                    await browser.close()
-                except Exception:
-                    pass
+                if not keep_alive:
+                    await _close_session()
+        finally:
+            if not keep_alive:
+                await _close_session()
 
     async def note_status(self, note_id: str) -> Dict[str, Any]:
         """查一篇自己笔记的定时/绑定状态（只读 GET）。"""

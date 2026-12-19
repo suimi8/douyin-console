@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { api, useAction } from '../api'
 import { usePlatform } from '../PlatformContext'
-import { t } from '../i18n'
+import { t, useLang } from '../i18n'
 import { Button, ErrorBox, Field, Input, Modal, Textarea } from './ui'
 
 /** 在插件市场目录生成最小插件骨架（manifest + plugin.py + README），支持指定目标平台。 */
@@ -10,6 +10,7 @@ export default function PluginWizard(props: {
   onClose: () => void
   onCreated: () => void
 }) {
+  useLang()
   const { platforms, activePlatform } = usePlatform()
   const [id, setId] = useState('')
   const [name, setName] = useState('')
@@ -67,16 +68,16 @@ export default function PluginWizard(props: {
       <div className="muted hint" style={{ marginBottom: 8 }}>
         {t('pwiz.hint')}
       </div>
-      <Field label="plugin_id" hint="小写字母/数字/._-，3-49 位，例如 xhs.note.watch">
+      <Field label="plugin_id" hint={t('liveStd.k0007')}>
         <Input value={id} onChange={setId} placeholder="xhs.note.watch" />
       </Field>
-      <Field label="目标平台 (platform)" hint="决定该插件归属哪个平台的插件生态；选「全平台通用」则在所有平台下均可用">
+      <Field label={t('liveStd.k0006')} hint={t('liveStd.k0005')}>
         <select
           className="input"
           value={targetPlatform}
           onChange={(e) => setTargetPlatform(e.target.value)}
         >
-          <option value="global">🌐 全平台通用 (global)</option>
+          <option value="global">{t('liveStd.k0004')}</option>
           {platforms.map((p) => (
             <option key={p.platform_id} value={p.platform_id}>
               {p.icon} {p.name} ({p.platform_id})

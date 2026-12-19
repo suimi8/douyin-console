@@ -2,12 +2,15 @@
 //
 // 后端: GET/PATCH /api/comment_ai/config, POST /api/comment_ai/scan,
 //       POST /api/comment_ai/pending/{id}/resolve
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, assertOk, useAction, useQuery } from '../api'
 import { useAccount } from '../AccountContext'
+import { useAuth } from '../AuthContext'
+import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
 import { usePermissions } from '../hooks/usePermissions'
-import { useViewMode, SimpleGuideBox } from '../hooks/useViewMode'
+import { useViewMode } from '../hooks/useViewMode'
+import { HelpTipPopover } from '../components/HelpTip'
 import { t, useLang } from '../i18n'
 import {
   Async,
@@ -436,7 +439,7 @@ function TargetTable(props: {
       render: (r) => (
         <Row gap={6}>
           <Badge tone={r.enabled ? 'ok' : 'neutral'}>
-            {r.enabled ? '自动回复中' : '已暂停'}
+            {r.enabled ? t('opsEx.cai.statusOn') : t('opsEx.cai.statusPaused')}
           </Badge>
           {props.onToggle && r.aweme_id ? (
             <Button
@@ -445,7 +448,7 @@ function TargetTable(props: {
               disabled={props.busy}
               onClick={() => props.onToggle?.(r, !r.enabled)}
             >
-              {r.enabled ? '暂停' : '开启'}
+              {r.enabled ? t('opsEx.cai.btnPause') : t('opsEx.cai.btnEnable')}
             </Button>
           ) : null}
         </Row>
@@ -486,6 +489,7 @@ function TargetTable(props: {
 export default function CommentAI(props?: { embedded?: boolean }) {
   useLang()
   const { activeAccountId: accountId, activeAccount } = useAccount()
+  const { user } = useAuth()
   const { isAdmin } = usePermissions()
   const { showDetails } = useViewMode()
 
@@ -495,13 +499,26 @@ export default function CommentAI(props?: { embedded?: boolean }) {
     { enabled: !!accountId },
   )
 
-  const [commentFlow, setCommentFlow] = useState<'own' | 'other'>('own')
+  const draftKey = 'comment_ai.form'
+  const initDraft = useMemo(
+    () =>
+      readSessionDraft<{
+        commentFlow?: 'own' | 'other'
+        targetInput?: string
+        previewComment?: string
+        previewDesc?: string
+        editText?: string
+      }>(user?.id, draftKey, {}),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
+  const [commentFlow, setCommentFlow] = useState<'own' | 'other'>(initDraft.commentFlow === 'other' ? 'other' : 'own')
   const [step, setStep] = useState<CommentStep>('setup')
   const initStepAppliedRef = useRef(false)
-  const [targetInput, setTargetInput] = useState('')
+  const [targetInput, setTargetInput] = useState(initDraft.targetInput ?? '')
   const [confirmRealSend, setConfirmRealSend] = useState(false)
-  const [previewComment, setPreviewComment] = useState('')
-  const [previewDesc, setPreviewDesc] = useState('')
+  const [previewComment, setPreviewComment] = useState(initDraft.previewComment ?? '')
+  const [previewDesc, setPreviewDesc] = useState(initDraft.previewDesc ?? '')
   const [recognizedVideo, setRecognizedVideo] = useState<RecognizedVideoInfo | null>(null)
   const [switchMsg, setSwitchMsg] = useState('')
 
@@ -553,7 +570,39 @@ export default function CommentAI(props?: { embedded?: boolean }) {
   const [minCommentChars, setMinCommentChars] = useState('2')
   const [showSafety, setShowSafety] = useState(false)
   const [editRow, setEditRow] = useState<CaiJob | null>(null)
-  const [editText, setEditText] = useState('')
+  const [editText, setEditText] = useState(initDraft.editText ?? '')
+  const draftOwnerRef = useRef<string | undefined>(user?.id)
+  const skipDraftWriteRef = useRef(false)
+  useEffect(() => {
+    if (draftOwnerRef.current === user?.id) return
+    draftOwnerRef.current = user?.id
+    skipDraftWriteRef.current = true
+    const next = readSessionDraft<{
+      commentFlow?: 'own' | 'other'
+      targetInput?: string
+      previewComment?: string
+      previewDesc?: string
+      editText?: string
+    }>(user?.id, draftKey, {})
+    setCommentFlow(next.commentFlow === 'other' ? 'other' : 'own')
+    setTargetInput(next.targetInput ?? '')
+    setPreviewComment(next.previewComment ?? '')
+    setPreviewDesc(next.previewDesc ?? '')
+    setEditText(next.editText ?? '')
+  }, [user?.id])
+  useEffect(() => {
+    if (skipDraftWriteRef.current) {
+      skipDraftWriteRef.current = false
+      return
+    }
+    writeSessionDraft(user?.id, draftKey, {
+      commentFlow,
+      targetInput,
+      previewComment,
+      previewDesc,
+      editText,
+    })
+  }, [user?.id, commentFlow, targetInput, previewComment, previewDesc, editText])
 
   useEffect(() => {
     const c = q.data?.config
@@ -632,14 +681,14 @@ export default function CommentAI(props?: { embedded?: boolean }) {
       )
       const bad = (r.results ?? []).filter((it) => it.ok === false)
       if (bad.length > 0) {
-        throw new Error(bad.map((b) => `${b.path}: ${b.error || '更新失败'}`).join('; '))
+        throw new Error(bad.map((b) => `${b.path}: ${b.error || t('opsEx.cai.updateFail')}`).join('; '))
       }
       setSwitchMsg(label)
       toast.success(label)
       q.reload()
       return r
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err || '切换开关失败')
+      const msg = err instanceof Error ? err.message : String(err || t('opsEx.cai.toggleFail'))
       toast.error(msg)
       throw err
     }
@@ -656,14 +705,14 @@ export default function CommentAI(props?: { embedded?: boolean }) {
       `/api/comment_ai/targets/${encodeURIComponent(row.aweme_id || '')}/toggle`,
       { enabled: nextEnabled, desc: row.desc || '' },
     )
-    assertOk(r, '切换作品自动回复失败')
+    assertOk(r, t('opsEx.cai.toggleWorkFail'))
     q.reload()
     return r
   })
 
   const recognizeVideoAction = useAction(async (force = false) => {
     const target = previewDesc.trim()
-    if (!target) throw new Error('请先粘贴抖音视频链接、分享文案或 19 位视频 ID')
+    if (!target) throw new Error(t('opsEx.cai.needVideoUrl'))
     const r = await api.post<RecognizedVideoInfo>(
       '/api/comment_ai/recognize_video',
       {
@@ -674,7 +723,7 @@ export default function CommentAI(props?: { embedded?: boolean }) {
       undefined,
       45000,
     )
-    if (r.ok === false) throw new Error(r.error || '视频自动识别失败')
+    if (r.ok === false) throw new Error(r.error || t('opsEx.cai.recognizeFail'))
     setRecognizedVideo(r)
     return r
   })
@@ -694,14 +743,14 @@ export default function CommentAI(props?: { embedded?: boolean }) {
         aweme_desc: useCachedSummary || rawVideo,
         video_url: useCachedSummary ? '' : rawVideo,
         auto_recognize: !useCachedSummary && Boolean(rawVideo),
-        author: '网友',
+        author: t('opsEx.cai.defaultAuthor'),
         persona_override: persona.trim() ? persona.trim() : undefined,
         prompt_override: prompt.trim() ? prompt.trim() : undefined,
       },
       undefined,
       45000,
     )
-    if (r.ok === false) throw new Error(r.error || '预览生成失败')
+    if (r.ok === false) throw new Error(r.error || t('opsEx.cai.previewFail'))
     if (r.recognized_video && r.recognized_video.ok) {
       setRecognizedVideo(r.recognized_video)
     }
@@ -773,40 +822,40 @@ export default function CommentAI(props?: { embedded?: boolean }) {
     const wizardSteps: WizardStepDef<CommentStep>[] = [
       {
         id: 'setup',
-        title: '配置人设规则与 AI 试测',
-        desc: '核验账号与模型就绪状态，配置人设规则并试测 AI 回复贴合度',
+        title: t('opsEx.cai.s1Title'),
+        desc: t('opsEx.cai.s1Desc'),
         done: step1Done,
-        badge: previewAi.result?.ok ? '试测通过' : (cfg.llm_ready ? '模型就绪' : '待配置'),
+        badge: previewAi.result?.ok ? t('opsEx.cai.badgePreviewOk') : (cfg.llm_ready ? t('opsEx.cai.badgeLlmOk') : t('opsEx.cai.badgeSetup')),
       },
       {
         id: 'targets',
-        title: '发现并勾选监控作品',
-        desc: '拉取名下作品逐条启停监控，或手动指定待监控作品链接',
+        title: t('opsEx.cai.s2Title'),
+        desc: t('opsEx.cai.s2Desc'),
         done: step2Done,
-        badge: enabledTargetCount > 0 ? `监控 ${enabledTargetCount} 作品` : '待选作品',
-        lockReason: '请先在第 1 步确认账号、模型就绪并配置回复人设',
+        badge: enabledTargetCount > 0 ? t('opsEx.cai.badgeMonitorN', { n: enabledTargetCount }) : t('opsEx.cai.badgePickWork'),
+        lockReason: t('opsEx.cai.s2Lock'),
       },
       {
         id: 'review',
-        title: '扫描评论与人工审校',
-        desc: '立即扫描作品评论，审批、修改、发送或忽略 AI 生成回复',
+        title: t('opsEx.cai.s3Title'),
+        desc: t('opsEx.cai.s3Desc'),
         done: step3Done,
         badge:
           pendingCount > 0
-            ? `待审 ${pendingCount}`
+            ? t('opsEx.cai.badgePending', { n: pendingCount })
             : recentCount > 0
-              ? `已处理 ${recentCount}`
-              : '待扫描',
-        lockReason: '请先在第 2 步发现并启用至少 1 个监控作品',
+              ? t('opsEx.cai.badgeHandled', { n: recentCount })
+              : t('opsEx.cai.badgeToScan'),
+        lockReason: t('opsEx.cai.s3Lock'),
       },
       {
         id: 'publish',
-        title: '真发总闸与安全合规审计',
-        desc: '管控评论真实发送开关、审批策略、安全边界与拦截日志',
+        title: t('opsEx.cai.s4Title'),
+        desc: t('opsEx.cai.s4Desc'),
         unlocked: step1Done && enabledTargetCount > 0,
         done: step4Done,
-        badge: d.can_publish ? '真发已开' : '安全演练',
-        lockReason: '请先在第 1 步完成人设配置并在第 2 步启用至少 1 个监控作品',
+        badge: d.can_publish ? t('opsEx.cai.badgeLiveOn') : t('opsEx.cai.badgeDryRun'),
+        lockReason: t('opsEx.cai.s4Lock'),
       },
     ]
 
@@ -818,116 +867,92 @@ export default function CommentAI(props?: { embedded?: boolean }) {
       <div className="wiz-shell" style={{ width: '100%' }}>
         {showDetails ? (
           <>
-            {/* 紧凑顶部状态头 */}
-            <div className="plugin-workbench-card" style={{ padding: '14px 18px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: 22 }}>💬</span>
-                    <h2 style={{ margin: 0, fontSize: 17, fontWeight: 800, color: 'var(--fg)' }}>
-                      评论区 AI 智能互动机器人 (AI 获客与自动回复)
-                    </h2>
-                    <span className="plugin-tag-pill">
-                      官方插件 · comment.ai.bot
-                    </span>
-                    {cfg.llm_ready ? (
-                      <span style={{
-                        padding: '2px 10px',
-                        borderRadius: 6,
-                        fontSize: 12,
-                        fontWeight: 600,
-                        background: 'rgba(16, 185, 129, 0.15)',
-                        color: '#059669',
-                        border: '1px solid rgba(16, 185, 129, 0.3)',
-                      }}>
-                        🟢 DeepSeek/LLM 驱动就绪
-                      </span>
-                    ) : (
-                      <span style={{
-                        padding: '2px 10px',
-                        borderRadius: 6,
-                        fontSize: 12,
-                        fontWeight: 600,
-                        background: 'rgba(239, 68, 68, 0.12)',
-                        color: '#ef4444',
-                        border: '1px solid rgba(239, 68, 68, 0.25)',
-                      }}>
-                        🔴 LLM 模型未就绪
-                      </span>
-                    )}
-                    <span style={{
-                      padding: '2px 10px',
-                      borderRadius: 6,
-                      fontSize: 12,
-                      fontWeight: 600,
-                      background: d.can_publish ? 'rgba(59, 130, 246, 0.12)' : 'rgba(245, 158, 11, 0.12)',
-                      color: d.can_publish ? '#2563eb' : '#d97706',
-                    }}>
-                      {d.can_publish ? '🚀 真发已开启' : '🛡️ 安全演练模式'}
-                    </span>
-                  </div>
-                  <p style={{ margin: '6px 0 0', fontSize: 12.5, color: 'var(--fg2)', lineHeight: 1.45 }}>
-                    按顺序完成「人设试测 → 勾选监控作品 → 扫描审校 → 真发总闸」，实现紧扣网友评论的拟人化自动回复
-                  </p>
-                </div>
-
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <Button size="sm" kind="ghost" busy={q.loading} onClick={q.reload}>
-                    🔄 {t('cai.btn.refresh')}
-                  </Button>
-                </div>
+            {/* 极简单行状态条（状态徽章 + 刷新按钮，避免与外层套件头重复堆叠） */}
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 8,
+                padding: '8px 14px',
+                borderRadius: 10,
+                background: 'var(--bg2)',
+                border: '1px solid var(--line)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Badge tone={cfg.llm_ready ? 'ok' : 'bad'}>
+                  {cfg.llm_ready ? t('opsEx.cai.llmReady') : t('opsEx.cai.llmUnready')}
+                </Badge>
+                <Badge tone={d.can_publish ? 'info' : 'warn'}>
+                  {d.can_publish ? t('opsEx.cai.pubOn') : t('opsEx.cai.pubDry')}
+                </Badge>
+                <Badge tone="neutral">
+                  {t('opsEx.cai.accPrefix', { name: String(activeAccount?.nickname || activeAccount?.label || t('opsEx.cai.boundAcc')) })}
+                </Badge>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <HelpTipPopover
+                  size="sm"
+                  title={t('opsEx.cai.helpTitle')}
+                  items={[t('opsEx.cai.help1'), t('opsEx.cai.help2'), t('opsEx.cai.help3')]}
+                />
+                <Button size="sm" kind="ghost" busy={q.loading} onClick={q.reload}>
+                  🔄 {t('cai.btn.refresh')}
+                </Button>
               </div>
             </div>
 
-            {/* 紧凑 5 栏核心运行指标条 */}
-            <div className="plugin-stat-grid">
-              <div className="plugin-stat-card" style={{ padding: '12px 14px' }}>
-                <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 2 }}>⏳ 待审待确认回复</div>
-                <div style={{ fontSize: 22, fontWeight: 800, color: '#f59e0b' }}>
+            {/* 紧凑 5 列核心运行指标条（equal-5 消除 4+1 孤儿卡） */}
+            <div className="grid equal-5" style={{ gap: 10 }}>
+              <div className="plugin-stat-card" style={{ padding: '10px 12px' }}>
+                <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 2 }}>{t('opsEx.cai.kpiPending')}</div>
+                <div style={{ fontSize: 20, fontWeight: 800, color: '#f59e0b' }}>
                   {stats.pending ?? 0}
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--fg3)', marginTop: 2 }}>
-                  需人工确认后发表
+                  {t('opsEx.cai.kpiPendingSub')}
                 </div>
               </div>
 
-              <div className="plugin-stat-card" style={{ padding: '12px 14px' }}>
-                <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 2 }}>📝 已生成草稿</div>
-                <div style={{ fontSize: 22, fontWeight: 800, color: '#3b82f6' }}>
+              <div className="plugin-stat-card" style={{ padding: '10px 12px' }}>
+                <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 2 }}>{t('opsEx.cai.kpiDrafts')}</div>
+                <div style={{ fontSize: 20, fontWeight: 800, color: '#3b82f6' }}>
                   {stats.draft ?? 0}
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--fg3)', marginTop: 2 }}>
-                  AI 拟定评论草稿
+                  {t('opsEx.cai.kpiDraftsSub')}
                 </div>
               </div>
 
-              <div className="plugin-stat-card" style={{ padding: '12px 14px' }}>
-                <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 2 }}>✅ 已成功发送</div>
-                <div style={{ fontSize: 22, fontWeight: 800, color: '#10b981' }}>
+              <div className="plugin-stat-card" style={{ padding: '10px 12px' }}>
+                <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 2 }}>{t('opsEx.cai.kpiSent')}</div>
+                <div style={{ fontSize: 20, fontWeight: 800, color: '#10b981' }}>
                   {stats.sent ?? 0}
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--fg3)', marginTop: 2 }}>
-                  已发表至抖音评论区
+                  {t('opsEx.cai.kpiSentSub')}
                 </div>
               </div>
 
-              <div className="plugin-stat-card" style={{ padding: '12px 14px' }}>
-                <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 2 }}>❌ 异常与失败</div>
-                <div style={{ fontSize: 22, fontWeight: 800, color: '#ef4444' }}>
+              <div className="plugin-stat-card" style={{ padding: '10px 12px' }}>
+                <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 2 }}>{t('opsEx.cai.kpiFailed')}</div>
+                <div style={{ fontSize: 20, fontWeight: 800, color: '#ef4444' }}>
                   {stats.failed ?? 0}
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--fg3)', marginTop: 2 }}>
-                  网络或频率安全拦截
+                  {t('opsEx.cai.kpiFailedSub')}
                 </div>
               </div>
 
-              <div className="plugin-stat-card" style={{ padding: '12px 14px' }}>
-                <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 2 }}>🛡️ 敏感词跳过</div>
-                <div style={{ fontSize: 22, fontWeight: 800, color: '#8b5cf6' }}>
+              <div className="plugin-stat-card" style={{ padding: '10px 12px' }}>
+                <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 2 }}>{t('opsEx.cai.kpiSkipped')}</div>
+                <div style={{ fontSize: 20, fontWeight: 800, color: '#8b5cf6' }}>
                   {stats.skipped ?? 0}
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--fg3)', marginTop: 2 }}>
-                  命中黑名单安全跳过
+                  {t('opsEx.cai.kpiSkippedSub')}
                 </div>
               </div>
             </div>
@@ -935,27 +960,32 @@ export default function CommentAI(props?: { embedded?: boolean }) {
         ) : (
           <div className="simple-kpi-strip">
             <div className="simple-kpi-item">
-              <span>当前抖音号</span>
-              <strong>{String(activeAccount?.label || activeAccount?.nickname || '已绑定账号')}</strong>
+              <span>{t('opsEx.cai.simpleAcc')}</span>
+              <strong>{String(activeAccount?.label || activeAccount?.nickname || t('opsEx.cai.boundAcc'))}</strong>
             </div>
             <div className="simple-kpi-item">
-              <span>监控作品</span>
-              <strong>{enabledTargetCount} 个</strong>
+              <span>{t('opsEx.cai.simpleMon')}</span>
+              <strong>{t('opsEx.cai.countUnitGe', { n: enabledTargetCount })}</strong>
             </div>
             <div className="simple-kpi-item">
-              <span>待审核回复</span>
-              <strong>{stats.pending ?? 0} 条</strong>
+              <span>{t('opsEx.cai.simplePending')}</span>
+              <strong>{t('opsEx.cai.countUnitTiao', { n: stats.pending ?? 0 })}</strong>
             </div>
             <div className="simple-kpi-item">
-              <span>已成功回复</span>
-              <strong>{stats.sent ?? 0} 条</strong>
+              <span>{t('opsEx.cai.simpleSent')}</span>
+              <strong>{t('opsEx.cai.countUnitTiao', { n: stats.sent ?? 0 })}</strong>
             </div>
             <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
+              <HelpTipPopover
+                size="sm"
+                title={t('opsEx.cai.simpleGuideTitle')}
+                items={[t('opsEx.cai.sg1'), t('opsEx.cai.sg2'), t('opsEx.cai.sg3'), t('opsEx.cai.sg4')]}
+              />
               <Badge tone={d.can_publish ? 'ok' : 'warn'}>
-                {d.can_publish ? '🟢 自动回复已开启' : '🧪 演练预览模式'}
+                {d.can_publish ? t('opsEx.cai.simpleLiveOn') : t('opsEx.cai.simpleDry')}
               </Badge>
               <Button size="sm" kind="ghost" busy={q.loading} onClick={q.reload}>
-                🔄 刷新
+                {t('opsEx.cai.refreshBtn')}
               </Button>
             </div>
           </div>
@@ -986,11 +1016,11 @@ export default function CommentAI(props?: { embedded?: boolean }) {
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <span style={{ fontSize: 15, fontWeight: 800 }}>🏠 回复自己作品评论（博主视角）</span>
-              <Badge tone={commentFlow === 'own' ? 'info' : 'neutral'}>4 步自动监控回复</Badge>
+              <span style={{ fontSize: 15, fontWeight: 800 }}>{t('opsEx.cai.flowOwnTitle')}</span>
+              <Badge tone={commentFlow === 'own' ? 'info' : 'neutral'}>{t('opsEx.cai.flowOwnBadge')}</Badge>
             </div>
             <span style={{ fontSize: 12.5, color: 'var(--fg2)' }}>
-              监控自己发布的抖音作品，按博主口吻紧扣网友留言自动生成草稿或直接回复
+              {t('opsEx.cai.flowOwnDesc')}
             </span>
           </button>
 
@@ -1011,11 +1041,11 @@ export default function CommentAI(props?: { embedded?: boolean }) {
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <span style={{ fontSize: 15, fontWeight: 800 }}>🎬 评论他人视频（观众视角）</span>
-              <Badge tone={commentFlow === 'other' ? 'info' : 'neutral'}>3 步识图自动发评</Badge>
+              <span style={{ fontSize: 15, fontWeight: 800 }}>{t('opsEx.cai.flowOtherTitle')}</span>
+              <Badge tone={commentFlow === 'other' ? 'info' : 'neutral'}>{t('opsEx.cai.flowOtherBadge')}</Badge>
             </div>
             <span style={{ fontSize: 12.5, color: 'var(--fg2)' }}>
-              粘贴他人视频链接或搜全网视频 → 自动识别画面/标题/热评 → 围绕提示词或话术批量发评
+              {t('opsEx.cai.flowOtherDesc')}
             </span>
           </button>
         </div>
@@ -1038,7 +1068,7 @@ export default function CommentAI(props?: { embedded?: boolean }) {
           <>
         {/* 4 步顺序向导导航条（仅用于自己作品评论自动回复） */}
         <StepWizardBar
-          title="回复自己作品评论 · 4 步向导（博主视角）"
+          title={t('opsEx.cai.wizTitle')}
           steps={wizardSteps}
           activeId={step}
           onChange={setStep}
@@ -1047,31 +1077,6 @@ export default function CommentAI(props?: { embedded?: boolean }) {
         {/* ======================================================== 第 1 步：配置人设规则与 AI 试测 ======================================================== */}
         {step === 'setup' && (
           <div className="wiz-panel-stage">
-            <SimpleGuideBox
-              step={1}
-              title="告诉 AI 用什么语气回复网友评论"
-              summary="简单写下你的身份和回复风格，在下方输入一句模拟评论试试效果，满意后点保存进入下一步。"
-            />
-            {showDetails && (
-              <StepStageBanner
-                stepNumber={1}
-                title="配置人设规则与 AI 试测"
-                subtitle="确认托管账号与 LLM 模型就绪，设定回复人设、关键词过滤与频控上限，并实时预览回复贴合度"
-                actions={
-                  <Row gap={8}>
-                    {save.result ? (
-                      <Badge tone="ok">
-                        {t('cai.saved', { n: save.result.changed?.length ?? 0 })}
-                      </Badge>
-                    ) : null}
-                    <Button kind="primary" size="sm" busy={save.busy} onClick={() => void save.run()}>
-                      {t('cai.btn.save')}
-                    </Button>
-                  </Row>
-                }
-              />
-            )}
-
             {/* 账号与模型就绪检查条 */}
             <div
               style={{
@@ -1079,7 +1084,7 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                 gap: 10,
                 flexWrap: 'wrap',
                 alignItems: 'center',
-                padding: '10px 14px',
+                padding: '8px 14px',
                 borderRadius: 10,
                 background: 'var(--bg2)',
                 border: '1px solid var(--line)',
@@ -1088,32 +1093,39 @@ export default function CommentAI(props?: { embedded?: boolean }) {
             >
               <Badge tone={accountId ? 'ok' : 'bad'}>
                 {accountId
-                  ? (showDetails ? `✅ 账号就绪 (${accountId})` : `✅ 抖音号已就绪`)
-                  : '❌ 未绑定账号'}
+                  ? t('opsEx.cai.accReady', { name: String(activeAccount?.nickname || activeAccount?.label || t('opsEx.cai.simpleAcc')) })
+                  : t('opsEx.cai.accNone')}
               </Badge>
               <Badge tone={cfg.llm_ready ? 'ok' : 'bad'}>
-                {cfg.llm_ready ? '🟢 AI 助手已就绪' : '🔴 AI 模型暂未就绪'}
+                {cfg.llm_ready ? t('opsEx.cai.aiReady') : t('opsEx.cai.aiUnready')}
               </Badge>
               <Badge tone={Boolean((persona || '').trim() || (prompt || '').trim()) ? 'ok' : 'warn'}>
                 {Boolean((persona || '').trim() || (prompt || '').trim())
-                  ? '✅ 回复风格已设置'
-                  : '⚠️ 请填写回复风格说明'}
+                  ? t('opsEx.cai.styleReady')
+                  : t('opsEx.cai.styleNeed')}
               </Badge>
             </div>
 
             {/* 人设、提示词与频控参数配置 */}
             <Card
-              title={showDetails ? t('cai.config.title') : '设置 AI 回复风格'}
-              subtitle={showDetails ? t('cai.config.subtitle') : '说明你是做什么的、希望用什么语气和网友聊天'}
+              title={showDetails ? t('cai.config.title') : t('opsEx.cai.cfgSimpleTitle')}
+              subtitle={showDetails ? t('opsEx.cai.cfgProSub') : t('opsEx.cai.cfgSimpleSub')}
               actions={
-                <Button kind="primary" size="sm" busy={save.busy} onClick={() => void save.run()}>
-                  {t('cai.btn.save')}
-                </Button>
+                <Row gap={8}>
+                  {save.result ? (
+                    <Badge tone="ok">
+                      {t('cai.saved', { n: save.result.changed?.length ?? 0 })}
+                    </Badge>
+                  ) : null}
+                  <Button kind="primary" size="sm" busy={save.busy} onClick={() => void save.run()}>
+                    {t('cai.btn.save')}
+                  </Button>
+                </Row>
               }
             >
               {save.error ? <ErrorBox error={save.error} /> : null}
 
-              <Field label={showDetails ? t('cai.field.persona') : '回复人设与语气'} hint={showDetails ? t('cai.field.persona_hint') : '例如：热情专业、说话自然亲切，像朋友一样解答网友问题'}>
+              <Field label={showDetails ? t('cai.field.persona') : t('opsEx.cai.personaSimpleLbl')} hint={showDetails ? t('cai.field.persona_hint') : t('opsEx.cai.personaSimpleHint')}>
                 <Textarea
                   value={persona}
                   onChange={setPersona}
@@ -1123,7 +1135,7 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                 />
               </Field>
 
-              <Field label={showDetails ? t('cai.field.prompt') : '回复要求与引流提醒（可选）'} hint={showDetails ? t('cai.field.prompt_hint') : '例如：遇到询问价格或合作的评论，礼貌引导对方私信详聊'}>
+              <Field label={showDetails ? t('cai.field.prompt') : t('opsEx.cai.promptSimpleLbl')} hint={showDetails ? t('cai.field.prompt_hint') : t('opsEx.cai.promptSimpleHint')}>
                 <Textarea
                   value={prompt}
                   onChange={setPrompt}
@@ -1244,17 +1256,25 @@ export default function CommentAI(props?: { embedded?: boolean }) {
 
             {/* 自己作品评论回复试测（纯博主视角；评论他人视频请走独立「评论他人视频」流程） */}
             <Card
-              title="🧪 自己作品评论回复试测（博主视角）"
-              subtitle="验证 AI 以真人博主口吻紧扣网友原评论自然回复 · 仅预览绝不外发"
+              title={
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <span>{t('opsEx.cai.testTitle')}</span>
+                  <HelpTipPopover
+                    size="sm"
+                    title={t('opsEx.cai.testTipTitle')}
+                    content={t('opsEx.cai.testTipContent')}
+                  />
+                </span>
+              }
               actions={
                 <Button size="sm" kind="ghost" onClick={() => setCommentFlow('other')}>
-                  🎬 想去评论别人的视频？切到独立流程 →
+                  {t('opsEx.cai.switchToOther')}
                 </Button>
               }
             >
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 10, alignItems: 'end' }}>
-                  <Field label="① 我的作品链接 / ID 或标题文案（可选，贴链接自动识别）">
+                  <Field label={t('opsEx.cai.testField1')}>
                     <div style={{ display: 'flex', gap: 6 }}>
                       <input
                         type="text"
@@ -1266,7 +1286,7 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                           setRecognizedVideo(null)
                           recognizeVideoAction.clear()
                         }}
-                        placeholder="粘贴自己作品链接/ID，或直接输入作品文案（如：周末自驾露营装备分享）"
+                        placeholder={t('opsEx.cai.testField1Ph')}
                       />
                       <Button
                         size="sm"
@@ -1275,11 +1295,11 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                         disabled={!previewDesc.trim() || previewAi.busy}
                         onClick={() => void recognizeVideoAction.run(false)}
                       >
-                        {recognizeVideoAction.busy ? '识别中...' : '🔍 自动识别'}
+                        {recognizeVideoAction.busy ? t('opsEx.cai.recognizing') : t('opsEx.cai.autoRecognize')}
                       </Button>
                     </div>
                   </Field>
-                  <Field label="② 网友在我作品下留的评论原文（必填）">
+                  <Field label={t('opsEx.cai.testField2')}>
                     <input
                       type="text"
                       className="plugin-search-input"
@@ -1289,7 +1309,7 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && previewComment.trim()) void previewAi.run()
                       }}
-                      placeholder="例如：请问你视频里那个折叠椅承重多少、收纳后多重呀？"
+                      placeholder={t('opsEx.cai.testField2Ph')}
                     />
                   </Field>
                 </div>
@@ -1327,20 +1347,20 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                     )}
                     <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <strong>📹 已识别我的作品内容</strong>
+                        <strong>{t('opsEx.cai.recognizedHeader')}</strong>
                         {(recognizedVideo.signals ?? []).map((sig) => (
                           <Badge key={sig} tone="ok">{sig}</Badge>
                         ))}
                       </div>
                       {recognizedVideo.visual_summary && (
                         <div>
-                          <strong>👁️ 画面识别：</strong>
+                          <strong>{t('opsEx.cai.visualLabel')}</strong>
                           <span>{recognizedVideo.visual_summary}</span>
                         </div>
                       )}
                       {recognizedVideo.title && (
                         <div className="hint">
-                          <strong>📝 作品标题：</strong>
+                          <strong>{t('opsEx.cai.captionLabel')}</strong>
                           {recognizedVideo.title}
                         </div>
                       )}
@@ -1348,10 +1368,7 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                   </div>
                 )}
 
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                  <span className="hint" style={{ fontSize: 12 }}>
-                    提示：模拟网友在你自己作品下留言，验证 AI 是否像真人博主一样紧扣原评论直接回复。
-                  </span>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                   <Button
                     size="sm"
                     kind="primary"
@@ -1359,7 +1376,7 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                     disabled={!previewComment.trim()}
                     onClick={() => void previewAi.run()}
                   >
-                    生成自己作品回复预览
+                    {t('opsEx.cai.genPreviewBtn')}
                   </Button>
                 </div>
 
@@ -1377,8 +1394,8 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
                       <div>
-                        <strong>↩️ 博主视角回复（回自己作品网友）：</strong>
-                        {previewAi.result.reply || '（命中安全边界，按策略跳过回复）'}
+                        <strong>{t('opsEx.cai.replyPreviewHdr')}</strong>
+                        {previewAi.result.reply || t('opsEx.cai.replySkipped')}
                       </div>
                       <Button
                         size="sm"
@@ -1386,11 +1403,11 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                         busy={previewAi.busy}
                         onClick={() => void previewAi.run()}
                       >
-                        🔄 换一条说法
+                        {t('opsEx.cai.tryAnother')}
                       </Button>
                     </div>
                     <div className="hint" style={{ fontSize: 11.5, marginTop: 4 }}>
-                      模型：{previewAi.result.model || '—'} · 紧扣原评论：「{previewAi.result.grounded_in}」
+                      {t('opsEx.cai.groundedMeta', { model: previewAi.result.model || '—', text: previewAi.result.grounded_in })}
                     </div>
                   </div>
                 )}
@@ -1401,8 +1418,8 @@ export default function CommentAI(props?: { embedded?: boolean }) {
               steps={wizardSteps}
               activeId={step}
               onChange={setStep}
-              pendingHint="请先确认账号及 LLM 模型就绪，并填写回复人设或系统提示词"
-              readyHint="人设与规则配置已就绪，可前往第 2 步勾选监控作品"
+              pendingHint={t('opsEx.cai.pend1')}
+              readyHint={t('opsEx.cai.ready1')}
             />
           </div>
         )}
@@ -1410,20 +1427,15 @@ export default function CommentAI(props?: { embedded?: boolean }) {
         {/* ======================================================== 第 2 步：发现并勾选监控作品 ======================================================== */}
         {step === 'targets' && (
           <div className="wiz-panel-stage">
-            <SimpleGuideBox
-              step={2}
-              title="勾选需要开启 AI 自动回复的作品"
-              summary="点「发现我的作品」拉出自己的视频列表，把想自动回复的作品点「开启」即可；也可以粘贴任意抖音作品链接。"
-            />
             {showDetails && (
               <StepStageBanner
                 stepNumber={2}
-                title="发现并勾选监控作品"
-                subtitle="一键拉取名下最新作品并逐条开关 AI 自动回复，或手动输入目标作品链接 / aweme_id"
+                title={t('opsEx.cai.s2Title')}
+                subtitle={t('opsEx.cai.s2Sub')}
                 actions={
                   <Row gap={8}>
                     <Button size="sm" kind="default" busy={discoverOwn.busy} onClick={() => void discoverOwn.run()}>
-                      {discoverOwn.busy ? '拉取作品中...' : '🔍 发现我的作品'}
+                      {discoverOwn.busy ? t('opsEx.cai.discoverBusy') : t('opsEx.cai.discoverBtn')}
                     </Button>
                     <Button size="sm" kind="primary" busy={save.busy} onClick={() => void save.run()}>
                       {t('cai.btn.save')}
@@ -1435,7 +1447,7 @@ export default function CommentAI(props?: { embedded?: boolean }) {
 
             {discoverOwn.result && (
               <div style={{ fontSize: 12.5, color: '#059669', fontWeight: 600, padding: '8px 12px', borderRadius: 8, background: 'rgba(16, 185, 129, 0.08)', border: '1px solid rgba(16, 185, 129, 0.25)' }}>
-                ✅ 已拉取并同步自己名下 {discoverOwn.result.discovered ?? 0} 个最新作品到自动回复清单
+                {t('opsEx.cai.discoveredOk', { n: discoverOwn.result.discovered ?? 0 })}
               </div>
             )}
             {discoverOwn.error && <ErrorBox error={discoverOwn.error} />}
@@ -1443,13 +1455,13 @@ export default function CommentAI(props?: { embedded?: boolean }) {
 
             {/* 我的作品监控清单 */}
             <Card
-              title={`🎯 我的作品自动回复清单 (${d.targets?.length ?? 0} 个 · 已启用 ${enabledTargetCount} 个)`}
-              subtitle="支持单独开启或暂停某条作品的 AI 自动回复"
+              title={t('opsEx.cai.listTitle', { total: d.targets?.length ?? 0, enabled: enabledTargetCount })}
+              subtitle={t('opsEx.cai.listSub')}
               actions={
                 <Row gap={8}>
                   {!showDetails && (
                     <Button size="sm" kind="primary" busy={discoverOwn.busy} onClick={() => void discoverOwn.run()}>
-                      {discoverOwn.busy ? '拉取中...' : '🔍 发现我的作品'}
+                      {discoverOwn.busy ? t('opsEx.cai.fetchingShort') : t('opsEx.cai.discoverBtn')}
                     </Button>
                   )}
                   <Toggle
@@ -1472,12 +1484,12 @@ export default function CommentAI(props?: { embedded?: boolean }) {
 
             {/* 手动指定目标作品与快速直达 */}
             <Card
-              title={showDetails ? '📌 手动指定目标作品与快捷抓取' : '📌 粘贴单个视频链接直接抓取'}
-              subtitle={showDetails ? '粘贴任意作品分享链接或 19 位 aweme_id 立即定向扫描，或在下方保存长期监控作品列表' : '粘贴你想自动回复评论的抖音作品链接，点击抓取即可查看评论'}
+              title={showDetails ? t('opsEx.cai.manualProTitle') : t('opsEx.cai.manualSimpleTitle')}
+              subtitle={showDetails ? t('opsEx.cai.manualProSub') : t('opsEx.cai.manualSimpleSub')}
               actions={
                 showDetails ? (
                   <Button size="sm" kind="primary" busy={save.busy} onClick={() => void save.run()}>
-                    保存监控列表
+                    {t('opsEx.cai.saveListBtn')}
                   </Button>
                 ) : undefined
               }
@@ -1492,7 +1504,7 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') void handleStartTargetScan()
                     }}
-                    placeholder={showDetails ? '输入目标作品链接 (如 https://v.douyin.com/AEH6WRNl4F8/) 或 19 位 aweme_id 进行精准评论抓取与 AI 互动...' : '粘贴抖音视频分享链接...'}
+                    placeholder={showDetails ? t('opsEx.cai.manualProPh') : t('opsEx.cai.manualSimplePh')}
                     disabled={scan.busy}
                   />
                   <button
@@ -1501,14 +1513,14 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                     disabled={scan.busy || !targetInput.trim()}
                     onClick={handleStartTargetScan}
                   >
-                    {scan.busy ? '⏳ 正在抓取分析...' : '⚡ 抓取并前往审校'}
+                    {scan.busy ? t('opsEx.cai.scanBusy') : t('opsEx.cai.scanAndReview')}
                   </button>
                 </div>
 
                 {/* 快捷指定测试作品芯片 */}
                 {showDetails && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
-                    <span style={{ fontWeight: 700, color: 'var(--fg2)' }}>📌 快速指定作品:</span>
+                    <span style={{ fontWeight: 700, color: 'var(--fg2)' }}>{t('opsEx.cai.quickPick')}</span>
                     <div
                       onClick={() => setTargetInput('https://v.douyin.com/AEH6WRNl4F8/')}
                       style={{
@@ -1523,9 +1535,9 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                         color: 'var(--accent)',
                         fontWeight: 600,
                       }}
-                      title="点击快速填入测试视频链接"
+                      title={t('opsEx.cai.sampleTitle')}
                     >
-                      🎬 一口气看完网游假土豪 (AEH6WRNl4F8)
+                      {t('opsEx.cai.sampleLabel')}
                     </div>
                     {d.targets && d.targets.slice(0, 3).map((tg) => (
                       <div
@@ -1568,8 +1580,8 @@ export default function CommentAI(props?: { embedded?: boolean }) {
               steps={wizardSteps}
               activeId={step}
               onChange={setStep}
-              pendingHint="请先点击「发现我的作品」并开启至少 1 个监控作品，或在上方保存长期监控目标"
-              readyHint={`已启用 ${enabledTargetCount} 个监控作品，可前往第 3 步扫描评论与人工审校`}
+              pendingHint={t('opsEx.cai.pend2')}
+              readyHint={t('opsEx.cai.ready2', { n: enabledTargetCount })}
             />
           </div>
         )}
@@ -1577,19 +1589,14 @@ export default function CommentAI(props?: { embedded?: boolean }) {
         {/* ======================================================== 第 3 步：扫描评论与人工审校 ======================================================== */}
         {step === 'review' && (
           <div className="wiz-panel-stage">
-            <SimpleGuideBox
-              step={3}
-              title="扫描新评论并检查 AI 生成的回复"
-              summary="点击「立即扫描新评论」，觉得 AI 写得合适就点「发送」，想调整可以点「编辑」，不需要回就点「忽略」。"
-            />
             {showDetails && (
               <StepStageBanner
                 stepNumber={3}
-                title="扫描评论与人工审校"
-                subtitle="立即触发监控作品评论扫描，逐条审批、编辑、发送或忽略 AI 生成的评论回复"
+                title={t('opsEx.cai.s3Title')}
+                subtitle={t('opsEx.cai.s3Sub')}
                 actions={
                   <Button size="sm" kind="primary" busy={scan.busy} onClick={() => void scan.run()}>
-                    {scan.busy ? '正在全量扫描...' : '⚡ 立即全量扫描作品'}
+                    {scan.busy ? t('opsEx.cai.fullScanBusy') : t('opsEx.cai.fullScanBtn')}
                   </Button>
                 }
               />
@@ -1597,8 +1604,8 @@ export default function CommentAI(props?: { embedded?: boolean }) {
 
             {/* 手动扫描触发栏 */}
             <Card
-              title={showDetails ? '⚡ 手动触发评论扫描' : '⚡ 拉取作品最新评论'}
-              subtitle={showDetails ? '可全量扫描已启用的监控作品，或输入单条作品链接/aweme_id 进行定向抓取' : '点右侧按钮扫描已开启的作品评论'}
+              title={showDetails ? t('opsEx.cai.scanCardPro') : t('opsEx.cai.scanCardSimple')}
+              subtitle={showDetails ? t('opsEx.cai.scanCardProSub') : t('opsEx.cai.scanCardSimpleSub')}
             >
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -1613,7 +1620,7 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') void handleStartTargetScan()
                         }}
-                        placeholder="可选：输入单个作品链接或 19 位 aweme_id 精准扫描..."
+                        placeholder={t('opsEx.cai.singleScanPh')}
                         disabled={scan.busy}
                       />
                       <Button
@@ -1623,7 +1630,7 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                         disabled={!targetInput.trim()}
                         onClick={() => void handleStartTargetScan()}
                       >
-                        精准扫描单作品
+                        {t('opsEx.cai.singleScanBtn')}
                       </Button>
                     </>
                   )}
@@ -1633,7 +1640,7 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                     busy={scan.busy}
                     onClick={() => void scan.run()}
                   >
-                    {scan.busy ? '扫描中...' : (showDetails ? '⚡ 立即全量扫描作品' : '⚡ 立即扫描新评论')}
+                    {scan.busy ? t('opsEx.cai.scanning') : (showDetails ? t('opsEx.cai.fullScanBtn') : t('opsEx.cai.scanNewSimple'))}
                   </Button>
                 </div>
 
@@ -1656,8 +1663,8 @@ export default function CommentAI(props?: { embedded?: boolean }) {
             {/* 待审队列 */}
             {d.pending && d.pending.length > 0 && (
               <Card
-                title={`⏳ 待审互动队列 (${d.pending.length})`}
-                subtitle="点击发送即可把回复发表到抖音评论区"
+                title={t('opsEx.cai.pendingQueueTitle', { n: d.pending.length })}
+                subtitle={t('opsEx.cai.pendingQueueSub')}
               >
                 {resolve.error ? <ErrorBox error={resolve.error} /> : null}
                 <JobTable
@@ -1675,8 +1682,8 @@ export default function CommentAI(props?: { embedded?: boolean }) {
             {/* 草稿箱 */}
             {d.drafts && d.drafts.length > 0 && (
               <Card
-                title={`📝 待发草稿箱 (${d.drafts.length})`}
-                subtitle="AI 生成的回复草稿，确认后可直接发送"
+                title={t('opsEx.cai.draftBoxTitle', { n: d.drafts.length })}
+                subtitle={t('opsEx.cai.draftBoxSub')}
               >
                 {resolve.error ? <ErrorBox error={resolve.error} /> : null}
                 <JobTable
@@ -1693,8 +1700,8 @@ export default function CommentAI(props?: { embedded?: boolean }) {
 
             {/* 最近记录 */}
             <Card
-              title={`🕒 最近评论互动与处理记录 (${d.recent?.length ?? 0})`}
-              subtitle={showDetails ? '展示最近捕获的评论、AI 回复内容、发送状态与模型消耗' : '展示最近已处理的评论与 AI 回复记录'}
+              title={t('opsEx.cai.recentTitle', { n: d.recent?.length ?? 0 })}
+              subtitle={showDetails ? t('opsEx.cai.recentProSub') : t('opsEx.cai.recentSimpleSub')}
             >
               <RecentTable rows={d.recent ?? []} simple={!showDetails} />
             </Card>
@@ -1702,9 +1709,9 @@ export default function CommentAI(props?: { embedded?: boolean }) {
             {pendingCount === 0 && draftsCount === 0 && recentCount === 0 && (
               <div className="plugin-empty-box">
                 <span style={{ fontSize: 40 }}>🔍</span>
-                <strong style={{ fontSize: 16, color: 'var(--fg)' }}>暂无评论互动处理记录</strong>
+                <strong style={{ fontSize: 16, color: 'var(--fg)' }}>{t('opsEx.cai.recentEmptyTitle')}</strong>
                 <span style={{ fontSize: 13, color: 'var(--fg2)', maxWidth: 500 }}>
-                  点击上方【⚡ 立即全量扫描作品】或输入单条作品链接，立即拉取最新评论并生成 AI 回复草稿。
+                  {t('opsEx.cai.recentEmptyHint')}
                 </span>
               </div>
             )}
@@ -1713,8 +1720,8 @@ export default function CommentAI(props?: { embedded?: boolean }) {
               steps={wizardSteps}
               activeId={step}
               onChange={setStep}
-              pendingHint="点击上方「立即全量扫描作品」拉取评论并生成 AI 拟人回复"
-              readyHint="评论扫描与审校已就绪，可前往第 4 步管理真发总闸与安全合规"
+              pendingHint={t('opsEx.cai.pend3')}
+              readyHint={t('opsEx.cai.ready3')}
             />
           </div>
         )}
@@ -1722,21 +1729,16 @@ export default function CommentAI(props?: { embedded?: boolean }) {
         {/* ======================================================== 第 4 步：真发总闸与安全合规审计 ======================================================== */}
         {step === 'publish' && (
           <div className="wiz-panel-stage">
-            <SimpleGuideBox
-              step={4}
-              title="开启自动回复开关"
-              summary="打开下方开关并点击保存，系统就会自动帮你的作品回复新评论；随时可以关闭或切回人工审核。"
-            />
             {showDetails && (
               <StepStageBanner
                 stepNumber={4}
-                title="真发总闸与安全合规审计"
-                subtitle="实时管控评论真实发布开关、自动回复总闸与人工审核模式，审计风控边界及拦截记录"
+                title={t('opsEx.cai.s4Title')}
+                subtitle={t('opsEx.cai.s4Sub')}
                 actions={
                   <PageSettings
                     prefixes={['comment_ai.']}
-                    buttonLabel="⚙️ 评论 AI 参数"
-                    title="评论区 AI 自动回复参数"
+                    buttonLabel={t('opsEx.cai.paramsBtn')}
+                    title={t('opsEx.cai.paramsTitle')}
                   />
                 }
               />
@@ -1759,19 +1761,19 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                 }}
               >
                 <div style={{ flex: 1, minWidth: 240 }}>
-                  <strong>🛡️ 防掉线保护提示：当前账号缺少纯协议发评 EC 私钥</strong>
+                  <strong>{t('opsEx.cai.ecWarnTitle')}</strong>
                   <div style={{ marginTop: 3, color: 'var(--fg2)', fontSize: 12.5 }}>
-                    {d.protocol_comment_reason || 'Cookie 导入不包含浏览器本地 TicketGuard EC 私钥，请改用「扫码登录」自动提取完整协议签名密钥，防止发评触发踢线。'}
+                    {d.protocol_comment_reason || t('opsEx.cai.ecWarnFallback')}
                   </div>
                 </div>
                 <Link className="btn btn-primary btn-sm" to="/user/accounts">
-                  🔑 去「托管抖音账号」扫码登录
+                  {t('opsEx.cai.goQrLogin')}
                 </Link>
               </div>
             )}
             <Card
-              title={showDetails ? '🚀 真实发评总闸与自动回复开关' : '🚀 开启评论区 AI 自动回复'}
-              subtitle={showDetails ? '直连后端真实发送闸门，任何时候均可一键切回安全演练（仅草稿）模式' : '开启后系统会按你的回复风格自动回复作品评论，随时可以暂停'}
+              title={showDetails ? t('opsEx.cai.gateCardPro') : t('opsEx.cai.gateCardSimple')}
+              subtitle={showDetails ? t('opsEx.cai.gateCardProSub') : t('opsEx.cai.gateCardSimpleSub')}
             >
               <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div
@@ -1790,14 +1792,14 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                     <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--fg)' }}>
                       {d.can_publish
-                        ? '✅ 评论区 AI 自动回复已开启，将自动回复新评论'
+                        ? t('opsEx.cai.gateLiveOn')
                         : (showDetails
-                            ? `🛡️ 当前拦截/演练状态：${d.gate_reason || '未开启真实发评'}`
-                            : '🧪 当前为演练模式（仅生成回复草稿，不会自动发出）')}
+                            ? t('opsEx.cai.gateBlocked', { reason: d.gate_reason || t('opsEx.cai.gateNoLive') })
+                            : t('opsEx.cai.gateSimpleDry'))}
                     </div>
                     {showDetails && (
                       <div style={{ fontSize: 12, color: 'var(--fg2)' }}>
-                        写总闸: {cfg.allow_write ? '开' : '关'} · 评论AI: {cfg.enabled ? '开' : '关'} · 真实发评: {!cfg.dry_run ? '开' : '关（仅草稿）'} · 人工审批: {cfg.require_approval ? '开' : '关'} · 自动发现自己作品: {cfg.auto_discover !== false ? '开' : '关'} · 回复自己评论(自测): {cfg.reply_to_self !== false ? '开' : '关'}
+                        {t('opsEx.cai.gateDetailRow', { w: cfg.allow_write ? t('opsEx.cai.on') : t('opsEx.cai.off'), en: cfg.enabled ? t('opsEx.cai.on') : t('opsEx.cai.off'), live: !cfg.dry_run ? t('opsEx.cai.on') : t('opsEx.cai.offDraft'), app: cfg.require_approval ? t('opsEx.cai.on') : t('opsEx.cai.off'), disc: cfg.auto_discover !== false ? t('opsEx.cai.on') : t('opsEx.cai.off'), self: cfg.reply_to_self !== false ? t('opsEx.cai.on') : t('opsEx.cai.off') })}
                       </div>
                     )}
                   </div>
@@ -1806,7 +1808,7 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                       <Toggle
                         checked={!!cfg.enabled}
                         disabled={quickSwitch.busy}
-                        label="开启自己作品 AI 自动回复"
+                        label={t('opsEx.cai.tglOwn')}
                         onChange={(next) =>
                           void quickSwitch.run(
                             next
@@ -1814,15 +1816,15 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                               : { 'comment_ai.enabled': false },
                             false,
                             next
-                              ? '已开启自己作品 AI 自动回复（自动发现并监控自己最新作品）'
-                              : '已关闭自己作品 AI 自动回复',
+                              ? t('opsEx.cai.tglOwnOn')
+                              : t('opsEx.cai.tglOwnOff'),
                           )
                         }
                       />
                       <Toggle
                         checked={Boolean(cfg.allow_write && !cfg.dry_run)}
                         disabled={quickSwitch.busy}
-                        label="评论真实发送"
+                        label={t('opsEx.cai.tglLive')}
                         onChange={(next) => {
                           if (next) {
                             setConfirmRealSend(true)
@@ -1830,7 +1832,7 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                             void quickSwitch.run(
                               { 'comment_ai.dry_run': true },
                               false,
-                              '已关闭评论真实发送（已立即切回仅草稿/演练模式，后端硬拦截一切真发评）',
+                              t('opsEx.cai.tglLiveOff'),
                             )
                           }
                         }}
@@ -1838,35 +1840,35 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                       <Toggle
                         checked={!!cfg.require_approval}
                         disabled={quickSwitch.busy}
-                        label="人工审批拦截"
+                        label={t('opsEx.cai.tglApprove')}
                         onChange={(next) =>
                           void quickSwitch.run(
                             { 'comment_ai.require_approval': next },
                             false,
                             next
-                              ? '已开启人工审批（AI 生成回复后先进入待审队列确认再发）'
-                              : '已关闭人工审批（满足真发条件时自动直发）',
+                              ? t('opsEx.cai.tglApproveOn')
+                              : t('opsEx.cai.tglApproveOff'),
                           )
                         }
                       />
                       <Toggle
                         checked={cfg.reply_to_self !== false}
                         disabled={quickSwitch.busy}
-                        label="含自己发的评论"
+                        label={t('opsEx.cai.tglSelf')}
                         onChange={(next) =>
                           void quickSwitch.run(
                             { 'comment_ai.reply_to_self': next },
                             false,
                             next
-                              ? '已开启回复自己发的评论（内置防自循环保护）'
-                              : '已关闭回复自己发的评论',
+                              ? t('opsEx.cai.tglSelfOn')
+                              : t('opsEx.cai.tglSelfOff'),
                           )
                         }
                       />
                     </div>
                   ) : (
                     <Badge tone={d.can_publish ? 'ok' : 'warn'}>
-                      {d.can_publish ? '🟢 已开启真实发评' : '🧪 仅生成草稿'}
+                      {d.can_publish ? t('opsEx.cai.badgeLive') : t('opsEx.cai.badgeDraftOnly')}
                     </Badge>
                   )}
                 </div>
@@ -1880,7 +1882,7 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                 <div style={{ borderTop: '1px solid var(--line)', paddingTop: 12 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
                     <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--fg)' }}>
-                      {showDetails ? '账号级自动回复与审批配置' : '我的自动回复开关'}
+                      {showDetails ? t('opsEx.cai.acctPolicyPro') : t('opsEx.cai.acctPolicySimple')}
                     </span>
                     <Row gap={8}>
                       {save.result ? (
@@ -1973,13 +1975,13 @@ export default function CommentAI(props?: { embedded?: boolean }) {
             {/* 合规拦截与异常日志（管理员完整详情） */}
             {showDetails && (
               <Card
-                title={`🛡️ 合规拦截与异常日志 (${blockedLogs.length})`}
-                subtitle="自动汇总命中敏感词跳过（skipped）或频率/网络失败（failed）的评论记录，便于审计排查"
+                title={t('opsEx.cai.blockedTitle', { n: blockedLogs.length })}
+                subtitle={t('opsEx.cai.blockedSub')}
               >
                 {blockedLogs.length > 0 ? (
                   <RecentTable rows={blockedLogs} />
                 ) : (
-                  <Empty label="暂无敏感词拦截或失败记录" hint="所有已扫描评论均未触发异常或风控拦截" />
+                  <Empty label={t('opsEx.cai.blockedEmpty')} hint={t('opsEx.cai.blockedEmptyHint')} />
                 )}
               </Card>
             )}
@@ -1988,11 +1990,11 @@ export default function CommentAI(props?: { embedded?: boolean }) {
               steps={wizardSteps}
               activeId={step}
               onChange={setStep}
-              pendingHint="当前处于安全演练（仅草稿）状态，确认审校效果后可按需开启评论真实发送"
-              readyHint="评论 AI 自动回复全链路已就绪并运行"
+              pendingHint={t('opsEx.cai.pend4')}
+              readyHint={t('opsEx.cai.ready4')}
               finishAction={
                 <Button size="sm" kind="primary" busy={scan.busy} onClick={() => void scan.run()}>
-                  {scan.busy ? '扫描中...' : '⚡ 立即执行一轮扫描'}
+                  {scan.busy ? t('opsEx.cai.scanning') : t('opsEx.cai.runRoundBtn')}
                 </Button>
               }
             />
@@ -2005,8 +2007,8 @@ export default function CommentAI(props?: { embedded?: boolean }) {
         <Confirm
           open={confirmRealSend}
           danger
-          title="确认开启「评论真实发送」？"
-          confirmLabel="确认开启真实发评"
+          title={t('opsEx.cai.confirmLiveTitle')}
+          confirmLabel={t('opsEx.cai.confirmLiveBtn')}
           busy={quickSwitch.busy}
           onCancel={() => {
             if (!quickSwitch.busy) setConfirmRealSend(false)
@@ -2020,14 +2022,14 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                 'comment_ai.require_approval': false,
               },
               true,
-              '已开启评论真实发送（allow_write=true + dry_run=false + 自动回复已生效）',
+              t('opsEx.cai.confirmLiveOk'),
             )
             setConfirmRealSend(false)
           }}
           body={
             <p>
-              开启后将同时放行后端写总闸（<code>security.allow_write=true</code>）与评论真实发布开关（
-              <code>comment_ai.dry_run=false</code>），AI 自动回复与线索雷达评论将向抖音真实提交公开回复。随时可点击开关立即切回草稿拦截模式。
+              {t('opsEx.cai.confirmBody1')}<code>security.allow_write=true</code>{t('opsEx.cai.confirmBody2')}
+              <code>comment_ai.dry_run=false</code>{t('opsEx.cai.confirmBody3')}
             </p>
           }
         />

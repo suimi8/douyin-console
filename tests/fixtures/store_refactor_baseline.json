@@ -1,0 +1,7512 @@
+{
+  "exports": {
+    "ACCOUNT_INDEXES": {
+      "kind": "str"
+    },
+    "Any": {
+      "kind": "_AnyMeta"
+    },
+    "BATCH_LINGER": {
+      "kind": "float"
+    },
+    "BATCH_SIZE": {
+      "kind": "int"
+    },
+    "Dict": {
+      "kind": "_SpecialGenericAlias"
+    },
+    "FrozenSet": {
+      "kind": "_SpecialGenericAlias"
+    },
+    "Iterable": {
+      "kind": "_SpecialGenericAlias"
+    },
+    "List": {
+      "kind": "_SpecialGenericAlias"
+    },
+    "Optional": {
+      "kind": "_SpecialForm"
+    },
+    "SCHEMA": {
+      "kind": "str"
+    },
+    "Sequence": {
+      "kind": "_SpecialGenericAlias"
+    },
+    "Store": {
+      "kind": "type"
+    },
+    "StoreWriteError": {
+      "kind": "type"
+    },
+    "TenantScope": {
+      "kind": "type"
+    },
+    "Tuple": {
+      "kind": "_TupleType"
+    },
+    "_ACCOUNT_INDEX_NAMES": {
+      "kind": "tuple"
+    },
+    "_ACCOUNT_TABLE_DDL": {
+      "kind": "dict"
+    },
+    "_ACCOUNT_TABLE_PK": {
+      "kind": "dict"
+    },
+    "_Barrier": {
+      "kind": "type"
+    },
+    "_LEGACY_ACCOUNT_SECRET_COLUMNS": {
+      "kind": "tuple"
+    },
+    "_NO_SCOPE": {
+      "kind": "object"
+    },
+    "_PLATFORM_INDEX_TABLES": {
+      "kind": "tuple"
+    },
+    "_PLATFORM_MIGRATE_TABLES": {
+      "kind": "tuple"
+    },
+    "_SQL_FROM_STOP_WORDS": {
+      "kind": "frozenset"
+    },
+    "_SQL_TOKEN_RE": {
+      "kind": "Pattern"
+    },
+    "_SQL_TRIVIA": {
+      "kind": "tuple"
+    },
+    "_TENANT_EXEMPT_TABLES": {
+      "kind": "frozenset"
+    },
+    "_WRITE_TIMEOUT": {
+      "kind": "float"
+    },
+    "_extract_referenced_tables": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(sql: 'str') -> 'Tuple[FrozenSet[str], FrozenSet[str]]'"
+    },
+    "_find_table_refs": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(toks: 'List[Tuple[str, str, int, int]]') -> 'List[Tuple[int, int, str, str, bool, str, str]]'"
+    },
+    "_quote_alias": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(name: 'str') -> 'str'"
+    },
+    "_rewrite_tenant_sql": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(sql: 'str', args: 'Sequence[Any]', scope: 'TenantScope', cols_of) -> 'Tuple[str, Tuple[Any, ...]]'"
+    },
+    "_sql_tokens": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(sql: 'str') -> 'List[Tuple[str, str, int, int]]'"
+    },
+    "_store": {
+      "kind": "NoneType"
+    },
+    "_tenant_scope_var": {
+      "kind": "ContextVar"
+    },
+    "_unquote_ident": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(text: 'str') -> 'str'"
+    },
+    "annotations": {
+      "kind": "_Feature"
+    },
+    "console_db_path": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(path: 'Optional[str]' = None) -> 'Path'"
+    },
+    "contextmanager": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(func)"
+    },
+    "dataclass": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(cls=None, /, *, init=True, repr=True, eq=True, order=False, unsafe_hash=False, frozen=False, match_args=True, kw_only=False, slots=False, weakref_slot=False)"
+    },
+    "get_store": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "() -> 'Store'"
+    },
+    "log": {
+      "kind": "Logger"
+    }
+  },
+  "indexes": [
+    {
+      "name": "ix_ae_ap_runs_owner_seg",
+      "table": "auto_edit_autopilot_runs"
+    },
+    {
+      "name": "ix_ae_ap_runs_owner_ts",
+      "table": "auto_edit_autopilot_runs"
+    },
+    {
+      "name": "ix_ae_job_owner_ts",
+      "table": "auto_edit_jobs"
+    },
+    {
+      "name": "ix_ae_job_proj_ts",
+      "table": "auto_edit_jobs"
+    },
+    {
+      "name": "ix_ae_proj_owner_upd",
+      "table": "auto_edit_projects"
+    },
+    {
+      "name": "ix_ai_chat_msg",
+      "table": "ai_chat_messages"
+    },
+    {
+      "name": "ix_ai_chat_updated",
+      "table": "ai_chat_sessions"
+    },
+    {
+      "name": "ix_ai_proxy_tasks_owner_ts",
+      "table": "ai_proxy_tasks"
+    },
+    {
+      "name": "ix_ai_proxy_tasks_prov_ts",
+      "table": "ai_proxy_tasks"
+    },
+    {
+      "name": "ix_ai_proxy_tasks_upstream",
+      "table": "ai_proxy_tasks"
+    },
+    {
+      "name": "ix_ai_report_task",
+      "table": "ai_reports"
+    },
+    {
+      "name": "ix_ai_report_time",
+      "table": "ai_reports"
+    },
+    {
+      "name": "ix_ai_reports_platform",
+      "table": "ai_reports"
+    },
+    {
+      "name": "ix_anchor_live_sessions",
+      "table": "anchor_live_sessions"
+    },
+    {
+      "name": "ix_aweme_author",
+      "table": "aweme_stats"
+    },
+    {
+      "name": "ix_aweme_time",
+      "table": "aweme_stats"
+    },
+    {
+      "name": "ix_coll_task_kind_state",
+      "table": "collection_tasks"
+    },
+    {
+      "name": "ix_comment_job_aweme",
+      "table": "comment_ai_jobs"
+    },
+    {
+      "name": "ix_comment_job_status",
+      "table": "comment_ai_jobs"
+    },
+    {
+      "name": "ix_creator_snap_owner_sec",
+      "table": "creator_snapshots"
+    },
+    {
+      "name": "ix_creator_snap_owner_ts",
+      "table": "creator_snapshots"
+    },
+    {
+      "name": "ix_cred_prov",
+      "table": "llm_credentials"
+    },
+    {
+      "name": "ix_dmk_room_ts",
+      "table": "danmaku"
+    },
+    {
+      "name": "ix_dmk_user",
+      "table": "danmaku"
+    },
+    {
+      "name": "ix_driver_leads_city",
+      "table": "driver_leads"
+    },
+    {
+      "name": "ix_driver_leads_owner_status",
+      "table": "driver_leads"
+    },
+    {
+      "name": "ix_ds_web_updated",
+      "table": "ds_web_sessions"
+    },
+    {
+      "name": "ix_dy_drafts_owner_ts",
+      "table": "douyin_drafts"
+    },
+    {
+      "name": "ix_dy_pub_owner_ts",
+      "table": "douyin_publish_history"
+    },
+    {
+      "name": "ix_evt_account",
+      "table": "event_log"
+    },
+    {
+      "name": "ix_evt_topic",
+      "table": "event_log"
+    },
+    {
+      "name": "ix_evt_ts",
+      "table": "event_log"
+    },
+    {
+      "name": "ix_followed_anchor_status",
+      "table": "followed_anchors"
+    },
+    {
+      "name": "ix_gift_room_ts",
+      "table": "gift_events"
+    },
+    {
+      "name": "ix_im_ar_in_msg",
+      "table": "im_auto_replies"
+    },
+    {
+      "name": "ix_im_ar_peer",
+      "table": "im_auto_replies"
+    },
+    {
+      "name": "ix_im_ar_status",
+      "table": "im_auto_replies"
+    },
+    {
+      "name": "ix_im_conv_peer",
+      "table": "im_conversations"
+    },
+    {
+      "name": "ix_im_conversations_platform",
+      "table": "im_conversations"
+    },
+    {
+      "name": "ix_im_msg_conv",
+      "table": "im_messages"
+    },
+    {
+      "name": "ix_im_msg_conv_short",
+      "table": "im_messages"
+    },
+    {
+      "name": "ix_im_msg_time",
+      "table": "im_messages"
+    },
+    {
+      "name": "ix_im_reply_log_time",
+      "table": "im_reply_log"
+    },
+    {
+      "name": "ix_lead_camp_acct",
+      "table": "lead_campaigns"
+    },
+    {
+      "name": "ix_lead_camp_owner",
+      "table": "lead_campaigns"
+    },
+    {
+      "name": "ix_lead_campaigns_platform",
+      "table": "lead_campaigns"
+    },
+    {
+      "name": "ix_lead_cap_camp",
+      "table": "lead_captures"
+    },
+    {
+      "name": "ix_lead_cap_owner_status",
+      "table": "lead_captures"
+    },
+    {
+      "name": "ix_lead_cap_peer",
+      "table": "lead_captures"
+    },
+    {
+      "name": "ix_library_items_platform",
+      "table": "library_items"
+    },
+    {
+      "name": "ix_library_kind",
+      "table": "library_items"
+    },
+    {
+      "name": "ix_library_title",
+      "table": "library_items"
+    },
+    {
+      "name": "ix_live_adm_ts",
+      "table": "live_autodm_log"
+    },
+    {
+      "name": "ix_live_adm_user",
+      "table": "live_autodm_log"
+    },
+    {
+      "name": "ix_live_gift_room",
+      "table": "live_gifts"
+    },
+    {
+      "name": "ix_live_gift_user",
+      "table": "live_gifts"
+    },
+    {
+      "name": "ix_live_lot_log",
+      "table": "live_lottery_log"
+    },
+    {
+      "name": "ix_live_mod_room",
+      "table": "live_moderators"
+    },
+    {
+      "name": "ix_media_assets_owner_kind",
+      "table": "media_assets"
+    },
+    {
+      "name": "ix_media_assets_owner_sha256",
+      "table": "media_assets"
+    },
+    {
+      "name": "ix_media_assets_owner_ts",
+      "table": "media_assets"
+    },
+    {
+      "name": "ix_model_prov",
+      "table": "llm_models"
+    },
+    {
+      "name": "ix_my_content_kind",
+      "table": "my_content"
+    },
+    {
+      "name": "ix_outbound_calls_driver",
+      "table": "outbound_calls"
+    },
+    {
+      "name": "ix_outbound_calls_owner",
+      "table": "outbound_calls"
+    },
+    {
+      "name": "ix_outbound_camp_owner",
+      "table": "outbound_campaigns"
+    },
+    {
+      "name": "ix_probe_tgt",
+      "table": "llm_probe_log"
+    },
+    {
+      "name": "ix_probe_ts",
+      "table": "llm_probe_log"
+    },
+    {
+      "name": "ix_rank_room",
+      "table": "rank_snapshots"
+    },
+    {
+      "name": "ix_rec_seg_owner_room_start",
+      "table": "recording_segments"
+    },
+    {
+      "name": "ix_recording_library",
+      "table": "recording_library"
+    },
+    {
+      "name": "ix_room_1m_acct_room",
+      "table": "room_1m"
+    },
+    {
+      "name": "ix_room_time",
+      "table": "room_samples"
+    },
+    {
+      "name": "ix_self_prod_cat",
+      "table": "self_products"
+    },
+    {
+      "name": "ix_self_prod_pinned",
+      "table": "self_products"
+    },
+    {
+      "name": "ix_ubr_task_kind_pos",
+      "table": "user_batch_results"
+    },
+    {
+      "name": "ix_ubt_account_finished",
+      "table": "user_batch_tasks"
+    },
+    {
+      "name": "ix_ubt_account_secuid_finished",
+      "table": "user_batch_tasks"
+    },
+    {
+      "name": "ix_ubt_batch",
+      "table": "user_batch_tasks"
+    },
+    {
+      "name": "ix_ubt_state",
+      "table": "user_batch_tasks"
+    },
+    {
+      "name": "ix_user_batch_tasks_platform",
+      "table": "user_batch_tasks"
+    },
+    {
+      "name": "ix_user_plugins_uid",
+      "table": "user_plugins"
+    },
+    {
+      "name": "ix_xhs_drafts_owner_ts",
+      "table": "xhs_drafts"
+    },
+    {
+      "name": "ix_xhs_ideas_owner_ts",
+      "table": "xhs_ideas"
+    },
+    {
+      "name": "ix_xhs_imgsvc_owner",
+      "table": "xhs_image_services"
+    },
+    {
+      "name": "ix_xhs_pub_owner_ts",
+      "table": "xhs_publish_history"
+    },
+    {
+      "name": "ux_lead_cap_cid",
+      "table": "lead_captures"
+    }
+  ],
+  "store_methods": {
+    "_FOLLOW_FIELDS": {
+      "kind": "tuple"
+    },
+    "_TABLE_TOKEN_RE": {
+      "kind": "Pattern"
+    },
+    "_UB_TASK_FIELDS": {
+      "kind": "tuple"
+    },
+    "__init__": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, path: 'Optional[str]' = None)"
+    },
+    "_apply_tenant": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, sql: 'str', args: 'Sequence[Any]') -> 'Tuple[str, Tuple[Any, ...]]'"
+    },
+    "_can_use_wal_read_pool": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'bool'"
+    },
+    "_cols_of": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, table: 'str') -> 'FrozenSet[str]'"
+    },
+    "_creator_snapshot_row": {
+      "is_coro": false,
+      "kind": "staticmethod",
+      "signature": "(row: 'Dict[str, Any]') -> 'Dict[str, Any]'"
+    },
+    "_current_owner": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'Optional[str]'"
+    },
+    "_dead_letter": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, stmt: 'str', rows: 'List[tuple]', exc: 'Exception') -> 'None'"
+    },
+    "_enqueue": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, item: 'tuple | _Barrier') -> 'None'"
+    },
+    "_ensure_writer": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'None'"
+    },
+    "_flush": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'None'"
+    },
+    "_is_memory_path": {
+      "is_coro": false,
+      "kind": "staticmethod",
+      "signature": "(path: 'str') -> 'bool'"
+    },
+    "_json_str": {
+      "is_coro": false,
+      "kind": "staticmethod",
+      "signature": "(val: 'Any', default: 'str' = '{}') -> 'str'"
+    },
+    "_migrate_account_dimension": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'None'"
+    },
+    "_migrate_library_owner_unique": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'None'"
+    },
+    "_migrate_platform_dimension": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'None'"
+    },
+    "_read_conn": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'sqlite3.Connection'"
+    },
+    "_row_to_media_asset": {
+      "is_coro": false,
+      "kind": "staticmethod",
+      "signature": "(r: 'Dict[str, Any]') -> 'Dict[str, Any]'"
+    },
+    "_scan_legacy_accounts": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'None'"
+    },
+    "_seed_default_ads_and_products": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'None'"
+    },
+    "_ub_row": {
+      "is_coro": false,
+      "kind": "staticmethod",
+      "signature": "(r: 'Optional[Dict[str, Any]]') -> 'Dict[str, Any]'"
+    },
+    "_wait_barrier": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, barrier: '_Barrier') -> 'int | bool'"
+    },
+    "_write_chunks": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, chunks: 'List[Tuple[str, List[tuple]]]') -> 'int'"
+    },
+    "_write_confirmed": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, groups: 'List[Tuple[str, List[tuple]]]', *, timeout: 'Optional[float]', strict: 'bool') -> 'int'"
+    },
+    "_writer_loop": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self) -> 'None'"
+    },
+    "account_sql": {
+      "is_coro": false,
+      "kind": "staticmethod",
+      "signature": "(alias: 'str' = '', account_id: 'str' = '') -> 'tuple'"
+    },
+    "ai_chat_append": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, user_key: 'str', role: 'str', content: 'str', meta: 'Optional[Dict[str, Any]]' = None) -> 'None'"
+    },
+    "ai_chat_clear": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, user_key: 'str') -> 'int'"
+    },
+    "ai_chat_messages": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, user_key: 'str', limit: 'int' = 100) -> 'List[Dict[str, Any]]'"
+    },
+    "ai_chat_session": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, user_key: 'str') -> 'Optional[Dict[str, Any]]'"
+    },
+    "ai_chat_sessions": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, limit: 'int' = 100) -> 'List[Dict[str, Any]]'"
+    },
+    "ai_chat_stats": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'Dict[str, int]'"
+    },
+    "ai_chat_touch": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, user_key: 'str', title: 'str' = '') -> 'None'"
+    },
+    "ai_chat_trim": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, user_key: 'str', keep: 'int' = 200) -> 'None'"
+    },
+    "all_settings": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'Dict[str, Any]'"
+    },
+    "auto_replies": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', status: 'Optional[str]' = None, limit: 'int' = 100) -> 'List[Dict[str, Any]]'"
+    },
+    "auto_reply_exists": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', in_message_id: 'Any') -> 'bool'"
+    },
+    "auto_reply_peer_last": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', peer_uid: 'str') -> 'float'"
+    },
+    "auto_reply_sent_since": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', since: 'float') -> 'int'"
+    },
+    "auto_reply_stats": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str') -> 'Dict[str, int]'"
+    },
+    "autodm_actioned": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', room_id: 'str', user_id: 'str') -> 'Optional[Dict[str, Any]]'"
+    },
+    "autodm_logs": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, room_id: 'Optional[str]' = None, account_id: 'Optional[str]' = None, limit: 'int' = 100) -> 'List[Dict[str, Any]]'"
+    },
+    "autodm_sent_recent": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', minutes: 'int' = 60) -> 'int'"
+    },
+    "autodm_stats": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'Optional[str]' = None) -> 'Dict[str, int]'"
+    },
+    "claim_auto_reply": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, rid: 'int') -> 'bool'"
+    },
+    "claim_comment_ai": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, rid: 'int') -> 'bool'"
+    },
+    "clear_tenant_scope": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'None'"
+    },
+    "close": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self) -> 'None'"
+    },
+    "close_live_session": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', anchor_id: 'str', room_id: 'str' = '', recorded: 'Optional[bool]' = None) -> 'int'"
+    },
+    "comment_ai_exists": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', cid: 'str') -> 'bool'"
+    },
+    "comment_ai_get": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', cid: 'str') -> 'Optional[Dict[str, Any]]'"
+    },
+    "comment_ai_job": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, rid: 'int') -> 'Optional[Dict[str, Any]]'"
+    },
+    "comment_ai_jobs": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', status: 'Optional[str]' = None, limit: 'int' = 100) -> 'List[Dict[str, Any]]'"
+    },
+    "comment_ai_peer_last": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', peer_uid: 'str') -> 'float'"
+    },
+    "comment_ai_sent_since": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', since: 'float') -> 'int'"
+    },
+    "comment_ai_stats": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str') -> 'Dict[str, int]'"
+    },
+    "comment_ai_targets": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str') -> 'List[Dict[str, Any]]'"
+    },
+    "comment_ai_text_seen": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', aweme_id: 'str', text: 'str') -> 'bool'"
+    },
+    "count_self_products": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, enabled_only: 'bool' = False, category: 'Optional[str]' = None, search: 'Optional[str]' = None) -> 'int'"
+    },
+    "create_auto_edit_job": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', project_id: 'str' = '', kind: 'str' = 'render', status: 'str' = 'queued', stage: 'str' = '', progress: 'float' = 0.0, message: 'str' = '', detail_json: 'Any' = None, output_path: 'str' = '', output_asset_id: 'str' = '', error: 'str' = '', *, job_id: 'Optional[str]' = None, id: 'Optional[str]' = None) -> 'Dict[str, Any]'"
+    },
+    "create_autopilot_run": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', *, segment_id: 'str' = '', room_id: 'str' = '', anchor: 'str' = '', source_path: 'str' = '', status: 'str' = 'queued', decision_reason: 'str' = '') -> 'Dict[str, Any]'"
+    },
+    "creator_snapshot_delete": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', snapshot_id: 'str') -> 'bool'"
+    },
+    "creator_snapshot_get": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', snapshot_id: 'str') -> 'Optional[Dict[str, Any]]'"
+    },
+    "creator_snapshot_save": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', *, account_id: 'str' = '', sec_uid: 'str' = '', nickname: 'str' = '', max_items: 'int' = 0, payload: 'Optional[Dict[str, Any]]' = None, metrics: 'Optional[Dict[str, Any]]' = None) -> 'Dict[str, Any]'"
+    },
+    "creator_snapshots_count": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', *, sec_uid: 'str' = '') -> 'int'"
+    },
+    "creator_snapshots_list": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', *, sec_uid: 'str' = '', limit: 'int' = 20, offset: 'int' = 0) -> 'List[Dict[str, Any]]'"
+    },
+    "delete_ad_slot": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, slot_id: 'str') -> 'int'"
+    },
+    "delete_auto_edit_project": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, project_id: 'str', owner_id: 'str') -> 'bool'"
+    },
+    "delete_followed": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', anchor_id: 'str') -> 'int'"
+    },
+    "delete_im_conversations": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', conversation_ids: 'List[str]', with_messages: 'bool' = True) -> 'Dict[str, int]'"
+    },
+    "delete_library": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', anchor_id: 'str') -> 'int'"
+    },
+    "delete_self_product": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, product_id: 'int') -> 'int'"
+    },
+    "disk_bytes": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'int'"
+    },
+    "douyin_draft_delete": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', draft_id: 'str') -> 'bool'"
+    },
+    "douyin_draft_upsert": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', *, draft_id: 'Optional[str]' = None, publish_type: 'str' = 'video', title: 'str' = '', content: 'str' = '', tags: 'Optional[List[str]]' = None, media_ids: 'Optional[List[str]]' = None, visibility: 'str' = '公开可见', is_daily: 'bool' = False, schedule_at: 'str' = '', meta: 'Optional[Dict[str, Any]]' = None) -> 'Dict[str, Any]'"
+    },
+    "douyin_drafts_list": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', *, limit: 'int' = 50) -> 'List[Dict[str, Any]]'"
+    },
+    "douyin_publish_history_add": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', *, account_id: 'str', publish_type: 'str', title: 'str', content: 'str', tags: 'List[str]', media_ids: 'List[str]', visibility: 'str', is_daily: 'bool', schedule_at: 'str', via: 'str', ok: 'bool', aweme_id: 'str' = '', share_link: 'str' = '', detail: 'str' = '') -> 'Dict[str, Any]'"
+    },
+    "douyin_publish_history_list": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', *, limit: 'int' = 50) -> 'List[Dict[str, Any]]'"
+    },
+    "execute_write": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, sql: 'str', args: 'Sequence[Any]' = ()) -> 'None'"
+    },
+    "flush": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, timeout: 'Optional[float]' = 15.0) -> 'bool'"
+    },
+    "get_ad_slot": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, slot_id: 'str') -> 'Optional[Dict[str, Any]]'"
+    },
+    "get_auto_edit_job": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, job_id: 'str', owner_id: 'Optional[str]' = None) -> 'Optional[Dict[str, Any]]'"
+    },
+    "get_auto_edit_project": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, project_id: 'str', owner_id: 'Optional[str]' = None) -> 'Optional[Dict[str, Any]]'"
+    },
+    "get_autopilot_rule": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str') -> 'Dict[str, Any]'"
+    },
+    "get_autopilot_run_by_segment": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', segment_id: 'str') -> 'Optional[Dict[str, Any]]'"
+    },
+    "get_followed": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', anchor_id: 'str') -> 'Optional[Dict[str, Any]]'"
+    },
+    "get_library": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', anchor_id: 'str') -> 'Optional[Dict[str, Any]]'"
+    },
+    "get_mall_config": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'Dict[str, Any]'"
+    },
+    "get_plugin_policies": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'Dict[str, Dict[str, Any]]'"
+    },
+    "get_plugin_policy": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, plugin_id: 'str') -> 'Dict[str, Any]'"
+    },
+    "get_self_product": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, product_id: 'int') -> 'Optional[Dict[str, Any]]'"
+    },
+    "get_setting": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, key: 'str', default: 'Any' = None) -> 'Any'"
+    },
+    "get_user_plugin": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, user_id: 'str', plugin_id: 'str') -> 'Optional[Dict[str, Any]]'"
+    },
+    "get_user_plugins": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, user_id: 'str') -> 'Dict[str, Dict[str, Any]]'"
+    },
+    "im_backfill_conversation_ids": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str') -> 'int'"
+    },
+    "im_conversations": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', limit: 'int' = 100, offset: 'int' = 0, inactive_days: 'int' = 30, include_pinned: 'bool' = True) -> 'List[Dict[str, Any]]'"
+    },
+    "im_conversations_hidden_count": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', inactive_days: 'int' = 30) -> 'int'"
+    },
+    "im_convs_missing_profile": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', limit: 'int' = 50, force: 'bool' = False, only_with_messages: 'bool' = False) -> 'List[Dict[str, Any]]'"
+    },
+    "im_counts": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str') -> 'Dict[str, int]'"
+    },
+    "im_messages": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', conversation_id: 'Optional[str]' = None, limit: 'int' = 100, offset: 'int' = 0, since: 'Optional[float]' = None, before: 'Optional[float]' = None, before_smi: 'Optional[str]' = None) -> 'List[Dict[str, Any]]'"
+    },
+    "im_reply_log": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', limit: 'int' = 100) -> 'List[Dict[str, Any]]'"
+    },
+    "im_reply_seen": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', conversation_id: 'str', msg_id: 'str') -> 'bool'"
+    },
+    "im_reply_watermark": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', conversation_id: 'str') -> 'float'"
+    },
+    "im_update_conv_profile": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', conversation_id: 'str', nickname: 'Optional[str]', avatar: 'Optional[str]') -> 'None'"
+    },
+    "lead_context_for_peer": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', peer_uid: 'str' = '', peer_sec_uid: 'str' = '') -> 'Optional[Dict[str, Any]]'"
+    },
+    "lead_mark_dm_inbound": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', peer_uid: 'str' = '', conversation_id: 'str' = '', peer_sec_uid: 'str' = '', dm_conversation_id: 'str' = '') -> 'int'"
+    },
+    "library_clear": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, kind: 'Optional[str]' = None) -> 'None'"
+    },
+    "library_count": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, kind: 'Optional[str]' = None, q: 'Optional[str]' = None, since: 'Optional[float]' = None, user: 'Optional[str]' = None, platform: 'Optional[str]' = None) -> 'int'"
+    },
+    "library_delete": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, rid: 'int') -> 'bool'"
+    },
+    "library_delete_many": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, ids: 'List[int]') -> 'int'"
+    },
+    "library_get": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, rid: 'int') -> 'Optional[Dict[str, Any]]'"
+    },
+    "library_list": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, kind: 'Optional[str]' = None, q: 'Optional[str]' = None, limit: 'int' = 100, offset: 'int' = 0, since: 'Optional[float]' = None, user: 'Optional[str]' = None, platform: 'Optional[str]' = None) -> 'List[Dict[str, Any]]'"
+    },
+    "library_stats": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'Dict[str, Any]'"
+    },
+    "library_upsert": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, kind: 'str', item_id: 'str', title: 'str', payload: 'Any', source: 'str' = '', platform: 'str' = 'douyin') -> 'None'"
+    },
+    "library_upsert_many": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, kind: 'str', rows: 'List[Dict[str, Any]]', source: 'str' = '', platform: 'str' = 'douyin') -> 'int'"
+    },
+    "library_upsert_sync": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, kind: 'str', item_id: 'str', title: 'str', payload: 'Any', source: 'str' = '', platform: 'str' = 'douyin') -> 'None'"
+    },
+    "list_ad_slots": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, enabled_only: 'bool' = False) -> 'List[Dict[str, Any]]'"
+    },
+    "list_auto_edit_jobs": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', project_id: 'Optional[str]' = None, limit: 'int' = 50) -> 'List[Dict[str, Any]]'"
+    },
+    "list_auto_edit_projects": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', limit: 'int' = 50) -> 'List[Dict[str, Any]]'"
+    },
+    "list_autopilot_runs": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', limit: 'int' = 50) -> 'List[Dict[str, Any]]'"
+    },
+    "list_followed": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str') -> 'List[Dict[str, Any]]'"
+    },
+    "list_library": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str') -> 'List[Dict[str, Any]]'"
+    },
+    "list_live_sessions": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', anchor_id: 'Optional[str]' = None, limit: 'int' = 100) -> 'List[Dict[str, Any]]'"
+    },
+    "list_recording_segments": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', room_id: 'Optional[str]' = None, limit: 'int' = 100) -> 'List[Dict[str, Any]]'"
+    },
+    "list_self_products": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, enabled_only: 'bool' = False, category: 'Optional[str]' = None, search: 'Optional[str]' = None, limit: 'int' = 100, offset: 'int' = 0) -> 'List[Dict[str, Any]]'"
+    },
+    "live_gifts_rank": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, room_id: 'str', minutes: 'int' = 0, account_id: 'str' = '', limit: 'int' = 50) -> 'List[Dict[str, Any]]'"
+    },
+    "live_gifts_recent": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, room_id: 'str', minutes: 'int' = 0, account_id: 'str' = '', limit: 'int' = 60) -> 'List[Dict[str, Any]]'"
+    },
+    "live_gifts_totals": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, room_id: 'str', minutes: 'int' = 0, account_id: 'str' = '') -> 'Dict[str, Any]'"
+    },
+    "live_moderators_list": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, room_id: 'str', account_id: 'str' = '') -> 'List[Dict[str, Any]]'"
+    },
+    "load_cursor": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, key: 'str', default: 'Any' = None, account_id: 'str' = '') -> 'Any'"
+    },
+    "log_event": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, topic: 'str', payload: 'Any', room_id: 'Optional[str]' = None, source: 'str' = 'core', account_id: 'Optional[str]' = None) -> 'None'"
+    },
+    "lottery_last_log": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', room_id: 'str', lottery_id: 'str') -> 'Optional[Dict[str, Any]]'"
+    },
+    "lottery_log_list": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, room_id: 'Optional[str]' = None, account_id: 'Optional[str]' = None, limit: 'int' = 100) -> 'List[Dict[str, Any]]'"
+    },
+    "mark_comment_ai_bot_reply": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', aweme_id: 'str', bot_cid: 'str', *, parent_cid: 'Optional[str]', root_cid: 'str', text: 'str', peer_uid: 'str' = '') -> 'None'"
+    },
+    "mark_live_session_recorded": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', anchor_id: 'str') -> 'None'"
+    },
+    "media_asset_delete": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', asset_id: 'str') -> 'Optional[Dict[str, Any]]'"
+    },
+    "media_asset_find_by_sha256": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', sha256: 'str') -> 'Optional[Dict[str, Any]]'"
+    },
+    "media_asset_get": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', asset_id: 'str') -> 'Optional[Dict[str, Any]]'"
+    },
+    "media_asset_insert": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', *, asset_id: 'str', kind: 'str', title: 'str', tags: 'Optional[List[str]]', source: 'str', source_platform: 'str', file_name: 'str', mime: 'str', size_bytes: 'int', width: 'int' = 0, height: 'int' = 0, duration_s: 'float' = 0.0, prompt: 'str' = '', meta: 'Optional[Dict[str, Any]]' = None, sha256: 'str' = '') -> 'Dict[str, Any]'"
+    },
+    "media_asset_set_sha256": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', asset_id: 'str', sha256: 'str') -> 'None'"
+    },
+    "media_asset_update": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', asset_id: 'str', *, title: 'Optional[str]' = None, tags: 'Optional[List[str]]' = None) -> 'Optional[Dict[str, Any]]'"
+    },
+    "media_assets_find_by_sha256_batch": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', hashes: 'List[str]') -> 'Dict[str, Dict[str, Any]]'"
+    },
+    "media_assets_list": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', *, kind: 'str' = '', source: 'str' = '', category: 'str' = '', platform: 'str' = '', q: 'str' = '', limit: 'int' = 80, offset: 'int' = 0) -> 'List[Dict[str, Any]]'"
+    },
+    "media_assets_list_unhashed_by_size": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', size_bytes: 'int', limit: 'int' = 20) -> 'List[Dict[str, Any]]'"
+    },
+    "media_assets_stats": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str') -> 'Dict[str, Any]'"
+    },
+    "my_content_clear": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', kind: 'Optional[str]' = None) -> 'None'"
+    },
+    "my_content_list": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', kind: 'str', limit: 'int' = 200) -> 'List[Dict[str, Any]]'"
+    },
+    "my_content_upsert_many": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', kind: 'str', rows: 'List[Dict[str, Any]]') -> 'int'"
+    },
+    "open_live_session": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', anchor_id: 'str', room_id: 'str' = '', nickname: 'str' = '', recorded: 'bool' = False) -> 'int'"
+    },
+    "prune": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, raw_days: 'int' = 30) -> 'Dict[str, int]'"
+    },
+    "prune_comment_ai": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, days: 'int' = 90) -> 'None'"
+    },
+    "purge_legacy_plugins": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, legacy_ids: 'Sequence[str]') -> 'int'"
+    },
+    "query": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, sql: 'str', args: 'Sequence[Any]' = ()) -> 'List[Dict[str, Any]]'"
+    },
+    "query_authorized": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, sql: 'str', args: 'Sequence[Any]' = (), authorizer: 'Optional[Any]' = None) -> 'List[Dict[str, Any]]'"
+    },
+    "query_one": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, sql: 'str', args: 'Sequence[Any]' = ()) -> 'Optional[Dict[str, Any]]'"
+    },
+    "read_connection": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self)"
+    },
+    "recover_stale_auto_edit_jobs": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self) -> 'int'"
+    },
+    "resolve_auto_reply": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, rid: 'int', status: 'str', out_text: 'str' = '', by: 'str' = 'api') -> 'bool'"
+    },
+    "resolve_comment_ai": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, rid: 'int', status: 'str', out_text: 'str' = '', by: 'str' = 'api') -> 'bool'"
+    },
+    "rollup_room_1m": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, since_ts: 'Optional[float]' = None) -> 'int'"
+    },
+    "save_cursor": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, key: 'str', value: 'Any', account_id: 'str' = '') -> 'None'"
+    },
+    "set_im_conv_pinned": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', conversation_id: 'str', pinned: 'bool') -> 'bool'"
+    },
+    "set_mall_config": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, cfg: 'Dict[str, Any]') -> 'Dict[str, Any]'"
+    },
+    "set_plugin_policy": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, plugin_id: 'str', *, allow_users: 'bool', note: 'str' = '', updated_by: 'str' = 'admin') -> 'Dict[str, Any]'"
+    },
+    "set_setting": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, key: 'str', value: 'Any', by: 'str' = 'api') -> 'None'"
+    },
+    "set_tenant_scope": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, scope: 'Optional[TenantScope]') -> 'None'"
+    },
+    "set_user_plugin": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, user_id: 'str', plugin_id: 'str', *, installed: 'bool', enabled: 'bool') -> 'Dict[str, Any]'"
+    },
+    "start": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self) -> \"'Store'\""
+    },
+    "submit": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, sql: 'str', args: 'Sequence[Any]') -> 'None'"
+    },
+    "submit_many": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, sql: 'str', rows: 'Iterable[Sequence[Any]]') -> 'int'"
+    },
+    "table_counts": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self) -> 'Dict[str, int]'"
+    },
+    "tenant_scope": {
+      "kind": "property"
+    },
+    "touch_comment_ai_target": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', aweme_id: 'str', error: 'Optional[str]' = None) -> 'None'"
+    },
+    "update_auto_edit_job": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, job_id: 'str', *, status: 'Optional[str]' = None, stage: 'Optional[str]' = None, progress: 'Optional[float]' = None, message: 'Optional[str]' = None, detail_json: 'Any' = None, output_path: 'Optional[str]' = None, output_asset_id: 'Optional[str]' = None, error: 'Optional[str]' = None, finished_at: 'Optional[float]' = None, owner_id: 'Optional[str]' = None) -> 'Optional[Dict[str, Any]]'"
+    },
+    "update_autopilot_run": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, run_id: 'str', **fields: 'Any') -> 'Optional[Dict[str, Any]]'"
+    },
+    "update_followed": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', anchor_id: 'str', **fields: 'Any') -> 'None'"
+    },
+    "update_library": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', anchor_id: 'str', **fields: 'Any') -> 'None'"
+    },
+    "upsert_ad_slot": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, slot_id: 'str', title: 'str', subtitle: 'str' = '', badge: 'str' = '商业推广', image_url: 'str' = '', link_url: 'str' = '', button_text: 'str' = '了解详情 ↗', enabled: 'int' = 1, sort_order: 'int' = 0) -> 'None'"
+    },
+    "upsert_auto_edit_project": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', title: 'Optional[str]' = None, mode: 'Optional[str]' = None, status: 'Optional[str]' = None, edl_json: 'Any' = None, source_summary: 'Any' = None, proxy_path: 'Optional[str]' = None, output_path: 'Optional[str]' = None, output_asset_id: 'Optional[str]' = None, duration_s: 'Optional[float]' = None, error: 'Optional[str]' = None, *, project_id: 'Optional[str]' = None, id: 'Optional[str]' = None) -> 'Dict[str, Any]'"
+    },
+    "upsert_autopilot_rule": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', config: 'Dict[str, Any]') -> 'Dict[str, Any]'"
+    },
+    "upsert_comment_ai_target": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', aweme_id: 'str', desc: 'str' = '', enabled: 'bool' = True, last_error: 'Optional[str]' = None) -> 'None'"
+    },
+    "upsert_followed": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', anchor_id: 'str', nickname: 'str' = '', avatar: 'str' = '', web_rid: 'str' = '', auto_record: 'bool' = True) -> 'None'"
+    },
+    "upsert_library": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', anchor_id: 'str', nickname: 'str' = '', room_id: 'str' = '', web_rid: 'str' = '', enabled: 'bool' = True) -> 'None'"
+    },
+    "upsert_moderators": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, room_id: 'str', users: 'List[Dict[str, Any]]', account_id: 'str' = '') -> 'None'"
+    },
+    "upsert_recording_segment": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str' = '', account_id: 'str' = '', room_id: 'str' = '', anchor: 'str' = '', file_path: 'str' = '', started_at: 'float' = 0.0, ended_at: 'float' = 0.0, duration_s: 'float' = 0.0, size_bytes: 'int' = 0, width: 'int' = 0, height: 'int' = 0, *, segment_id: 'Optional[str]' = None, id: 'Optional[str]' = None) -> 'Dict[str, Any]'"
+    },
+    "upsert_self_product": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, p: 'Dict[str, Any]') -> 'int'"
+    },
+    "user_batch_items": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, task_id: 'str', kind: 'str', limit: 'int' = 50, offset: 'int' = 0) -> 'Dict[str, Any]'"
+    },
+    "user_batch_legacy_scan": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, limit: 'int' = 100) -> 'List[Dict[str, Any]]'"
+    },
+    "user_batch_put": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, task: 'Dict[str, Any]', items: 'Optional[Dict[str, List[str]]]' = None) -> 'Dict[str, Any]'"
+    },
+    "user_batch_task_get": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, task_id: 'str') -> 'Optional[Dict[str, Any]]'"
+    },
+    "user_batch_tasks_list": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, account_id: 'Optional[str]' = None, task_id: 'str' = '', sec_uid: 'str' = '', batch_id: 'str' = '', hours: 'float' = 0.0, states: 'Optional[List[str]]' = None, limit: 'int' = 100, offset: 'int' = 0) -> 'Dict[str, Any]'"
+    },
+    "write_auto_reply": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, row: 'Dict[str, Any]') -> 'None'"
+    },
+    "write_autodm_log": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, row: 'Dict[str, Any]') -> 'int'"
+    },
+    "write_aweme_stats": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, rows: 'List[Dict[str, Any]]') -> 'None'"
+    },
+    "write_comment_ai": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, row: 'Dict[str, Any]') -> 'None'"
+    },
+    "write_danmaku": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, rows: 'List[Dict[str, Any]]') -> 'None'"
+    },
+    "write_gift_events": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, rows: 'List[Dict[str, Any]]') -> 'None'"
+    },
+    "write_im_conversations": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', rows: 'List[Dict[str, Any]]', *, timeout: 'Optional[float]' = 15.0, strict: 'bool' = False) -> 'int'"
+    },
+    "write_im_messages": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, account_id: 'str', rows: 'List[Dict[str, Any]]', *, timeout: 'Optional[float]' = 15.0, strict: 'bool' = False) -> 'int'"
+    },
+    "write_im_reply_log": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, row: 'Dict[str, Any]') -> 'None'"
+    },
+    "write_live_gifts": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, rows: 'List[Dict[str, Any]]') -> 'int'"
+    },
+    "write_lottery": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, room_id: 'str', lottery_id: 'str', d: 'Dict[str, Any]', account_id: 'str' = '') -> 'None'"
+    },
+    "write_lottery_log": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, row: 'Dict[str, Any]') -> 'int'"
+    },
+    "write_rank_snapshot": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, room_id: 'str', rank_type: 'str', users: 'List[Dict[str, Any]]', account_id: 'str' = '') -> 'None'"
+    },
+    "write_room_sample": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, s: 'Dict[str, Any]') -> 'None'"
+    },
+    "write_user_profile": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, uid: 'str', p: 'Dict[str, Any]') -> 'None'"
+    },
+    "xhs_draft_delete": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', draft_id: 'str') -> 'bool'"
+    },
+    "xhs_draft_upsert": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', *, draft_id: 'Optional[str]' = None, title: 'str' = '', content: 'str' = '', tags: 'Optional[List[str]]' = None, images: 'Optional[List[Any]]' = None, image_prompts: 'Optional[List[str]]' = None, visibility: 'str' = '仅自己可见', is_original: 'bool' = True, schedule_at: 'str' = '', meta: 'Optional[Dict[str, Any]]' = None) -> 'Dict[str, Any]'"
+    },
+    "xhs_drafts_list": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', *, limit: 'int' = 50) -> 'List[Dict[str, Any]]'"
+    },
+    "xhs_ideas_delete": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', idea_id: 'str') -> 'bool'"
+    },
+    "xhs_ideas_insert_many": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', ideas: 'Sequence[Dict[str, Any]]') -> 'int'"
+    },
+    "xhs_ideas_list": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', *, status: 'Optional[str]' = None, limit: 'int' = 200) -> 'List[Dict[str, Any]]'"
+    },
+    "xhs_ideas_mark": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', idea_id: 'str', status: 'str') -> 'bool'"
+    },
+    "xhs_image_service_delete": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', service_id: 'str') -> 'bool'"
+    },
+    "xhs_image_service_get": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', service_id: 'str', *, include_secret: 'bool' = False) -> 'Optional[Dict[str, Any]]'"
+    },
+    "xhs_image_service_set_default": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', service_id: 'str') -> 'bool'"
+    },
+    "xhs_image_service_upsert": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', *, service_id: 'Optional[str]' = None, name: 'str' = '生图服务', protocol: 'str' = '', base_url: 'str' = '', api_key: 'str' = '', model: 'str' = '', size: 'str' = '', ref_image: 'str' = '') -> 'Dict[str, Any]'"
+    },
+    "xhs_image_services_list": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', *, include_secret: 'bool' = False) -> 'List[Dict[str, Any]]'"
+    },
+    "xhs_publish_history_add": {
+      "is_coro": true,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', *, account_id: 'str' = '', title: 'str' = '', content: 'str' = '', tags: 'Optional[List[str]]' = None, images: 'Optional[List[str]]' = None, visibility: 'str' = '公开可见', is_original: 'bool' = True, schedule_at: 'str' = '', via: 'str' = 'protocol', ok: 'bool' = False, note_id: 'str' = '', share_link: 'str' = '', detail: 'str' = '') -> 'Dict[str, Any]'"
+    },
+    "xhs_publish_history_list": {
+      "is_coro": false,
+      "kind": "function",
+      "signature": "(self, owner_id: 'str', *, limit: 'int' = 50) -> 'List[Dict[str, Any]]'"
+    }
+  },
+  "tables": {
+    "accounts": [
+      {
+        "dflt": null,
+        "name": "account_id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "label",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "1",
+        "name": "enabled",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "cookies",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "sign_material",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "usable",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "missing",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "ad_slots": [
+      {
+        "dflt": null,
+        "name": "slot_id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "title",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "subtitle",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'商业推广'",
+        "name": "badge",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "image_url",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "link_url",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'了解详情 ↗'",
+        "name": "button_text",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "1",
+        "name": "enabled",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "sort_order",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "ai_chat_messages": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "user_key",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "role",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "content",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "meta",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "owner_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "ai_chat_sessions": [
+      {
+        "dflt": null,
+        "name": "user_key",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "title",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "message_count",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "reset_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "ai_proxy_tasks": [
+      {
+        "dflt": null,
+        "name": "task_id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "username",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "provider",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'chat'",
+        "name": "task_type",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "endpoint",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "model",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "title",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'running'",
+        "name": "status",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "http_status",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "duration_ms",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "upstream_task_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'{}'",
+        "name": "request_payload",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'{}'",
+        "name": "response_payload",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "error_detail",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "steps_json",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "ai_reports": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "task",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "room_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "account_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "output_format",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "model",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "provider",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "summary",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "rendered",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "payload",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "elapsed_ms",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "'douyin'",
+        "name": "platform",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "anchor_live_sessions": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "anchor_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "nickname",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "room_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "started_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "ended_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "duration_s",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "recorded",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "'douyin'",
+        "name": "platform",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "auto_edit_autopilot_rules": [
+      {
+        "dflt": null,
+        "name": "owner_id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "enabled",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "'{}'",
+        "name": "config_json",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "auto_edit_autopilot_runs": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "segment_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "room_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "anchor",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "source_path",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'queued'",
+        "name": "status",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "score",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "''",
+        "name": "decision_reason",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "project_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "output_asset_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "duration_s",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "subtitles_count",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "'{}'",
+        "name": "detail_json",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "auto_edit_jobs": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "project_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'render'",
+        "name": "kind",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'queued'",
+        "name": "status",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "stage",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "progress",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "''",
+        "name": "message",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'{}'",
+        "name": "detail_json",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "output_path",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "output_asset_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "error",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "finished_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "auto_edit_projects": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "title",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'highlight'",
+        "name": "mode",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'draft'",
+        "name": "status",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'{}'",
+        "name": "edl_json",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'{}'",
+        "name": "source_summary",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "proxy_path",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "output_path",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "output_asset_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "duration_s",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "''",
+        "name": "error",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "aweme_stats": [
+      {
+        "dflt": null,
+        "name": "aweme_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "collected_at",
+        "notnull": 1,
+        "pk": 2,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "author_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "nickname",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "media_type",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "title",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "create_time",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "duration_ms",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "digg_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "comment_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "share_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "collect_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "play_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "download_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "forward_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "owner_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "collection_tasks": [
+      {
+        "dflt": null,
+        "name": "task_id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "kind",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "target",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "account_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "state",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "error",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "stats",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "started_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "'douyin'",
+        "name": "platform",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "comment_ai_jobs": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "aweme_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "aweme_desc",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "cid",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "parent_cid",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "root_cid",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "peer_uid",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "peer_name",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "in_text",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "out_text",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "status",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "reason",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "model",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "error",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "sent_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "resolved_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "resolved_by",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "comment_ai_targets": [
+      {
+        "dflt": null,
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "aweme_id",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "desc",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "1",
+        "name": "enabled",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "last_scan_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "last_error",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "creator_snapshots": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "sec_uid",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "nickname",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "max_items",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "'{}'",
+        "name": "payload",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'{}'",
+        "name": "metrics",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "cursors": [
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "key",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "value",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "'douyin'",
+        "name": "platform",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "danmaku": [
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "room_id",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "msg_id",
+        "notnull": 1,
+        "pk": 3,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "ts",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "user_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "nickname",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "content",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "is_lottery",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "tokens",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "douyin_drafts": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'video'",
+        "name": "publish_type",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "title",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "content",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "tags_json",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "media_ids_json",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'公开可见'",
+        "name": "visibility",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "is_daily",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "schedule_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'{}'",
+        "name": "meta_json",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "douyin_publish_history": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'video'",
+        "name": "publish_type",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "title",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "content",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "tags_json",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "media_ids_json",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'公开可见'",
+        "name": "visibility",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "is_daily",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "schedule_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'creator_web'",
+        "name": "via",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "ok",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "aweme_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "share_link",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "detail",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "driver_leads": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "name",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "phone",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "phone_masked",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "city",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "vehicle_status",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "platform",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "tags",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "notes",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'pending'",
+        "name": "status",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "call_count",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "last_call_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "''",
+        "name": "last_summary",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "wechat_added",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "ds_web_sessions": [
+      {
+        "dflt": null,
+        "name": "provider_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "user_key",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "credential_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "chat_session_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "last_message_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "sent_user_count",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "history_sig",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "system_sig",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "title",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "model",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "event_log": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "ts",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "topic",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "room_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "payload",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "source",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "followed_anchors": [
+      {
+        "dflt": null,
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "anchor_id",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "nickname",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "avatar",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "web_rid",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "room_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "1",
+        "name": "auto_record",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "1",
+        "name": "enabled",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "live_status",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "last_check",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "last_live_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "last_error",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "'douyin'",
+        "name": "platform",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "gift_events": [
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "room_id",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "ts",
+        "notnull": 1,
+        "pk": 3,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "token",
+        "notnull": 1,
+        "pk": 4,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "gift_name",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "gift_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "diamond_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "diamond_total",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "nickname",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "user_id",
+        "notnull": 0,
+        "pk": 5,
+        "type": "TEXT"
+      }
+    ],
+    "im_auto_replies": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "conversation_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "peer_uid",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "in_message_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "in_text",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "out_text",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "status",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "reason",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "model",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "error",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "sent_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "resolved_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "resolved_by",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'douyin'",
+        "name": "platform",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "im_conversations": [
+      {
+        "dflt": null,
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "conversation_id",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "peer_uid",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "peer_sec_uid",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "conversation_short_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "conv_type",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "ext",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "create_time",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "update_time",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "synced_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "nickname",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "avatar",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "profile_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "pinned",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "pinned_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "muted",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "favorite",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "'douyin'",
+        "name": "platform",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "im_messages": [
+      {
+        "dflt": null,
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "server_message_id",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "conversation_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "conversation_short_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "message_type",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "sender_uid",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "sec_sender",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "content",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "ext",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "create_time",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "msg_version",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "status",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "synced_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "'douyin'",
+        "name": "platform",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "content_obj",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "im_reply_log": [
+      {
+        "dflt": null,
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "conversation_id",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "msg_id",
+        "notnull": 1,
+        "pk": 3,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "in_create_time",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "engine",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "text_hash",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "status",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "sent_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "'douyin'",
+        "name": "platform",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "lead_campaigns": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "name",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'ride_hailing'",
+        "name": "industry",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'active'",
+        "name": "status",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "keywords_json",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "exclude_keywords_json",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[\"video_search\",\"live_danmaku\"]'",
+        "name": "source_modes_json",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "target_aweme_ids_json",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "profile_hook",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'peer_helper'",
+        "name": "reply_style",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "reply_prompt",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "topic",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'ai_topic'",
+        "name": "reply_mode",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "script_templates_json",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "city",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "8",
+        "name": "max_per_hour",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "30",
+        "name": "max_per_day",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "2",
+        "name": "max_per_video",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "25.0",
+        "name": "min_interval_s",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "55.0",
+        "name": "max_interval_s",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "20",
+        "name": "min_score",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "1",
+        "name": "dry_run",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "auto_reply_enabled",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "1",
+        "name": "enabled",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "last_scan_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "''",
+        "name": "last_error",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "'douyin'",
+        "name": "platform",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "lead_captures": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "campaign_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'video_search'",
+        "name": "source_type",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "aweme_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "aweme_desc",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "aweme_author",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "aweme_author_sec_uid",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "aweme_cover",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "aweme_create_time",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "aweme_comment_count",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "aweme_digg_count",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "room_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "cid",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "comment_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "root_cid",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "parent_cid",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "peer_uid",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "peer_sec_uid",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "peer_name",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "peer_nickname",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "peer_ip_label",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "comment_text",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "comment_digg_count",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "comment_create_time",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "matched_keywords_json",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "intent_score",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "intent_reason",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "intent_tags_json",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'reply'",
+        "name": "recommended_action",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "video_relevance_score",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "score",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "score_reason",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "reply_draft",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "draft_reply",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "draft_model",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'new'",
+        "name": "reply_status",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'not_supported'",
+        "name": "like_status",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "reply_cid",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "reply_error",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "dm_inbound",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "dm_conversation_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "dm_inbound_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "converted_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "''",
+        "name": "note",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "replied_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "'douyin'",
+        "name": "platform",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "library_items": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "kind",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "item_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "title",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "payload",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "source",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "owner_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'douyin'",
+        "name": "platform",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "live_autodm_log": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "room_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "user_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "nickname",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "decision",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "reason",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "speech_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "threshold",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "text_preview",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "ts",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "live_gifts": [
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "room_id",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "msg_id",
+        "notnull": 1,
+        "pk": 3,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "ts",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "user_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "nickname",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "token",
+        "notnull": 1,
+        "pk": 4,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "gift_name",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "gift_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "diamond_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "1",
+        "name": "qty",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      }
+    ],
+    "live_lottery_log": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "room_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "lottery_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "decision",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "reasons",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "gathers",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "status_code",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "ts",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "live_moderators": [
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "room_id",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "user_id",
+        "notnull": 1,
+        "pk": 3,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "role",
+        "notnull": 1,
+        "pk": 4,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "nickname",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "source",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "1",
+        "name": "inferred",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "evidence",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "llm_credentials": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "provider_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "label",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "secret_encrypted",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "secret_masked",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "secret_tail",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'active'",
+        "name": "state",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "1",
+        "name": "weight",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "fail_count",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "cooldown_until",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "probe_interval_s",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "total_calls",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "total_prompt_tokens",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "total_completion_tokens",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "last_http_status",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "last_error_kind",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "note_reason",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "last_ok_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "last_fail_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "llm_models": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "provider_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "model_name",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "display_name",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "enabled",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "100",
+        "name": "priority",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "2048",
+        "name": "max_tokens",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0.3",
+        "name": "temperature",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "total_calls",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "total_tokens",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "fail_count",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "last_ok_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "last_fail_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "last_http_status",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "note",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "llm_probe_log": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "ts",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "target_type",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "target_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "ok",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "http_status",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "latency_ms",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "error_kind",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "step",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "message",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "llm_providers": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "name",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'openai_compatible'",
+        "name": "kind",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "base_url",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "headers",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "1",
+        "name": "enabled",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "300",
+        "name": "probe_interval_s",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "15",
+        "name": "probe_timeout_s",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "'auto'",
+        "name": "probe_mode",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "fail_streak",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "total_calls",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "total_tokens",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "last_ok_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "last_fail_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "cooldown_until",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "'unknown'",
+        "name": "state",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "note",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "lottery_snapshots": [
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "room_id",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "lottery_id",
+        "notnull": 1,
+        "pk": 3,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "collected_at",
+        "notnull": 1,
+        "pk": 4,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "status",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "start_time",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "draw_time",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "count_down",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "candidate_num",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "my_has_command",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "my_is_watching",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "my_has_follow",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "my_has_gift",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "raw",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "media_assets": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'image'",
+        "name": "kind",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "title",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "tags_json",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'manual'",
+        "name": "source",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'global'",
+        "name": "source_platform",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "file_name",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "mime",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "size_bytes",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "width",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "height",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "duration_s",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "''",
+        "name": "prompt",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'{}'",
+        "name": "meta_json",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "sha256",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "my_content": [
+      {
+        "dflt": null,
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "kind",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "item_id",
+        "notnull": 1,
+        "pk": 3,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "title",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "payload",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "'douyin'",
+        "name": "platform",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "outbound_calls": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "campaign_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "driver_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "driver_name",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "driver_phone_masked",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'simulator'",
+        "name": "mode",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'queued'",
+        "name": "call_status",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "outcome",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'opening'",
+        "name": "stage",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "transcript_json",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "summary",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "turns_count",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "external_call_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "started_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "ended_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "outbound_campaigns": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "name",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'ride_hailing'",
+        "name": "industry",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'simulator'",
+        "name": "mode",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "opening_template",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "reward_policy",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "wechat_hook",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "persona_prompt",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'warm_colleague'",
+        "name": "voice_style",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "gateway_url",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "gateway_token_enc",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'09:00'",
+        "name": "call_window_start",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'20:00'",
+        "name": "call_window_end",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "3",
+        "name": "max_concurrency",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "3",
+        "name": "cooldown_days",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "8",
+        "name": "max_turns",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "'idle'",
+        "name": "status",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "plugin_policies": [
+      {
+        "dflt": null,
+        "name": "plugin_id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "1",
+        "name": "allow_users",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "note",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "updated_by",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "plugins": [
+      {
+        "dflt": null,
+        "name": "plugin_id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "name",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "version",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "author",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "description",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "permissions",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "manifest",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'installed'",
+        "name": "state",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "review",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "installed_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "rank_snapshots": [
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "room_id",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "rank_type",
+        "notnull": 1,
+        "pk": 3,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "collected_at",
+        "notnull": 1,
+        "pk": 4,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "rank_index",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "user_id",
+        "notnull": 0,
+        "pk": 5,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "nickname",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "score",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "display_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "sec_uid",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "raw",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "recording_library": [
+      {
+        "dflt": null,
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "anchor_id",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "nickname",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "room_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "web_rid",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "1",
+        "name": "enabled",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "'douyin'",
+        "name": "platform",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "recording_segments": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "room_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "anchor",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "file_path",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "started_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "ended_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "duration_s",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "size_bytes",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "width",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "height",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "room_1m": [
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "room_id",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "bucket",
+        "notnull": 1,
+        "pk": 3,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "online_avg",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "online_max",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "online_min",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "online_samples",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "danmaku_total",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "danmaku_speech",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "unique_speakers",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "gift_diamond_total",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      }
+    ],
+    "room_samples": [
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "room_id",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "ts",
+        "notnull": 1,
+        "pk": 3,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "title",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "anchor_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "anchor_name",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "status",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "online_user_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "online_bucket",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "stat_unlabeled_6",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "danmaku_total",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "danmaku_speech",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "danmaku_rate_per_min",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "unique_speakers",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "show_cart",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "like_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      }
+    ],
+    "self_products": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "title",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "highlight",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0.0",
+        "name": "price_yuan",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0.0",
+        "name": "original_price",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "''",
+        "name": "sales_text",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "cover",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "images_json",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'自营品质选品'",
+        "name": "shop_name",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "detail_url",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'👑 站长自营'",
+        "name": "tier_tag",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'数码配件'",
+        "name": "category",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'正常在售'",
+        "name": "stock_state",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "1",
+        "name": "is_pinned",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "1",
+        "name": "enabled",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "sort_order",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "'express'",
+        "name": "delivery_type",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "delivery_note",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'Telegram私域'",
+        "name": "platform",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'@suimigg'",
+        "name": "contact_tg",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "settings": [
+      {
+        "dflt": null,
+        "name": "key",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "value",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "updated_by",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "user_batch_results": [
+      {
+        "dflt": null,
+        "name": "task_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "kind",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "item_id",
+        "notnull": 1,
+        "pk": 3,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "position",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "owner_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'douyin'",
+        "name": "platform",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "user_batch_tasks": [
+      {
+        "dflt": null,
+        "name": "task_id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "batch_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "target",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "sec_uid",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "nickname",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "display_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "state",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "posts_state",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "fav_state",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "mix_state",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "posts_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "fav_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "mix_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "posts_claimed",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "posts_diff",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "posts_limit_hit",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "over_claimed",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "mix_truncated",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "err_posts",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "err_fav",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "err_mix",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "err",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "started_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "finished_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "elapsed_ms",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "'douyin'",
+        "name": "platform",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "user_plugins": [
+      {
+        "dflt": null,
+        "name": "user_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "plugin_id",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "1",
+        "name": "installed",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "1",
+        "name": "enabled",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "installed_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "user_profiles": [
+      {
+        "dflt": null,
+        "name": "user_id",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "collected_at",
+        "notnull": 1,
+        "pk": 2,
+        "type": "REAL"
+      },
+      {
+        "dflt": null,
+        "name": "sec_uid",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "nickname",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "signature",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "aweme_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "follower_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "following_count",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "total_favorited",
+        "notnull": 0,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": null,
+        "name": "ip_location",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "raw",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "owner_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'douyin'",
+        "name": "platform",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      }
+    ],
+    "xhs_drafts": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "title",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "content",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "tags_json",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "images_json",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "image_prompts_json",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'仅自己可见'",
+        "name": "visibility",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "1",
+        "name": "is_original",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "schedule_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'{}'",
+        "name": "meta_json",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "xhs_ideas": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "domain",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "style",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "title",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "hook",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "points_json",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "tags_json",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'new'",
+        "name": "status",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "xhs_image_services": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'生图服务'",
+        "name": "name",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "protocol",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "base_url",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "api_key_enc",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "api_key_mask",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "model",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "size",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "ref_image",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "is_default",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "0",
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      },
+      {
+        "dflt": "0",
+        "name": "updated_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ],
+    "xhs_publish_history": [
+      {
+        "dflt": null,
+        "name": "id",
+        "notnull": 0,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "dflt": null,
+        "name": "owner_id",
+        "notnull": 1,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "account_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "title",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "content",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "tags_json",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'[]'",
+        "name": "images_json",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'公开可见'",
+        "name": "visibility",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "1",
+        "name": "is_original",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "schedule_at",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "'protocol'",
+        "name": "via",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "ok",
+        "notnull": 1,
+        "pk": 0,
+        "type": "INTEGER"
+      },
+      {
+        "dflt": "''",
+        "name": "note_id",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "share_link",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "''",
+        "name": "detail",
+        "notnull": 0,
+        "pk": 0,
+        "type": "TEXT"
+      },
+      {
+        "dflt": "0",
+        "name": "created_at",
+        "notnull": 1,
+        "pk": 0,
+        "type": "REAL"
+      }
+    ]
+  }
+}

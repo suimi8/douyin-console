@@ -194,7 +194,7 @@ export function assertOk(body: unknown, what: string): void {
     .map((e) => (typeof e === 'string' ? e : (asRecord(e)?.error as string) || JSON.stringify(e)))
     .filter((e): e is string => !!e)
   if (o.ok !== false && !errs.length) return
-  const msg = asStr(o.error) || errs[0] || `${what}失败 (后端未给出原因)`
+  const msg = asStr(o.error) || errs[0] || t('opsEx.repApi.failed', { what })
   throw new ApiError(200, msg, errs.length ? errs : [msg])
 }
 
@@ -210,7 +210,7 @@ export function llmSummary(body: unknown, error: unknown): LlmSummary {
   const usable = chain.filter((m) => asRecord(m)?.available === true).length
   if (usable > 0) return { ready: true, usable }
   if (!chain.length) {
-    return { ready: false, usable: 0, reason: '未配置 LLM: 没有任何已启用的 provider/model/key, 分析不可用' }
+    return { ready: false, usable: 0, reason: t('opsEx.repApi.noLlm') }
   }
   const reasons = chain
     .map((m) => asStr(asRecord(m)?.unavailable_reason))
@@ -218,7 +218,7 @@ export function llmSummary(body: unknown, error: unknown): LlmSummary {
   return {
     ready: false,
     usable: 0,
-    reason: `${chain.length} 个模型均不可用: ${reasons.slice(0, 3).join('; ') || '原因未给出'}`,
+    reason: t('opsEx.repApi.allUnavail', { n: chain.length, reasons: reasons.slice(0, 3).join('; ') || t('opsEx.repApi.noReason') }),
   }
 }
 
@@ -228,18 +228,18 @@ export function llmSummary(body: unknown, error: unknown): LlmSummary {
  */
 export function normalizeTasks(tasks: unknown, llm: LlmSummary): TaskItem[] {
   return asArray(tasks)
-    .map((t): TaskItem | null => {
-      if (typeof t === 'string') {
+    .map((item): TaskItem | null => {
+      if (typeof item === 'string') {
         const reason = llm.ready ? undefined : llm.reason
         return {
-          key: t,
-          label: TASK_LABEL[t] ?? t,
-          desc: TASK_DESC[t] ?? '后端未提供该任务的上下文说明',
+          key: item,
+          label: taskLabel(item),
+          desc: taskDesc(item) || t('opsEx.repApi.noTaskDesc'),
           available: llm.ready,
           reason,
         }
       }
-      const o = asRecord(t)
+      const o = asRecord(item)
       if (!o) return null
       const key = asStr(o.key) || asStr(o.task) || asStr(o.id) || asStr(o.name)
       if (!key) return null
@@ -247,10 +247,10 @@ export function normalizeTasks(tasks: unknown, llm: LlmSummary): TaskItem[] {
       const available = typeof flag === 'boolean' ? flag : llm.ready
       return {
         key,
-        label: asStr(o.label) || asStr(o.title) || asStr(o.name) || TASK_LABEL[key] || key,
-        desc: asStr(o.desc) || asStr(o.description) || TASK_DESC[key] || '',
+        label: asStr(o.label) || asStr(o.title) || asStr(o.name) || taskLabel(key),
+        desc: asStr(o.desc) || asStr(o.description) || taskDesc(key) || '',
         available,
-        reason: available ? undefined : asStr(o.reason) || asStr(o.note) || llm.reason || '后端标记为不可用',
+        reason: available ? undefined : asStr(o.reason) || asStr(o.note) || llm.reason || t('opsEx.repApi.unavailBackend'),
       }
     })
     .filter((x): x is TaskItem => x !== null)
@@ -272,14 +272,14 @@ export function fmtMs(ms: number | null | undefined): string {
   if (n === null) return '—'
   if (n < 1000) return `${Math.round(n)} ms`
   if (n < 60000) return `${(n / 1000).toFixed(1)} s`
-  return `${Math.floor(n / 60000)} 分 ${Math.round((n % 60000) / 1000)} 秒`
+  return t('opsEx.repApi.fmtMinSec', { m: Math.floor(n / 60000), s: Math.round((n % 60000) / 1000) })
 }
 
 /** 报告标题: ai_reports 表没有 title 列, 用任务名兜底 + 摘要首句。 */
 export function reportTitle(r: ReportRow): string {
   const sum = (r.summary ?? '').replace(/\s+/g, ' ').trim()
   if (sum) return sum.length > 60 ? sum.slice(0, 60) + '…' : sum
-  return `${TASK_LABEL[r.task ?? ''] ?? r.task ?? '分析'} 报告`
+  return t('opsEx.repApi.reportTitle', { task: r.task ? taskLabel(r.task) : t('opsEx.repApi.defaultTask') })
 }
 
 export function reportExt(fmt: string | null | undefined): string {

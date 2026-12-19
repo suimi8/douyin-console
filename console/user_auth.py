@@ -7,7 +7,7 @@
 2. 工业级加盐哈希密码存储 (PBKDF2-HMAC-SHA256, 600,000 轮迭代, 防彩虹表与时序侧信道);
 3. 安全无状态签名 Token (HMAC-SHA256), 兼容系统管理员 console.token 直通;
    载荷含 token_epoch: 改密码 / 禁用用户即整体撤销存量令牌 (P2-5);
-4. 初始管理员自动播种 (admin / admin123456);
+4. 初始管理员自动播种 (环境变量或随机初始密码);
 5. 租户角色体系 (admin / user) 与状态管控 (active / disabled);
 6. 完整的四级 SaaS 会员等级管理制度 (VIP0 体验 / VIP1 创作者 / VIP2 专业 / VIP3 旗舰);
 7. 每日配额自动日切重置、配额消耗扣减、账号绑定数量上限控制与会员到期优雅降级。
@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import hmac
+import json
 import logging
 import os
 import secrets
@@ -27,10 +28,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .cryptobox import secure_file_permissions
+from .db_paths import console_db_path
 
 logger = logging.getLogger("console.user_auth")
 
-DB_PATH = Path(__file__).resolve().parent / "data" / "console.db"
+DB_PATH = _STARTUP_DB_PATH = console_db_path()
+INITIAL_PASSWORD_FILE = _STARTUP_PASSWORD_FILE = DB_PATH.parent / "admin_initial_password.txt"
 _DB_LOCK = threading.RLock()
 
 # 默认签名密钥来源
@@ -205,13 +208,30 @@ def _get_secret_key() -> bytes:
     return _SECRET_KEY
 
 
+def _user_db_path() -> Path:
+    # 兼容显式替换 DB_PATH 的嵌入调用；未替换时与 Store 一样在使用时解析。
+    return console_db_path() if DB_PATH is _STARTUP_DB_PATH else Path(DB_PATH)
+
+
+_WAL_CONFIGURED_PATHS: set[str] = set()
+
+
 def _get_conn() -> sqlite3.Connection:
-    """获取 SQLite 连接并配置 WAL 模式。"""
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH), timeout=10.0, check_same_thread=False)
+    """获取 SQLite 连接并配置 WAL 模式（每个数据库路径仅初始化一次 WAL PRAGMA，避免高频写锁竞争）。"""
+    path = _user_db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    resolved = str(path.resolve())
+    existed = path.is_file()
+    conn = sqlite3.connect(resolved, timeout=10.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=5000;")
     conn.execute("PRAGMA synchronous=NORMAL;")
+    if not existed or resolved not in _WAL_CONFIGURED_PATHS:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        with _DB_LOCK:
+            if len(_WAL_CONFIGURED_PATHS) > 128:
+                _WAL_CONFIGURED_PATHS.clear()
+            _WAL_CONFIGURED_PATHS.add(resolved)
     return conn
 
 
@@ -241,8 +261,65 @@ def _migrate_users_schema(conn: sqlite3.Connection) -> None:
                 logger.warning("[user_auth] 扩展字段 %s 异常: %s", col_name, e)
 
 
+def _resolved_initial_password_file() -> Path:
+    password_file = INITIAL_PASSWORD_FILE
+    if password_file is _STARTUP_PASSWORD_FILE:
+        return _user_db_path().parent / password_file.name
+    return Path(password_file)
+
+
+def is_seed_or_initial_admin_password(username: str, password: str) -> bool:
+    """判断管理员当前登录使用的口令是否仍为首启播种/初始默认口令（仅提示不阻断）。"""
+    if (username or "").strip().lower() != "admin" or not password:
+        return False
+    candidates = {"admin123456"}
+    env_pwd = os.environ.get("DY_ADMIN_INITIAL_PASSWORD", "").strip()
+    if env_pwd:
+        candidates.add(env_pwd)
+    pfile = _resolved_initial_password_file()
+    if pfile.is_file():
+        try:
+            raw = pfile.read_text(encoding="utf-8").strip()
+            if raw:
+                candidates.add(raw)
+                if raw.endswith("\\n"):
+                    candidates.add(raw[:-2])
+        except Exception:
+            pass
+    return any(hmac.compare_digest(password, c) for c in candidates if c)
+
+
+def _get_initial_admin_password() -> Tuple[str, str]:
+    """获取首启管理员密码，并将随机密码安全地保存到本地文件。"""
+    env_pwd = os.environ.get("DY_ADMIN_INITIAL_PASSWORD", "").strip()
+    if env_pwd:
+        if len(env_pwd) < 8:
+            raise RuntimeError("DY_ADMIN_INITIAL_PASSWORD 至少需要 8 个字符")
+        return env_pwd, "DY_ADMIN_INITIAL_PASSWORD"
+
+    init_pwd = secrets.token_urlsafe(18)
+    password_file = _resolved_initial_password_file()
+    try:
+        password_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = password_file.with_suffix(".txt.tmp")
+        tmp.write_text(init_pwd + "\n", encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(str(tmp), str(password_file))
+        secure_file_permissions(password_file)
+    except Exception as exc:
+        raise RuntimeError(
+            "无法保存随机管理员初始密码，请设置 DY_ADMIN_INITIAL_PASSWORD 或检查 "
+            f"{password_file} 的写入权限"
+        ) from exc
+    logger.warning("[user_auth] 未设置 DY_ADMIN_INITIAL_PASSWORD，随机初始密码已写入 %s", password_file)
+    return init_pwd, "generated"
+
+
 def init_user_db() -> None:
-    """初始化 users 表、升级会员体系字段并播种默认管理员。"""
+    """初始化 users 表、升级会员体系字段并播种初始管理员。"""
     with _DB_LOCK:
         conn = _get_conn()
         try:
@@ -276,22 +353,7 @@ def init_user_db() -> None:
                 row = cur.fetchone()
                 if not row or row["cnt"] == 0:
                     now = time.time()
-                    env_pwd = os.environ.get("DY_ADMIN_PASSWORD", "").strip()
-                    if len(env_pwd) >= 8:
-                        init_pwd = env_pwd
-                        pwd_source = "DY_ADMIN_PASSWORD"
-                    else:
-                        if env_pwd:
-                            logger.warning(
-                                "[user_auth] DY_ADMIN_PASSWORD 长度不足 8 位 (%d)，已忽略并回退默认口令！",
-                                len(env_pwd),
-                            )
-                        init_pwd = "admin123456"
-                        pwd_source = "default"
-                        logger.warning(
-                            "[user_auth] !! 安全警告: 系统管理员 admin 使用了默认初始密码 "
-                            "(未设置 >=8 位 DY_ADMIN_PASSWORD 环境变量)，请立即登录并修改密码 !!"
-                        )
+                    init_pwd, pwd_source = _get_initial_admin_password()
                     conn.execute("""
                         INSERT OR IGNORE INTO users (
                             id, username, password_hash, role, status, note, created_at,
@@ -478,7 +540,11 @@ def _today_str() -> str:
     return datetime.datetime.now().strftime("%Y-%m-%d")
 
 
-def refresh_user_vip_state(u: Dict[str, Any]) -> Dict[str, Any]:
+def refresh_user_vip_state(
+    u: Dict[str, Any],
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Dict[str, Any]:
     """计算会员到期、日切配额重置，并同步持久化回数据库。"""
     now = time.time()
     today = _today_str()
@@ -552,15 +618,26 @@ def refresh_user_vip_state(u: Dict[str, Any]) -> Dict[str, Any]:
 
     if need_update:
         params.append(user_id)
-        with _DB_LOCK:
-            conn = _get_conn()
+        sql = f"UPDATE users SET {', '.join(updates)} WHERE id = ?"
+        if conn is not None:
             try:
-                with conn:
-                    conn.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = ?", tuple(params))
+                if conn.in_transaction:
+                    conn.execute(sql, tuple(params))
+                else:
+                    with conn:
+                        conn.execute(sql, tuple(params))
             except Exception as e:
                 logger.error("[user_auth] 更新用户会员状态异常: %s", e)
-            finally:
-                conn.close()
+        else:
+            with _DB_LOCK:
+                c = _get_conn()
+                try:
+                    with c:
+                        c.execute(sql, tuple(params))
+                except Exception as e:
+                    logger.error("[user_auth] 更新用户会员状态异常: %s", e)
+                finally:
+                    c.close()
 
     # 组装完整的 VIP 属性
     tier_info = VIP_TIERS.get(vip_level, VIP_TIERS[0])
@@ -628,7 +705,7 @@ def consume_user_quota(user_id: str, amount: int = 1) -> Tuple[bool, str, int]:
                 row = cur.fetchone()
                 if not row:
                     return False, "用户不存在", 0
-                u = refresh_user_vip_state(dict(row))
+                u = refresh_user_vip_state(dict(row), conn=conn)
 
                 # 管理员无限额度
                 if u.get("role") == "admin" or u.get("quota_daily_limit") == -1:
@@ -791,7 +868,7 @@ def get_user_by_id(user_id: str) -> Optional[Dict[str, Any]]:
             row = cur.fetchone()
             if not row:
                 return None
-            return refresh_user_vip_state(dict(row))
+            return refresh_user_vip_state(dict(row), conn=conn)
         finally:
             conn.close()
 
@@ -811,7 +888,7 @@ def get_user_by_username(username: str, include_password: bool = False) -> Optio
                 return None
             u = dict(row)
             pwd = u.pop("password_hash", None)
-            u = refresh_user_vip_state(u)
+            u = refresh_user_vip_state(u, conn=conn)
             if include_password and pwd is not None:
                 u["password_hash"] = pwd
             return u
@@ -830,7 +907,7 @@ def list_users() -> List[Dict[str, Any]]:
                    FROM users ORDER BY created_at ASC"""
             )
             raw_users = [dict(r) for r in cur.fetchall()]
-            return [refresh_user_vip_state(u) for u in raw_users]
+            return [refresh_user_vip_state(u, conn=conn) for u in raw_users]
         finally:
             conn.close()
 
@@ -1107,6 +1184,259 @@ def delete_user(user_id: str) -> bool:
         try:
             with conn:
                 cur = conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+                return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
+# ---------------------------------------------------------------- Scoped PAT (个人访问令牌)
+VALID_PAT_SCOPES: Tuple[str, ...] = (
+    "read:insights",
+    "media:write",
+    "publish:plan",
+    "publish:submit",
+    "ai:gen",
+    "doctor:run",
+)
+
+
+def _ensure_pat_table(conn: sqlite3.Connection) -> None:
+    """懒初始化 Scoped PAT 存储表 ``user_api_tokens``（仅存 SHA-256 哈希，不落明文）。"""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS user_api_tokens (
+            token_id     TEXT PRIMARY KEY,
+            user_id      TEXT NOT NULL,
+            name         TEXT NOT NULL,
+            token_hash   TEXT NOT NULL UNIQUE,
+            scopes_json  TEXT NOT NULL,
+            token_epoch  INTEGER NOT NULL,
+            expires_at   REAL,
+            last_used_at REAL,
+            revoked_at   REAL,
+            created_at   REAL
+        );
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_user_api_tokens_user "
+        "ON user_api_tokens(user_id, created_at DESC);"
+    )
+
+
+def _hash_pat(raw_token: str) -> str:
+    return hashlib.sha256(str(raw_token or "").encode("utf-8")).hexdigest()
+
+
+def create_pat(
+    user_id: str,
+    name: str,
+    scopes: List[str],
+    expires_days: Optional[int] = 30,
+) -> Dict[str, Any]:
+    """创建 Scoped PAT；明文 ``pat.<id>.<random>`` 仅在创建时返回一次，库内仅存 SHA-256 哈希。"""
+    uid = str(user_id or "").strip()
+    user = get_user_by_id(uid)
+    if not user or user.get("status") != "active":
+        raise ValueError("用户不存在或已禁用，无法创建 PAT")
+    clean_name = str(name or "").strip()
+    if not clean_name or len(clean_name) > 64:
+        raise ValueError("PAT 名称必填且长度不超过 64 字符")
+    norm_scopes: List[str] = []
+    for sc in (scopes or []):
+        s = str(sc or "").strip()
+        if s not in VALID_PAT_SCOPES:
+            raise ValueError(f"无效的 PAT 权限域：{s}")
+        if s not in norm_scopes:
+            norm_scopes.append(s)
+    if not norm_scopes:
+        raise ValueError("请至少选择一个 PAT 权限域")
+
+    now = time.time()
+    expires_at: Optional[float] = None
+    if expires_days is not None:
+        days = int(expires_days)
+        if days > 0:
+            expires_at = now + min(days, 365) * 86400
+
+    token_id = f"pat_{secrets.token_hex(6)}"
+    raw_token = f"pat.{token_id}.{secrets.token_urlsafe(24)}"
+    token_hash = _hash_pat(raw_token)
+    scopes_json = json.dumps(norm_scopes, ensure_ascii=False)
+
+    with _DB_LOCK:
+        conn = _get_conn()
+        try:
+            with conn:
+                _ensure_pat_table(conn)
+                epoch = _get_token_epoch(conn, uid)
+                conn.execute(
+                    """
+                    INSERT INTO user_api_tokens (
+                        token_id, user_id, name, token_hash, scopes_json,
+                        token_epoch, expires_at, last_used_at, revoked_at, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
+                    """,
+                    (token_id, uid, clean_name, token_hash, scopes_json, epoch, expires_at, now),
+                )
+        finally:
+            conn.close()
+
+    return {
+        "token_id": token_id,
+        "user_id": uid,
+        "name": clean_name,
+        "scopes": norm_scopes,
+        "token_epoch": epoch,
+        "expires_at": expires_at,
+        "created_at": now,
+        "token": raw_token,
+    }
+
+
+def verify_pat(
+    raw_token: str,
+    required_scope: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """校验 Scoped PAT：依次核验格式、SHA-256 哈希、未撤销、未过期、用户活跃、token_epoch 与所需权限域。"""
+    raw = str(raw_token or "").strip()
+    if not raw.startswith("pat."):
+        return None
+    parts = raw.split(".")
+    if len(parts) != 3 or not parts[1] or not parts[2]:
+        return None
+    if required_scope and required_scope not in VALID_PAT_SCOPES:
+        return None
+
+    token_hash = _hash_pat(raw)
+    now = time.time()
+    with _DB_LOCK:
+        conn = _get_conn()
+        try:
+            _ensure_pat_table(conn)
+            row = conn.execute(
+                """
+                SELECT token_id, user_id, name, token_hash, scopes_json,
+                       token_epoch, expires_at, revoked_at, created_at
+                FROM user_api_tokens
+                WHERE token_hash = ?
+                """,
+                (token_hash,),
+            ).fetchone()
+            if not row or not hmac.compare_digest(str(row["token_hash"]), token_hash):
+                return None
+            if row["revoked_at"] is not None:
+                return None
+            if row["expires_at"] is not None and now > float(row["expires_at"]):
+                return None
+            try:
+                scopes = json.loads(row["scopes_json"] or "[]")
+            except Exception:
+                return None
+            if not isinstance(scopes, list):
+                return None
+            if required_scope and required_scope not in scopes:
+                return None
+            token_uid = str(row["user_id"])
+            token_epoch = int(row["token_epoch"] or 0)
+            token_id = str(row["token_id"])
+            token_name = str(row["name"])
+        finally:
+            conn.close()
+
+    user = get_user_by_id(token_uid)
+    if not user or user.get("status") != "active":
+        return None
+    if token_epoch != int(user.get("token_epoch") or 0):
+        return None
+
+    with _DB_LOCK:
+        conn = _get_conn()
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE user_api_tokens SET last_used_at = ? WHERE token_id = ?",
+                    (now, token_id),
+                )
+        finally:
+            conn.close()
+
+    return {
+        **user,
+        "auth_type": "pat",
+        "pat_token_id": token_id,
+        "pat_name": token_name,
+        "pat_scopes": scopes,
+    }
+
+
+def list_pats(user_id: str) -> List[Dict[str, Any]]:
+    """列出指定用户的 Scoped PAT 元数据（绝不返回明文或哈希）。"""
+    uid = str(user_id or "").strip()
+    if not uid:
+        return []
+    now = time.time()
+    with _DB_LOCK:
+        conn = _get_conn()
+        try:
+            _ensure_pat_table(conn)
+            cur_epoch = _get_token_epoch(conn, uid)
+            rows = conn.execute(
+                """
+                SELECT token_id, user_id, name, scopes_json, token_epoch,
+                       expires_at, last_used_at, revoked_at, created_at
+                FROM user_api_tokens
+                WHERE user_id = ?
+                ORDER BY created_at DESC
+                """,
+                (uid,),
+            ).fetchall()
+        finally:
+            conn.close()
+
+    items: List[Dict[str, Any]] = []
+    for r in rows:
+        try:
+            scopes = json.loads(r["scopes_json"] or "[]")
+        except Exception:
+            scopes = []
+        revoked_at = r["revoked_at"]
+        expires_at = r["expires_at"]
+        expired = expires_at is not None and now > float(expires_at)
+        epoch_stale = int(r["token_epoch"] or 0) != cur_epoch
+        items.append({
+            "token_id": r["token_id"],
+            "user_id": r["user_id"],
+            "name": r["name"],
+            "scopes": scopes if isinstance(scopes, list) else [],
+            "token_epoch": int(r["token_epoch"] or 0),
+            "expires_at": expires_at,
+            "last_used_at": r["last_used_at"],
+            "revoked_at": revoked_at,
+            "created_at": r["created_at"],
+            "active": revoked_at is None and not expired and not epoch_stale,
+        })
+    return items
+
+
+def revoke_pat(user_id: str, token_id: str) -> bool:
+    """撤销指定用户自己的单个 Scoped PAT（严格按 user_id 隔离）。"""
+    uid = str(user_id or "").strip()
+    tid = str(token_id or "").strip()
+    if not uid or not tid:
+        return False
+    now = time.time()
+    with _DB_LOCK:
+        conn = _get_conn()
+        try:
+            with conn:
+                _ensure_pat_table(conn)
+                cur = conn.execute(
+                    """
+                    UPDATE user_api_tokens
+                    SET revoked_at = ?
+                    WHERE token_id = ? AND user_id = ? AND revoked_at IS NULL
+                    """,
+                    (now, tid, uid),
+                )
                 return cur.rowcount > 0
         finally:
             conn.close()

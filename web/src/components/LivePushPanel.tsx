@@ -4,7 +4,7 @@
  */
 import { useEffect, useState } from 'react'
 import { api } from '../api'
-import { t } from '../i18n'
+import { t, useLang } from '../i18n'
 import { Button, Field, Input, Modal } from './ui'
 import LiveCastPanel from './LiveCastPanel'
 
@@ -85,10 +85,11 @@ function clock(ts?: number | null): string {
 }
 
 export default function LivePushPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
+  useLang()
   const [target, setTarget] = useState<Target | null>(null)
   const [devices, setDevices] = useState<string[]>([])
   const [st, setSt] = useState<PushStatus | null>(null)
-  const [windowTitle, setWindowTitle] = useState('鲸鱼娘推流画面')
+  const [windowTitle, setWindowTitle] = useState(t('liveStd.k0015'))
   const [audio, setAudio] = useState(AUDIO_AUTO)
   const [bitrate, setBitrate] = useState('4000')
   const [fps, setFps] = useState('30')
@@ -102,7 +103,7 @@ export default function LivePushPanel({ open, onClose }: { open: boolean; onClos
     setOneResult(null)
     void api
       .post<OneClickResult>('/api/live_push/oneclick', {
-        window_title: windowTitle.trim() || '鲸鱼娘推流画面',
+        window_title: windowTitle.trim() || t('liveStd.k0015'),
         audio_device: audio === AUDIO_AUTO ? null : audio === AUDIO_OFF ? '' : audio,
         bitrate_kbps: Number(bitrate) || 4000,
         fps: Number(fps) || 30,
@@ -144,7 +145,7 @@ export default function LivePushPanel({ open, onClose }: { open: boolean; onClos
     setMsg('')
     void api
       .post<{ ok?: boolean; error?: string }>('/api/live_push/start', {
-        window_title: windowTitle.trim() || '鲸鱼娘推流画面',
+        window_title: windowTitle.trim() || t('liveStd.k0015'),
         audio_device: audio === AUDIO_AUTO ? null : audio === AUDIO_OFF ? '' : audio,
         bitrate_kbps: Number(bitrate) || 4000,
         fps: Number(fps) || 30,
@@ -164,7 +165,7 @@ export default function LivePushPanel({ open, onClose }: { open: boolean; onClos
       .finally(() => setBusy(false))
   }
 
-  const virtualFound = devices.some((d) => /virtual|cable|stereo|立体声|混音|what u hear/i.test(d))
+  const virtualFound = devices.some((d) => /virtual|cable|stereo|\u7acb\u4f53\u58f0|\u6df7\u97f3|what u hear/i.test(d))
   const audioWarn = audio === AUDIO_OFF || (audio === AUDIO_AUTO && !virtualFound)
 
   return (

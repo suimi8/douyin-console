@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { t, useLang } from '../i18n'
 import { api, getConsoleToken } from '../api'
+import { useAuth } from '../AuthContext'
+import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
 import { getDeviceFingerprint } from '../lib/fingerprint'
+import { createRafBatcher } from '../lib/useProxyStream'
 import { usePermissions } from '../hooks/usePermissions'
-import { useViewMode, SimpleGuideBox } from '../hooks/useViewMode'
+import { useViewMode } from '../hooks/useViewMode'
+import { HelpTipPopover } from '../components/HelpTip'
 import { toast } from '../components/Toast'
 import ProxyTaskHistoryPanel from '../components/ProxyTaskHistoryPanel'
 import {
@@ -96,12 +101,15 @@ interface ChatMessage {
   routedModel?: string
 }
 
-const PROVIDER_META: Record<'auto' | PoolKey, { icon: string; name: string }> = {
-  auto: { icon: '✨', name: '自动优选' },
-  claude: { icon: '🧠', name: 'Claude 号池' },
-  mistral: { icon: '🌪️', name: 'Mistral 号池' },
-  deepseek: { icon: '🐳', name: 'DeepSeek 通道' },
-  muse: { icon: '🎨', name: 'Muse 多模态号池' },
+function getProviderMeta(key: 'auto' | PoolKey): { icon: string; name: string } {
+  const map: Record<'auto' | PoolKey, { icon: string; name: string }> = {
+    auto: { icon: '✨', name: t('aiProxy.s984') },
+    claude: { icon: '🧠', name: t('aiProxy.s985') },
+    mistral: { icon: '🌪️', name: t('aiProxy.s986') },
+    deepseek: { icon: '🐳', name: t('aiProxy.s987') },
+    muse: { icon: '🎨', name: t('aiProxy.s988') },
+  }
+  return map[key]
 }
 
 function modelValueKey(m: UnifiedModelItem): string {
@@ -123,18 +131,88 @@ function parseModelValueKey(val: string): { provider?: PoolKey; model: string } 
 
 function modelStateSuffix(m: UnifiedModelItem): string {
   if (m.provider === 'auto') {
-    return m.ready ? '在线自动路由' : m.auto_startable ? '发消息自动启动' : '待导入账号'
+    return m.ready ? t('aiProxy.s989') : m.auto_startable ? t('aiProxy.s990') : t('aiProxy.s991')
   }
-  if (m.ready) return '在线'
-  if (m.auto_startable) return '发消息自动启动'
-  if (m.provider === 'deepseek') return '需先绑定账号'
-  return '待导入账号'
+  if (m.ready) return t('aiProxy.s669')
+  if (m.auto_startable) return t('aiProxy.s990')
+  if (m.provider === 'deepseek') return t('aiProxy.s81')
+  return t('aiProxy.s991')
+}
+
+function redactLocalPaths(text: string): string {
+  return text
+    .replace(/File\s+"[^"]+",\s*line\s+\d+(?:,\s*in\s+[^\r\n]+)?/gi, '')
+    .replace(/[A-Za-z]:\\[^\s"'`<>|]+/g, '[local-path]')
+    .replace(/\/(?:Users|home|var|opt|srv|root|tmp|app)\/[^\s"'`<>|]+/g, '[local-path]')
+}
+
+function summarizeProxyError(raw: string): string {
+  const src = String(raw || '').trim()
+  if (!src) return ''
+  const lower = src.toLowerCase()
+
+  if (lower.includes('chromium did not expose a devtools endpoint') || lower.includes('devtools endpoint')) {
+    return t('aiProxy.s357')
+  }
+  if (lower.includes('eaddrinuse') || lower.includes('address already in use') || lower.includes('winerror 10048')) {
+    return t('aiProxy.s358')
+  }
+  if ((lower.includes('chromium') || lower.includes('chrome')) && (lower.includes('not found') || lower.includes('no such file') || lower.includes('executable'))) {
+    return t('aiProxy.s992')
+  }
+  if (lower.includes('timed out') || lower.includes('timeout')) {
+    return t('aiProxy.s993')
+  }
+  if (/\b401\b/.test(src) || lower.includes('unauthorized') || lower.includes('invalid_session')) {
+    return t('aiProxy.s994')
+  }
+  if (/\b429\b/.test(src) || lower.includes('rate_limit')) {
+    return t('aiProxy.s995')
+  }
+
+  const lines = src
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => {
+      if (!l) return false
+      if (/^traceback\s*\(most recent call last\):?$/i.test(l)) return false
+      if (/^file\s+"[^"]+",\s*line\s+\d+/i.test(l)) return false
+      if (/^[~^]+$/.test(l)) return false
+      return true
+    })
+
+  const candidate = lines.length > 0 ? lines[lines.length - 1] : src
+  const cleaned = redactLocalPaths(candidate)
+    .replace(/^[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception):\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  if (!cleaned) return t('aiProxy.s996')
+  return cleaned.length > 80 ? `${cleaned.slice(0, 79)}…` : cleaned
+}
+
+function sanitizeErrorDetail(raw: string): string {
+  const cleanedLines = String(raw || '')
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter((l) => {
+      const trimmed = l.trim()
+      if (!trimmed) return false
+      if (/^[~^]+$/.test(trimmed)) return false
+      return true
+    })
+    .map((l) => redactLocalPaths(l).trim())
+    .filter(Boolean)
+  const joined = cleanedLines.join('\n').trim()
+  return joined.length > 600 ? `${joined.slice(0, 600)}…` : joined
 }
 
 export default function UnifiedProxyWorkbench(props: {
   onManagePool?: (pool: PoolKey) => void
 }) {
   const { onManagePool } = props
+  const lang = useLang()
+  const { user } = useAuth()
   const { isAdmin } = usePermissions()
   const { showDetails } = useViewMode()
   const [flowMode] = useStepFlowMode(UNIFIED_FLOW_KEY)
@@ -143,7 +221,7 @@ export default function UnifiedProxyWorkbench(props: {
   const [status, setStatus] = useState<UnifiedStatusResp | null>(null)
   const [models, setModels] = useState<UnifiedModelItem[]>([])
   const [countsByProvider, setCountsByProvider] = useState<Record<string, number>>({})
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [startingAll, setStartingAll] = useState(false)
   const [activating, setActivating] = useState(false)
   const [err, setErr] = useState<unknown>(null)
@@ -153,15 +231,38 @@ export default function UnifiedProxyWorkbench(props: {
   const [streamMode, setStreamMode] = useState(true)
   const [thinkingMode, setThinkingMode] = useState(false)
   const [webSearchMode, setWebSearchMode] = useState(false)
-  const [systemPrompt, setSystemPrompt] = useState('')
+  const [systemPrompt, setSystemPrompt] = useState(() =>
+    readSessionDraft<{ chatInput: string; systemPrompt: string }>(user?.id, 'proxy.unified.draft', {
+      chatInput: '',
+      systemPrompt: '',
+    }).systemPrompt,
+  )
   const [temperature, setTemperature] = useState('0.6')
   const [maxTokens, setMaxTokens] = useState('2048')
 
   const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [chatInput, setChatInput] = useState('')
+  const [chatInput, setChatInput] = useState(() =>
+    readSessionDraft<{ chatInput: string; systemPrompt: string }>(user?.id, 'proxy.unified.draft', {
+      chatInput: '',
+      systemPrompt: '',
+    }).chatInput,
+  )
   const [chatBusy, setChatBusy] = useState(false)
   const chatEndRef = useRef<HTMLDivElement | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    const saved = readSessionDraft<{ chatInput: string; systemPrompt: string }>(user?.id, 'proxy.unified.draft', {
+      chatInput: '',
+      systemPrompt: '',
+    })
+    setChatInput(saved.chatInput)
+    setSystemPrompt(saved.systemPrompt)
+  }, [user?.id])
+
+  useEffect(() => {
+    writeSessionDraft(user?.id, 'proxy.unified.draft', { chatInput, systemPrompt })
+  }, [user?.id, chatInput, systemPrompt])
 
   const loadAll = useCallback(async (liveModels = true) => {
     setLoading(true)
@@ -241,10 +342,10 @@ export default function UnifiedProxyWorkbench(props: {
       checkOne('Muse', res?.muse)
       if (okParts.length > 0) {
         toast.success(
-          `已拉起 ${okParts.join('、')} 反代服务${skipParts.length ? `（${skipParts.join('、')} 未绑定账号已跳过）` : ''}`,
+          t('aiProxy.tpl.unifiedStartedPools', { ok: okParts.join(t('aiProxy.tpl.listSep')), skipped: skipParts.length ? t('aiProxy.tpl.unifiedSkippedPools', { pools: skipParts.join(t('aiProxy.tpl.listSep')) }) : '' }),
         )
       } else if (res?.all_skipped || skipParts.length > 0) {
-        toast.warn(res?.message || `所有号池均未绑定账号（${skipParts.join('、')}），请先绑定账号后再启动反代`)
+        toast.warn(res?.message || t('aiProxy.tpl.unifiedAllUnbound', { pools: skipParts.join(t('aiProxy.tpl.listSep')) }))
       }
       if (failParts.length > 0) {
         toast.warn(failParts.join('；'))
@@ -252,7 +353,7 @@ export default function UnifiedProxyWorkbench(props: {
       await loadAll(true)
     } catch (e) {
       setErr(e)
-      toast.error(e instanceof Error ? e.message : '启动反代服务失败')
+      toast.error(e instanceof Error ? e.message : t('aiProxy.s997'))
     } finally {
       setStartingAll(false)
     }
@@ -268,12 +369,12 @@ export default function UnifiedProxyWorkbench(props: {
         added_models?: string[]
       }>('/api/ai_proxies/unified/admin/activate', { sync_all_models: true }, undefined, 60000)
       toast.success(
-        `已设为全站默认免 Key AI 出口，共同步 ${res?.total_enabled_models ?? 0} 个聚合模型`,
+        t('aiProxy.tpl.unifiedSetDefaultOk', { count: res?.total_enabled_models ?? 0 }),
       )
       await loadAll(true)
     } catch (e) {
       setErr(e)
-      toast.error(e instanceof Error ? e.message : '设为默认出口失败')
+      toast.error(e instanceof Error ? e.message : t('aiProxy.s998'))
     } finally {
       setActivating(false)
     }
@@ -382,7 +483,7 @@ export default function UnifiedProxyWorkbench(props: {
           const copy = [...prev]
           copy[copy.length - 1] = {
             role: 'assistant',
-            content: content || '（模型未返回文本内容）',
+            content: content || t('aiProxy.s999'),
             reasoning,
             routedProvider: finalProv,
             routedModel: finalModel,
@@ -395,7 +496,7 @@ export default function UnifiedProxyWorkbench(props: {
       // 流式 SSE 解析
       const reader = resp.body?.getReader()
       if (!reader) {
-        throw new Error('浏览器未提供流式读取器')
+        throw new Error(t('aiProxy.s374'))
       }
       const decoder = new TextDecoder('utf-8')
       let buf = ''
@@ -404,71 +505,91 @@ export default function UnifiedProxyWorkbench(props: {
       let finalProv = hdrProv
       let finalModel = hdrModel
 
-      const flushUpdate = () => {
+      const batcher = createRafBatcher<{
+        content: string
+        reasoning: string
+        routedProvider: string
+        routedModel: string
+      }>((snap) => {
         setMessages((prev) => {
+          if (!prev.length) return prev
           const copy = [...prev]
           copy[copy.length - 1] = {
             role: 'assistant',
+            content: snap.content,
+            reasoning: snap.reasoning,
+            routedProvider: snap.routedProvider,
+            routedModel: snap.routedModel,
+          }
+          return copy
+        })
+      })
+
+      try {
+        while (true) {
+          const { value, done } = await reader.read()
+          if (done) break
+          buf += decoder.decode(value, { stream: true })
+          const lines = buf.split(/\r?\n/)
+          buf = lines.pop() ?? ''
+          for (const rawLine of lines) {
+            const line = rawLine.trim()
+            if (!line.startsWith('data:')) continue
+            const payload = line.slice(5).trim()
+            if (!payload || payload === '[DONE]') continue
+            try {
+              const obj = JSON.parse(payload)
+              if (obj?.error) {
+                const em = typeof obj.error === 'string' ? obj.error : obj.error?.message || JSON.stringify(obj.error)
+                throw new Error(em)
+              }
+              if (obj?.model && !finalModel) finalModel = String(obj.model)
+              const delta = obj?.choices?.[0]?.delta || {}
+              if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
+                accReasoning += delta.reasoning_content
+              }
+              if (typeof delta.content === 'string' && delta.content) {
+                accContent += delta.content
+              }
+              batcher.schedule({
+                content: accContent,
+                reasoning: accReasoning,
+                routedProvider: finalProv,
+                routedModel: finalModel,
+              })
+            } catch (parseErr) {
+              if (parseErr instanceof Error && parseErr.message && !parseErr.message.includes('JSON')) {
+                throw parseErr
+              }
+            }
+          }
+        }
+        if (!accContent && !accReasoning) {
+          accContent = t('aiProxy.s1000')
+          batcher.schedule({
             content: accContent,
             reasoning: accReasoning,
             routedProvider: finalProv,
             routedModel: finalModel,
-          }
-          return copy
-        })
-      }
-
-      while (true) {
-        const { value, done } = await reader.read()
-        if (done) break
-        buf += decoder.decode(value, { stream: true })
-        const lines = buf.split(/\r?\n/)
-        buf = lines.pop() ?? ''
-        for (const rawLine of lines) {
-          const line = rawLine.trim()
-          if (!line.startsWith('data:')) continue
-          const payload = line.slice(5).trim()
-          if (!payload || payload === '[DONE]') continue
-          try {
-            const obj = JSON.parse(payload)
-            if (obj?.error) {
-              const em = typeof obj.error === 'string' ? obj.error : obj.error?.message || JSON.stringify(obj.error)
-              throw new Error(em)
-            }
-            if (obj?.model && !finalModel) finalModel = String(obj.model)
-            const delta = obj?.choices?.[0]?.delta || {}
-            if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
-              accReasoning += delta.reasoning_content
-            }
-            if (typeof delta.content === 'string' && delta.content) {
-              accContent += delta.content
-            }
-            flushUpdate()
-          } catch (parseErr) {
-            if (parseErr instanceof Error && parseErr.message && !parseErr.message.includes('JSON')) {
-              throw parseErr
-            }
-          }
+          })
         }
-      }
-
-      if (!accContent && !accReasoning) {
-        accContent = '（模型未返回内容，请检查对应号池账号状态或切换其他模型）'
-        flushUpdate()
+        batcher.flushNow()
+      } finally {
+        batcher.cancel()
       }
     } catch (e: unknown) {
       if ((e as { name?: string })?.name === 'AbortError') {
-        toast.info('已停止本次生成')
+        toast.info(t('aiProxy.s377'))
         return
       }
-      const msg = e instanceof Error ? e.message : String(e || '对话请求失败')
+      const msg = e instanceof Error ? e.message : String(e || t('aiProxy.s1001'))
       setErr(new Error(msg))
       setMessages((prev) => {
         const copy = [...prev]
         if (copy.length > 0 && copy[copy.length - 1].role === 'assistant' && !copy[copy.length - 1].content) {
           copy[copy.length - 1] = {
             ...copy[copy.length - 1],
-            content: `⚠️ 调用失败：${msg}`,
+            content: t('aiProxy.tpl.callFailedMsg', { msg }),
           }
         }
         return copy
@@ -480,10 +601,10 @@ export default function UnifiedProxyWorkbench(props: {
   }
 
   const pools: PoolStatusItem[] = [
-    status?.pools?.claude || { key: 'claude', label: 'Claude 号池', running: false, accounts_count: 0 },
-    status?.pools?.mistral || { key: 'mistral', label: 'Mistral 号池', running: false, accounts_count: 0 },
-    status?.pools?.deepseek || { key: 'deepseek', label: 'DeepSeek 通道', running: false, accounts_count: 0 },
-    status?.pools?.muse || { key: 'muse', label: 'Muse 多模态号池', running: false, accounts_count: 0 },
+    status?.pools?.claude || { key: 'claude', label: t('aiProxy.s985'), running: false, accounts_count: 0 },
+    status?.pools?.mistral || { key: 'mistral', label: t('aiProxy.s986'), running: false, accounts_count: 0 },
+    status?.pools?.deepseek || { key: 'deepseek', label: t('aiProxy.s987'), running: false, accounts_count: 0 },
+    status?.pools?.muse || { key: 'muse', label: t('aiProxy.s988'), running: false, accounts_count: 0 },
   ]
 
   const totalModelCount =
@@ -497,6 +618,7 @@ export default function UnifiedProxyWorkbench(props: {
     (status?.pools?.mistral?.accounts_count ?? 0) +
     (status?.pools?.muse?.accounts_count ?? 0)
 
+  const statusReady = status !== null
   const selectedModelValue = selectedModelKey.trim()
   const poolsDone = (status?.online_pools ?? 0) > 0 || (status?.total_accounts ?? 0) > 0
   const modelDone = Boolean(selectedModelValue)
@@ -509,41 +631,42 @@ export default function UnifiedProxyWorkbench(props: {
     const bodyObj: Record<string, unknown> = {
       model: parsedSelected.model || 'auto',
       ...(parsedSelected.provider ? { provider: parsedSelected.provider } : {}),
-      messages: [{ role: 'user', content: '你好，请做个简短自我介绍' }],
+      messages: [{ role: 'user', content: t('aiProxy.s1002') }],
       stream: streamMode,
     }
     const base = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'http://127.0.0.1:8000'
     return `curl -X POST "${base}${unifiedChatEndpoint}" \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer <CONSOLE_TOKEN>" \\\n  -d '${JSON.stringify(bodyObj)}'`
-  }, [parsedSelected.model, parsedSelected.provider, streamMode, unifiedChatEndpoint])
+  }, [parsedSelected.model, parsedSelected.provider, streamMode, unifiedChatEndpoint, lang])
 
   const wizardSteps = useMemo<WizardStepDef<UnifiedStepId>[]>(() => [
     {
       id: 'pools',
-      title: '核验号池与启动网关',
-      desc: '查看 Claude / Mistral / DeepSeek / Muse 四号池状态并按需拉起已绑号网关',
+      title: t('aiProxy.s1003'),
+      desc: t('aiProxy.s1004'),
       done: poolsDone,
-      badge: `在线 ${status?.online_pools ?? 0}/${status?.total_pools ?? 4}`,
+      badge: !statusReady ? t('aiProxy.s1005') : t('aiProxy.tpl.onlinePoolsRatio', { online: status?.online_pools ?? 0, total: status?.total_pools ?? 4 }),
     },
     {
       id: 'model',
-      title: '筛选通道与选择模型',
-      desc: '按号池筛选目标模型并配置流式输出、深度思考与联网搜索参数',
+      title: t('aiProxy.s1006'),
+      desc: t('aiProxy.s1007'),
       done: modelDone,
       unlocked: poolsDone,
-      lockReason: '请先在第 1 步确认至少 1 个在线号池或已绑定账号后再选择模型',
-      badge: selectedModelValue === 'auto' ? '✨ 自动优选' : (selectedModelMeta?.id || selectedModelValue || '待选'),
+      lockReason: t('aiProxy.s1008'),
+      badge: selectedModelValue === 'auto' ? t('aiProxy.s1009') : (selectedModelMeta?.id || selectedModelValue || t('aiProxy.s1010')),
     },
     {
       id: 'chat',
-      title: '在线对话测试与统一接入',
-      desc: '实时测试统一路由对话并复制 OpenAI 兼容统一聚合接入接口',
+      title: t('aiProxy.s1011'),
+      desc: t('aiProxy.s1012'),
       done: chatDone,
       unlocked: poolsDone && modelDone,
-      lockReason: '请先完成前序号池核验与模型选择后再进入对话测试',
-      badge: chatDone ? `${messages.length} 条消息` : '待测试',
+      lockReason: t('aiProxy.s1013'),
+      badge: chatDone ? t('aiProxy.tpl.msgCount', { count: messages.length }) : t('aiProxy.s39'),
     },
   ], [
     poolsDone,
+    statusReady,
     status?.online_pools,
     status?.total_pools,
     modelDone,
@@ -551,6 +674,7 @@ export default function UnifiedProxyWorkbench(props: {
     selectedModelMeta?.id,
     chatDone,
     messages.length,
+    lang,
   ])
 
   const handlePickPoolAndAdvance = (poolKey: PoolKey, poolLabel: string) => {
@@ -558,29 +682,38 @@ export default function UnifiedProxyWorkbench(props: {
     if (poolsDone || flowMode === 'custom') {
       setActiveStep('model')
     } else {
-      toast.info(`已预设筛选 ${poolLabel}，请先绑定账号或切换「🎛️ 自定义操作」后进入第 2 步`)
+      toast.info(t('aiProxy.tpl.unifiedPresetFilter', { pool: poolLabel }))
     }
   }
 
   return (
-    <Stack gap={14}>
+    <Stack gap={12}>
       {/* 顶部统一聚合出口 Hero —— 零 API Key / 零 Base URL 干扰 */}
-      <div className="aip-hero">
-        <div className="aip-hero-top">
-          <div className="aip-hero-title">
-            <span style={{ fontSize: 22 }}>🚀</span>
-            <h2>AI 反代统一聚合出口</h2>
-            <Badge tone={(status?.online_pools ?? 0) > 0 ? 'ok' : 'warn'}>
-              在线号池 {status?.online_pools ?? 0} / {status?.total_pools ?? 4}
+      <div className="aip-hero" style={{ padding: '11px 14px', gap: 6, minWidth: 0 }}>
+        <div className="aip-hero-top" style={{ gap: 8 }}>
+          <div className="aip-hero-title" style={{ gap: 8, minWidth: 0 }}>
+            <span style={{ fontSize: 19 }}>🚀</span>
+            <h2 style={{ fontSize: 16 }}>{t('aiProxy.s1014')}</h2>
+            <HelpTipPopover
+              size="sm"
+              title={t('aiProxy.s63')}
+              items={[
+                t('aiProxy.s1015'),
+                t('aiProxy.s1016'),
+                t('aiProxy.s1017'),
+              ]}
+            />
+            <Badge tone={!statusReady ? 'neutral' : (status?.online_pools ?? 0) > 0 ? 'ok' : 'warn'}>
+              {!statusReady ? t('aiProxy.s1018') : t('aiProxy.tpl.onlinePoolsBadge', { online: status?.online_pools ?? 0, total: status?.total_pools ?? 4 })}
             </Badge>
-            <Badge tone="info">汇总账号 {status?.total_accounts ?? 0} 个</Badge>
-            <Badge tone="info">聚合模型 {totalModelCount} 个</Badge>
+            <Badge tone="info">{t('aiProxy.s1019')} {status?.total_accounts ?? 0} {t('aiProxy.s86')}</Badge>
+            <Badge tone="info">{t('aiProxy.s1020')} {totalModelCount} {t('aiProxy.s86')}</Badge>
             {status?.default_outlet_active ? (
-              <Badge tone="ok">✅ 已接入全站默认 AI 出口</Badge>
+              <Badge tone="ok">{t('aiProxy.s1021')}</Badge>
             ) : null}
           </div>
 
-          <div className="aip-hero-actions">
+          <div className="aip-hero-actions" style={{ gap: 6 }}>
             {isAdmin && (
               <Button
                 size="sm"
@@ -589,12 +722,12 @@ export default function UnifiedProxyWorkbench(props: {
                 disabled={boundPoolAccounts === 0}
                 title={
                   boundPoolAccounts === 0
-                    ? '请先至少在一个号池绑定账号后再启动反代'
-                    : '仅启动已绑定账号的反代号池，零账号号池自动跳过'
+                    ? t('aiProxy.s1022')
+                    : t('aiProxy.s1023')
                 }
                 onClick={() => void handleStartAll()}
               >
-                ⚡ 启动已绑号反代
+                {startingAll ? t('aiProxy.s1024') : t('aiProxy.s1025')}
               </Button>
             )}
             <Button
@@ -603,7 +736,7 @@ export default function UnifiedProxyWorkbench(props: {
               busy={loading}
               onClick={() => void loadAll(true)}
             >
-              🔄 刷新全部模型
+              {loading ? t('aiProxy.s1026') : t('aiProxy.s1027')}
             </Button>
             {isAdmin && (
               <Button
@@ -612,31 +745,23 @@ export default function UnifiedProxyWorkbench(props: {
                 busy={activating}
                 onClick={() => void handleActivateDefault()}
               >
-                {status?.default_outlet_active
-                  ? '🔗 同步最新模型至全站出口'
-                  : '🔗 一键设为全站默认 AI 出口'}
+                {activating
+                  ? t('aiProxy.s1028')
+                  : status?.default_outlet_active
+                    ? t('aiProxy.s1029')
+                    : t('aiProxy.s1030')}
               </Button>
             )}
           </div>
         </div>
-
-        <div style={{ fontSize: 13, color: 'var(--fg2)', lineHeight: 1.55 }}>
-          免填 API Key、免配 Base URL：所有反代网关已聚合到这一个出口；选定任意模型直接对话即可自动路由并按需启动对应号池。
-          各个号池的账号导入、筛选与维护仍可在上方对应标签页中独立管理。
-        </div>
       </div>
-
-      <SimpleGuideBox
-        title="免配置直接用，按 3 步即刻对话"
-        summary="无需填写任何 API Key 或接口地址：1. 核验 4 个号池状态并按需拉起反代；2. 筛选通道并选定目标模型（或保持「自动优选」）；3. 直接在线对话测试并复制统一聚合接入接口。也可切换顶部「🎛️ 自定义操作」自由跳转。"
-      />
 
       {err ? <ErrorBox error={err} onClose={() => setErr(null)} /> : null}
 
       <StepWizardBar
         compact
         flowKey={UNIFIED_FLOW_KEY}
-        title="AI 反代统一聚合出口 · 3 步向导"
+        title={t('aiProxy.s1031')}
         steps={wizardSteps}
         activeId={activeStep}
         onChange={setActiveStep}
@@ -647,50 +772,27 @@ export default function UnifiedProxyWorkbench(props: {
         <div className="wiz-panel-stage">
           <StepStageBanner
             stepNumber={1}
-            title="核验号池与启动网关"
-            subtitle="检查 Claude / Mistral / DeepSeek / Muse 号池的账号与运行态；至少 1 个号池在线或已绑定账号即可进入下一步"
-            actions={
-              <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
-                {isAdmin && (
-                  <Button
-                    size="sm"
-                    kind="primary"
-                    busy={startingAll}
-                    disabled={boundPoolAccounts === 0}
-                    title={
-                      boundPoolAccounts === 0
-                        ? '请先至少在一个号池绑定账号后再启动反代'
-                        : '仅启动已绑定账号的反代号池，零账号号池自动跳过'
-                    }
-                    onClick={() => void handleStartAll()}
-                  >
-                    ⚡ 启动已绑号反代
-                  </Button>
-                )}
-                <Button size="sm" kind="ghost" busy={loading} onClick={() => void loadAll(true)}>
-                  🔄 刷新状态
-                </Button>
-              </div>
-            }
+            title={t('aiProxy.s1003')}
+            subtitle={t('aiProxy.s1032')}
           />
 
-          {!poolsDone && (
+          {statusReady && !poolsDone && (
             <div className="aip-admin-banner">
               <span>
-                ⚠️ 当前 4 个号池均尚未绑定账号且未在线。请点击下方任意号池卡片的「管理号池 →」先导入至少 1 个账号，随后点击「⚡ 启动已绑号反代」。
+                {t('aiProxy.s1033')}
               </span>
               {onManagePool && (
                 <Button size="sm" kind="primary" onClick={() => onManagePool('claude')}>
-                  前往管理号池 →
+                  {t('aiProxy.s1034')}
                 </Button>
               )}
             </div>
           )}
 
-          {/* 四个独立号池概览卡（各自管理号池，一键直达） */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 12 }}>
+          {/* 四个独立号池概览卡（等高对齐，.grid.equal-4 消除中屏 3+1 孤儿卡） */}
+          <div className="grid equal-4" style={{ gap: 12, alignItems: 'stretch' }}>
             {pools.map((pool) => {
-              const meta = PROVIDER_META[pool.key]
+              const meta = getProviderMeta(pool.key)
               const mCount =
                 countsByProvider[pool.key] ??
                 (pool.key === 'claude'
@@ -700,76 +802,161 @@ export default function UnifiedProxyWorkbench(props: {
                     : pool.key === 'muse'
                       ? groupedModels.muse.length
                       : groupedModels.deepseek.length)
-              const statusTone = pool.running ? 'ok' : pool.auto_startable ? 'info' : 'warn'
-              const statusLabel = pool.running
-                ? '运行中'
-                : pool.auto_startable
-                  ? '按需自动启动'
-                  : pool.accounts_count === 0
-                    ? '未绑定账号'
-                    : '未启动'
+              const statusTone = !statusReady
+                ? 'neutral'
+                : pool.running
+                  ? 'ok'
+                  : pool.auto_startable
+                    ? 'info'
+                    : 'warn'
+              const statusLabel = !statusReady
+                ? t('aiProxy.s1005')
+                : pool.running
+                  ? t('aiProxy.s30')
+                  : pool.auto_startable
+                    ? t('aiProxy.s1035')
+                    : pool.accounts_count === 0
+                      ? t('aiProxy.s1036')
+                      : t('aiProxy.s31')
+              const errSummary = pool.last_error ? summarizeProxyError(pool.last_error) : ''
+              const errDetail = pool.last_error ? sanitizeErrorDetail(pool.last_error) : ''
+              const hasExtraErr = Boolean(errDetail && errDetail !== errSummary)
               return (
                 <Card key={pool.key}>
                   <div
                     style={{
+                      height: '100%',
                       display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                      marginBottom: 8,
+                      flexDirection: 'column',
+                      flex: 1,
+                      minWidth: 0,
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 14 }}>
-                      <span style={{ fontSize: 18 }}>{meta.icon}</span>
-                      <span>{pool.label}</span>
-                    </div>
-                    <Badge tone={statusTone}>{statusLabel}</Badge>
-                  </div>
-
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                      fontSize: 12.5,
-                      color: 'var(--fg2)',
-                      marginBottom: 10,
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <span>
-                      号池账号：<strong style={{ color: 'var(--fg)' }}>{pool.accounts_count}</strong> 个
-                    </span>
-                    <span>
-                      可用模型：<strong style={{ color: 'var(--fg)' }}>{mCount}</strong> 个
-                    </span>
-                    {showDetails && pool.port ? <span>端口 {pool.port}</span> : null}
-                  </div>
-
-                  {pool.last_error && (
-                    <div style={{ fontSize: 11.5, color: '#dc2626', marginBottom: 8 }}>
-                      最近异常：{pool.last_error}
-                    </div>
-                  )}
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <Button
-                      size="sm"
-                      kind="ghost"
-                      onClick={() => handlePickPoolAndAdvance(pool.key, pool.label)}
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        rowGap: 6,
+                        columnGap: 8,
+                        marginBottom: 8,
+                        minWidth: 0,
+                      }}
                     >
-                      选用该号池模型
-                    </Button>
-                    {onManagePool && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          fontWeight: 700,
+                          fontSize: 14,
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        <span style={{ fontSize: 17, flexShrink: 0 }}>{meta.icon}</span>
+                        <span>{pool.label}</span>
+                      </div>
+                      <span style={{ flexShrink: 0 }}>
+                        <Badge tone={statusTone}>{statusLabel}</Badge>
+                      </span>
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        fontSize: 12.5,
+                        color: 'var(--fg2)',
+                        marginBottom: 10,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <span>
+                        {t('aiProxy.s1037')}<strong style={{ color: 'var(--fg)' }}>{pool.accounts_count}</strong> {t('aiProxy.s86')}
+                      </span>
+                      <span>
+                        {t('aiProxy.s1038')}<strong style={{ color: 'var(--fg)' }}>{mCount}</strong> {t('aiProxy.s86')}
+                      </span>
+                      {showDetails && pool.port ? <span>{t('aiProxy.s1039')} {pool.port}</span> : null}
+                    </div>
+
+                    {errSummary && (
+                      <div style={{ marginBottom: 10, minWidth: 0 }}>
+                        <div
+                          className="aip-err-clamp"
+                          title={errSummary}
+                          style={{
+                            fontSize: 11.5,
+                            lineHeight: 1.45,
+                            color: '#dc2626',
+                            display: '-webkit-box',
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: 'vertical',
+                            overflow: 'hidden',
+                            wordBreak: 'break-word',
+                          }}
+                        >
+                          {t('aiProxy.s1040')}{errSummary}
+                        </div>
+                        {hasExtraErr && (
+                          <details style={{ marginTop: 4, fontSize: 11.5, color: 'var(--fg2)' }}>
+                            <summary style={{ cursor: 'pointer', userSelect: 'none', color: 'var(--fg3)' }}>
+                              {t('aiProxy.s1041')}
+                            </summary>
+                            <pre
+                              style={{
+                                margin: '4px 0 0',
+                                padding: '6px 8px',
+                                borderRadius: 6,
+                                background: 'var(--bg)',
+                                border: '1px solid var(--line)',
+                                fontSize: 11,
+                                lineHeight: 1.45,
+                                maxHeight: 120,
+                                overflow: 'auto',
+                                whiteSpace: 'pre-wrap',
+                                wordBreak: 'break-word',
+                                color: 'var(--fg2)',
+                              }}
+                            >
+                              {errDetail}
+                            </pre>
+                          </details>
+                        )}
+                      </div>
+                    )}
+
+                    <div
+                      style={{
+                        marginTop: 'auto',
+                        paddingTop: 6,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                      }}
+                    >
                       <Button
                         size="sm"
                         kind="ghost"
-                        onClick={() => onManagePool(pool.key)}
+                        onClick={() => handlePickPoolAndAdvance(pool.key, pool.label)}
                       >
-                        管理号池 →
+                        {t('aiProxy.s1042')}
                       </Button>
-                    )}
+                      {onManagePool && (
+                        <Button
+                          size="sm"
+                          kind="ghost"
+                          onClick={() => onManagePool(pool.key)}
+                        >
+                          {t('aiProxy.s1043')}
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 </Card>
               )
@@ -781,8 +968,8 @@ export default function UnifiedProxyWorkbench(props: {
             steps={wizardSteps}
             activeId={activeStep}
             onChange={setActiveStep}
-            pendingHint="请先至少在 1 个号池绑定账号或确认已有在线号池"
-            readyHint={`已就绪（在线号池 ${status?.online_pools ?? 0} 个 · 汇总账号 ${status?.total_accounts ?? 0} 个），可前往第 2 步筛选模型`}
+            pendingHint={t('aiProxy.s1044')}
+            readyHint={t('aiProxy.tpl.unifiedStep1Ready', { online: status?.online_pools ?? 0, accounts: status?.total_accounts ?? 0 })}
           />
         </div>
       )}
@@ -792,34 +979,34 @@ export default function UnifiedProxyWorkbench(props: {
         <div className="wiz-panel-stage">
           <StepStageBanner
             stepNumber={2}
-            title="筛选通道与选择模型"
-            subtitle="按号池筛选全部可用模型（或保持「自动优选」跨号池智能路由），并按需调整推理与联网参数"
+            title={t('aiProxy.s1006')}
+            subtitle={t('aiProxy.s1045')}
             actions={
               <Button size="sm" kind="ghost" busy={loading} onClick={() => void loadAll(true)}>
-                🔄 刷新全部模型
+                {loading ? t('aiProxy.s1046') : t('aiProxy.s1047')}
               </Button>
             }
           />
 
-          {!poolsDone && (
+          {statusReady && !poolsDone && (
             <div className="aip-admin-banner">
               <span>
-                ⚠️ {flowMode === 'custom' ? '自定义模式前置提醒：' : ''}当前尚无在线号池或已绑定账号，建议先回到第 1 步核验并绑定至少 1 个号池账号。
+                ⚠️ {flowMode === 'custom' ? t('aiProxy.s467') : ''}{t('aiProxy.s1048')}
               </span>
               <Button size="sm" kind="primary" onClick={() => setActiveStep('pools')}>
-                ← 返回第 1 步核验号池
+                {t('aiProxy.s1049')}
               </Button>
             </div>
           )}
 
           <Card
-            title="🎛️ 通道筛选与模型参数配置"
-            subtitle="已聚合 Claude / Mistral / DeepSeek / Muse 全部可用模型，无需手动配置 API Key 与 Base URL"
+            title={t('aiProxy.s1050')}
+            subtitle={t('aiProxy.s1051')}
             actions={
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 {(
                   [
-                    { k: 'all', label: `全部模型 (${totalModelCount})` },
+                    { k: 'all', label: t('aiProxy.tpl.allModelsCount', { count: totalModelCount }) },
                     { k: 'claude', label: `🧠 Claude (${countsByProvider.claude ?? groupedModels.claude.length})` },
                     { k: 'mistral', label: `🌪️ Mistral (${countsByProvider.mistral ?? groupedModels.mistral.length})` },
                     { k: 'deepseek', label: `🐳 DeepSeek (${countsByProvider.deepseek ?? groupedModels.deepseek.length})` },
@@ -843,11 +1030,11 @@ export default function UnifiedProxyWorkbench(props: {
               <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
                 <div style={{ flex: '2 1 320px', minWidth: 240 }}>
                   <Field
-                    label="目标模型（支持一键切换全部反代网关模型）"
+                    label={t('aiProxy.s1052')}
                     hint={selectedModelMeta?.description || undefined}
                   >
                     <select
-                      aria-label="统一聚合模型选择"
+                      aria-label={t('aiProxy.s1053')}
                       value={selectedModelKey}
                       onChange={(e) => setSelectedModelKey(e.target.value)}
                       style={{
@@ -862,13 +1049,13 @@ export default function UnifiedProxyWorkbench(props: {
                     >
                       {(providerFilter === 'all' || !providerFilter) && groupedModels.autoItem && (
                         <option value="auto">
-                          ✨ auto — 智能自动优选（跨号池自动路由）[{modelStateSuffix(groupedModels.autoItem)}]
+                          {t('aiProxy.s1054')}{modelStateSuffix(groupedModels.autoItem)}]
                         </option>
                       )}
 
                       {(providerFilter === 'all' || providerFilter === 'claude') &&
                         groupedModels.claude.length > 0 && (
-                          <optgroup label={`🧠 Claude 号池（${groupedModels.claude.length} 个模型）`}>
+                          <optgroup label={t('aiProxy.tpl.claudeGroupLabel', { count: groupedModels.claude.length })}>
                             {groupedModels.claude.map((m) => (
                               <option key={modelValueKey(m)} value={modelValueKey(m)}>
                                 {m.id} · [{modelStateSuffix(m)}]
@@ -879,7 +1066,7 @@ export default function UnifiedProxyWorkbench(props: {
 
                       {(providerFilter === 'all' || providerFilter === 'mistral') &&
                         groupedModels.mistral.length > 0 && (
-                          <optgroup label={`🌪️ Mistral 号池（${groupedModels.mistral.length} 个模型）`}>
+                          <optgroup label={t('aiProxy.tpl.mistralGroupLabel', { count: groupedModels.mistral.length })}>
                             {groupedModels.mistral.map((m) => (
                               <option key={modelValueKey(m)} value={modelValueKey(m)}>
                                 {m.id} · [{modelStateSuffix(m)}]
@@ -890,7 +1077,7 @@ export default function UnifiedProxyWorkbench(props: {
 
                       {(providerFilter === 'all' || providerFilter === 'deepseek') &&
                         groupedModels.deepseek.length > 0 && (
-                          <optgroup label={`🐳 DeepSeek 通道（${groupedModels.deepseek.length} 个模型）`}>
+                          <optgroup label={t('aiProxy.tpl.deepseekGroupLabel', { count: groupedModels.deepseek.length })}>
                             {groupedModels.deepseek.map((m) => (
                               <option key={modelValueKey(m)} value={modelValueKey(m)}>
                                 {m.id} · [{modelStateSuffix(m)}]
@@ -901,7 +1088,7 @@ export default function UnifiedProxyWorkbench(props: {
 
                       {(providerFilter === 'all' || providerFilter === 'muse') &&
                         groupedModels.muse.length > 0 && (
-                          <optgroup label={`🎨 Muse 多模态号池（${groupedModels.muse.length} 个模型）`}>
+                          <optgroup label={t('aiProxy.tpl.museGroupLabel', { count: groupedModels.muse.length })}>
                             {groupedModels.muse.map((m) => (
                               <option key={modelValueKey(m)} value={modelValueKey(m)}>
                                 {m.id} · [{modelStateSuffix(m)}]
@@ -916,12 +1103,12 @@ export default function UnifiedProxyWorkbench(props: {
                 {showDetails && (
                   <>
                     <div style={{ width: 96 }}>
-                      <Field label="温度">
+                      <Field label={t('aiProxy.s1055')}>
                         <Input value={temperature} onChange={setTemperature} />
                       </Field>
                     </div>
                     <div style={{ width: 112 }}>
-                      <Field label="最大 Token">
+                      <Field label={t('aiProxy.s1056')}>
                         <Input value={maxTokens} onChange={setMaxTokens} />
                       </Field>
                     </div>
@@ -933,24 +1120,24 @@ export default function UnifiedProxyWorkbench(props: {
                 <div className="simple-kpi-strip">
                   <div className="simple-kpi-items">
                     <span className="simple-kpi-item">
-                      已选通道<strong>{selectedModelMeta.provider_label}</strong>
+                      {t('aiProxy.s1057')}<strong>{selectedModelMeta.provider_label}</strong>
                     </span>
                     <span className="simple-kpi-item">
-                      路由状态<strong>{modelStateSuffix(selectedModelMeta)}</strong>
+                      {t('aiProxy.s1058')}<strong>{modelStateSuffix(selectedModelMeta)}</strong>
                     </span>
                     <span className="simple-kpi-item">
-                      号池账号<strong>{selectedModelMeta.accounts_count} 个</strong>
+                      {t('aiProxy.s478')}<strong>{selectedModelMeta.accounts_count} {t('aiProxy.s86')}</strong>
                     </span>
-                    {selectedModelMeta.supports_thinking ? <Badge tone="info">支持深度思考</Badge> : null}
-                    {selectedModelMeta.supports_vision ? <Badge tone="info">支持视觉理解</Badge> : null}
+                    {selectedModelMeta.supports_thinking ? <Badge tone="info">{t('aiProxy.s1059')}</Badge> : null}
+                    {selectedModelMeta.supports_vision ? <Badge tone="info">{t('aiProxy.s1060')}</Badge> : null}
                   </div>
                 </div>
               )}
 
               {showDetails && (
-                <Field label="System Prompt（可选，仅高级视图显示）">
+                <Field label={t('aiProxy.s1061')}>
                   <Input
-                    placeholder="例如：你是一位资深抖音运营顾问，回答简洁务实..."
+                    placeholder={t('aiProxy.s1062')}
                     value={systemPrompt}
                     onChange={setSystemPrompt}
                   />
@@ -959,9 +1146,9 @@ export default function UnifiedProxyWorkbench(props: {
 
               {/* 快捷功能开关栏 */}
               <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
-                <Toggle checked={streamMode} onChange={setStreamMode} label="流式输出" />
-                <Toggle checked={thinkingMode} onChange={setThinkingMode} label="🧠 深度思考" />
-                <Toggle checked={webSearchMode} onChange={setWebSearchMode} label="🌐 联网搜索" />
+                <Toggle checked={streamMode} onChange={setStreamMode} label={t('aiProxy.s1063')} />
+                <Toggle checked={thinkingMode} onChange={setThinkingMode} label={t('aiProxy.s1064')} />
+                <Toggle checked={webSearchMode} onChange={setWebSearchMode} label={t('aiProxy.s101')} />
               </div>
             </Stack>
           </Card>
@@ -971,8 +1158,8 @@ export default function UnifiedProxyWorkbench(props: {
             steps={wizardSteps}
             activeId={activeStep}
             onChange={setActiveStep}
-            pendingHint="请在上方模型下拉框中选择一个目标模型（或保持自动优选）"
-            readyHint={`已选定模型「${selectedModelValue}」，可前往第 3 步开始在线对话测试与统一接入`}
+            pendingHint={t('aiProxy.s1065')}
+            readyHint={t('aiProxy.tpl.unifiedStep2Ready', { model: selectedModelValue })}
           />
         </div>
       )}
@@ -982,43 +1169,43 @@ export default function UnifiedProxyWorkbench(props: {
         <div className="wiz-panel-stage">
           <StepStageBanner
             stepNumber={3}
-            title="在线对话测试与统一接入"
-            subtitle="直接发起对话验证统一聚合路由效果，并可复制标准 OpenAI 兼容端点或一键设为全站默认出口"
+            title={t('aiProxy.s1011')}
+            subtitle={t('aiProxy.s1066')}
             actions={
               <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
-                <Badge tone="info">当前模型：{selectedModelValue || 'auto'}</Badge>
+                <Badge tone="info">{t('aiProxy.s1067')}{selectedModelValue || 'auto'}</Badge>
                 <Button size="sm" kind="ghost" onClick={() => setActiveStep('model')}>
-                  🎛️ 切换模型与参数
+                  {t('aiProxy.s1068')}
                 </Button>
               </div>
             }
           />
 
-          {(!poolsDone || !modelDone) && (
+          {statusReady && (!poolsDone || !modelDone) && (
             <div className="aip-admin-banner">
               <span>
-                ⚠️ {flowMode === 'custom' ? '自定义模式前置提醒：' : ''}
+                ⚠️ {flowMode === 'custom' ? t('aiProxy.s467') : ''}
                 {!poolsDone
-                  ? '当前尚未检测到在线号池或已绑定账号，发起对话可能触发无可用账号错误。'
-                  : '尚未选定目标模型，请先返回第 2 步选择模型。'}
+                  ? t('aiProxy.s1069')
+                  : t('aiProxy.s1070')}
               </span>
               <Button size="sm" kind="primary" onClick={() => setActiveStep(!poolsDone ? 'pools' : 'model')}>
-                {!poolsDone ? '← 前往第 1 步核验号池' : '← 前往第 2 步选择模型'}
+                {!poolsDone ? t('aiProxy.s1071') : t('aiProxy.s1072')}
               </Button>
             </div>
           )}
 
           {/* 全模型统一对话测试台 */}
           <Card
-            title="💬 全模型统一对话测试台"
-            subtitle="已聚合 Claude / Mistral / DeepSeek / Muse 全部可用模型，无需配置 API Key 与 Base URL，选模型直接开聊"
+            title={t('aiProxy.s1073')}
+            subtitle={t('aiProxy.s1074')}
             actions={
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <Button size="sm" kind="ghost" onClick={() => setActiveStep('model')}>
-                  更换模型
+                  {t('aiProxy.s1075')}
                 </Button>
                 <Button size="sm" kind="ghost" onClick={() => setMessages([])} disabled={chatBusy || messages.length === 0}>
-                  清空对话
+                  {t('aiProxy.s102')}
                 </Button>
               </div>
             }
@@ -1035,12 +1222,12 @@ export default function UnifiedProxyWorkbench(props: {
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
-                  <Toggle checked={streamMode} onChange={setStreamMode} label="流式输出" />
-                  <Toggle checked={thinkingMode} onChange={setThinkingMode} label="🧠 深度思考" />
-                  <Toggle checked={webSearchMode} onChange={setWebSearchMode} label="🌐 联网搜索" />
+                  <Toggle checked={streamMode} onChange={setStreamMode} label={t('aiProxy.s1063')} />
+                  <Toggle checked={thinkingMode} onChange={setThinkingMode} label={t('aiProxy.s1064')} />
+                  <Toggle checked={webSearchMode} onChange={setWebSearchMode} label={t('aiProxy.s101')} />
                 </div>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  当前路由：{selectedModelMeta ? `${selectedModelMeta.provider_label} · ${selectedModelMeta.id}` : selectedModelValue}
+                  {t('aiProxy.s1076')}{selectedModelMeta ? `${selectedModelMeta.provider_label} · ${selectedModelMeta.id}` : selectedModelValue}
                 </span>
               </div>
 
@@ -1048,13 +1235,13 @@ export default function UnifiedProxyWorkbench(props: {
               <div className="aip-chat-box">
                 {messages.length === 0 ? (
                   <Empty
-                    label="已就绪，直接开始统一对话测试"
-                    hint="无需配置任何 API Key 或 Base URL。点击下方输入框发一句「你好，请介绍你自己」即可体验统一聚合出口。"
+                    label={t('aiProxy.s1077')}
+                    hint={t('aiProxy.s1078')}
                   />
                 ) : (
                   messages.map((m, i) => {
                     const pKey = (m.routedProvider as 'auto' | PoolKey) || 'auto'
-                    const pMeta = PROVIDER_META[pKey] || { icon: '🤖', name: m.routedProvider || '统一出口' }
+                    const pMeta = getProviderMeta(pKey) || { icon: '🤖', name: m.routedProvider || t('aiProxy.s1079') }
                     return (
                       <div
                         key={i}
@@ -1071,18 +1258,18 @@ export default function UnifiedProxyWorkbench(props: {
                             flexWrap: 'wrap',
                           }}
                         >
-                          <strong>{m.role === 'user' ? '我' : `${pMeta.icon} ${pMeta.name}`}</strong>
+                          <strong>{m.role === 'user' ? t('aiProxy.s518') : `${pMeta.icon} ${pMeta.name}`}</strong>
                           {m.role === 'assistant' && m.routedModel ? (
                             <Badge tone="info">{m.routedModel}</Badge>
                           ) : null}
                         </div>
                         {m.reasoning ? (
                           <div className="aip-msg-reasoning">
-                            <div style={{ fontWeight: 600, marginBottom: 4 }}>💭 思考过程</div>
+                            <div style={{ fontWeight: 600, marginBottom: 4 }}>{t('aiProxy.s1080')}</div>
                             <div>{m.reasoning}</div>
                           </div>
                         ) : null}
-                        <div>{m.content || (chatBusy && i === messages.length - 1 ? '思考生成中...' : '')}</div>
+                        <div>{m.content || (chatBusy && i === messages.length - 1 ? t('aiProxy.s1081') : '')}</div>
                       </div>
                     )
                   })
@@ -1095,7 +1282,7 @@ export default function UnifiedProxyWorkbench(props: {
                 <div style={{ flex: 1 }}>
                   <textarea
                     rows={2}
-                    placeholder="输入测试消息（Enter 发送，Shift+Enter 换行）..."
+                    placeholder={t('aiProxy.s1082')}
                     value={chatInput}
                     onChange={(e) => setChatInput(e.target.value)}
                     onKeyDown={(e) => {
@@ -1120,11 +1307,11 @@ export default function UnifiedProxyWorkbench(props: {
                 </div>
                 {chatBusy ? (
                   <Button kind="danger" onClick={stopChat}>
-                    ⏹ 停止
+                    {t('aiProxy.s143')}
                   </Button>
                 ) : (
                   <Button kind="primary" disabled={!chatInput.trim()} onClick={() => void sendChat()}>
-                    发送测试
+                    {t('aiProxy.s1083')}
                   </Button>
                 )}
               </div>
@@ -1133,8 +1320,8 @@ export default function UnifiedProxyWorkbench(props: {
 
           {/* OpenAI 统一聚合端点与 API 复制接入指引 */}
           <Card
-            title="🔌 OpenAI 统一聚合接入端点与调用示例"
-            subtitle="单接口统一调度 Claude / Mistral / DeepSeek / Muse 四大号池，全站内置业务模块亦可一键直连"
+            title={t('aiProxy.s1084')}
+            subtitle={t('aiProxy.s1085')}
             actions={
               isAdmin ? (
                 <Button
@@ -1144,8 +1331,8 @@ export default function UnifiedProxyWorkbench(props: {
                   onClick={() => void handleActivateDefault()}
                 >
                   {status?.default_outlet_active
-                    ? '🔗 同步最新模型至全站出口'
-                    : '🔗 一键设为全站默认 AI 出口'}
+                    ? t('aiProxy.s1029')
+                    : t('aiProxy.s1030')}
                 </Button>
               ) : undefined
             }
@@ -1153,21 +1340,21 @@ export default function UnifiedProxyWorkbench(props: {
             <Stack gap={10}>
               <div className="aip-endpoints">
                 <span className="aip-endpoint-chip">
-                  对话接口: <Mono>{unifiedChatEndpoint}</Mono>
-                  <CopyButton text={unifiedChatEndpoint} label="复制" />
+                  {t('aiProxy.s1086')} <Mono>{unifiedChatEndpoint}</Mono>
+                  <CopyButton text={unifiedChatEndpoint} label={t('aiProxy.s128')} />
                 </span>
                 <span className="aip-endpoint-chip">
-                  模型列表: <Mono>{unifiedModelsEndpoint}</Mono>
-                  <CopyButton text={unifiedModelsEndpoint} label="复制" />
+                  {t('aiProxy.s1087')} <Mono>{unifiedModelsEndpoint}</Mono>
+                  <CopyButton text={unifiedModelsEndpoint} label={t('aiProxy.s128')} />
                 </span>
               </div>
 
               <div>
                 <div className="hstack" style={{ justifyContent: 'space-between', marginBottom: 6, gap: 8 }}>
                   <span className="muted" style={{ fontSize: 12 }}>
-                    当前所选模型（<Mono>{selectedModelValue || 'auto'}</Mono>）快速调用示例：
+                    {t('aiProxy.s1088')}<Mono>{selectedModelValue || 'auto'}</Mono>{t('aiProxy.s1089')}
                   </span>
-                  <CopyButton text={unifiedCurlSnippet} label="复制 cURL 示例" />
+                  <CopyButton text={unifiedCurlSnippet} label={t('aiProxy.s1090')} />
                 </div>
                 <pre className="aip-code" style={{ margin: 0 }}>{unifiedCurlSnippet}</pre>
               </div>
@@ -1176,12 +1363,12 @@ export default function UnifiedProxyWorkbench(props: {
               {showDetails && isAdmin && (
                 <details style={{ fontSize: 12, color: 'var(--fg2)', marginTop: 2 }}>
                   <summary style={{ cursor: 'pointer', userSelect: 'none' }}>
-                    管理员技术参考（全站已自动内部直连，无需手动复制配置）
+                    {t('aiProxy.s1091')}
                   </summary>
                   <div style={{ marginTop: 8, lineHeight: 1.7 }}>
-                    <div>· 控制台内部统一聚合路由：<code>POST /api/ai_proxies/unified/v1/chat/completions</code>（使用当前登录会话鉴权，无需额外 API Key）</div>
-                    <div>· 聚合全模型列表接口：<code>GET /api/ai_proxies/unified/v1/models</code></div>
-                    <div>· 平台底座直连 Provider：<code>unified_ai_proxy</code>（<code>kind=ai_proxy_hub</code>，进程内直连，点击上方「一键设为全站默认 AI 出口」后 AI 助手、评论 AI、私信自动回复、线索雷达、AI 外呼自动共享全部号池）</div>
+                    <div>{t('aiProxy.s1092')}<code>POST /api/ai_proxies/unified/v1/chat/completions</code>{t('aiProxy.s1093')}</div>
+                    <div>{t('aiProxy.s1094')}<code>GET /api/ai_proxies/unified/v1/models</code></div>
+                    <div>{t('aiProxy.s1095')}<code>unified_ai_proxy</code>（<code>kind=ai_proxy_hub</code>{t('aiProxy.s1096')}</div>
                   </div>
                 </details>
               )}
@@ -1193,8 +1380,8 @@ export default function UnifiedProxyWorkbench(props: {
             steps={wizardSteps}
             activeId={activeStep}
             onChange={setActiveStep}
-            pendingHint="发送一句测试对话即可完成全链路验证"
-            readyHint="统一聚合对话已验证通过，可继续多轮测试或一键同步至全站默认 AI 出口"
+            pendingHint={t('aiProxy.s1097')}
+            readyHint={t('aiProxy.s1098')}
             finishAction={
               isAdmin ? (
                 <Button
@@ -1204,12 +1391,12 @@ export default function UnifiedProxyWorkbench(props: {
                   onClick={() => void handleActivateDefault()}
                 >
                   {status?.default_outlet_active
-                    ? '🔗 同步最新模型至全站出口'
-                    : '🔗 一键设为全站默认 AI 出口'}
+                    ? t('aiProxy.s1029')
+                    : t('aiProxy.s1030')}
                 </Button>
               ) : (
                 <Button size="sm" kind="ghost" onClick={() => setActiveStep('pools')}>
-                  ← 返回核验号池状态
+                  {t('aiProxy.s1099')}
                 </Button>
               )
             }
@@ -1220,8 +1407,8 @@ export default function UnifiedProxyWorkbench(props: {
       {/* 统一出口历史任务与详细过程（随时展开/查询） */}
       <ProxyTaskHistoryPanel
         provider="unified"
-        title="📜 统一聚合出口 · 历史任务与详细过程"
-        subtitle="记录所有经由统一聚合出口路由的对话与联网搜索任务，点击「查看详细过程」可回溯命中通道、首字耗时与完整输出"
+        title={t('aiProxy.s1100')}
+        subtitle={t('aiProxy.s1101')}
       />
     </Stack>
   )

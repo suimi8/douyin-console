@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, useAction, useQuery } from '../api'
 import { useAccount } from '../AccountContext'
+import { useAuth } from '../AuthContext'
+import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
 import { useViewMode } from '../hooks/useViewMode'
 import { t , useLang } from '../i18n'
 import PageSettings from '../components/settings/PageSettings'
@@ -11,6 +13,7 @@ import type { ImMsgRow } from '../components/MessageThread'
 import SendGatePanel from '../components/SendGatePanel'
 import AutoReplyPanel from '../components/AutoReplyPanel'
 import { toast } from '../components/Toast'
+import { HelpTipPopover } from '../components/HelpTip'
 import {
   StepStageBanner,
   StepWizardBar,
@@ -46,6 +49,7 @@ const IM_FLOW_KEY = 'interaction.im'
 interface ImAccountRow {
   account_id: string
   label?: string
+  platform?: string
   uid?: string
   conversations?: number
   messages?: number
@@ -138,7 +142,7 @@ function oneLine(s: unknown, n = 64): string {
 function isInvalidConv(c: ImConvRow): boolean {
   if (Number(c.conv_type) === 2) return false
   const name = (c.nickname ?? '').trim()
-  if (name.includes('用户不存在')) return true
+  if (name.includes('\u7528\u6237\u4e0d\u5b58\u5728')) return true
   const ids = parseConvId(c.conversation_id)
   // 0:1:<self>:<self> 是账号和自己的空壳会话，不是真实聊天对象。
   if (ids.self && ids.peer && ids.self === ids.peer) return true
@@ -191,22 +195,69 @@ function simpleLastActive(c: ImConvRow): number {
 }
 
 function cleanSimplePreview(text: string | undefined): string {
-  if (!text) return '暂无消息'
-  if (/^\[message_type\s+\d+\]$/i.test(text.trim())) return '[消息]'
+  if (!text) return t('opsEx.im.noMsg')
+  if (/^\[message_type\s+\d+\]$/i.test(text.trim())) return t('opsEx.im.msgPlaceholder')
   return text
+}
+
+function platformPrefix(platform?: string): string {
+  const p = String(platform || 'douyin').trim().toLowerCase()
+  if (p === 'xiaohongshu' || p === 'xhs') return '📕'
+  if (p === 'bilibili' || p === 'bili') return '📺'
+  if (p === 'kuaishou' || p === 'ks') return '🎬'
+  if (p === 'wechat_channels' || p === 'channels' || p === 'weixin') return '💬'
+  if (p === 'weibo') return '🔥'
+  return '🎵'
 }
 
 export default function IM(props?: { embedded?: boolean }) {
   const embedded = !!props?.embedded
   // 订阅语言切换：让 t() 的文案随中/EN 切换重渲染
-  useLang()
+  const [lang] = useLang()
   const { isAdmin, showDetails } = useViewMode()
-  const { activeAccountId: globalAccountId, setActive } = useAccount()
+  const { user } = useAuth()
+  const { activeAccountId: globalAccountId, setActive, allAccounts } = useAccount()
+  const accountMetaById = useMemo(
+    () => new Map(allAccounts.map((a) => [a.account_id, a])),
+    [allAccounts],
+  )
+  const formatAccountOptionName = (a: ImAccountRow): string => {
+    const meta = accountMetaById.get(a.account_id)
+    const plat = a.platform || meta?.platform || 'douyin'
+    const baseName = (meta?.profile?.nickname || a.label || meta?.label || a.account_id).trim()
+    return `${platformPrefix(plat)} ${baseName}`
+  }
+  const imDraftKey = 'im.form'
+  const initImDraft = useMemo(
+    () => readSessionDraft<{ step?: ImStepId; convId?: string; search?: string }>(user?.id, imDraftKey, {}),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
+  const validImStep = (v?: string): ImStepId =>
+    v === 'send' || v === 'auto' || v === 'live' ? v : 'conv'
   const [accountId, setAccountId] = useState(globalAccountId)
   const [flowMode] = useStepFlowMode(IM_FLOW_KEY)
-  const [step, setStep] = useState<ImStepId>('conv')
-  const [convId, setConvId] = useState('')
-  const [search, setSearch] = useState('')
+  const [step, setStep] = useState<ImStepId>(validImStep(initImDraft.step))
+  const [convId, setConvId] = useState(initImDraft.convId ?? '')
+  const [search, setSearch] = useState(initImDraft.search ?? '')
+  const draftOwnerRef = useRef<string | undefined>(user?.id)
+  const skipDraftWriteRef = useRef(false)
+  useEffect(() => {
+    if (draftOwnerRef.current === user?.id) return
+    draftOwnerRef.current = user?.id
+    skipDraftWriteRef.current = true
+    const next = readSessionDraft<{ step?: ImStepId; convId?: string; search?: string }>(user?.id, imDraftKey, {})
+    setStep(validImStep(next.step))
+    setConvId(next.convId ?? '')
+    setSearch(next.search ?? '')
+  }, [user?.id])
+  useEffect(() => {
+    if (skipDraftWriteRef.current) {
+      skipDraftWriteRef.current = false
+      return
+    }
+    writeSessionDraft(user?.id, imDraftKey, { step, convId, search })
+  }, [user?.id, step, convId, search])
   const [confirmRealDm, setConfirmRealDm] = useState(false)
   const [confirmAutoReply, setConfirmAutoReply] = useState(false)
 
@@ -236,16 +287,16 @@ export default function IM(props?: { embedded?: boolean }) {
       const bad = (r.results ?? []).filter((it) => it.ok === false)
       if (bad.length > 0) {
         const detail = bad
-          .map((b) => [b.path || b.key, b.error || '更新失败'].filter(Boolean).join(': '))
+          .map((b) => [b.path || b.key, b.error || t('opsEx.im.updateFail')].filter(Boolean).join(': '))
           .join('；')
-        throw new Error(detail || '私信设置更新失败')
+        throw new Error(detail || t('opsEx.im.settingUpdateFail'))
       }
-      toast.success(msg, { title: '私信设置已更新' })
+      toast.success(msg, { title: t('opsEx.im.settingUpdatedTitle') })
       gatesQ.reload()
       return r
     } catch (e: unknown) {
-      const errMsg = e instanceof Error ? e.message : String(e || '私信设置更新失败')
-      toast.error(errMsg, { title: '私信设置更新失败' })
+      const errMsg = e instanceof Error ? e.message : String(e || t('opsEx.im.settingUpdateFail'))
+      toast.error(errMsg, { title: t('opsEx.im.settingUpdateFail') })
       throw e
     }
   })
@@ -359,8 +410,8 @@ export default function IM(props?: { embedded?: boolean }) {
     if (sessionWarnedRef.current === key) return
     sessionWarnedRef.current = key
     toast.warn(
-      sessionHealth.reason || '当前抖音账号登录态已失效，已自动暂停后台轮询，请前往「个人中心 → 托管抖音号」重新扫码。',
-      { title: '账号会话已熔断保护' },
+      sessionHealth.reason || t('opsEx.im.sessionExpiredBody'),
+      { title: t('opsEx.im.sessionCircuitTitle') },
     )
   }, [effAccount, sessionHealth?.tripped, sessionHealth?.tripped_at, sessionHealth?.reason])
 
@@ -682,8 +733,8 @@ export default function IM(props?: { embedded?: boolean }) {
 
   const gateTitleDetail = gatesQ.data
     ? gatesQ.data.real_dm_send_enabled
-      ? `模式: ${String(gatesQ.data.gates?.['im.mode'] ?? '—')} · 协议外发: ${String(gatesQ.data.gates?.['im.allow_protocol_send'] ?? false)} · 自动回复: ${gatesQ.data.auto_reply_enabled ? (gatesQ.data.auto_reply_real_send_enabled ? '已开且真发' : '已开但仅草稿') : '关闭'}`
-      : `拦截原因：${(gatesQ.data.blocked_reasons ?? []).join('；') || '未放行'}`
+      ? t('opsEx.im.gateDetailOpen', { mode: String(gatesQ.data.gates?.['im.mode'] ?? '—'), proto: String(gatesQ.data.gates?.['im.allow_protocol_send'] ?? false), auto: gatesQ.data.auto_reply_enabled ? (gatesQ.data.auto_reply_real_send_enabled ? t('opsEx.im.autoLive') : t('opsEx.im.autoDraft')) : t('opsEx.im.autoOff') })
+      : t('opsEx.im.gateDetailBlocked', { reasons: (gatesQ.data.blocked_reasons ?? []).join('; ') || t('opsEx.im.notAllowed') })
     : ''
 
   const convReady = Boolean(effAccount) && visibleConversations.length > 0
@@ -705,53 +756,51 @@ export default function IM(props?: { embedded?: boolean }) {
   const wizardSteps = useMemo<WizardStepDef<ImStepId>[]>(() => [
     {
       id: 'conv',
-      title: '选择账号并同步会话',
+      title: t('opsEx.im.s1Title'),
       desc: effAccount
-        ? `当前账号已同步 ${visibleConversations.length} 条有效会话，可在左侧选联系人浏览并回复`
-        : '选择托管抖音账号并同步私信会话与联系人昵称',
+        ? t('opsEx.im.s1DescSynced', { n: visibleConversations.length })
+        : t('opsEx.im.s1DescEmpty'),
       done: convReady,
       badge: visibleConversations.length > 0
-        ? `${visibleConversations.length} 会话`
+        ? t('opsEx.im.badgeConvs', { n: visibleConversations.length })
         : effAccount
-          ? '待同步'
-          : '待选号',
+          ? t('opsEx.im.badgeToSync')
+          : t('opsEx.im.badgePickAcc'),
     },
     {
       id: 'send',
-      title: '核验五道发信闸门与演练',
-      desc: sendGateReady
-        ? '五道发信闸门已全部放行，可安全执行预览演练或真实发信'
-        : '核验五道安全闸门状态并执行零风险 dry-run 发信预览演练',
+      title: t('opsEx.im.s2Title'),
+      desc: sendGateReady ? t('opsEx.im.s2DescOpen') : t('opsEx.im.s2DescClosed'),
       done: sendGateReady,
       unlocked: convReady,
-      lockReason: '请先在第 1 步选择托管账号并同步出至少 1 条会话后再核验发信闸门',
-      badge: sendGateReady ? '已放行' : '演练拦截',
+      lockReason: t('opsEx.im.s2Lock'),
+      badge: sendGateReady ? t('opsEx.im.badgeGateOpen') : t('opsEx.im.badgeGateDry'),
     },
     {
       id: 'auto',
-      title: '配置 AI 自动回复',
+      title: t('opsEx.im.s3Title'),
       desc: autoEnabled
-        ? (gatesQ.data?.auto_reply_real_send_enabled ? 'AI 自动回复已开启（真实发信）' : 'AI 自动回复已开启（演练/草稿）')
-        : '可选配置人设、LLM 引擎、白名单与频控上限，自动回复新私信',
+        ? (gatesQ.data?.auto_reply_real_send_enabled ? t('opsEx.im.s3DescLive') : t('opsEx.im.s3DescDry'))
+        : t('opsEx.im.s3DescOff'),
       done: Boolean(autoEnabled || gatesQ.data?.auto_reply_enabled),
       optional: true,
       unlocked: convReady && sendGateReady,
-      lockReason: '请先完成前序会话同步与发信闸门核验，或切换顶部「🎛️ 自定义操作」直接配置',
+      lockReason: t('opsEx.im.s3Lock'),
       badge: autoEnabled
-        ? (gatesQ.data?.auto_reply_real_send_enabled ? '真发开启' : '演练开启')
-        : '可选',
+        ? (gatesQ.data?.auto_reply_real_send_enabled ? t('opsEx.im.badgeAutoLive') : t('opsEx.im.badgeAutoDry'))
+        : t('opsEx.im.badgeOptional'),
     },
     {
       id: 'live',
-      title: '开启实时收信与持续运营',
+      title: t('opsEx.im.s4Title'),
       desc: wsRunning
-        ? `实时监听运行中（已收 ${wsQ.data?.frames ?? 0} 帧 / 入库 ${wsQ.data?.stored ?? 0} 条）`
-        : '按需启停 Frontier WebSocket 实时收信，巡检会话健康并随时回到收件箱',
+        ? t('opsEx.im.s4DescRunning', { frames: wsQ.data?.frames ?? 0, stored: wsQ.data?.stored ?? 0 })
+        : t('opsEx.im.s4DescIdle'),
       done: wsRunning,
       optional: true,
       unlocked: convReady && sendGateReady,
-      lockReason: '请先完成前序会话同步与发信闸门核验，或切换顶部「🎛️ 自定义操作」自由进入',
-      badge: wsRunning ? (wsQ.data?.connected ? '实时在线' : '连接中') : '可选',
+      lockReason: t('opsEx.im.s4Lock'),
+      badge: wsRunning ? (wsQ.data?.connected ? t('opsEx.im.badgeWsLive') : t('opsEx.im.badgeWsConn')) : t('opsEx.im.badgeOptional'),
     },
   ], [
     effAccount,
@@ -765,43 +814,83 @@ export default function IM(props?: { embedded?: boolean }) {
     wsQ.data?.frames,
     wsQ.data?.stored,
     wsQ.data?.connected,
+    lang,
   ])
 
   const workspace = (
-    <div className="im-workspace">
+    <div className="im-workspace" style={{ gap: 8 }}>
+      <style>{`
+        .im-workspace .im-layout {
+          height: clamp(460px, calc(100vh - 300px), 780px);
+          min-height: 460px;
+        }
+        @media (max-width: 1180px) {
+          .im-workspace .im-layout {
+            height: auto;
+            min-height: 0;
+          }
+        }
+        .im-conv-list-wrap.im-custom-search > div:first-child {
+          display: none;
+        }
+        .im-conv-filter-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 4px 8px;
+          flex-wrap: wrap;
+        }
+        .im-conv-checks {
+          display: flex;
+          align-items: center;
+          gap: 4px 10px;
+          flex-wrap: wrap;
+        }
+        .im-conv-checks .conv-filter-label {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          line-height: 1.35;
+          cursor: pointer;
+        }
+        .im-conv-checks input[type="checkbox"] {
+          margin: 0;
+          flex-shrink: 0;
+        }
+      `}</style>
       <StepWizardBar
         compact
         flowKey={IM_FLOW_KEY}
-        title="私信收发与自动化 · 4 步向导"
+        title={t('opsEx.im.wizTitle')}
         steps={wizardSteps}
         activeId={step}
         onChange={handleStepChange}
       />
 
       {/* 统一单行顶控栏：左侧实时指标与通道态；右侧闸门胶囊 + 双开关 + 参数 + 同步 */}
-      <div className="im-control-bar">
+      <div className="im-control-bar" style={{ padding: '6px 12px', gap: '6px 10px' }}>
         <div className="im-control-left">
           <div className="im-inline-stats">
             <span>
-              账号 <strong>{accounts.length}</strong>
+              {t('opsEx.im.kpiAccounts')} <strong>{accounts.length}</strong>
             </span>
             <span className="im-stat-sep">·</span>
             <span>
-              会话 <strong>{fmtNum(convTotal)}</strong>
+              {t('opsEx.im.kpiConvs')} <strong>{fmtNum(convTotal)}</strong>
             </span>
             <span className="im-stat-sep">·</span>
             <span>
-              消息 <strong>{fmtNum(msgTotal)}</strong>
+              {t('opsEx.im.kpiMsgs')} <strong>{fmtNum(msgTotal)}</strong>
             </span>
             <span className="im-stat-sep">·</span>
             <span>
-              同步于 <strong>{conversations.length ? ago(conversations[0]?.synced_at ?? null) : '—'}</strong>
+              {t('opsEx.im.kpiSynced')} <strong>{conversations.length ? ago(conversations[0]?.synced_at ?? null) : '—'}</strong>
             </span>
             {wsRunning && (
               <>
                 <span className="im-stat-sep">·</span>
                 <Badge tone={wsQ.data?.connected ? 'ok' : 'warn'}>
-                  📡 {wsQ.data?.connected ? '实时收信在线' : '实时收信连接中'}
+                  📡 {wsQ.data?.connected ? t('opsEx.im.wsOnline') : t('opsEx.im.wsConnecting')}
                 </Badge>
               </>
             )}
@@ -809,14 +898,19 @@ export default function IM(props?: { embedded?: boolean }) {
         </div>
 
         <div className="im-control-right">
+          <HelpTipPopover
+            size="sm"
+            title={t('opsEx.im.helpTitle')}
+            items={[t('opsEx.im.help1'), t('opsEx.im.help2'), t('opsEx.im.help3')]}
+          />
           {gatesQ.data && (
             <span
               className={`im-gate-pill ${gatesQ.data.real_dm_send_enabled ? 'is-open' : 'is-blocked'}`}
               title={showDetails ? gateTitleDetail : undefined}
             >
               {showDetails
-                ? (gatesQ.data.real_dm_send_enabled ? '🟢 私信真发已放行' : '🛡️ 已拦截')
-                : (gatesQ.data.real_dm_send_enabled ? '🟢 私信发送已开启' : '⏸ 私信发送已暂停')}
+                ? (gatesQ.data.real_dm_send_enabled ? t('opsEx.im.pillProOpen') : t('opsEx.im.pillProBlocked'))
+                : (gatesQ.data.real_dm_send_enabled ? t('opsEx.im.pillSimpleOpen') : t('opsEx.im.pillSimplePaused'))}
             </span>
           )}
 
@@ -825,7 +919,7 @@ export default function IM(props?: { embedded?: boolean }) {
               <Toggle
                 checked={!!gatesQ.data.real_dm_send_enabled}
                 disabled={toggleDmGate.busy}
-                label={showDetails ? '私信真实发送' : '私信发送'}
+                label={showDetails ? t('opsEx.im.tglDmPro') : t('opsEx.im.tglDmSimple')}
                 onChange={(next) => {
                   if (next) {
                     setConfirmRealDm(true)
@@ -838,8 +932,8 @@ export default function IM(props?: { embedded?: boolean }) {
                       },
                       false,
                       showDetails
-                        ? '已立即关闭私信真实发送（已关闭协议外发授权并开启急停与演练保护）'
-                        : '已暂停私信发送',
+                        ? t('opsEx.im.tglDmProOff')
+                        : t('opsEx.im.tglDmSimpleOff'),
                     )
                   }
                 }}
@@ -847,7 +941,7 @@ export default function IM(props?: { embedded?: boolean }) {
               <Toggle
                 checked={!!gatesQ.data.auto_reply_enabled}
                 disabled={toggleDmGate.busy}
-                label="AI 自动回复"
+                label={t('opsEx.im.tglAuto')}
                 onChange={(next) => {
                   if (next) {
                     setConfirmAutoReply(true)
@@ -855,7 +949,7 @@ export default function IM(props?: { embedded?: boolean }) {
                     void toggleDmGate.run(
                       { 'im.auto_reply_enabled': false },
                       false,
-                      showDetails ? '已关闭私信 AI 自动回复' : '已关闭 AI 自动回复',
+                      showDetails ? t('opsEx.im.tglAutoProOff') : t('opsEx.im.tglAutoSimpleOff'),
                     )
                   }
                 }}
@@ -863,55 +957,40 @@ export default function IM(props?: { embedded?: boolean }) {
             </div>
           ) : showDetails ? (
             <Badge tone={gatesQ.data.real_dm_send_enabled ? 'ok' : 'warn'}>
-              {gatesQ.data.real_dm_send_enabled ? '真发已开启' : '真发已锁定'}
+              {gatesQ.data.real_dm_send_enabled ? t('opsEx.im.badgeLiveOpen') : t('opsEx.im.badgeLiveLocked')}
             </Badge>
           ) : null)}
 
           {showDetails && (
-            <PageSettings prefixes={['im.']} buttonLabel="⚙️ 私信参数" title="私信与自动回复参数设置" />
+            <PageSettings prefixes={['im.']} buttonLabel={t('opsEx.im.paramsBtn')} title={t('opsEx.im.paramsTitle')} />
           )}
 
           <Button size="sm" kind="primary" busy={sync.busy} disabled={!effAccount} onClick={onSync}>
-            🔄 {showDetails ? t('im.btn.sync') : '刷新消息'}
+            {sync.busy ? t('opsEx.im.syncing') : t('opsEx.im.syncBtn')}
           </Button>
         </div>
       </div>
 
       {step === 'conv' && (
-        <div className="wiz-panel-stage">
-          <StepStageBanner
-            stepNumber={1}
-            title="选择账号并同步会话"
-            subtitle={
-              effAccount
-                ? `当前已选账号「${currentAcct?.label || effAccount}」，同步会话并选中任意联系人即可浏览完整私信记录与回复`
-                : '请先在左侧选择或前往账号管理绑定至少 1 个托管抖音号'
-            }
-            actions={
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                {!effAccount && (
-                  <Button
-                    size="sm"
-                    kind="primary"
-                    onClick={() => { window.location.hash = '#/user/accounts' }}
-                  >
-                    前往绑定抖音账号 →
-                  </Button>
-                )}
-                {missingNick > 0 && (
-                  <Button size="sm" kind="ghost" busy={resolvePeers.busy} onClick={onResolvePeers}>
-                    补全昵称 ({missingNick})
-                  </Button>
-                )}
-              </div>
-            }
-          />
+        <div className="wiz-panel-stage" style={{ gap: 8 }}>
+          {!effAccount && (
+            <div className="im-sync-note is-warn">
+              <span>{t('opsEx.im.needAccountWarn')}</span>
+              <Button
+                size="sm"
+                kind="primary"
+                onClick={() => { window.location.hash = '#/user/accounts' }}
+              >
+                {t('opsEx.im.goBindAccount')}
+              </Button>
+            </div>
+          )}
           <div className="im-layout">
           <div className="im-left">
             <Card
               className="im-panel-card"
               bodyClass="im-conv-body"
-              title={showDetails ? t('im.card.conv') : '联系人'}
+              title={showDetails ? t('im.card.conv') : t('opsEx.im.contacts')}
               subtitle={
                 showDetails
                   ? (usingCache ? t('im.conv.cached') : t('im.card.convSub', { n: visibleConversations.length }))
@@ -949,7 +1028,7 @@ export default function IM(props?: { embedded?: boolean }) {
                           ...accounts.map((a) => ({
                             value: a.account_id,
                             label: t('im.acct.option', {
-                              name: a.label || a.account_id,
+                              name: formatAccountOptionName(a),
                               conv: a.conversations ?? 0,
                               msg: a.messages ?? 0,
                             }),
@@ -964,7 +1043,7 @@ export default function IM(props?: { embedded?: boolean }) {
                           title={t('im.badge.missingNick', { n: missingNick })}
                           onClick={onResolvePeers}
                         >
-                          补全昵称 ({missingNick})
+                          {t('opsEx.im.fillNicks', { n: missingNick })}
                         </Button>
                       )}
                     </div>
@@ -1006,8 +1085,8 @@ export default function IM(props?: { embedded?: boolean }) {
                     ))}
                   </div>
 
-                  <div className="conv-filters">
-                    <div className="conv-filter">
+                  <div className="conv-filters" style={{ gap: 6 }}>
+                    <div className="conv-filter im-conv-filter-row">
                       <label
                         className="conv-filter-label"
                         aria-label={t('im.conv.inactiveDays', { n: inactiveDays })}
@@ -1032,25 +1111,27 @@ export default function IM(props?: { embedded?: boolean }) {
                         />
                         {inactiveParts[1] ?? ''}
                       </label>
-                      <span className="muted conv-hidden-count">
-                        {t('im.conv.hiddenCount', { n: convQ.data?.hidden_count ?? 0 })}
-                      </span>
-                      <Button
-                        size="sm"
-                        kind="ghost"
-                        onClick={() => setInactiveDays(0)}
-                      >
-                        {t('im.btn.showAll')}
-                      </Button>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 'auto' }}>
+                        <span className="muted" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>
+                          {t('im.conv.hiddenCount', { n: convQ.data?.hidden_count ?? 0 })}
+                        </span>
+                        <Button
+                          size="sm"
+                          kind="ghost"
+                          onClick={() => setInactiveDays(0)}
+                        >
+                          {t('im.btn.showAll')}
+                        </Button>
+                      </div>
                     </div>
-                    <div className="conv-filter">
+                    <div className="conv-filter im-conv-checks">
                       <label className="conv-filter-label">
                         <input
                           type="checkbox"
                           checked={hideInvalid}
                           onChange={(e) => setHideInvalid(e.target.checked)}
                         />
-                        {t('im.conv.hideInvalid', { n: invalidConversations.length })}
+                        <span>{t('im.conv.hideInvalid', { n: invalidConversations.length })}</span>
                       </label>
                       <label className="conv-filter-label">
                         <input
@@ -1058,7 +1139,7 @@ export default function IM(props?: { embedded?: boolean }) {
                           checked={hidePinnedOld}
                           onChange={(e) => setHidePinnedOld(e.target.checked)}
                         />
-                        {t('im.conv.hidePinnedOld')}
+                        <span>{t('im.conv.hidePinnedOld')}</span>
                       </label>
                       {invalidConversations.length > 0 && (
                         <Button
@@ -1078,7 +1159,15 @@ export default function IM(props?: { embedded?: boolean }) {
                     </div>
                   )}
 
-                  <div className="im-conv-list-wrap">
+                  <div style={{ flex: '0 0 auto' }}>
+                    <Input
+                      value={search}
+                      onChange={setSearch}
+                      placeholder={t('opsEx.im.searchPh')}
+                    />
+                  </div>
+
+                  <div className="im-conv-list-wrap im-custom-search">
                     <ConversationList
                       conversations={visibleConversations}
                       selectedId={selectedId}
@@ -1103,20 +1192,20 @@ export default function IM(props?: { embedded?: boolean }) {
                         onChange={pickAccount}
                         options={accounts.map((a) => ({
                           value: a.account_id,
-                          label: a.label || a.account_id,
+                          label: formatAccountOptionName(a),
                         }))}
                       />
                     </div>
                   )}
                   {sync.result?.ok === false && (
                     <div className="im-sync-note is-warn">
-                      <span>当前抖音登录已失效，请重新扫码绑定</span>
+                      <span>{t('opsEx.im.expiredSimple')}</span>
                       <Button
                         size="sm"
                         kind="ghost"
                         onClick={() => { window.location.hash = '#/user/accounts' }}
                       >
-                        去登录
+                        {t('opsEx.im.goLogin')}
                       </Button>
                     </div>
                   )}
@@ -1124,7 +1213,7 @@ export default function IM(props?: { embedded?: boolean }) {
                     <Input
                       value={search}
                       onChange={setSearch}
-                      placeholder="搜索联系人昵称..."
+                      placeholder={t('opsEx.im.searchPh')}
                     />
                   </div>
                   <div className="im-conv-list-wrap">
@@ -1134,12 +1223,12 @@ export default function IM(props?: { embedded?: boolean }) {
                       data={visibleConversations}
                       onRetry={convQ.reload}
                       empty={visibleConversations.length === 0}
-                      emptyLabel="暂无联系人消息"
+                      emptyLabel={t('opsEx.im.emptyContacts')}
                     >
                       {() => (
                         <div className="scroll">
                           {simpleConversations.length === 0 ? (
-                            <Empty label="没有找到匹配的联系人" hint="试试换个昵称关键词" />
+                            <Empty label={t('opsEx.im.noMatchContacts')} hint={t('opsEx.im.noMatchHint')} />
                           ) : (
                             simpleConversations.map((c) => {
                               const cid = c.conversation_id ?? ''
@@ -1170,7 +1259,7 @@ export default function IM(props?: { embedded?: boolean }) {
                                   </div>
                                   {hasUnread && (
                                     <span
-                                      aria-label={`${unreadNum} 条未读`}
+                                      aria-label={t('opsEx.im.unreadAria', { n: unreadNum })}
                                       style={{
                                         minWidth: 18,
                                         height: 18,
@@ -1209,7 +1298,7 @@ export default function IM(props?: { embedded?: boolean }) {
               title={
                 showDetails
                   ? (current ? t('im.card.msgTitled', { title: convTitle(current) }) : t('im.card.msg'))
-                  : (current ? convTitle(current, selfUid) : '私信对话')
+                  : (current ? convTitle(current, selfUid) : t('opsEx.im.dmThreadDefault'))
               }
               subtitle={
                 showDetails
@@ -1231,7 +1320,7 @@ export default function IM(props?: { embedded?: boolean }) {
                       kind={wsQ.data?.running ? 'ghost' : 'primary'}
                       busy={wsToggle.busy}
                       disabled={!effAccount}
-                      title="默认按需手动开启，避免与本机 Chrome/抖音客户端互踢掉线；使用官方浏览器发信前会自动避让"
+                      title={t('opsEx.im.wsOnDemandTip')}
                       onClick={() => void wsToggle.run()}
                     >
                       {wsQ.data?.running
@@ -1251,14 +1340,16 @@ export default function IM(props?: { embedded?: boolean }) {
                       kind="ghost"
                       busy={syncConv.busy}
                       disabled={!selectedId}
+                      title={t('opsEx.im.syncCurrTip')}
                       onClick={() => void syncConv.run()}
                     >
-                      {t('im.btn.syncConv')}
+                      {t('opsEx.im.syncCurrBtn')}
                     </Button>
                     <Button
                       size="sm"
                       kind="ghost"
                       busy={!!historyProgress}
+                      title={t('opsEx.im.syncAllTip')}
                       onClick={() => {
                         try {
                           localStorage.setItem(
@@ -1270,7 +1361,7 @@ export default function IM(props?: { embedded?: boolean }) {
                         void runFullHistory()
                       }}
                     >
-                      {t('im.btn.fullHistory')}
+                      {t('opsEx.im.syncAllBtn')}
                     </Button>
                     {historyProgress && (
                       <Badge tone="info">
@@ -1286,7 +1377,7 @@ export default function IM(props?: { embedded?: boolean }) {
                   </>
                 ) : selectedId ? (
                   <Button size="sm" kind="ghost" onClick={() => setSyncTick((n) => n + 1)}>
-                    🔄 刷新
+                    {t('opsEx.im.refreshBtn')}
                   </Button>
                 ) : undefined
               }
@@ -1295,15 +1386,15 @@ export default function IM(props?: { embedded?: boolean }) {
                 <div className="im-sync-note is-warn">
                   <span>
                     {showDetails
-                      ? `⚠ ${sessionHealth.reason || '当前抖音账号登录态已失效，已自动熔断暂停后台轮询，请重新扫码绑定'}`
-                      : '⚠ 当前抖音登录已失效，请重新扫码绑定'}
+                      ? `⚠ ${sessionHealth.reason || t('opsEx.im.expiredPro')}`
+                      : `⚠ ${t('opsEx.im.expiredSimple')}`}
                   </span>
                   <Button
                     size="sm"
                     kind="ghost"
                     onClick={() => { window.location.hash = '#/user/accounts' }}
                   >
-                    前往重新绑定
+                    {t('opsEx.im.rebindBtn')}
                   </Button>
                 </div>
               )}
@@ -1359,10 +1450,10 @@ export default function IM(props?: { embedded?: boolean }) {
             onChange={handleStepChange}
             pendingHint={
               !effAccount
-                ? '请先选择或绑定至少 1 个托管抖音账号'
-                : '请点击右上角「🔄 同步会话」拉取联系人列表后再进入第 2 步'
+                ? t('opsEx.im.pend1NoAcc')
+                : t('opsEx.im.pend1NoConv')
             }
-            readyHint={`已同步 ${visibleConversations.length} 条有效会话，可前往第 2 步核验五道发信闸门并做演练`}
+            readyHint={t('opsEx.im.ready1', { n: visibleConversations.length })}
           />
         </div>
       )}
@@ -1371,15 +1462,15 @@ export default function IM(props?: { embedded?: boolean }) {
         <div className="wiz-panel-stage">
           <StepStageBanner
             stepNumber={2}
-            title="核验五道发信闸门与演练"
-            subtitle="查看后端五道发信安全闸门状态并执行零风险 dry-run 预览演练；全部闸门就绪后即可放行真实发信"
+            title={t('opsEx.im.s2Title')}
+            subtitle={t('opsEx.im.s2Sub')}
             actions={
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <Button size="sm" kind="ghost" onClick={() => gatesQ.reload()}>
-                  🔄 刷新闸门状态
+                  {t('opsEx.im.refreshGates')}
                 </Button>
                 <Button size="sm" kind="ghost" onClick={() => handleStepChange('conv')}>
-                  💬 返回选会话
+                  {t('opsEx.im.backToConvs')}
                 </Button>
               </div>
             }
@@ -1388,10 +1479,10 @@ export default function IM(props?: { embedded?: boolean }) {
           {!convReady && (
             <div className="im-sync-note is-warn">
               <span>
-                ⚠️ {flowMode === 'custom' ? '自定义模式前置提醒：' : ''}当前尚未选定托管账号或会话列表为空，建议先返回第 1 步选择账号并同步会话（选中联系人后演练预览将自动带入目标会话）。
+                ⚠️ {flowMode === 'custom' ? t('opsEx.im.customModePrefix') : ''}{t('opsEx.im.s2MissingWarn')}
               </span>
               <Button size="sm" kind="primary" onClick={() => handleStepChange('conv')}>
-                ← 前往第 1 步同步会话
+                {t('opsEx.im.backStep1')}
               </Button>
             </div>
           )}
@@ -1407,8 +1498,8 @@ export default function IM(props?: { embedded?: boolean }) {
             steps={wizardSteps}
             activeId={step}
             onChange={handleStepChange}
-            pendingHint="请核验五道发信闸门并确认放行（或切换顶部「🎛️ 自定义操作」先配置 AI 自动回复与实时收信）"
-            readyHint="五道发信闸门已全部放行，可前往第 3 步配置 AI 自动回复或第 4 步开启实时收信"
+            pendingHint={t('opsEx.im.pend2')}
+            readyHint={t('opsEx.im.ready2')}
           />
         </div>
       )}
@@ -1417,11 +1508,11 @@ export default function IM(props?: { embedded?: boolean }) {
         <div className="wiz-panel-stage">
           <StepStageBanner
             stepNumber={3}
-            title="配置 AI 自动回复（可选）"
-            subtitle="自定义回复人设、LLM 引擎、白名单/全量模式与频控上限；建议先运行演练决策预览再正式开启"
+            title={t('opsEx.im.s3OptTitle')}
+            subtitle={t('opsEx.im.s3OptSub')}
             actions={
               <Button size="sm" kind="ghost" onClick={() => gatesQ.reload()}>
-                🔄 同步自动回复状态
+                {t('opsEx.im.syncAutoBtn')}
               </Button>
             }
           />
@@ -1429,20 +1520,20 @@ export default function IM(props?: { embedded?: boolean }) {
           {(!convReady || !sendGateReady) && (
             <div className="im-sync-note is-warn">
               <span>
-                ⚠️ {flowMode === 'custom' ? '自定义模式前置提醒：' : ''}
+                ⚠️ {flowMode === 'custom' ? t('opsEx.im.customModePrefix') : ''}
                 {!convReady
-                  ? '尚未选择托管账号并同步会话，配置完成后需有已同步账号才可处理新私信。'
-                  : '当前私信真实发送闸门仍处于拦截态：AI 自动回复可正常生成演练草稿，但真实外发需先在第 2 步放行五道闸门。'}
+                  ? t('opsEx.im.s3WarnNoConv')
+                  : t('opsEx.im.s3WarnGated')}
               </span>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 {!convReady && (
                   <Button size="sm" kind="primary" onClick={() => handleStepChange('conv')}>
-                    ← 前往第 1 步同步会话
+                    {t('opsEx.im.backStep1')}
                   </Button>
                 )}
                 {!sendGateReady && (
                   <Button size="sm" kind="ghost" onClick={() => handleStepChange('send')}>
-                    前往第 2 步核验闸门
+                    {t('opsEx.im.goStep2')}
                   </Button>
                 )}
               </div>
@@ -1456,8 +1547,8 @@ export default function IM(props?: { embedded?: boolean }) {
             steps={wizardSteps}
             activeId={step}
             onChange={handleStepChange}
-            pendingHint="本步为可选步骤：可按需开启并配置 AI 自动回复，或直接前往第 4 步开启实时收信"
-            readyHint="AI 自动回复已启用，可前往第 4 步开启实时收信并持续运营"
+            pendingHint={t('opsEx.im.pend3')}
+            readyHint={t('opsEx.im.ready3')}
           />
         </div>
       )}
@@ -1466,8 +1557,8 @@ export default function IM(props?: { embedded?: boolean }) {
         <div className="wiz-panel-stage">
           <StepStageBanner
             stepNumber={4}
-            title="开启实时收信与持续运营（可选）"
-            subtitle="按需手动启停 Frontier WebSocket 实时通道、巡检账号会话熔断状态，并一键返回私信收件箱处理会话"
+            title={t('opsEx.im.s4OptTitle')}
+            subtitle={t('opsEx.im.s4OptSub')}
             actions={
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <Button
@@ -1475,13 +1566,13 @@ export default function IM(props?: { embedded?: boolean }) {
                   kind={wsRunning ? 'ghost' : 'primary'}
                   busy={wsToggle.busy}
                   disabled={!effAccount}
-                  title="默认按需手动开启，避免与本机 Chrome/抖音客户端互踢掉线；使用官方浏览器发信前会自动避让"
+                  title={t('opsEx.im.wsOnDemandTip')}
                   onClick={() => void wsToggle.run()}
                 >
                   {wsRunning ? t('im.btn.wsStop') : t('im.btn.wsStart')}
                 </Button>
                 <Button size="sm" kind="ghost" onClick={() => handleStepChange('conv')}>
-                  💬 返回收件箱
+                  {t('opsEx.im.backInbox')}
                 </Button>
               </div>
             }
@@ -1490,20 +1581,20 @@ export default function IM(props?: { embedded?: boolean }) {
           {(!convReady || !sendGateReady) && (
             <div className="im-sync-note is-warn">
               <span>
-                ⚠️ {flowMode === 'custom' ? '自定义模式前置提醒：' : ''}
+                ⚠️ {flowMode === 'custom' ? t('opsEx.im.customModePrefix') : ''}
                 {!convReady
-                  ? '当前未选定托管账号或尚未同步会话，开启实时收信前请先确认第 1 步账号就绪。'
-                  : '五道发信闸门暂未全部放行（仅影响真实外发，实时收信监听与消息入库仍可独立运行）。'}
+                  ? t('opsEx.im.s4WarnNoConv')
+                  : t('opsEx.im.s4WarnGated')}
               </span>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 {!convReady && (
                   <Button size="sm" kind="primary" onClick={() => handleStepChange('conv')}>
-                    ← 前往第 1 步同步会话
+                    {t('opsEx.im.backStep1')}
                   </Button>
                 )}
                 {!sendGateReady && (
                   <Button size="sm" kind="ghost" onClick={() => handleStepChange('send')}>
-                    前往第 2 步核验闸门
+                    {t('opsEx.im.goStep2')}
                   </Button>
                 )}
               </div>
@@ -1512,12 +1603,20 @@ export default function IM(props?: { embedded?: boolean }) {
 
           <Stack gap={14}>
             <Card
-              title="📡 实时 WebSocket 收信通道（Frontier IM）"
-              subtitle="默认按需手动启停，避免与本机 Chrome / 抖音客户端互踢掉线；实时推送消息将自动入库并触发界面更新"
+              title={
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <span>{t('opsEx.im.wsCardTitle')}</span>
+                  <HelpTipPopover
+                    size="sm"
+                    title={t('opsEx.im.wsHelpTitle')}
+                    content={t('opsEx.im.wsHelpContent')}
+                  />
+                </span>
+              }
               actions={
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <Button size="sm" kind="ghost" busy={wsQ.loading} onClick={() => wsQ.reload()}>
-                    刷新通道状态
+                    {t('opsEx.im.refreshWs')}
                   </Button>
                   <Button
                     size="sm"
@@ -1534,31 +1633,34 @@ export default function IM(props?: { embedded?: boolean }) {
               <Stack gap={12}>
                 <StatRow>
                   <StatTile
-                    label="实时监听状态"
-                    value={wsRunning ? (wsQ.data?.connected ? '🟢 已连接' : '🟡 连接中') : '⚪ 未开启'}
+                    label={t('opsEx.im.statWs')}
+                    value={wsRunning ? (wsQ.data?.connected ? t('opsEx.im.wsConnected') : t('opsEx.im.wsConnectingShort')) : t('opsEx.im.wsStopped')}
                   />
-                  <StatTile label="累计接收帧" value={fmtNum(wsQ.data?.frames ?? 0)} />
-                  <StatTile label="实时入库消息" value={fmtNum(wsQ.data?.stored ?? 0)} />
-                  <StatTile label="当前托管账号" value={currentAcct?.label || effAccount || '未选择'} />
+                  <StatTile label={t('opsEx.im.statFrames')} value={fmtNum(wsQ.data?.frames ?? 0)} />
+                  <StatTile label={t('opsEx.im.statStored')} value={fmtNum(wsQ.data?.stored ?? 0)} />
+                  <StatTile
+                    label={t('opsEx.im.statAcc')}
+                    value={currentAcct ? formatAccountOptionName(currentAcct) : (effAccount || t('opsEx.im.unselected'))}
+                  />
                 </StatRow>
 
                 {wsQ.data?.last_error && (
                   <div className="im-sync-note is-warn">
-                    <span>最近通道异常：{wsQ.data.last_error}</span>
+                    <span>{t('opsEx.im.wsLastErr', { err: wsQ.data.last_error })}</span>
                   </div>
                 )}
 
                 {showDetails && wsQ.data?.url && (
                   <div className="muted" style={{ fontSize: 12, wordBreak: 'break-all' }}>
-                    实时端点：<span className="mono">{wsQ.data.url}</span>
+                    {t('opsEx.im.wsEndpoint')}<span className="mono">{wsQ.data.url}</span>
                   </div>
                 )}
               </Stack>
             </Card>
 
             <Card
-              title="🩺 账号会话健康与运营就绪总览"
-              subtitle="实时监控登录态熔断保护、五道发信闸门与 AI 自动回复运行状态"
+              title={t('opsEx.im.healthTitle')}
+              subtitle={t('opsEx.im.healthSub')}
               actions={
                 <Button
                   size="sm"
@@ -1570,7 +1672,7 @@ export default function IM(props?: { embedded?: boolean }) {
                     wsQ.reload()
                   }}
                 >
-                  🔄 刷新体检
+                  {t('opsEx.im.refreshHealth')}
                 </Button>
               }
             >
@@ -1578,20 +1680,20 @@ export default function IM(props?: { embedded?: boolean }) {
                 {sessionHealth?.tripped ? (
                   <div className="im-sync-note is-warn">
                     <span>
-                      ⚠ {sessionHealth.reason || '当前抖音账号登录态已失效，已自动熔断暂停后台轮询，请重新扫码绑定'}
+                      ⚠ {sessionHealth.reason || t('opsEx.im.expiredPro')}
                     </span>
                     <Button
                       size="sm"
                       kind="primary"
                       onClick={() => { window.location.hash = '#/user/accounts' }}
                     >
-                      前往重新扫码绑定
+                      {t('opsEx.im.goRebindQr')}
                     </Button>
                   </div>
                 ) : (
                   <div className="im-sync-note">
                     <span>
-                      🟢 当前账号登录会话健康正常（未触发熔断保护） · 会话 {fmtNum(convTotal)} 条 · 消息 {fmtNum(msgTotal)} 条 · 最近同步 {conversations.length ? ago(conversations[0]?.synced_at ?? null) : '—'}
+                      {t('opsEx.im.healthOkSummary', { convs: fmtNum(convTotal), msgs: fmtNum(msgTotal), last: conversations.length ? ago(conversations[0]?.synced_at ?? null) : '—' })}
                     </span>
                   </div>
                 )}
@@ -1599,27 +1701,27 @@ export default function IM(props?: { embedded?: boolean }) {
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
                   <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg2)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                     <div>
-                      <div style={{ fontSize: 13, fontWeight: 600 }}>🛡️ 五道发信闸门</div>
+                      <div style={{ fontSize: 13, fontWeight: 600 }}>{t('opsEx.im.gateBoxTitle')}</div>
                       <div className="muted" style={{ fontSize: 12 }}>
-                        {sendGateReady ? '已全部放行，可真实发信' : '当前拦截/演练保护中'}
+                        {sendGateReady ? t('opsEx.im.gateBoxOpen') : t('opsEx.im.gateBoxClosed')}
                       </div>
                     </div>
                     <Button size="sm" kind="ghost" onClick={() => handleStepChange('send')}>
-                      核验
+                      {t('opsEx.im.verifyBtn')}
                     </Button>
                   </div>
 
                   <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg2)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                     <div>
-                      <div style={{ fontSize: 13, fontWeight: 600 }}>🤖 AI 自动回复</div>
+                      <div style={{ fontSize: 13, fontWeight: 600 }}>{t('opsEx.im.autoBoxTitle')}</div>
                       <div className="muted" style={{ fontSize: 12 }}>
                         {autoEnabled
-                          ? (gatesQ.data?.auto_reply_real_send_enabled ? '已开启（真发模式）' : '已开启（演练草稿模式）')
-                          : '当前未开启'}
+                          ? (gatesQ.data?.auto_reply_real_send_enabled ? t('opsEx.im.autoBoxLive') : t('opsEx.im.autoBoxDry'))
+                          : t('opsEx.im.autoBoxOff')}
                       </div>
                     </div>
                     <Button size="sm" kind="ghost" onClick={() => handleStepChange('auto')}>
-                      配置
+                      {t('opsEx.im.configBtn')}
                     </Button>
                   </div>
                 </div>
@@ -1627,25 +1729,25 @@ export default function IM(props?: { embedded?: boolean }) {
             </Card>
 
             <Card
-              title="💬 返回私信收件箱与活跃会话线程"
+              title={t('opsEx.im.inboxCardTitle')}
               subtitle={
                 current
-                  ? `当前已选会话：${convTitle(current, selfUid)}，点击右侧按钮立即切回聊天线程`
-                  : '可点击下方最近联系人直接跳回第 1 步打开对应聊天线程'
+                  ? t('opsEx.im.inboxSubSelected', { name: convTitle(current, selfUid) })
+                  : t('opsEx.im.inboxSubDefault')
               }
               actions={
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <Button size="sm" kind="ghost" busy={sync.busy} disabled={!effAccount} onClick={onSync}>
-                    🔄 立即同步最新消息
+                    {t('opsEx.im.syncBtn')}
                   </Button>
                   <Button size="sm" kind="primary" onClick={() => handleStepChange('conv')}>
-                    💬 打开私信收件箱 →
+                    {t('opsEx.im.openInbox')}
                   </Button>
                 </div>
               }
             >
               {visibleConversations.length === 0 ? (
-                <Empty label="暂无活跃会话" hint="返回第 1 步同步会话后，即可在此快速定位最近联系人。" />
+                <Empty label={t('opsEx.im.emptyActive')} hint={t('opsEx.im.emptyActiveHint')} />
               ) : (
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   {visibleConversations.slice(0, 6).map((c) => {
@@ -1675,11 +1777,11 @@ export default function IM(props?: { embedded?: boolean }) {
             steps={wizardSteps}
             activeId={step}
             onChange={handleStepChange}
-            pendingHint="本步为可选运营步骤：按需开启实时收信后，可随时返回私信收件箱持续回复联系人"
-            readyHint="实时收信通道已运行，点击右侧按钮返回私信收件箱查看实时消息与会话线程"
+            pendingHint={t('opsEx.im.pend4')}
+            readyHint={t('opsEx.im.ready4')}
             finishAction={
               <Button size="sm" kind="primary" onClick={() => handleStepChange('conv')}>
-                💬 返回私信收件箱 →
+                {t('opsEx.im.backInboxArrow')}
               </Button>
             }
           />
@@ -1695,7 +1797,6 @@ export default function IM(props?: { embedded?: boolean }) {
       ) : (
         <Page
           title={t('im.title')}
-          desc={showDetails ? t('im.desc') : '查看并回复抖音私信，支持开启 AI 自动回复'}
           fullWidth
         >
           {workspace}
@@ -1705,8 +1806,8 @@ export default function IM(props?: { embedded?: boolean }) {
       <Confirm
         open={confirmRealDm}
         danger
-        title={showDetails ? '确认开启「私信真实发送」？' : '确认开启私信发送？'}
-        confirmLabel={showDetails ? '确认开启真实发私信' : '确认开启'}
+        title={showDetails ? t('opsEx.im.cfmRealPro') : t('opsEx.im.cfmRealSimple')}
+        confirmLabel={showDetails ? t('opsEx.im.cfmRealProBtn') : t('opsEx.im.cfmRealSimpleBtn')}
         busy={toggleDmGate.busy}
         onCancel={() => setConfirmRealDm(false)}
         onConfirm={() => {
@@ -1722,31 +1823,31 @@ export default function IM(props?: { embedded?: boolean }) {
             },
             true,
             showDetails
-              ? '已开启私信真实发送（已同步放行全部五道闸门并授权协议外发）'
-              : '已开启私信发送',
+              ? t('opsEx.im.cfmRealProOk')
+              : t('opsEx.im.cfmRealSimpleOk'),
           )
         }}
         body={
           showDetails ? (
             <div>
               <p style={{ margin: '0 0 8px' }}>
-                开启后将原子更新以下五道后端发送闸门并切出草稿模式：
+                {t('opsEx.im.cfmRealLead')}
               </p>
               <ul style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
-                <li><code>security.allow_write=true</code>（打开写操作总闸）</li>
-                <li><code>im.kill_switch=false</code>（解除私信急停）</li>
-                <li><code>im.auto_reply_dry_run=false</code>（关闭自动回复演练保护）</li>
-                <li><code>im.require_human_confirm=false</code>（允许会话内直接发送）</li>
-                <li><code>im.allow_protocol_send=true</code>（显式授权纯协议发信）</li>
-                <li><code>im.mode='auto_full'</code>（若当前为 <code>draft</code> 模式则自动切出）</li>
+                <li><code>security.allow_write=true</code>{t('opsEx.im.cfmGate1')}</li>
+                <li><code>im.kill_switch=false</code>{t('opsEx.im.cfmGate2')}</li>
+                <li><code>im.auto_reply_dry_run=false</code>{t('opsEx.im.cfmGate3')}</li>
+                <li><code>im.require_human_confirm=false</code>{t('opsEx.im.cfmGate4')}</li>
+                <li><code>im.allow_protocol_send=true</code>{t('opsEx.im.cfmGate5')}</li>
+                <li><code>im.mode='auto_full'</code>{t('opsEx.im.cfmGate6Pre')}<code>draft</code>{t('opsEx.im.cfmGate6Post')}</li>
               </ul>
               <div className="im-confirm-risk">
-                ⚠️ 风险提示：抖音 Web 纯协议发信在部分账号或会话上可能触发风控 KICK 掉线，建议先小量测试。随时关闭此开关即可立即恢复后端硬拦截。
+                {t('opsEx.im.cfmRealRisk')}
               </div>
             </div>
           ) : (
             <p style={{ margin: 0 }}>
-              开启后，您可以在私信窗口中直接向联系人发送消息，随时可在顶部开关关闭。
+              {t('opsEx.im.cfmRealSimpleBody')}
             </p>
           )
         }
@@ -1755,8 +1856,8 @@ export default function IM(props?: { embedded?: boolean }) {
       <Confirm
         open={confirmAutoReply}
         danger
-        title={showDetails ? '确认开启「私信 AI 自动回复」？' : '确认开启 AI 自动回复？'}
-        confirmLabel="确认开启自动回复"
+        title={showDetails ? t('opsEx.im.cfmAutoPro') : t('opsEx.im.cfmAutoSimple')}
+        confirmLabel={t('opsEx.im.cfmAutoBtn')}
         busy={toggleDmGate.busy}
         onCancel={() => setConfirmAutoReply(false)}
         onConfirm={() => {
@@ -1764,22 +1865,22 @@ export default function IM(props?: { embedded?: boolean }) {
           void toggleDmGate.run(
             { 'im.auto_reply_enabled': true },
             true,
-            showDetails ? '已开启私信 AI 自动回复' : '已开启 AI 自动回复',
+            showDetails ? t('opsEx.im.cfmAutoProOk') : t('opsEx.im.cfmAutoSimpleOk'),
           )
         }}
         body={
           showDetails ? (
             <div>
               <p style={{ margin: '0 0 8px' }}>
-                开启 <code>im.auto_reply_enabled=true</code> 属于受保护设置，需要显式二次确认。
+                {t('opsEx.im.cfmAutoLead1')}<code>im.auto_reply_enabled=true</code>{t('opsEx.im.cfmAutoLead2')}
               </p>
               <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
-                开启后系统将对新收到的私信自动生成 AI 回复；实际是否真实发出仍受「私信真实发送」五道闸门与 <code>im.auto_reply_dry_run</code> 共同约束。
+                {t('opsEx.im.cfmAutoBody1')}<code>im.auto_reply_dry_run</code>{t('opsEx.im.cfmAutoBody2')}
               </p>
             </div>
           ) : (
             <p style={{ margin: 0 }}>
-              开启后，系统将在收到新私信时自动生成智能回复，您可以随时在此关闭。
+              {t('opsEx.im.cfmAutoSimpleBody')}
             </p>
           )
         }

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { api, ApiError } from '../api'
 import { exportAuditCsv } from '../utils/download'
 import type { AuditLogItem } from '../types'
+import { getLocaleTag, t, useLang } from '../i18n'
 
 interface MyAuditModalProps {
   isOpen: boolean
@@ -10,6 +11,7 @@ interface MyAuditModalProps {
 }
 
 export default function MyAuditModal({ isOpen, onClose }: MyAuditModalProps) {
+  useLang()
   const [logs, setLogs] = useState<AuditLogItem[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -37,7 +39,7 @@ export default function MyAuditModal({ isOpen, onClose }: MyAuditModalProps) {
       }
     } catch (err) {
       if (err instanceof ApiError) setError(err.message)
-      else setError('加载操作日志失败')
+      else setError(t('acctOps.myAudit.loadErr'))
     } finally {
       setLoading(false)
     }
@@ -61,7 +63,7 @@ export default function MyAuditModal({ isOpen, onClose }: MyAuditModalProps) {
 
   const formatTime = (epoch: number) => {
     const d = new Date(epoch * 1000)
-    return d.toLocaleString('zh-CN', { hour12: false })
+    return d.toLocaleString(getLocaleTag(), { hour12: false })
   }
 
   return createPortal(
@@ -112,9 +114,9 @@ export default function MyAuditModal({ isOpen, onClose }: MyAuditModalProps) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span style={{ fontSize: 20 }}>📜</span>
             <div>
-              <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>我的操作审计日志</h3>
+              <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>{t('acctOps.myAudit.title')}</h3>
               <p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--fg2)' }}>
-                仅记录并展示当前租户的操作轨迹、API 消耗与安全事件
+                {t('acctOps.myAudit.subtitle')}
               </p>
             </div>
           </div>
@@ -124,7 +126,7 @@ export default function MyAuditModal({ isOpen, onClose }: MyAuditModalProps) {
               className="btn btn-secondary"
               style={{ fontSize: 12, padding: '4px 10px', height: 30 }}
             >
-              📥 导出 CSV
+              {t('acctOps.myAudit.exportCsv')}
             </button>
             <button
               onClick={onClose}
@@ -154,7 +156,7 @@ export default function MyAuditModal({ isOpen, onClose }: MyAuditModalProps) {
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
-            <label style={{ color: 'var(--fg2)' }}>业务模块:</label>
+            <label style={{ color: 'var(--fg2)' }}>{t('acctOps.myAudit.moduleLabel')}</label>
             <select
               value={actionGroup}
               onChange={(e) => {
@@ -170,17 +172,17 @@ export default function MyAuditModal({ isOpen, onClose }: MyAuditModalProps) {
                 fontSize: 12,
               }}
             >
-              <option value="">全部模块</option>
-              <option value="AUTH">认证安全 (AUTH)</option>
-              <option value="PARSE">解析服务 (PARSE)</option>
-              <option value="COLLECT">批量采集 (COLLECT)</option>
-              <option value="ACCOUNT">账号管理 (ACCOUNT)</option>
-              <option value="LIVE">直播监控 (LIVE)</option>
+              <option value="">{t('acctOps.myAudit.allModules')}</option>
+              <option value="AUTH">{t('acctOps.myAudit.modAuth')}</option>
+              <option value="PARSE">{t('acctOps.myAudit.modParse')}</option>
+              <option value="COLLECT">{t('acctOps.myAudit.modCollect')}</option>
+              <option value="ACCOUNT">{t('acctOps.myAudit.modAccount')}</option>
+              <option value="LIVE">{t('acctOps.myAudit.modLive')}</option>
             </select>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
-            <label style={{ color: 'var(--fg2)' }}>执行状态:</label>
+            <label style={{ color: 'var(--fg2)' }}>{t('acctOps.myAudit.statusLabel')}</label>
             <select
               value={status}
               onChange={(e) => {
@@ -196,15 +198,15 @@ export default function MyAuditModal({ isOpen, onClose }: MyAuditModalProps) {
                 fontSize: 12,
               }}
             >
-              <option value="">全部状态</option>
-              <option value="SUCCESS">成功 (SUCCESS)</option>
-              <option value="FAILED">失败 (FAILED)</option>
-              <option value="BLOCKED">拦截/超额 (BLOCKED)</option>
+              <option value="">{t('acctOps.myAudit.allStatuses')}</option>
+              <option value="SUCCESS">{t('acctOps.myAudit.stSuccessOpt')}</option>
+              <option value="FAILED">{t('acctOps.myAudit.stFailedOpt')}</option>
+              <option value="BLOCKED">{t('acctOps.myAudit.stBlockedOpt')}</option>
             </select>
           </div>
 
           <div style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--fg2)' }}>
-            共 <strong>{total}</strong> 条记录
+            {t('acctOps.myAudit.totalRecords', { n: total })}
           </div>
         </div>
 
@@ -217,21 +219,21 @@ export default function MyAuditModal({ isOpen, onClose }: MyAuditModalProps) {
           )}
 
           {loading ? (
-            <div style={{ padding: 40, textAlign: 'center', color: 'var(--fg2)' }}>加载中...</div>
+            <div style={{ padding: 40, textAlign: 'center', color: 'var(--fg2)' }}>{t('acctOps.myAudit.loading')}</div>
           ) : logs.length === 0 ? (
-            <div style={{ padding: 60, textAlign: 'center', color: 'var(--fg2)' }}>暂无相关操作记录</div>
+            <div style={{ padding: 60, textAlign: 'center', color: 'var(--fg2)' }}>{t('acctOps.myAudit.empty')}</div>
           ) : (
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, textAlign: 'left' }}>
               <thead>
                 <tr style={{ borderBottom: '1px solid var(--line)', color: 'var(--fg2)', height: 36 }}>
-                  <th style={{ padding: '8px 4px' }}>时间</th>
-                  <th style={{ padding: '8px 4px' }}>模块</th>
-                  <th style={{ padding: '8px 4px' }}>操作</th>
-                  <th style={{ padding: '8px 4px' }}>目标资源</th>
-                  <th style={{ padding: '8px 4px' }}>消耗配额</th>
-                  <th style={{ padding: '8px 4px' }}>耗时</th>
-                  <th style={{ padding: '8px 4px' }}>状态</th>
-                  <th style={{ padding: '8px 4px', textAlign: 'right' }}>操作</th>
+                  <th style={{ padding: '8px 4px' }}>{t('acctOps.myAudit.colTime')}</th>
+                  <th style={{ padding: '8px 4px' }}>{t('acctOps.myAudit.colModule')}</th>
+                  <th style={{ padding: '8px 4px' }}>{t('acctOps.myAudit.colAction')}</th>
+                  <th style={{ padding: '8px 4px' }}>{t('acctOps.myAudit.colTarget')}</th>
+                  <th style={{ padding: '8px 4px' }}>{t('acctOps.myAudit.colQuota')}</th>
+                  <th style={{ padding: '8px 4px' }}>{t('acctOps.myAudit.colDuration')}</th>
+                  <th style={{ padding: '8px 4px' }}>{t('acctOps.myAudit.colStatus')}</th>
+                  <th style={{ padding: '8px 4px', textAlign: 'right' }}>{t('acctOps.myAudit.colOp')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -300,7 +302,7 @@ export default function MyAuditModal({ isOpen, onClose }: MyAuditModalProps) {
                             color: isSuccess ? '#10b981' : isBlocked ? '#f59e0b' : '#ef4444',
                           }}
                         >
-                          {isSuccess ? '成功' : isBlocked ? '拦截/超限' : '失败'}
+                          {isSuccess ? t('acctOps.myAudit.stSuccess') : isBlocked ? t('acctOps.myAudit.stBlocked') : t('acctOps.myAudit.stFailed')}
                         </span>
                       </td>
                       <td style={{ padding: '8px 4px', textAlign: 'right' }}>
@@ -309,7 +311,7 @@ export default function MyAuditModal({ isOpen, onClose }: MyAuditModalProps) {
                           className="btn btn-secondary"
                           style={{ fontSize: 11, padding: '2px 8px', height: 24 }}
                         >
-                          详情
+                          {t('acctOps.myAudit.detailBtn')}
                         </button>
                       </td>
                     </tr>
@@ -333,7 +335,7 @@ export default function MyAuditModal({ isOpen, onClose }: MyAuditModalProps) {
           }}
         >
           <div style={{ color: 'var(--fg2)' }}>
-            第 {page} 页 / 共 {Math.max(1, Math.ceil(total / 20))} 页
+            {t('acctOps.myAudit.pageInfo', { page, pages: Math.max(1, Math.ceil(total / 20)) })}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button
@@ -342,7 +344,7 @@ export default function MyAuditModal({ isOpen, onClose }: MyAuditModalProps) {
               className="btn btn-secondary"
               style={{ fontSize: 12, padding: '4px 10px', height: 28 }}
             >
-              上一页
+              {t('acctOps.myAudit.prevPage')}
             </button>
             <button
               onClick={() => setPage((p) => p + 1)}
@@ -350,7 +352,7 @@ export default function MyAuditModal({ isOpen, onClose }: MyAuditModalProps) {
               className="btn btn-secondary"
               style={{ fontSize: 12, padding: '4px 10px', height: 28 }}
             >
-              下一页
+              {t('acctOps.myAudit.nextPage')}
             </button>
           </div>
         </div>
@@ -384,25 +386,25 @@ export default function MyAuditModal({ isOpen, onClose }: MyAuditModalProps) {
               }}
               onClick={(e) => e.stopPropagation()}
             >
-              <h4 style={{ margin: '0 0 12px', fontSize: 15 }}>操作详情 #{selectedLog.id}</h4>
+              <h4 style={{ margin: '0 0 12px', fontSize: 15 }}>{t('acctOps.myAudit.detailTitle', { id: selectedLog.id })}</h4>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
                 <div>
-                  <strong>时间:</strong> {formatTime(selectedLog.created_at)}
+                  <strong>{t('acctOps.myAudit.fieldTime')}</strong> {formatTime(selectedLog.created_at)}
                 </div>
                 <div>
-                  <strong>模块/动作:</strong> {selectedLog.action_group} / {selectedLog.action_name}
+                  <strong>{t('acctOps.myAudit.fieldModAct')}</strong> {selectedLog.action_group} / {selectedLog.action_name}
                 </div>
                 <div>
-                  <strong>客户端 IP:</strong> {selectedLog.client_ip}
+                  <strong>{t('acctOps.myAudit.fieldIp')}</strong> {selectedLog.client_ip}
                 </div>
                 <div>
-                  <strong>目标资源:</strong> {selectedLog.target_res || '—'}
+                  <strong>{t('acctOps.myAudit.fieldTarget')}</strong> {selectedLog.target_res || '—'}
                 </div>
                 <div>
-                  <strong>消耗配额:</strong> {selectedLog.cost_quota} 次
+                  <strong>{t('acctOps.myAudit.fieldQuota')}</strong> {t('acctOps.myAudit.quotaTimes', { n: selectedLog.cost_quota })}
                 </div>
                 <div>
-                  <strong>详情参数 (已脱敏):</strong>
+                  <strong>{t('acctOps.myAudit.fieldPayload')}</strong>
                   <pre
                     style={{
                       marginTop: 4,
@@ -427,7 +429,7 @@ export default function MyAuditModal({ isOpen, onClose }: MyAuditModalProps) {
               </div>
               <div style={{ marginTop: 16, textAlign: 'right' }}>
                 <button onClick={() => setSelectedLog(null)} className="btn btn-secondary">
-                  关闭
+                  {t('acctOps.myAudit.close')}
                 </button>
               </div>
             </div>

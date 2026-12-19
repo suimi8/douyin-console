@@ -67,6 +67,8 @@ export const THEME_TOKENS: Record<'dark' | 'light', ThemeTokens> = {
 const KEY = 'console.theme'
 let media: MediaQueryList | null = null
 const listeners = new Set<(effective: 'dark' | 'light') => void>()
+let themeSwitchRaf1 = 0
+let themeSwitchRaf2 = 0
 
 export function getThemeMode(): ThemeMode {
   const v = localStorage.getItem(KEY)
@@ -99,11 +101,39 @@ function updateThemeColorMeta(theme: 'dark' | 'light'): void {
 
 function apply(): void {
   if (typeof document === 'undefined') return
+  const root = document.documentElement
   const t = effectiveTheme()
-  document.documentElement.setAttribute('data-theme', t)
-  document.documentElement.style.colorScheme = t
+  const isSwitching = root.hasAttribute('data-theme')
+  if (isSwitching) {
+    if (themeSwitchRaf1 && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(themeSwitchRaf1)
+      themeSwitchRaf1 = 0
+    }
+    if (themeSwitchRaf2 && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(themeSwitchRaf2)
+      themeSwitchRaf2 = 0
+    }
+    root.classList.add('theme-switching')
+  }
+  root.setAttribute('data-theme', t)
+  root.style.colorScheme = t
   updateThemeColorMeta(t)
   for (const fn of listeners) fn(t)
+  if (isSwitching) {
+    // 强制同步重排，确保新主题样式在禁用 transition 状态下原子落盘
+    void root.offsetHeight
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      themeSwitchRaf1 = window.requestAnimationFrame(() => {
+        themeSwitchRaf1 = 0
+        themeSwitchRaf2 = window.requestAnimationFrame(() => {
+          themeSwitchRaf2 = 0
+          root.classList.remove('theme-switching')
+        })
+      })
+    } else {
+      root.classList.remove('theme-switching')
+    }
+  }
 }
 
 export function setThemeMode(mode: ThemeMode): void {

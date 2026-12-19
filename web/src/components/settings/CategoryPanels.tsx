@@ -3,7 +3,7 @@
 
 import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import { ApiError } from '../../api'
-import { getLang, t } from '../../i18n'
+import { getLang, t, useLang } from '../../i18n'
 import {
   Badge,
   Button,
@@ -36,19 +36,20 @@ export function SettingHelpTip(props: {
   field: SettingsPanelField
   hint?: string
 }) {
+  useLang()
   const f = props.field
   const en = getLang() === 'en'
   const label = fieldLabel(f.path, f.key)
-  const hint = props.hint || fieldTooltip(f.path) || (en ? 'No description available.' : '暂无说明')
+  const hint = props.hint || fieldTooltip(f.path) || (t('liveStd.k0061'))
   const enumVals = ENUM_OPTIONS[f.path]
   const hasRange = f.min !== null && f.min !== undefined
 
   const metaParts: string[] = [f.path, `type=${f.type ?? kindOf(f)}`]
   if (hasRange) {
-    metaParts.push(en ? `range: ${f.min} ~ ${f.max ?? '∞'}` : `范围: ${f.min} ~ ${f.max ?? '不限'}`)
+    metaParts.push(en ? `range: ${f.min} ~ ${f.max ?? '∞'}` : t('liveStd.k0059', { v0: f.min, v1: f.max ?? t('liveStd.k0060') }))
   }
   if (enumVals?.length) {
-    metaParts.push(en ? `values: ${enumVals.join(' | ')}` : `可选值: ${enumVals.join(' | ')}`)
+    metaParts.push(en ? `values: ${enumVals.join(' | ')}` : t('liveStd.k0058', { v0: enumVals.join(' | ') }))
   }
 
   return (
@@ -58,9 +59,7 @@ export function SettingHelpTip(props: {
       danger={f.danger}
       dangerNote={
         f.danger
-          ? en
-            ? 'High-risk protected setting: enabling/relaxing requires confirmation (confirm=true).'
-            : '高危受控项：向高风险方向修改时会触发二次确认 (confirm=true) 并写入审计日志。'
+          ? t('liveStd.k0057')
           : undefined
       }
       meta={
@@ -86,6 +85,7 @@ export function CategoryCard(props: {
   resetting: boolean
   extraActions?: ReactNode
 }) {
+  useLang()
   const { cat } = props
   const dirty = (cat.fields ?? []).filter((f) => f.path in props.draft).length
   // 后端给中英两套标签；英文模式下优先用 label_en。
@@ -132,6 +132,7 @@ export function FieldEditor(props: {
   value: SettingValue
   onChange: (v: SettingValue) => void
 }) {
+  useLang()
   const f = props.field
   const en = getLang() === 'en'
   const kind = kindOf(f)
@@ -140,7 +141,7 @@ export function FieldEditor(props: {
     f.min !== null && f.min !== undefined
       ? en
         ? `Range ${f.min} ~ ${f.max ?? '?'}`
-        : `范围 ${f.min} ~ ${f.max ?? '?'}`
+        : t('liveStd.k0056', { v0: f.min, v1: f.max ?? '?' })
       : undefined
 
   // 仅底层 4 道核心安全边界 (allow_write / allow_order / full_trust / kill_switch) 锁定到上方 SecuritySwitches;
@@ -156,12 +157,8 @@ export function FieldEditor(props: {
       onChange={props.onChange}
       label={
         props.value === true
-          ? en
-            ? 'Enabled'
-            : '开启'
-          : en
-            ? 'Disabled'
-            : '关闭'
+          ? t('liveStd.k0055')
+          : t('liveStd.k0040')
       }
     />
   ) : kind === 'enum' ? (
@@ -208,12 +205,12 @@ export function FieldEditor(props: {
 }
 
 function listControl(value: unknown, onChange: (v: unknown) => void) {
-  if (!Array.isArray(value)) return <div className="muted hint">非列表: {toText(value)}</div>
+  if (!Array.isArray(value)) return <div className="muted hint">{t('liveStd.k0054')} {toText(value)}</div>
   if (!isStringList(value)) {
     // 元素是对象 (如 alerts.rules) —— 文本化会丢结构, 只能只读。
     return (
       <div className="muted hint">
-        该列表含非字符串元素 (共 {value.length} 项), 为避免改坏结构此处只读。
+        {t('liveStd.k0053')} {value.length} {t('liveStd.k0052')}
       </div>
     )
   }
@@ -240,6 +237,7 @@ export function ResetDialog(props: {
   onCancel: () => void
   onConfirm: () => void
 }) {
+  useLang()
   return (
     <>
       <Confirm
@@ -252,11 +250,10 @@ export function ResetDialog(props: {
         body={
           <>
             <p>
-              分类 <Mono>{props.cat}</Mono> 的所有字段会被重置为后端内置默认值, 本机已有改动会丢失。
+              {t('liveStd.k0051')} <Mono>{props.cat}</Mono> {t('liveStd.k0050')}
             </p>
             <p className="muted hint">
-              高危项按当前内置默认复位 (allow_order / full_trust = false;
-              默认写库与真发保护复位为安全值), 这一步不需要 confirm。
+              {t('liveStd.k0049')}
             </p>
           </>
         }

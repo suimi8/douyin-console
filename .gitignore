@@ -1,7 +1,19 @@
 # ---------------------------------------------------------- 大文件 / 缓存
-# 本地文档与测试套件不上传至 GitHub 仓库（仅保留于本地开发机）
+# 本地文档不分发；安全离线测试与测试配置默认放行，仅忽略缓存/临时输出/凭据样本。
 /docs/
-/tests/
+/tests/__pycache__/
+/tests/*.log
+/tests/*.db
+/tests/*.db-wal
+/tests/*.db-shm
+/tests/tmp/
+/tests/out/
+/tests/*secret*
+/tests/*cookie*
+/tests/*credential*
+!/pytest.ini
+!/conftest.py
+!/tests/test_*.py
 
 # 抓包快照与逆向中间产物 (GB 级), 绝不能进 git
 _work/snap2/
@@ -29,6 +41,11 @@ out/
 # 敏感运行态数据 (含 cookie / 私信 / 数据库 / 密钥): console/data 整目录忽略, 仅保留占位文件
 console/data/*
 !console/data/.gitkeep
+/*.db
+/*.db-wal
+/*.db-shm
+web_server.log*
+*.log.*
 
 # 密文 / 密钥类文件 (任何位置)
 *.enc
@@ -144,6 +161,11 @@ _work/
 #   scripts/reset_suimi_pwd.py
 scripts/*
 !scripts/reset_admin_pwd.py
+!scripts/_deploy_env.py
+!scripts/deploy_to_server.py
+!scripts/rollback_server.py
+!scripts/creator-ctl
+!scripts/creator-ctl.ps1
 # CI / PR 插件市场合规静态校验脚本（无凭据）
 !scripts/verify_plugin_market.py
 # 客户端提取物新增目录与二进制工具
@@ -180,7 +202,10 @@ dist/
 /requirements-research.txt
 /start_gui.cmd
 /run_web.cmd
+/kill_lock.ps1
 /一键直推.cmd
-/conftest.py
-/pytest.ini
 /.agents/
+/REFACTOR_NOTES.md
+/修复建议.md
+/webui-分析与优化建议.md
+/webui-analysis/

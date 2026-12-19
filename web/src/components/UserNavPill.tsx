@@ -3,17 +3,15 @@ import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../AuthContext'
 import { ApiError } from '../api'
-import MyAuditModal from './MyAuditModal'
-import VIPCompareModal from './VIPCompareModal'
+import { t, useLang } from '../i18n'
 
 export default function UserNavPill() {
+  useLang()
   const { user, logout, changePassword } = useAuth()
   const navigate = useNavigate()
 
   const [open, setOpen] = useState(false)
   const [showChangePwd, setShowChangePwd] = useState(false)
-  const [showMyAudit, setShowMyAudit] = useState(false)
-  const [showVIPCompare, setShowVIPCompare] = useState(false)
 
   const [oldPassword, setOldPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -37,7 +35,7 @@ export default function UserNavPill() {
   if (!user) return null
 
   const isAdmin = user.role === 'admin'
-  const vipBadge = user.vip_badge || (isAdmin ? '👑 管理员' : 'VIP0 体验')
+  const vipBadge = user.vip_badge || (isAdmin ? t('chrome.user.adminBadge') : t('chrome.user.vip0Badge'))
   const isUnlimited = user.quota_daily_limit === -1 || isAdmin
   const limit = user.quota_daily_limit ?? 20
   const used = user.quota_daily_used ?? 0
@@ -48,21 +46,21 @@ export default function UserNavPill() {
     setPwdError(null)
     setPwdSuccess(null)
     if (!oldPassword.trim() || !newPassword.trim()) {
-      setPwdError('请填写完整密码')
+      setPwdError(t('chrome.user.pwdFillAll'))
       return
     }
     if (newPassword.trim().length < 6) {
-      setPwdError('新密码至少为 6 个字符')
+      setPwdError(t('chrome.user.pwdTooShort'))
       return
     }
     if (newPassword.trim() !== confirmPassword.trim()) {
-      setPwdError('两次输入的新密码不一致')
+      setPwdError(t('chrome.user.pwdMismatch'))
       return
     }
     setPwdBusy(true)
     try {
       await changePassword(oldPassword.trim(), newPassword.trim())
-      setPwdSuccess('密码修改成功，请牢记新密码')
+      setPwdSuccess(t('chrome.user.pwdSuccess'))
       setOldPassword('')
       setNewPassword('')
       setConfirmPassword('')
@@ -72,21 +70,27 @@ export default function UserNavPill() {
       }, 1500)
     } catch (err) {
       if (err instanceof ApiError) setPwdError(err.message)
-      else setPwdError('修改密码失败')
+      else setPwdError(t('chrome.user.pwdFailed'))
     } finally {
       setPwdBusy(false)
     }
   }
 
   return (
-    <div ref={menuRef} style={{ position: 'relative' }}>
+    <div ref={menuRef} style={{ position: 'relative' }} onKeyDown={event => {
+      if (open && event.key === 'Escape') {
+        setOpen(false)
+        menuRef.current?.querySelector('button')?.focus()
+      }
+    }}>
       {/* User Badge Button */}
       <button
         type="button"
         onClick={() => setOpen(!open)}
         className="user-nav-pill-trigger"
+        aria-label={t('chrome.user.centerAria', { username: user.username })}
         aria-expanded={open}
-        title={`当前用户: ${user.username} (${vipBadge}) - 点击展开用户中心`}
+        title={t('chrome.user.centerTitle', { username: user.username, badge: vipBadge })}
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -151,7 +155,10 @@ export default function UserNavPill() {
           position: 'absolute',
           top: 'calc(100% + 6px)',
           right: 0,
-          width: 280,
+          width: 'min(280px, calc(100vw - 28px))',
+          maxHeight: 'calc(100dvh - 64px)',
+          overflowY: 'auto',
+          overflowWrap: 'anywhere',
           background: 'var(--bg2)',
           border: '1px solid var(--line-strong, var(--line))',
           borderRadius: 14,
@@ -190,7 +197,7 @@ export default function UserNavPill() {
                 <div style={{ fontSize: 11, color: 'var(--fg2)', display: 'flex', alignItems: 'center', gap: 4 }}>
                   <span>{vipBadge}</span>
                   {user.days_left !== null && user.days_left !== undefined && (
-                    <span style={{ color: '#10b981', fontWeight: 600 }}>· 剩 {user.days_left} 天</span>
+                    <span style={{ color: '#10b981', fontWeight: 600 }}>{t('chrome.user.daysLeft', { days: user.days_left })}</span>
                   )}
                 </div>
               </div>
@@ -199,9 +206,9 @@ export default function UserNavPill() {
             {/* Quota Progress Bar */}
             <div style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--line)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 4 }}>
-                <span style={{ color: 'var(--fg2)' }}>今日解析额度</span>
+                <span style={{ color: 'var(--fg2)' }}>{t('chrome.user.dailyQuota')}</span>
                 <span style={{ fontWeight: 700, color: isUnlimited ? '#10b981' : quotaPercent >= 90 ? '#ef4444' : '#3b82f6' }}>
-                  {isUnlimited ? '无限制' : `${used} / ${limit} 次`}
+                  {isUnlimited ? t('chrome.user.unlimited') : t('chrome.user.quotaUsage', { used, limit })}
                 </span>
               </div>
               {!isUnlimited && (
@@ -219,12 +226,70 @@ export default function UserNavPill() {
             </div>
 
             <div style={{ fontSize: 11, color: 'var(--fg3)', display: 'flex', justifyContent: 'space-between', marginTop: 8, paddingTop: 4, borderTop: '1px solid var(--line)' }}>
-              <span>托管账号上限</span>
+              <span>{t('chrome.user.accountLimit')}</span>
               <span style={{ fontWeight: 600, color: 'var(--fg2)' }}>
-                {isAdmin ? '无限制' : `${user.max_accounts ?? 1} 个`}
+                {isAdmin ? t('chrome.user.unlimited') : t('chrome.user.accountCount', { count: user.max_accounts ?? 1 })}
               </span>
             </div>
           </div>
+
+          {/* Action: User Profile */}
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false)
+              navigate('/user/profile')
+            }}
+            style={{
+              width: '100%',
+              textAlign: 'left',
+              padding: '8px 10px',
+              fontSize: 13,
+              borderRadius: 6,
+              background: 'transparent',
+              border: 'none',
+              color: 'var(--fg)',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              transition: 'background 0.15s ease',
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg3)')}
+            onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+          >
+            <span>👤</span>
+            <span>{t('chrome.user.menuProfile')}</span>
+          </button>
+
+          {/* Action: Managed Accounts */}
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false)
+              navigate('/user/accounts')
+            }}
+            style={{
+              width: '100%',
+              textAlign: 'left',
+              padding: '8px 10px',
+              fontSize: 13,
+              borderRadius: 6,
+              background: 'transparent',
+              border: 'none',
+              color: 'var(--fg)',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              transition: 'background 0.15s ease',
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg3)')}
+            onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+          >
+            <span>🔐</span>
+            <span>{t('chrome.user.menuAccounts')}</span>
+          </button>
 
           {/* Action: My VIP & Quota */}
           <button
@@ -252,7 +317,7 @@ export default function UserNavPill() {
             onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
           >
             <span>💎</span>
-            <span>会员特权与额度</span>
+            <span>{t('chrome.user.menuVip')}</span>
           </button>
 
           {/* Action: My Audit Logs */}
@@ -281,7 +346,7 @@ export default function UserNavPill() {
             onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
           >
             <span>📜</span>
-            <span>我的操作日志</span>
+            <span>{t('chrome.user.menuAudit')}</span>
           </button>
 
           {/* Action: Change Password */}
@@ -310,7 +375,7 @@ export default function UserNavPill() {
             onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
           >
             <span>🔑</span>
-            <span>修改登录密码</span>
+            <span>{t('chrome.user.menuChangePwd')}</span>
           </button>
 
           <div style={{ borderTop: '1px solid var(--line)', margin: '6px 0' }} />
@@ -341,7 +406,7 @@ export default function UserNavPill() {
             onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
           >
             <span>🚪</span>
-            <span>退出当前账号</span>
+            <span>{t('chrome.user.menuLogout')}</span>
           </button>
         </div>
       )}
@@ -374,6 +439,8 @@ export default function UserNavPill() {
             style={{
               width: 420,
               maxWidth: '92vw',
+              maxHeight: 'calc(100dvh - 40px)',
+              overflowY: 'auto',
               padding: '24px 28px',
               borderRadius: 14,
               background: 'var(--bg2)',
@@ -386,7 +453,7 @@ export default function UserNavPill() {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span style={{ fontSize: 20 }}>🔑</span>
-                <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: 'var(--fg)' }}>修改登录密码</h3>
+                <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: 'var(--fg)' }}>{t('chrome.user.menuChangePwd')}</h3>
               </div>
               <button
                 type="button"
@@ -410,38 +477,38 @@ export default function UserNavPill() {
             )}
             <form onSubmit={handleChangePassword}>
               <div style={{ marginBottom: 14 }}>
-                <label style={{ display: 'block', fontSize: 13, marginBottom: 6, color: 'var(--fg2)' }}>原密码</label>
+                <label style={{ display: 'block', fontSize: 13, marginBottom: 6, color: 'var(--fg2)' }}>{t('chrome.user.oldPwdLabel')}</label>
                 <input
                   type="password"
                   className="input"
                   value={oldPassword}
                   onChange={(e) => setOldPassword(e.target.value)}
-                  placeholder="请输入当前使用的旧密码"
+                  placeholder={t('chrome.user.oldPwdPlaceholder')}
                   style={{ width: '100%', boxSizing: 'border-box' }}
                   disabled={pwdBusy}
                   autoFocus
                 />
               </div>
               <div style={{ marginBottom: 14 }}>
-                <label style={{ display: 'block', fontSize: 13, marginBottom: 6, color: 'var(--fg2)' }}>新密码</label>
+                <label style={{ display: 'block', fontSize: 13, marginBottom: 6, color: 'var(--fg2)' }}>{t('chrome.user.newPwdLabel')}</label>
                 <input
                   type="password"
                   className="input"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="新密码 (至少 6 位)"
+                  placeholder={t('chrome.user.newPwdPlaceholder')}
                   style={{ width: '100%', boxSizing: 'border-box' }}
                   disabled={pwdBusy}
                 />
               </div>
               <div style={{ marginBottom: 20 }}>
-                <label style={{ display: 'block', fontSize: 13, marginBottom: 6, color: 'var(--fg2)' }}>确认新密码</label>
+                <label style={{ display: 'block', fontSize: 13, marginBottom: 6, color: 'var(--fg2)' }}>{t('chrome.user.confirmPwdLabel')}</label>
                 <input
                   type="password"
                   className="input"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="请再次输入新密码"
+                  placeholder={t('chrome.user.confirmPwdPlaceholder')}
                   style={{ width: '100%', boxSizing: 'border-box' }}
                   disabled={pwdBusy}
                 />
@@ -453,14 +520,14 @@ export default function UserNavPill() {
                   onClick={() => setShowChangePwd(false)}
                   disabled={pwdBusy}
                 >
-                  取消
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="submit"
                   className="btn btn-primary"
                   disabled={pwdBusy}
                 >
-                  {pwdBusy ? '正在保存...' : '确认修改'}
+                  {pwdBusy ? t('chrome.user.savingPwd') : t('chrome.user.confirmChangePwd')}
                 </button>
               </div>
             </form>
@@ -468,16 +535,6 @@ export default function UserNavPill() {
         </div>,
         document.body
       )}
-
-      {/* User's Own Audit Modal */}
-      <MyAuditModal isOpen={showMyAudit} onClose={() => setShowMyAudit(false)} />
-
-      {/* VIP Tiers Compare Modal */}
-      <VIPCompareModal
-        isOpen={showVIPCompare}
-        onClose={() => setShowVIPCompare(false)}
-        currentTier={user.vip_level ?? 0}
-      />
     </div>
   )
 }

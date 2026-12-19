@@ -3,8 +3,9 @@ import { useNavigate } from 'react-router-dom'
 import { api, getConsoleToken, useAction, useQuery } from '../api'
 import { downloadFileToLocal } from '../utils/download'
 import { useAccount } from '../AccountContext'
-import { t , useLang } from '../i18n'
+import { hasKey, t, useLang } from '../i18n'
 import PageSettings from '../components/settings/PageSettings'
+import { HelpTipPopover } from '../components/HelpTip'
 import {
   Async,
   Badge,
@@ -72,8 +73,7 @@ interface LibResp {
 
 function kindLabel(k: string): string {
   const key = `lib.kind.${k}`
-  const s = t(key)
-  return s === key ? k : s
+  return hasKey(key) ? t(key) : k
 }
 
 const KINDS = ['', 'video', 'image_text', 'user', 'post', 'favorite', 'mix']
@@ -180,7 +180,7 @@ export default function Library() {
         downloadFileToLocal('library', item.file)
       }
     }
-    setMsg('✓ 视频已成功触发下载至使用者本地计算机！')
+    setMsg(t('opsEx.lib.downloadOk'))
     return r
   })
 
@@ -240,8 +240,13 @@ export default function Library() {
 
   return (
     <Page
-        title={t('lib.title')}
-        desc={t('lib.desc')}
+        title={
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span>{t('lib.title')}</span>
+            <HelpTipPopover size="md" title={t('opsEx.lib.helpTitle')} content={t('lib.desc')} />
+          </span>
+        }
+
         actions={
           <>
             <PageSettings prefixes={['retention.']} />
@@ -265,7 +270,7 @@ export default function Library() {
           </>
         }
       >
-      <Stack>
+      <Stack gap={10}>
       {/* 页面内子分类导航（纯布局分区；下面卡片内的 Tabs 仍是类别筛选，两者不冲突） */}
       <div className="subnav" role="tablist">
         {(
@@ -288,8 +293,17 @@ export default function Library() {
 
       {sec === 'overview' && (
       <Card
-        title={t('lib.nav.overview')}
-        subtitle={t('lib.db_info', { path: qy.data?.db_path || '—', bytes: fmtNum(qy.data?.db_bytes || 0) })}
+        title={
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span>{t('lib.nav.overview')}</span>
+            <HelpTipPopover
+              size="sm"
+              title={t('opsEx.lib.dbInfoTitle')}
+              content={t('lib.db_info', { path: qy.data?.db_path || '—', bytes: fmtNum(qy.data?.db_bytes || 0) })}
+            />
+          </span>
+        }
+
       >
         <StatRow min={150}>
           <StatTile label={t('lib.stat.total')} value={allTotal} />
@@ -303,8 +317,21 @@ export default function Library() {
 
       {sec === 'records' && (
       <Card
-        title={t('lib.nav.records')}
-        subtitle={t('lib.records_subtitle', { size: PAGE_SIZE, total })}
+        title={
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span>{t('lib.nav.records')}</span>
+            <HelpTipPopover
+              size="sm"
+              title={t('opsEx.lib.searchTipTitle')}
+              items={[
+                t('lib.records_subtitle', { size: PAGE_SIZE, total }),
+                t('lib.field.search_hint'),
+                t('lib.field.user_hint'),
+              ]}
+            />
+          </span>
+        }
+
         actions={
           <Row gap={8}>
             <Button size="sm" kind="ghost" onClick={() => qy.reload()}>
@@ -377,14 +404,14 @@ export default function Library() {
               applyFilters()
             }}
           >
-            <div className="hstack" style={{ gap: 10, alignItems: 'flex-end' }}>
+            <div className="hstack" style={{ gap: 10, alignItems: 'flex-start' }}>
               <div style={{ flex: '0 1 300px', minWidth: 200 }}>
-                <Field label={t('lib.field.search')} hint={t('lib.field.search_hint')}>
+                <Field label={t('lib.field.search')}>
                   <Input value={q} onChange={setQ} placeholder={t('lib.ph.search')} />
                 </Field>
               </div>
               <div style={{ flex: '0 1 240px', minWidth: 180 }}>
-                <Field label={t('lib.field.user')} hint={t('lib.field.user_hint')}>
+                <Field label={t('lib.field.user')}>
                   <Input value={user} onChange={setUser} placeholder={t('lib.ph.user')} />
                 </Field>
               </div>
@@ -400,13 +427,16 @@ export default function Library() {
                   />
                 </Field>
               </div>
-              <div className="hstack" style={{ gap: 8, flex: '0 0 auto', paddingBottom: 1 }}>
-                <Button size="sm" kind="primary" type="submit">
-                  {t('lib.btn.apply_filters')}
-                </Button>
-                <Button size="sm" kind="ghost" disabled={!filtered} onClick={resetFilters}>
-                  {t('lib.btn.reset')}
-                </Button>
+              <div className="field" style={{ flex: '0 0 auto' }}>
+                <span className="field-lb" aria-hidden="true">&nbsp;</span>
+                <div className="hstack" style={{ gap: 6 }}>
+                  <Button size="sm" kind="primary" type="submit">
+                    {t('lib.btn.apply_filters')}
+                  </Button>
+                  <Button size="sm" kind="ghost" disabled={!filtered} onClick={resetFilters}>
+                    {t('lib.btn.reset')}
+                  </Button>
+                </div>
               </div>
             </div>
           </form>
@@ -455,26 +485,47 @@ export default function Library() {
                     key: 'title',
                     label: t('lib.col.title'),
                     clip: 46,
-                    render: (r) => (
-                      <div>
-                        <div style={{ fontSize: 13 }}>{r.title || t('lib.no_title')}</div>
-                        <div className="muted hint">
-                          <Mono>{r.item_id}</Mono>
+                    render: (r) => {
+                      const titleText = r.title || t('lib.no_title')
+                      return (
+                        <div style={{ minWidth: 0, maxWidth: '100%', paddingRight: 12 }}>
+                          <div
+                            title={titleText}
+                            style={{
+                              fontSize: 13,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {titleText}
+                          </div>
+                          <div
+                            className="muted hint"
+                            title={r.item_id}
+                            style={{
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            <Mono>{r.item_id}</Mono>
+                          </div>
                         </div>
-                      </div>
-                    ),
+                      )
+                    },
                   },
                   {
                     key: 'source',
                     label: t('lib.col.source'),
-                    width: 110,
+                    width: 96,
                     shrink: true,
                     render: (r) => r.source || '—',
                   },
                   {
                     key: 'time',
                     label: t('lib.col.updated_at'),
-                    width: 160,
+                    width: 142,
                     shrink: true,
                     render: (r) => (
                       <span className="muted" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
@@ -485,10 +536,10 @@ export default function Library() {
                   {
                     key: 'act',
                     label: '',
-                    width: 250,
+                    width: 192,
                     shrink: true,
                     render: (r) => (
-                      <Row gap={6}>
+                      <Row gap={4}>
                         {r.kind === 'video' || r.kind === 'image_text' || r.kind === 'post' ? (
                           <Button
                             size="sm"

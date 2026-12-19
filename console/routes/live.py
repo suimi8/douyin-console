@@ -506,20 +506,16 @@ async def live_thumb_frames(room_id: str, seconds: float = 120.0,
     if bus is None:
         raise HTTPException(status_code=502, detail="live_bus 不可用")
 
-    q = bus.subscribe(a.account_id, str(room_id))
-
     async def gen():
         deadline = time.time() + max(10.0, min(float(seconds or 120), 1800.0))
+        q = bus.subscribe(a.account_id, str(room_id), kinds={"thumb"})
         try:
             while time.time() < deadline:
                 try:
                     ev = await asyncio.wait_for(q.get(), timeout=5.0)
                 except asyncio.TimeoutError:
-                    if not (bus.has_publisher(a.account_id, str(room_id))):
-                        break
+                    # 缩略图与 WS 弹幕的发布者生命周期相互独立。
                     yield ": keepalive\n\n"
-                    continue
-                if ev.get("kind") != "thumb":
                     continue
                 yield "event: thumb\ndata: %s\n\n" % json.dumps(
                     {"b64": ev.get("b64"), "ts": ev.get("ts")},
@@ -709,20 +705,85 @@ async def live_cart_analytics(room_id: str,
         }
 
     # 自动解析 URL 或 10~12 位 web_rid 到 19 位真实 room_id
+    resolve_error = ""
     if "douyin.com" in clean_rid or (clean_rid.isdigit() and len(clean_rid) < 15):
         try:
             from ..live_resolve import resolve_web_rid, parse_live_url
             parsed = parse_live_url(clean_rid)
+            # anchor_id 是小黄车接口的必需参数, 链接里带了就直接用,
+            # 省掉一次 room_info 往返 (room_info 对未开播房间不返回 owner)。
+            if parsed.get("anchor_id") and not author_id:
+                author_id = str(parsed["anchor_id"])
             if parsed.get("room_id"):
                 clean_rid = parsed["room_id"]
             elif parsed.get("web_rid"):
                 wr_res = await resolve_web_rid(parsed["web_rid"], account_id)
                 if wr_res.get("ok") and wr_res.get("room_id"):
                     clean_rid = str(wr_res["room_id"])
-                    if not author_id and wr_res.get("anchor_id"):
-                        author_id = str(wr_res["anchor_id"])
-        except Exception:
+                else:
+                    resolve_error = str(wr_res.get("error") or "无法解析 web_rid 对应的直播间")
+            else:
+                resolve_error = ("链接里没有 room_id / web_rid, "
+                                 "请粘贴完整的 live.douyin.com/<数字> 分享链接")
+        except Exception as exc:  # noqa: BLE001
+            resolve_error = "直播间链接解析失败: %s" % exc
+
+    # 解析后仍不是纯数字 room_id 时, 用 anchor_id 兜底查开播状态:
+    #   · 在播 -> live status 直接下发真实 room_id, 继续抓;
+    #   · 未播 -> 明确告诉用户"未开播", 而不是含糊的"拿不到 owner_user_id"。
+    anchor_offline = False
+    if (not clean_rid.isdigit() or len(clean_rid) < 15) and author_id:
+        try:
+            c, a = _h().client_for(account_id)
+            st = _h().livemod.user_live_status(c, a, str(author_id))
+            data = st.get("data")
+            groups = data if isinstance(data, list) else [data]
+            for grp in groups:
+                if not isinstance(grp, dict):
+                    continue
+                rows = grp.get("user_live") or []
+                if not isinstance(rows, list):
+                    continue
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    rid = str(row.get("room_id") or row.get("room_id_str")
+                              or row.get("id_str") or "")
+                    if rid.isdigit() and len(rid) >= 15:
+                        clean_rid = rid
+                        resolve_error = ""
+                        break
+                if clean_rid.isdigit() and len(clean_rid) >= 15:
+                    break
+            if not (clean_rid.isdigit() and len(clean_rid) >= 15):
+                # user_live 为空 = 该主播当前没有直播间在播
+                anchor_offline = True
+        except Exception:  # noqa: BLE001
             pass
+
+    # 仍不是纯数字 room_id 就不要再往下打接口了 ——
+    # 把整条 URL 当 room_id 传下去必然取不到主播, 且错误信息误导。
+    if not clean_rid.isdigit() or len(clean_rid) < 15:
+        detail = resolve_error or ""
+        if anchor_offline:
+            message = "该主播当前未开播（抖音直播间接口无数据），开播后重新抓取即可"
+            if detail and "解析到 room_id" not in detail:
+                message += "（%s）" % detail
+        else:
+            message = detail or "无法从输入中提取到有效的直播间 Room ID"
+            if author_id:
+                message += "；请确认链接完整，或该主播当前正在直播"
+        return {
+            "ok": False,
+            "error": message,
+            "detail": detail,
+            "room_id": clean_rid,
+            "web_rid": parsed.get("web_rid") if isinstance(locals().get("parsed"), dict) else "",
+            "anchor_id": str(author_id or ""),
+            "anchor_offline": anchor_offline,
+            "products": [],
+            "total_products": 0,
+        }
 
     try:
         def _fetch_cart() -> Dict[str, Any]:
@@ -1464,15 +1525,7 @@ async def live_chat_stream(room_id: str, seconds: float = 15.0,
         except HTTPException:
             bus = None
 
-    hub_q: Optional[asyncio.Queue] = None
-    bus_q: Optional[asyncio.Queue] = None
-    if bus is not None:
-        # 订阅总线 (发布者可能稍后才就绪: ws_ready 事件/消息本身也会来)
-        bus_q = bus.subscribe(a.account_id, room_id)
-
     cat = _h()._gift_catalog_cached(room_id, account_id) if with_gifts else {}
-    deadline = time.time() + max(5.0, min(seconds, 300.0))
-    seen: Dict[str, float] = {}
 
     def dup_key(e: Dict[str, Any]) -> str:
         mid = str(e.get("msg_id") or "")
@@ -1481,57 +1534,41 @@ async def live_chat_stream(room_id: str, seconds: float = 15.0,
         return "%s|%s|%s" % (e.get("user_id"), e.get("content"), e.get("ts"))
 
     async def gen():
-        nonlocal hub_q, bus_q, seen
         hub_obj = _h().LiveHub.for_account(a.account_id)
         try:
             limiter = await _h()._state["supervisor"].limiters.get(a.account_id)
         except Exception:
             limiter = None
-        hub_bound = False
-        bus_alive = bus_q is not None   # 总线通道是否在用 (ws_off 后关闭)
+        deadline = time.time() + max(5.0, min(seconds, 300.0))
+        seen: Dict[str, float] = {}
+        hub_q = bus_q = None
         try:
+            if bus is not None:
+                bus_q = bus.subscribe(a.account_id, room_id, kinds={
+                    "ws_ready", "ws_off", "chat", "event", "error"})
             while time.time() < deadline:
-                got = None
-                src = None
-                if bus_alive:
-                    try:
-                        got = await asyncio.wait_for(bus_q.get(), timeout=2.0)
-                        src = "bus"
-                    except asyncio.TimeoutError:
-                        got = None
-                if got is None:
-                    if not bus_alive:
-                        # 纯轮询路径: 阻塞等 hub
-                        if not hub_bound:
-                            hub_obj.bind(c, a, limiter=limiter)
-                            await hub_obj.ensure(room_id)
-                            hub_bound = True
-                            hub_q = hub_obj.subscribe(room_id)
-                        try:
-                            got = await asyncio.wait_for(
-                                hub_q.get(), timeout=5.0)
-                            src = "poll"
-                        except asyncio.TimeoutError:
-                            yield ": keepalive\n\n"
-                            continue
-                    else:
-                        # 总线静默 2s 且仍登记发布者: 借机冲一下 hub 缓冲,
-                        # 兼顾"总线偶尔几秒不发"与"发布者其实已丢"两况
-                        if bus is None or not bus.has_publisher(
-                                a.account_id, room_id):
-                            bus_alive = False        # 热切轮询
-                            continue
-                        yield ": keepalive\n\n"
+                # 订阅不等于有弹幕发布者。无 WS 时立即走 Hub，保留总线订阅以便重连。
+                ws_live = bus is not None and bus.has_publisher(a.account_id, room_id)
+                if ws_live and hub_q is not None:
+                    hub_obj.unsubscribe(room_id, hub_q)
+                    hub_q = None
+                if bus_q is not None and (ws_live or not bus_q.empty()):
+                    q, src = bus_q, "bus"
+                else:
+                    if hub_q is None:
+                        hub_obj.bind(c, a, limiter=limiter)
+                        await hub_obj.ensure(room_id)
+                        hub_q = hub_obj.subscribe(room_id)
+                    q, src = hub_q, "poll"
+                try:
+                    got = await asyncio.wait_for(q.get(), timeout=2.0 if bus else 5.0)
+                except asyncio.TimeoutError:
+                    if bus is not None and bus.has_publisher(a.account_id, room_id) != ws_live:
                         continue
-                kind = got.get("kind")
-                if kind == "ws_off":
-                    # WS 结束: 关总线, 热切回轮询 (下一次循环走 hub)
-                    bus_alive = False
-                    if bus is not None:
-                        bus.unsubscribe(a.account_id, room_id, bus_q)
-                        bus_q = None
+                    yield ": keepalive\n\n"
                     continue
-                if kind in ("ws_ready",):
+                kind = got.get("kind")
+                if kind in ("ws_ready", "ws_off"):
                     continue
                 if kind == "error":
                     yield "event: error\ndata: %s\n\n" % json.dumps(

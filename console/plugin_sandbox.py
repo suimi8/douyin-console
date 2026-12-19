@@ -712,8 +712,12 @@ class SandboxProcess:
     def __init__(self, manager: Any, plugin_id: str, root: Path,
                  manifest: Dict[str, Any], ctx: PluginContext,
                  timeout: float = 30.0, mem_mb: int = 256,
-                 python: Optional[str] = None):
+                 python: Optional[str] = None,
+                 fs_guard_spec: Optional[Dict[str, Any]] = None):
         self._manager = manager
+        # 强制隔离 (enforce 模式): 文件系统白名单 spec, 由子进程侧装审计钩子。
+        # None = 不装 (audit 模式 / 官方插件), 子进程行为与今天完全一致。
+        self.fs_guard_spec = fs_guard_spec
         self.plugin_id = plugin_id
         self.root = Path(root)
         self.manifest = dict(manifest or {})
@@ -801,6 +805,11 @@ class SandboxProcess:
         if self.is_running:
             return self
         env = self._build_safe_env(self.root)
+        # 强制隔离 (enforce 模式): 文件系统白名单 spec 走环境变量传给子进程,
+        # 子进程侧装审计钩子 (真执行)。audit 模式 / 官方插件不传 = 行为不变。
+        if self.fs_guard_spec:
+            env["DY_PLUGIN_FS_GUARD"] = json.dumps(self.fs_guard_spec,
+                                                   ensure_ascii=True)
         self._ctx_sem = asyncio.Semaphore(_MAX_CONCURRENT_CTX_CALLS)
         self._ready = asyncio.Event()
         self._exited = asyncio.Event()
@@ -1208,6 +1217,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--timeout", type=float, default=30.0)
     ap.add_argument("--mem-mb", type=int, default=256)
     ap.add_argument("--full-trust", default="0")
+    ap.add_argument("--fs-guard", default="",
+                    help="强制隔离的文件系统白名单 spec (JSON)")
     return ap
 
 
@@ -1219,10 +1230,29 @@ async def _amain(args: argparse.Namespace) -> int:
     if not isinstance(manifest, dict):
         manifest = {}
     manifest.setdefault("entrypoint", args.entry)
+    # 强制隔离 (enforce 模式): 装文件系统白名单审计钩子 (真执行, 不是声明)。
+    # spec 由父进程经环境变量 DY_PLUGIN_FS_GUARD 传入; audit 模式 / 官方插件
+    # 不传 -> 不装钩子, 子进程行为与今天完全一致。
+    spec = _load_fs_guard_spec(args)
+    if spec:
+        from . import plugin_isolation as piso
+        piso.install_fs_guard(spec)
     runtime = _ChildRuntime(args.plugin_id, manifest, args.timeout,
                             str(args.full_trust).lower() in ("1", "true", "yes"))
     os.environ["DY_PLUGIN_SANDBOX_DIR"] = args.plugin_dir
     return await runtime.run()
+
+
+def _load_fs_guard_spec(args: argparse.Namespace) -> Dict[str, Any]:
+    """读取父进程下发的文件系统白名单 spec (环境变量优先, 兼容 --fs-guard)。"""
+    raw = os.environ.get("DY_PLUGIN_FS_GUARD") or (getattr(args, "fs_guard", "") or "")
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def main(argv: Optional[List[str]] = None) -> int:

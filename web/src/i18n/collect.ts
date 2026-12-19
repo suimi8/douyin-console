@@ -678,7 +678,7 @@ export const COLLECT_DICT = dict(
     'alert.rule.col.on': 'Enabled',
     'alert.rule.cmp_pct': 'change%',
     'alert.rule.hint': 'Disabled rules are not sent to the backend (PUT /api/alerts/rules only accepts active rules); re-enabling restores the original threshold.',
-    'alert.rule.metric_hint': 'Units: 条/分 = chat rate (msgs/min); 音币 = gift coins in window; % (变化%) = online change vs previous sample; 条 = messages by one viewer within window.',
+    'alert.rule.metric_hint': 'Units: msgs/min = chat rate; coins = gift coins in window; % (change%) = online viewer change vs previous sample; msgs = messages by one viewer within window.',
     'alert.recent.title': 'Recent alerts',
     'alert.recent.subtitle': 'In-memory ring buffer, backend keeps the latest 200',
     'alert.recent.empty': 'No alerts',

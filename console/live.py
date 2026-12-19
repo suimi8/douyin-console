@@ -222,7 +222,8 @@ CAPTURED_MS_TOKEN = ""
 
 def webreq(client, acct, host: str, path: str, extra: Optional[Dict[str, Any]] = None,
            device_platform: str = "webapp", use_ms_token: bool = True,
-           timeout: int = 25, include_json: bool = False) -> Dict[str, Any]:
+           timeout: int = 25, include_json: bool = False,
+           *, guest: bool = False) -> Dict[str, Any]:
     """按真实抓包模板拼 query -> a_bogus 签名 -> 发请求, 返回判定与原文。"""
     import urllib.error
     import urllib.parse
@@ -253,7 +254,9 @@ def webreq(client, acct, host: str, path: str, extra: Optional[Dict[str, Any]] =
     if sig:
         url += "&a_bogus=" + urllib.parse.quote(sig["X-Bogus"], safe="")
 
-    ck = "; ".join("%s=%s" % (k, v) for k, v in acct.cookies.items())
+    from .http import strip_login_cookies
+    eff_cookies = strip_login_cookies(acct.cookies) if guest else acct.cookies
+    ck = "; ".join("%s=%s" % (k, v) for k, v in eff_cookies.items())
     headers = {
         "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                        "(KHTML, like Gecko) Chrome/136.0.7103.59 Safari/537.36"),
@@ -263,8 +266,8 @@ def webreq(client, acct, host: str, path: str, extra: Optional[Dict[str, Any]] =
         "Accept": "application/json, text/plain, */*",
         "Accept-Language": "zh-CN,zh;q=0.9",
     }
-    if acct.cookies.get("passport_csrf_token"):
-        headers["x-tt-passport-csrf-token"] = acct.cookies["passport_csrf_token"]
+    if not guest and eff_cookies.get("passport_csrf_token"):
+        headers["x-tt-passport-csrf-token"] = eff_cookies["passport_csrf_token"]
     if sig:
         headers["X-Bogus"] = sig["X-Bogus"]
         headers["X-MS-STUB"] = sig["msStub"]
@@ -323,10 +326,10 @@ WEB_HEADERS = {
 
 
 def _fetch_json(client, acct, host: str, path: str, extra: Dict[str, Any],
-                device_platform: str = "web") -> Dict[str, Any]:
+                device_platform: str = "web", *, guest: bool = False) -> Dict[str, Any]:
     """webreq 的 JSON 版: 直接返回解析后的 dict (失败时返回带 error 的 dict)。"""
     r = webreq(client, acct, host, path, extra,
-               device_platform=device_platform, include_json=True)
+               device_platform=device_platform, include_json=True, guest=guest)
     if r.get("verdict") in ("data", "data_no_status", "json_unknown"):
         obj = r.get("_json")
         if isinstance(obj, dict):
@@ -353,7 +356,7 @@ def room_info(client, acct, room_id: str) -> Dict[str, Any]:
     return _fetch_json(client, acct, "live.douyin.com", "/webcast/room/info_by_scene/",
                        {"room_id": room_id, "live_id": "1",
                         "scene": "aweme_video_feed_pc"},
-                       device_platform="web")
+                       device_platform="web", guest=True)
 
 
 def user_live_status(client, acct, user_id: str) -> Dict[str, Any]:
@@ -361,17 +364,17 @@ def user_live_status(client, acct, user_id: str) -> Dict[str, Any]:
     return _fetch_json(client, acct, "live.douyin.com",
                        "/webcast/distribution/check_user_live_status/",
                        {"user_ids": user_id, "distribution_scenes": "2"},
-                       device_platform="webapp")
+                       device_platform="webapp", guest=True)
 
 
 def live_setting(client, acct) -> Dict[str, Any]:
     """直播全局配置 (实测 584 KB)。"""
-    return _fetch_json(client, acct, "live.douyin.com", "/webcast/setting/", {})
+    return _fetch_json(client, acct, "live.douyin.com", "/webcast/setting/", {}, guest=True)
 
 
 def dress_list(client, acct) -> Dict[str, Any]:
     """直播装扮列表 (实测 1.4 MB)。"""
-    return _fetch_json(client, acct, "live.douyin.com", "/webcast/dress/list/", {})
+    return _fetch_json(client, acct, "live.douyin.com", "/webcast/dress/list/", {}, guest=True)
 
 
 def room_enter(client, acct, room_id: str) -> Dict[str, Any]:
@@ -423,7 +426,8 @@ LIVE_PC_COMMON = {
 def _fetch_pc(client, acct, path: str, extra: Dict[str, Any],
               drop: Optional[Sequence[str]] = None,
               method: str = "GET",
-              form: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+              form: Optional[Dict[str, Any]] = None,
+              *, guest: bool = False) -> Dict[str, Any]:
     """live_pc 主参数集请求 (区别于 WEB_COMMON 的 aweme 参数集)。
 
     drop: 需要从 LIVE_PC_COMMON 里剔除的键 (不同端点用的字段集并不相同)。
@@ -454,7 +458,9 @@ def _fetch_pc(client, acct, path: str, extra: Dict[str, Any],
     sig = client.signer.sign(qs)
     url = "https://live.douyin.com%s?%s&a_bogus=%s" % (
         path, qs, urllib.parse.quote(sig["X-Bogus"], safe=""))
-    ck = "; ".join("%s=%s" % (k, v) for k, v in acct.cookies.items())
+    from .http import strip_login_cookies
+    eff_cookies = strip_login_cookies(acct.cookies) if guest else acct.cookies
+    ck = "; ".join("%s=%s" % (k, v) for k, v in eff_cookies.items())
     h = dict(WEB_HEADERS)
     h["Referer"] = "https://live.douyin.com/"
     h["Cookie"] = ck
@@ -554,7 +560,8 @@ def audience_ranklist(client, acct, room_id: str, anchor_id: str,
     """
     r = _fetch_pc(client, acct, "/webcast/ranklist/audience/",
                   {"room_id": room_id, "rank_type": rank_type,
-                   "anchor_id": anchor_id, "sec_anchor_id": sec_anchor_id})
+                   "anchor_id": anchor_id, "sec_anchor_id": sec_anchor_id},
+                  guest=True)
     if not r.get("ok"):
         return r
     d = r.get("data") or {}
@@ -1099,14 +1106,35 @@ def cart_list(client, acct, room_id: str,
     ``with_price=True`` 时用 SEO 商品卡补公开价; 库存只能用
     ``in_stock`` / ``can_sold`` 归一成 ``stock_state``。
     """
+    def _clean_uid(v) -> str:
+        s = str(v or "").strip()
+        return "" if s in ("", "0", "None") else s
+
     if not author_id:
         info = room_info(client, acct, room_id)
         d = info.get("data") or {}
-        author_id = (str(d.get("owner_user_id") or "")
-                     or str((d.get("owner") or {}).get("id") or ""))
+        owner = d.get("owner") or {}
+        author_id = (_clean_uid(d.get("owner_user_id"))
+                     or _clean_uid(owner.get("id"))
+                     or _clean_uid(owner.get("id_str"))
+                     or _clean_uid(owner.get("uid")))
         if not author_id:
+            # room_info 对未开播/已下播的直播间只返回极简结构（无 owner），
+            # 这不是解析失败，报"拿不到 owner_user_id"会让人误以为代码坏了。
+            msg = d.get("message") or d.get("prompts") or ""
+            offline = (not d) or (d.get("status") is not None and int(d.get("status") or 0) != 2) or bool(msg)
             return {"ok": False, "room_id": room_id, "verdict": "no_author_id",
-                    "error": "room_info 里拿不到 owner_user_id"}
+                    "error": ("该直播间当前未开播或已下播，无法抓取小黄车"
+                              + ("（抖音返回：%s）" % msg if msg else "")),
+                    "diagnosis": {
+                        "room_status": d.get("status"),
+                        "data_empty": not d,
+                        "owner_present": bool(owner),
+                        "owner_keys": sorted(owner.keys())[:20],
+                        "sample_keys": sorted(d.keys())[:40],
+                        "upstream_message": msg,
+                        "offline": bool(offline),
+                        "hint": "data_empty=True 或 status!=2 多为该直播间未开播/已下播；owner_present=True 但 keys 里没有 id/uid 则是抖音字段改名，需更新解析"}}
     r = _fetch_bff(client, acct, "live.douyin.com", "/live/promotions/page/",
                    {"room_id": room_id, "author_id": author_id,
                     "offset": offset, "limit": limit})

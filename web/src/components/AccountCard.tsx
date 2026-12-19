@@ -10,7 +10,7 @@ import { useState } from 'react'
 import SliderVerifyModal from './SliderVerifyModal'
 import QrLogin from './QrLogin'
 import { ApiError, api } from '../api'
-import { t } from '../i18n'
+import { t, useLang } from '../i18n'
 import { usePlatform } from '../PlatformContext'
 import { usePermissions } from '../hooks/usePermissions'
 import { toast } from './Toast'
@@ -285,6 +285,7 @@ export default function AccountCard(props: {
 }) {
   const a = props.account
   const { isAdmin } = usePermissions()
+  useLang()
   const { getPlatformMeta } = usePlatform()
   const platformId = String(a.platform || 'douyin').trim().toLowerCase() || 'douyin'
   const isDouyin = platformId === 'douyin'
@@ -319,12 +320,12 @@ export default function AccountCard(props: {
       )
       if (r.ok) {
         setAvatarFailed(false)
-        toast.success(`已同步最新资料${r.profile?.nickname ? `：${r.profile.nickname}` : ''}`, {
-          title: '账号资料已更新',
+        toast.success(t('acctOps.acard.profileSynced', { nick: r.profile?.nickname ? `: ${r.profile.nickname}` : '' }), {
+          title: t('acctOps.acard.profileUpdatedTitle'),
         })
         props.onChanged()
       } else {
-        toast.warn(r.error || '暂未能获取最新个人资料，请确认登录态有效')
+        toast.warn(r.error || t('acctOps.acard.profileSyncWarn'))
       }
     } catch (e) {
       fail(e)
@@ -376,7 +377,7 @@ export default function AccountCard(props: {
     api
       .patch<AccountResp>(`/api/accounts/${encodeURIComponent(a.account_id)}`, { enabled: v })
       .then(() => {
-        toast.success(v ? '已启用该托管账号' : '已停用该托管账号')
+        toast.success(v ? t('acctOps.acard.enabledToast') : t('acctOps.acard.disabledToast'))
         props.onChanged()
       })
       .catch(fail)
@@ -389,7 +390,7 @@ export default function AccountCard(props: {
     api
       .post<AccountResp>(`/api/accounts/${encodeURIComponent(a.account_id)}/default`)
       .then(() => {
-        toast.success(`已将「${a.label || a.account_id}」设为默认账号`)
+        toast.success(t('acctOps.acard.setDefaultToast', { name: a.label || a.account_id }))
         props.onChanged()
       })
       .catch(fail)
@@ -405,7 +406,7 @@ export default function AccountCard(props: {
         mode: 'random',
       })
       .then(() => {
-        toast.success('已重新生成并绑定设备指纹')
+        toast.success(t('acctOps.acard.fpReboundToast'))
         props.onChanged()
       })
       .catch(fail)
@@ -447,14 +448,14 @@ export default function AccountCard(props: {
           const uidStr =
             uidVal !== undefined && uidVal !== null && String(uidVal) !== '' ? String(uidVal) : ''
           const msg = loggedIn
-            ? `${platformName} 登录有效${nick ? ` · ${nick}` : ''}${uidStr ? ` · uid=${uidStr}` : ''}${r.vip_label ? ` · ${r.vip_label}` : ''}`
-            : (r.message || r.hint || r.error || `${platformName} 登录态无效或已过期`)
+            ? t('acctOps.acard.platLoginOk', { platform: platformName, nick: nick ? ` · ${nick}` : '', uid: uidStr ? ` · uid=${uidStr}` : '', vip: r.vip_label ? ` · ${r.vip_label}` : '' })
+            : (r.message || r.hint || r.error || t('acctOps.acard.platLoginBad', { platform: platformName }))
           setLoginMsg(msg)
           if (loggedIn) {
-            toast.success(msg, { title: `${platformName} 登录态检测通过` })
+            toast.success(msg, { title: t('acctOps.acard.platLoginOkTitle', { platform: platformName }) })
             props.onChanged()
           } else {
-            toast.warn(msg, { title: `${platformName} 登录态需续期` })
+            toast.warn(msg, { title: t('acctOps.acard.platLoginWarnTitle', { platform: platformName }) })
           }
         })
         .catch(fail)
@@ -468,14 +469,14 @@ export default function AccountCard(props: {
       .then((r) => {
         setLastCheckTs(Date.now())
         const msg = r.ok
-          ? `网页登录有效${r.uid ? ` · uid=${r.uid}` : ''}${r.nickname ? ` · ${r.nickname}` : ''}`
-          : (r.hint || r.error || `网页登录态失效 (status_code=${r.status_code})`)
+          ? t('acctOps.acard.webLoginOk', { uid: r.uid ? ` · uid=${r.uid}` : '', nick: r.nickname ? ` · ${r.nickname}` : '' })
+          : (r.hint || r.error || t('acctOps.acard.webLoginBad', { code: String(r.status_code ?? '') }))
         setLoginMsg(msg)
         if (r.ok) {
-          toast.success(msg, { title: '登录态检测通过' })
+          toast.success(msg, { title: t('acctOps.acard.loginOkTitle') })
           props.onChanged()
         } else {
-          toast.warn(msg, { title: '登录态需续期' })
+          toast.warn(msg, { title: t('acctOps.acard.loginWarnTitle') })
         }
       })
       .catch(fail)
@@ -491,8 +492,8 @@ export default function AccountCard(props: {
       )
       .then((r) => {
         setImMsg(r.ok
-          ? (r.hint || 'IM HTTP 可用') + ` (${r.count ?? 0})`
-          : (r.hint || r.error || 'IM HTTP 不可用'))
+          ? (r.hint || t('acctOps.acard.imHttpOk')) + ` (${r.count ?? 0})`
+          : (r.hint || r.error || t('acctOps.acard.imHttpBad')))
       })
       .catch(fail)
       .finally(() => setImBusy(false))
@@ -510,11 +511,11 @@ export default function AccountCard(props: {
       .then((r) => {
         if (r.ok) {
           setImMsg(r.updated
-            ? '已写入 PC 客户端 IM 会话（网页 Cookie 未改动）'
-            : `已从 PC 客户端导入新账号（${r.cookie_count ?? 0} 条 Cookie）`)
+            ? t('acctOps.acard.pcImSaved')
+            : t('acctOps.acard.pcImImported', { n: r.cookie_count ?? 0 }))
           props.onChanged()
         } else {
-          setImMsg(r.hint || r.detail || r.error || 'PC 会话导入失败')
+          setImMsg(r.hint || r.detail || r.error || t('acctOps.acard.pcImFail'))
         }
       })
       .catch(fail)
@@ -542,10 +543,10 @@ export default function AccountCard(props: {
         if (r.ok) {
           setPasteOpen(false)
           setPasteText('')
-          setImMsg('已写入 IM 专用会话并完成一轮同步（网页 Cookie 未改动）')
+          setImMsg(t('acctOps.acard.imSessionSaved'))
           props.onChanged()
         } else {
-          setImMsg(r.hint || r.detail || r.error || 'IM 会话导入失败')
+          setImMsg(r.hint || r.detail || r.error || t('acctOps.acard.imSessionFail'))
         }
       })
       .catch(fail)
@@ -603,13 +604,13 @@ export default function AccountCard(props: {
   const primaryRole = a.role_tags?.[0]
   const roleLabel =
     primaryRole === 'master'
-      ? '👑 主号'
+      ? t('acctOps.acard.roleMaster')
       : primaryRole === 'monitor'
-        ? '📡 监控'
+        ? t('acctOps.acard.roleMonitor')
         : primaryRole === 'commenter'
-          ? '💬 互动'
+          ? t('acctOps.acard.roleCommenter')
           : primaryRole === 'service'
-            ? '🎧 客服'
+            ? t('acctOps.acard.roleService')
             : primaryRole || ''
 
   // 签名材料简明状态 (webid / fp / msToken)
@@ -624,16 +625,16 @@ export default function AccountCard(props: {
           : ''
   const sigSummary =
     missing.length > 0
-      ? `缺 ${missing.length} 项`
+      ? t('acctOps.acard.missingN', { n: missing.length })
       : usable === true
-        ? `${fpBound ? 'fp✓' : 'fp—'} · ${msReady ? 'ms✓' : 'ms—'}`
+        ? `${fpBound ? t('acctOps.acard.fpOk') : t('acctOps.acard.fpUnbound')} · ${msReady ? t('acctOps.acard.msOk') : t('acctOps.acard.msPending')}`
         : usable === false
-          ? '待续期'
-          : '待检测'
+          ? t('acctOps.acard.needRenew')
+          : t('acctOps.acard.pendingCheck')
   const sigTooltip = [
-    `webid: ${webidOwn?.present ? '已就绪' : usable ? '自动补全' : '未知'}`,
-    `fp: ${fpBound ? maskFp(fpg?.fp) : '未绑定'}`,
-    `msToken: ${msOwn?.present ? `本号 (${msOwn.len ?? 0}B)` : props.mstoken?.cached ? '全局缓存' : '缺失'}`,
+    t('acctOps.acard.tipWebid', { val: webidOwn?.present ? t('acctOps.acard.valReady') : usable ? t('acctOps.acard.valAutoFill') : t('acctOps.acard.valUnknown') }),
+    t('acctOps.acard.tipFp', { val: fpBound ? maskFp(fpg?.fp) : t('acctOps.acard.valUnbound') }),
+    t('acctOps.acard.tipRisk', { val: msOwn?.present ? t('acctOps.acard.valOwnBytes', { n: msOwn.len ?? 0 }) : props.mstoken?.cached ? t('acctOps.acard.valGlobalCache') : t('acctOps.acard.valMissing') }),
   ].join(' | ')
 
   // 非抖音平台 Cookie 关键凭据存在性摘要（不展示抖音专属 UIFID/webid/msToken/IM 诊断）
@@ -663,14 +664,14 @@ export default function AccountCard(props: {
           : ''
   const platSummary =
     missing.length > 0
-      ? `缺 ${missing.length} 项必填`
+      ? t('acctOps.acard.missingReqN', { n: missing.length })
       : platTotalCount > 0
-        ? `${platPresentCount}/${platTotalCount} 项就绪`
+        ? t('acctOps.acard.platItemsReady', { a: platPresentCount, b: platTotalCount })
         : usable === true
-          ? '凭据就绪'
+          ? t('acctOps.acard.credReady')
           : (cookies ?? 0) > 0
-            ? '已托管 Cookie'
-            : '待导入'
+            ? t('acctOps.acard.cookieManaged')
+            : t('acctOps.acard.pendingImport')
   const platTooltip =
     platCookieEntries.length > 0
       ? platCookieEntries
@@ -679,7 +680,7 @@ export default function AccountCard(props: {
               `${x.key}${x.required ? '*' : ''}: ${x.present ? (x.len !== null ? `✓(${x.len}B)` : '✓') : '✗'}`,
           )
           .join(' | ')
-      : `${platformName} Cookie 项数: ${cookies ?? 0}`
+      : t('acctOps.acard.platCookieCount', { platform: platformName, n: cookies ?? 0 })
 
   const statusTone = !enabled
     ? 'bad'
@@ -693,29 +694,24 @@ export default function AccountCard(props: {
   const statusLabel = !enabled
     ? t('acct.disabled')
     : usable === true
-      ? '有效'
+      ? t('acctOps.acard.statusValid')
       : isPlannedReady
-        ? '已托管'
+        ? t('acctOps.acard.statusManaged')
         : usable === false
-          ? '需续期'
-          : '待检测'
+          ? t('acctOps.acard.statusRenew')
+          : t('acctOps.acard.pendingCheck')
 
   const recentTs = lastCheckTs ?? a.last_used ?? null
-  const prof = a.profile
+  const prof = a.profile as (typeof a.profile & { desc?: string }) | undefined
+  const profileBio = String(prof?.signature || prof?.desc || '').trim()
   const displayNickname = (prof?.nickname || a.label || a.account_id).trim()
   const showAvatarImg = Boolean(prof?.avatar_url && !avatarFailed)
   const avatarInitial = (displayNickname || '?').slice(0, 1).toUpperCase()
   const handleLabel = isDouyin
-    ? (prof?.handle ? `抖音号 ${prof.handle}` : prof?.uid ? `UID ${prof.uid}` : `ID ${shortUid}`)
+    ? (prof?.handle ? t('acctOps.acard.dyHandle', { val: prof.handle }) : prof?.uid ? `UID ${prof.uid}` : `ID ${shortUid}`)
     : platformId === 'xiaohongshu'
-      ? (prof?.handle ? `小红书号 ${prof.handle}` : prof?.uid ? `UID ${prof.uid}` : `ID ${shortUid}`)
-      : (prof?.handle ? `平台号 ${prof.handle}` : prof?.uid ? `UID ${prof.uid}` : `ID ${shortUid}`)
-  const hasProfileStats =
-    prof &&
-    (typeof prof.follower_count === 'number' ||
-      typeof prof.following_count === 'number' ||
-      typeof prof.aweme_count === 'number' ||
-      typeof prof.favorited_count === 'number')
+      ? (prof?.handle ? t('acctOps.acard.xhsHandle', { val: prof.handle }) : prof?.uid ? `UID ${prof.uid}` : `ID ${shortUid}`)
+      : (prof?.handle ? t('acctOps.acard.platHandle', { val: prof.handle }) : prof?.uid ? `UID ${prof.uid}` : `ID ${shortUid}`)
   const fmtStat = (v?: number) => {
     if (typeof v !== 'number') return '—'
     if (v >= 10000) return `${(v / 10000).toFixed(1)}w`
@@ -723,9 +719,12 @@ export default function AccountCard(props: {
   }
 
   return (
-    <section className={'card acct-card-clean' + (!enabled ? ' is-disabled' : '')}>
+    <section
+      className={'card acct-card-clean' + (!enabled ? ' is-disabled' : '')}
+      style={{ height: '100%', display: 'flex', flexDirection: 'column' }}
+    >
       {/* 顶行：真实头像 + 昵称 + 平台徽标 + 角色 + 平台号/简介 + 状态徽标 */}
-      <div className="acct-card-top">
+      <div className="acct-card-top" style={{ minHeight: 74 }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 11, minWidth: 0, flex: 1 }}>
           {showAvatarImg ? (
             <img
@@ -772,7 +771,7 @@ export default function AccountCard(props: {
               </h3>
               <span
                 className="acct-platform-chip"
-                title={`所属平台: ${platformName} (${platformId})`}
+                title={t('acctOps.acard.platTitle', { name: platformName, id: platformId })}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -791,101 +790,103 @@ export default function AccountCard(props: {
                 <span>{platformName}</span>
               </span>
               {prof?.vip_label && <Badge tone="info">{prof.vip_label}</Badge>}
+              {prof?.ip_location && <Badge tone="neutral">📍 {prof.ip_location}</Badge>}
               {roleLabel && <span className="acct-role-chip">{roleLabel}</span>}
             </div>
             <div className="acct-card-sub">
               <span className="acct-uid" title={prof?.uid || a.account_id}>{handleLabel}</span>
               {prof?.nickname && a.label && a.label !== prof.nickname ? (
-                <span className="acct-sub-sep">· 备注 {a.label}</span>
+                <span className="acct-sub-sep">{t('acctOps.acard.labelPrefix', { label: a.label })}</span>
               ) : null}
               {a.note ? <span className="acct-sub-sep">· {a.note}</span> : null}
               {isAdmin && a.owner_id ? (
-                <span className="acct-sub-owner" title={`归属租户: ${a.owner_id}`}>
-                  · 归属 {a.owner_id}
+                <span className="acct-sub-owner" title={t('acctOps.acard.ownerTitle', { owner: a.owner_id })}>
+                  {t('acctOps.acard.ownerPrefix', { owner: a.owner_id })}
                 </span>
               ) : null}
             </div>
-            {prof?.signature && (
-              <div
-                style={{
-                  marginTop: 3,
-                  fontSize: 11.5,
-                  color: 'var(--fg3)',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                  maxWidth: 420,
-                }}
-                title={prof.signature}
-              >
-                {prof.signature}
-              </div>
-            )}
+            <div
+              style={{
+                marginTop: 4,
+                minHeight: 33,
+                fontSize: 11.5,
+                lineHeight: 1.45,
+                color: profileBio ? 'var(--fg3)' : 'var(--fg3)',
+                opacity: profileBio ? 1 : 0.65,
+                display: '-webkit-box',
+                WebkitLineClamp: 2,
+                WebkitBoxOrient: 'vertical',
+                overflow: 'hidden',
+                wordBreak: 'break-word',
+                maxWidth: 460,
+              }}
+              title={profileBio || t('acctOps.acard.noBio')}
+            >
+              {profileBio || t('acctOps.acard.noBio')}
+            </div>
           </div>
         </div>
 
         <div className="acct-card-badges">
-          {isDefault && <Badge tone="info">默认账号</Badge>}
+          {isDefault && <Badge tone="info">{t('acctOps.acard.defaultBadge')}</Badge>}
           <Badge tone={statusTone}>{statusLabel}</Badge>
         </div>
       </div>
 
-      {/* 平台个人资料统计带（粉丝 / 关注 / 作品 / 获赞） */}
-      {hasProfileStats && (
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-            gap: 8,
-            padding: '7px 10px',
-            borderRadius: 10,
-            background: 'var(--bg2)',
-            border: '1px solid var(--line)',
-            fontSize: 12,
-          }}
-        >
-          <div>
-            <span className="muted" style={{ fontSize: 11 }}>粉丝</span>
-            <div style={{ fontWeight: 700, color: 'var(--fg)' }}>{fmtStat(prof?.follower_count)}</div>
-          </div>
-          <div>
-            <span className="muted" style={{ fontSize: 11 }}>关注</span>
-            <div style={{ fontWeight: 700, color: 'var(--fg)' }}>{fmtStat(prof?.following_count)}</div>
-          </div>
-          <div>
-            <span className="muted" style={{ fontSize: 11 }}>作品</span>
-            <div style={{ fontWeight: 700, color: 'var(--fg)' }}>{fmtStat(prof?.aweme_count)}</div>
-          </div>
-          <div>
-            <span className="muted" style={{ fontSize: 11 }}>获赞</span>
-            <div style={{ fontWeight: 700, color: 'var(--fg)' }}>{fmtStat(prof?.favorited_count)}</div>
-          </div>
+      {/* 平台个人资料统计带（粉丝 / 关注 / 作品 / 获赞）— 统一占位确保并排卡片水平对齐 */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+          gap: 8,
+          padding: '7px 10px',
+          borderRadius: 10,
+          background: 'var(--bg2)',
+          border: '1px solid var(--line)',
+          fontSize: 12,
+        }}
+      >
+        <div>
+          <span className="muted" style={{ fontSize: 11 }}>{t('acctOps.acard.statFollowers')}</span>
+          <div style={{ fontWeight: 700, color: 'var(--fg)' }}>{fmtStat(prof?.follower_count)}</div>
         </div>
-      )}
+        <div>
+          <span className="muted" style={{ fontSize: 11 }}>{t('acctOps.acard.statFollowing')}</span>
+          <div style={{ fontWeight: 700, color: 'var(--fg)' }}>{fmtStat(prof?.following_count)}</div>
+        </div>
+        <div>
+          <span className="muted" style={{ fontSize: 11 }}>{t('acctOps.acard.statWorks')}</span>
+          <div style={{ fontWeight: 700, color: 'var(--fg)' }}>{fmtStat(prof?.aweme_count)}</div>
+        </div>
+        <div>
+          <span className="muted" style={{ fontSize: 11 }}>{t('acctOps.acard.statLikes')}</span>
+          <div style={{ fontWeight: 700, color: 'var(--fg)' }}>{fmtStat(prof?.favorited_count)}</div>
+        </div>
+      </div>
 
       {/* 紧凑 4 列核心指标带 */}
       <div className="acct-card-metrics">
         <div className="acct-metric-cell">
-          <span className="acct-metric-lb">Cookie 项数</span>
-          <span className="acct-metric-val">{cookies ?? 0} 项</span>
+          <span className="acct-metric-lb">{t('acctOps.acard.metricCookies')}</span>
+          <span className="acct-metric-val">{t('acctOps.acard.metricCookieVal', { n: cookies ?? 0 })}</span>
         </div>
         {isDouyin ? (
           <div className="acct-metric-cell" title={sigTooltip}>
-            <span className="acct-metric-lb">签名材料</span>
+            <span className="acct-metric-lb">{t('acctOps.acard.metricSignMat')}</span>
             <span className={`acct-metric-val ${sigToneClass}`}>{sigSummary}</span>
           </div>
         ) : (
           <div className="acct-metric-cell" title={platTooltip}>
-            <span className="acct-metric-lb">关键凭据</span>
+            <span className="acct-metric-lb">{t('acctOps.acard.metricKeyCred')}</span>
             <span className={`acct-metric-val ${platToneClass}`}>{platSummary}</span>
           </div>
         )}
-        <div className="acct-metric-cell" title={a.proxy_url || '本机直连 (未配独立代理)'}>
-          <span className="acct-metric-lb">代理通道</span>
-          <span className="acct-metric-val">{a.proxy_url ? '独立代理' : '本机直连'}</span>
+        <div className="acct-metric-cell" title={a.proxy_url || t('acctOps.acard.directLocalHint')}>
+          <span className="acct-metric-lb">{t('acctOps.acard.metricProxy')}</span>
+          <span className="acct-metric-val">{a.proxy_url ? t('acctOps.acard.proxyDedicated') : t('acctOps.acard.proxyDirect')}</span>
         </div>
         <div className="acct-metric-cell" title={recentTs ? fmtTime(recentTs) : undefined}>
-          <span className="acct-metric-lb">最近同步/检测</span>
+          <span className="acct-metric-lb">{t('acctOps.acard.metricLastSync')}</span>
           <span className="acct-metric-val">{recentTs ? ago(recentTs) : t('acct.neverUsed')}</span>
         </div>
       </div>
@@ -900,15 +901,15 @@ export default function AccountCard(props: {
       {/* 可折叠技术详情：抖音展示签名与指纹；非抖音展示平台 Cookie 凭据摘要 */}
       <details className="acct-tech-details">
         <summary className="acct-tech-summary">
-          {isDouyin ? '查看签名与指纹详情' : `查看 ${platformName} 凭据与配置详情`}
+          {isDouyin ? t('acctOps.acard.viewDouyinDetail') : t('acctOps.acard.viewPlatDetail', { platform: platformName })}
         </summary>
         <div className="kvlist acct-tech-kv">
           <div className="kvitem">
-            <span className="muted">所属平台</span>
+            <span className="muted">{t('acctOps.acard.fieldPlatform')}</span>
             <span>{platformIcon} {platformName} (<Mono>{platformId}</Mono>)</span>
           </div>
           <div className="kvitem">
-            <span className="muted">账号 ID</span>
+            <span className="muted">{t('acctOps.acard.fieldAcctId')}</span>
             <span><Mono>{a.account_id}</Mono></span>
           </div>
           <div className="kvitem">
@@ -916,9 +917,9 @@ export default function AccountCard(props: {
             <span>{fmtTime(a.created_at)}</span>
           </div>
           <div className="kvitem">
-            <span className="muted">矩阵分组 / 角色</span>
+            <span className="muted">{t('acctOps.acard.fieldGroupRole')}</span>
             <span>
-              {a.group_name || '默认矩阵分组'}
+              {a.group_name || t('acctOps.acard.defaultGroup')}
               {a.role_tags && a.role_tags.length > 0 ? ` · ${a.role_tags.join(', ')}` : ''}
             </span>
           </div>
@@ -950,7 +951,7 @@ export default function AccountCard(props: {
                 </span>
               </div>
               <div className="kvitem">
-                <span className="muted">verifyFp</span>
+                <span className="muted">{t('acctOps.acard.fieldVerifyToken')}</span>
                 <span>
                   {fpBound ? (
                     <Mono title={t('acct.fp.maskedHint')}>{maskFp(fpg?.verify_fp)}</Mono>
@@ -971,20 +972,20 @@ export default function AccountCard(props: {
           ) : (
             <>
               <div className="kvitem">
-                <span className="muted">凭据体检状态</span>
+                <span className="muted">{t('acctOps.acard.fieldCredHealth')}</span>
                 <span>
                   {usable === true
-                    ? '核心 Cookie 已齐全'
+                    ? t('acctOps.acard.credAllPresent')
                     : isPlannedReady
-                      ? '凭据已托管（平台扩展槽就绪）'
+                      ? t('acctOps.acard.credSlotReady')
                       : missing.length > 0
-                        ? `缺少必填项：${missing.join(', ')}`
-                        : '待进一步检测'}
+                        ? t('acctOps.acard.credMissingList', { list: missing.join(', ') })
+                        : t('acctOps.acard.credWaitMore')}
                 </span>
               </div>
               {platCookieEntries.length > 0 && (
                 <div className="kvitem">
-                  <span className="muted">Cookie 键存在性</span>
+                  <span className="muted">{t('acctOps.acard.fieldCookieKeys')}</span>
                   <span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                     {platCookieEntries.map((item) => (
                       <Badge key={item.key} tone={item.present ? 'ok' : item.required ? 'bad' : 'neutral'}>
@@ -996,30 +997,30 @@ export default function AccountCard(props: {
               )}
               {platNote && (
                 <div className="kvitem">
-                  <span className="muted">平台说明</span>
+                  <span className="muted">{t('acctOps.acard.fieldPlatNote')}</span>
                   <span className="muted">{platNote}</span>
                 </div>
               )}
             </>
           )}
           <div className="kvitem">
-            <span className="muted">代理地址</span>
+            <span className="muted">{t('acctOps.acard.fieldProxyUrl')}</span>
             <span>
               {a.proxy_url ? (
                 <Mono title={a.proxy_url}>
                   {a.proxy_url.length > 28 ? a.proxy_url.slice(0, 25) + '…' : a.proxy_url}
                 </Mono>
               ) : (
-                <span className="muted">本机直连</span>
+                <span className="muted">{t('acctOps.acard.proxyDirect')}</span>
               )}
             </span>
           </div>
         </div>
       </details>
 
-      {/* 结构化操作底栏：核心主按钮 + 可折叠「更多工具」 */}
-      <div className="acct-card-actions">
-        <div className="acct-card-actions-main">
+      {/* 结构化操作底栏：单行主操作 + 折叠「更多 ▾」（含编辑/诊断/删除），吸底确保并排卡片等高对齐 */}
+      <div className="acct-card-actions" style={{ marginTop: 'auto', gap: 6 }}>
+        <div className="acct-card-actions-main" style={{ gap: 6 }}>
           <Button
             size="sm"
             kind={isDefault ? 'ghost' : 'default'}
@@ -1027,25 +1028,23 @@ export default function AccountCard(props: {
             disabled={isDefault}
             onClick={makeDefault}
           >
-            {isDefault ? '✓ 默认' : t('acct.setDefault')}
+            {isDefault ? t('acctOps.acard.isDefaultBtn') : t('acct.setDefault')}
           </Button>
-          <Button size="sm" kind="default" busy={loginBusy} onClick={checkLogin}>
-            检测登录态
+          <Button size="sm" kind="default" busy={loginBusy} onClick={checkLogin} title={t('acctOps.acard.checkLoginTitle')}>
+            {t('acctOps.acard.checkBtn')}
           </Button>
-          <Button size="sm" kind="ghost" busy={profileBusy} onClick={() => void refreshProfile()}>
-            👤 刷新资料
+          <Button size="sm" kind="ghost" busy={profileBusy} onClick={() => void refreshProfile()} title={t('acctOps.acard.refreshProfileTitle')}>
+            {t('acctOps.acard.refreshProfileBtn')}
           </Button>
-          {isDouyin && (
+          {isDouyin ? (
             <Button size="sm" kind="primary" onClick={() => setQrOpen(true)}>
-              扫码续期
+              {t('acctOps.acard.qrRenewBtn')}
+            </Button>
+          ) : (
+            <Button size="sm" kind="ghost" onClick={() => setEdit(true)}>
+              {t('common.edit')}
             </Button>
           )}
-          <Button size="sm" kind="ghost" onClick={() => setEdit(true)}>
-            {t('common.edit')}
-          </Button>
-          <Button size="sm" kind="danger" onClick={() => setDel(true)}>
-            {t('common.delete')}
-          </Button>
         </div>
 
         <Button
@@ -1053,7 +1052,7 @@ export default function AccountCard(props: {
           kind="ghost"
           onClick={() => setMoreOpen((v) => !v)}
         >
-          {moreOpen ? '收起工具 ▴' : '更多工具 ▾'}
+          {moreOpen ? t('acctOps.acard.collapseMore') : t('acctOps.acard.expandMore')}
         </Button>
       </div>
 
@@ -1061,6 +1060,11 @@ export default function AccountCard(props: {
       {moreOpen && (
         <div className="acct-more-menu">
           <div className="acct-more-btns">
+            {isDouyin && (
+              <Button size="sm" kind="ghost" onClick={() => setEdit(true)}>
+                ✏️ {t('common.edit')}
+              </Button>
+            )}
             <MaterialButton accountId={a.account_id} />
             {isDouyin && isAdmin && (
               <Button size="sm" kind="primary" busy={pcBusy} onClick={importPc}>
@@ -1088,9 +1092,9 @@ export default function AccountCard(props: {
               kind="ghost"
               busy={proxyCheckBusy}
               onClick={handleCheckProxy}
-              title="实际发起外呼探测该账号对外呈现的出口 IP 与网络延迟"
+              title={t('acctOps.acard.probeEgressTitle')}
             >
-              🔍 测出口 IP
+              {t('acctOps.acard.probeEgressBtn')}
             </Button>
             {isDouyin && (
               <>
@@ -1101,12 +1105,15 @@ export default function AccountCard(props: {
                   {t('acct.fp.customBtn')}
                 </Button>
                 <Button size="sm" kind="ghost" onClick={() => setSliderOpen(true)}>
-                  🧩 安全校验 (滑块)
+                  {t('acctOps.acard.sliderBtn')}
                 </Button>
               </>
             )}
           </div>
-          <div className="acct-more-toggle">
+          <div
+            className="acct-more-toggle"
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
+          >
             <Toggle
               checked={enabled}
               disabled={enabledBusy}
@@ -1114,6 +1121,9 @@ export default function AccountCard(props: {
               label={enabled ? t('acct.enabled') : t('acct.disabled')}
               hint={t('acct.enabledHint')}
             />
+            <Button size="sm" kind="danger" onClick={() => setDel(true)}>
+              🗑 {t('common.delete')}
+            </Button>
           </div>
         </div>
       )}
@@ -1133,10 +1143,10 @@ export default function AccountCard(props: {
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <strong>
-              {proxyCheckResult.verdict === 'ISOLATED_OK' && '🛡️ 独立代理生效中 (零泄漏)'}
-              {proxyCheckResult.verdict === 'DIRECT_LOCAL' && '🌐 本机直连模式 (正常)'}
-              {proxyCheckResult.verdict === 'LEAK_DETECTED' && '⚠️ 泄露警报：与宿主机 IP 一致！'}
-              {proxyCheckResult.verdict === 'PROXY_FAILED' && '❌ 代理探测失败'}
+              {proxyCheckResult.verdict === 'ISOLATED_OK' && t('acctOps.acard.verdictIsolated')}
+              {proxyCheckResult.verdict === 'DIRECT_LOCAL' && t('acctOps.acard.verdictDirect')}
+              {proxyCheckResult.verdict === 'LEAK_DETECTED' && t('acctOps.acard.verdictLeak')}
+              {proxyCheckResult.verdict === 'PROXY_FAILED' && t('acctOps.acard.verdictFail')}
             </strong>
             <button
               onClick={() => setProxyCheckResult(null)}
@@ -1146,8 +1156,8 @@ export default function AccountCard(props: {
             </button>
           </div>
           <div style={{ marginTop: 4, color: 'var(--fg)' }}>
-            实际出口 IP: <strong>{proxyCheckResult.egress_ip || '未知'}</strong>
-            {proxyCheckResult.latency_ms && ` (延迟: ${proxyCheckResult.latency_ms}ms)`}
+            {t('acctOps.acard.egressIpLabel')} <strong>{proxyCheckResult.egress_ip || t('acctOps.acard.valUnknown')}</strong>
+            {proxyCheckResult.latency_ms && t('acctOps.acard.latencyVal', { ms: proxyCheckResult.latency_ms })}
           </div>
           <div className="muted hint" style={{ marginTop: 2 }}>
             {proxyCheckResult.description}
@@ -1158,14 +1168,14 @@ export default function AccountCard(props: {
       {isDouyin && (
         <Modal
           open={qrOpen}
-          title={`扫码续期 · ${a.label || a.account_id}`}
+          title={t('acctOps.acard.qrRenewModalTitle', { name: a.label || a.account_id })}
           onClose={() => setQrOpen(false)}
           width={640}
         >
           <QrLogin
             onImported={() => {
               setQrOpen(false)
-              toast.success(`账号「${a.label || a.account_id}」扫码续期完成！`, { title: '续期成功' })
+              toast.success(t('acctOps.acard.qrRenewOkToast', { name: a.label || a.account_id }), { title: t('acctOps.acard.qrRenewOkTitle') })
               props.onChanged()
             }}
           />
@@ -1203,8 +1213,8 @@ export default function AccountCard(props: {
           }}
           accountId={a.account_id}
           scene="account"
-          title={`账号安全校验 (手动过滑块) · ${a.label || a.account_id}`}
-          hint="完成滑块拼图以更新该账号的设备指纹与安全校验物料"
+          title={t('acctOps.acard.sliderModalTitle', { name: a.label || a.account_id })}
+          hint={t('acctOps.acard.sliderModalHint')}
         />
       )}
 
@@ -1269,7 +1279,7 @@ export default function AccountCard(props: {
             .del(`/api/accounts/${encodeURIComponent(a.account_id)}`)
             .then(() => {
               setDel(false)
-              toast.success(`已删除账号「${a.label || a.account_id}」`)
+              toast.success(t('acctOps.acard.deletedToast', { name: a.label || a.account_id }))
               props.onChanged()
             })
             .catch((e: unknown) => setErr(toLocalErr(e)))
@@ -1296,6 +1306,7 @@ export default function AccountCard(props: {
  * 这里仍然按敏感数据对待: 不落任何前端存储, 关闭弹窗即丢。
  */
 function MaterialButton(props: { accountId: string }) {
+  useLang()
   const [open, setOpen] = useState(false)
   const [state, setState] = useState<{ loading: boolean; error: ApiError | null; data: unknown }>({
     loading: false,
@@ -1349,7 +1360,7 @@ function MaterialButton(props: { accountId: string }) {
         >
           <strong style={{ color: 'var(--warn)' }}>{t('acct.sensitiveList')}</strong>
           <div className="muted">
-            {t('acct.sensitiveListHint1')} <Mono>Account.public()</Mono>{' '}
+            {t('acct.sensitiveListHint1')} {t('acctOps.acard.maskedSummary')}{' '}
             {t('acct.sensitiveListHint2')}
           </div>
         </div>
@@ -1445,11 +1456,12 @@ function EditModal(props: {
   onClose: () => void
   onSaved: () => void
 }) {
+  useLang()
   const [label, setLabel] = useState(props.account.label ?? '')
   const [note, setNote] = useState(props.account.note ?? '')
   const [enabled, setEnabled] = useState(props.account.enabled !== false)
   const [proxyUrl, setProxyUrl] = useState(props.account.proxy_url ?? '')
-  const [groupName, setGroupName] = useState(props.account.group_name ?? '默认矩阵分组')
+  const [groupName, setGroupName] = useState(props.account.group_name ?? t('acctOps.acard.defaultGroup'))
   const [roleTags, setRoleTags] = useState<string[]>(props.account.role_tags ?? ['master', 'monitor'])
   const [cookie, setCookie] = useState('')
   const [reveal, setReveal] = useState(false)
@@ -1463,7 +1475,7 @@ function EditModal(props: {
     setNote(props.account.note ?? '')
     setEnabled(props.account.enabled !== false)
     setProxyUrl(props.account.proxy_url ?? '')
-    setGroupName(props.account.group_name ?? '默认矩阵分组')
+    setGroupName(props.account.group_name ?? t('acctOps.acard.defaultGroup'))
     setRoleTags(props.account.role_tags ?? ['master', 'monitor'])
   }
   const close = () => {
@@ -1487,7 +1499,7 @@ function EditModal(props: {
       note,
       enabled,
       proxy_url: proxyUrl.trim() ? proxyUrl.trim() : null,
-      group_name: groupName.trim() || '默认矩阵分组',
+      group_name: groupName.trim() || t('acctOps.acard.defaultGroup'),
       role_tags: roleTags,
     }
     if (cookie.trim()) body.cookies = parseCookieInput(cookie)
@@ -1535,16 +1547,16 @@ function EditModal(props: {
       <Field label={t('acct.noteField')}>
         <Input value={note} onChange={setNote} placeholder={t('common.optional')} disabled={busy} />
       </Field>
-      <Field label="矩阵分组" hint="用于多账号分类管理，如默认分组、美妆数码线、短剧线等">
-        <Input value={groupName} onChange={setGroupName} placeholder="默认矩阵分组" disabled={busy} />
+      <Field label={t('acctOps.acard.editGroupLabel')} hint={t('acctOps.acard.editGroupHint')}>
+        <Input value={groupName} onChange={setGroupName} placeholder={t('acctOps.acard.defaultGroup')} disabled={busy} />
       </Field>
-      <Field label="矩阵角色职责" hint="点击快速切换分配给该账号的矩阵角色（支持多选）">
+      <Field label={t('acctOps.acard.editRoleLabel')} hint={t('acctOps.acard.editRoleHint')}>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
           {[
-            { tag: 'master', label: '👑 主号 / 达人' },
-            { tag: 'monitor', label: '📡 监控采集号' },
-            { tag: 'commenter', label: '💬 评论互动号' },
-            { tag: 'service', label: '🎧 私信客服号' },
+            { tag: 'master', label: t('acctOps.acard.roleOptMaster') },
+            { tag: 'monitor', label: t('acctOps.acard.roleOptMonitor') },
+            { tag: 'commenter', label: t('acctOps.acard.roleOptCommenter') },
+            { tag: 'service', label: t('acctOps.acard.roleOptService') },
           ].map((item) => {
             const active = roleTags.includes(item.tag)
             return (
@@ -1568,13 +1580,13 @@ function EditModal(props: {
         </div>
       </Field>
       <Field
-        label="独立代理 IP (Proxy URL)"
-        hint="当前没有独立代理 IP 请直接留空！系统自动使用本机直连，完全可用。若后续配置独立代理，支持格式：http://user:pass@ip:port 或 socks5://ip:port"
+        label={t('acctOps.acard.editProxyLabel')}
+        hint={t('acctOps.acard.editProxyHint')}
       >
         <Input
           value={proxyUrl}
           onChange={setProxyUrl}
-          placeholder="留空即直连本机网络 (无独立 IP 无需填写)"
+          placeholder={t('acctOps.acard.editProxyPh')}
           disabled={busy}
         />
       </Field>

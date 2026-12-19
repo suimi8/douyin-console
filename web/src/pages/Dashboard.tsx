@@ -1,10 +1,13 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, useQuery } from '../api'
 import { useAccount } from '../AccountContext'
+import { usePageActive } from '../app/PageActivityContext'
 import { useAuth } from '../AuthContext'
 import { usePlatform } from '../PlatformContext'
 import { usePermissions } from '../hooks/usePermissions'
+import { useViewMode } from '../hooks/useViewMode'
+import { openCommandPalette } from '../components/CommandPalette'
 import { t , useLang } from '../i18n'
 import type { Json } from '../types'
 import PageSettings from '../components/settings/PageSettings'
@@ -27,6 +30,10 @@ import type { Tone } from '../components/ui'
 import { roomStat } from '../components/RoomTable'
 import type { CollectorRoom } from '../components/RoomTable'
 import DashboardPlugins from '../components/DashboardPlugins'
+import DemoSandboxBanner from '../components/DemoSandboxBanner'
+import InsightsCalendarPanel from '../components/InsightsCalendarPanel'
+import ManifestCompilerCard from '../components/ManifestCompilerCard'
+import { HelpTipPopover } from '../components/HelpTip'
 import { RadarIcon, PhoneBotIcon } from '../components/Icons'
 
 // 后端真实形状, 与 types.ts 里的旧假设不一致 (见报告)。
@@ -81,6 +88,27 @@ interface XhsOverviewResp {
   default_image_service?: string
 }
 
+interface OverviewSummary {
+  accounts_total?: number
+  accounts_enabled?: number
+  publish_jobs_total?: number
+  publish_jobs_active?: number
+  publish_jobs_scheduled?: number
+  publish_jobs_published?: number
+  publish_jobs_failed?: number
+  pending_handoffs_total?: number
+  upcoming_preflight_total?: number
+  recent_tasks_total?: number
+}
+
+interface OverviewResp {
+  ok?: boolean
+  platform?: string
+  platform_label?: string
+  summary?: OverviewSummary
+  platforms?: Record<string, OverviewSummary & { platform?: string; label?: string }>
+}
+
 
 
 // 页签只展示三类: 派生项归入「可用」, 不单开一个只有几行的页签。
@@ -97,16 +125,23 @@ const STATUS_TONE: Record<string, Tone> = {
   blocked: 'bad',
   derived: 'info',
 }
+const FEATURE_TITLE_OVERRIDES: Record<string, string> = {
+  live_online_count: 'dash2.feat.live_online_count',
+  live_audience_rank: 'dash2.feat.live_audience_rank',
+}
 
 export default function Dashboard() {
   // 订阅语言切换：让 t() 的文案随中/EN 切换重渲染
-  useLang()
-  const { activeAccountId: accountId } = useAccount()
+  const [lang] = useLang()
+  const { activeAccountId: accountId, allAccounts } = useAccount()
+  const pageActive = usePageActive()
   const { platforms, activePlatform, activePlatformMeta, setActivePlatform } = usePlatform()
   const scope = accountId ? { account_id: accountId } : undefined
   const nav = useNavigate()
   const { user, refreshUser } = useAuth()
   const { tier, isAdmin, can } = usePermissions()
+  const { previewAsUser } = useViewMode()
+  const isOpsView = isAdmin && !previewAsUser
   const isLoggedIn = Boolean(user)
   const isAllPlatforms = activePlatform === 'all'
   const isDouyin = activePlatform === 'douyin'
@@ -118,6 +153,8 @@ export default function Dashboard() {
   const quotaPercent = isUnlimited ? 100 : Math.min(100, Math.round((used / Math.max(1, limit)) * 100))
 
   const [capTab, setCapTab] = useState<string>('ready')
+  const [compilerOpen, setCompilerOpen] = useState(false)
+  const [compilerMounted, setCompilerMounted] = useState(false)
 
   useEffect(() => {
     void refreshUser()
@@ -135,8 +172,39 @@ export default function Dashboard() {
 
   const feats = useQuery(() => api.get<FeaturesResp>('/api/features'), [user?.id], {
     intervalMs: 30000,
-    enabled: isLoggedIn && isDouyinScope,
+    enabled: isLoggedIn && isOpsView && isDouyinScope,
   })
+  const [featsRetried, setFeatsRetried] = useState(false)
+  const [featsRetrying, setFeatsRetrying] = useState(false)
+
+  useEffect(() => {
+    setFeatsRetried(false)
+    setFeatsRetrying(false)
+  }, [user?.id])
+
+  useEffect(() => {
+    if (feats.data) {
+      setFeatsRetried(false)
+      setFeatsRetrying(false)
+      return
+    }
+    if (feats.error && !featsRetried && isLoggedIn && isOpsView && isDouyinScope) {
+      setFeatsRetried(true)
+      setFeatsRetrying(true)
+      const timer = window.setTimeout(() => {
+        setFeatsRetrying(false)
+        feats.reload()
+      }, 800)
+      return () => window.clearTimeout(timer)
+    }
+  }, [feats.data, feats.error, featsRetried, feats.reload, isLoggedIn, isOpsView, isDouyinScope])
+
+  const featsPending =
+    feats.loading ||
+    featsRetrying ||
+    (Boolean(feats.error) && !featsRetried && isLoggedIn && isOpsView && isDouyinScope)
+  const featsVisibleError = featsPending ? null : feats.error
+
   const ai = useQuery(() => api.get<AiStatsResp>('/api/ai/stats', scope), [user?.id, accountId], {
     intervalMs: 15000,
     enabled: isLoggedIn && isDouyinScope,
@@ -146,6 +214,19 @@ export default function Dashboard() {
     [user?.id, activePlatform],
     { intervalMs: 15000, enabled: isLoggedIn && isXhs },
   )
+  const overview = useQuery(
+    () => api.get<OverviewResp>('/api/overview', { platform: activePlatform }),
+    [user?.id, activePlatform],
+    { intervalMs: 15000, enabled: isLoggedIn && pageActive },
+  )
+  const ovSummary = overview.data?.summary
+  const scopedAccountCount = useMemo(
+    () =>
+      isAllPlatforms
+        ? allAccounts.length
+        : allAccounts.filter((a) => String(a.platform || 'douyin').toLowerCase() === activePlatform).length,
+    [isAllPlatforms, allAccounts, activePlatform],
+  )
 
 
   const rooms = status.data?.rooms ?? []
@@ -154,7 +235,30 @@ export default function Dashboard() {
   const sum = feats.data?.summary
   const readyPct = sum?.total ? Math.round(((sum.ready ?? 0) / sum.total) * 100) : null
 
-  const flatFeatures = (feats.data?.categories ?? []).flatMap((c) => c.features ?? [])
+  const flatFeatures = useMemo(() => {
+    const raw = (feats.data?.categories ?? []).flatMap((c) => c.features ?? [])
+    const seen = new Set<string>()
+    const unique: FeatureItem[] = []
+    for (const f of raw) {
+      const dedupKey = f.id ? `id:${f.id}` : `nd:${f.name ?? ''}::${f.desc ?? ''}`
+      if (seen.has(dedupKey)) continue
+      seen.add(dedupKey)
+      const overriddenName = f.id && FEATURE_TITLE_OVERRIDES[f.id] ? t(FEATURE_TITLE_OVERRIDES[f.id]) : f.name
+      unique.push(overriddenName !== f.name ? { ...f, name: overriddenName } : f)
+    }
+    const nameCounts = new Map<string, number>()
+    for (const f of unique) {
+      const n = (f.name ?? '').trim()
+      if (n) nameCounts.set(n, (nameCounts.get(n) ?? 0) + 1)
+    }
+    return unique.map((f) => {
+      const n = (f.name ?? '').trim()
+      if (n && (nameCounts.get(n) ?? 0) > 1 && f.id) {
+        return { ...f, name: `${n} (${f.id})` }
+      }
+      return f
+    })
+  }, [feats.data, lang])
 
   const recentCount = alerts.data?.recent?.length ?? 0
 
@@ -165,35 +269,168 @@ export default function Dashboard() {
     ).length
   }
 
+  // 智能行动建议：严格按当前平台上下文动态生成下一步最核心动作（严禁泄露无关平台信息）
+  const smartActions = useMemo(() => {
+    if (!isLoggedIn) return []
+    const list: Array<{
+      id: string
+      title: string
+      desc: string
+      cta: string
+      to: string
+      priority?: boolean
+      badge?: string
+    }> = []
+
+    const scopedAccountCount = isAllPlatforms
+      ? allAccounts.length
+      : allAccounts.filter((a) => String(a.platform || 'douyin').toLowerCase() === activePlatform).length
+
+    if (scopedAccountCount === 0) {
+      const targetName = isAllPlatforms ? t('dash2.act.first_platform') : (activePlatformMeta?.name || activePlatform)
+      list.push({
+        id: 'bind-account',
+        title: t('dash2.act.bind_title', { name: targetName }),
+        desc: t('dash2.act.bind_desc'),
+        cta: t('dash2.act.bind_cta'),
+        to: isAllPlatforms ? '/user/accounts' : `/user/accounts/${activePlatform}`,
+        priority: true,
+        badge: t('dash2.act.badge_priority'),
+      })
+    }
+
+    if (!isUnlimited && quotaPercent >= 85) {
+      list.push({
+        id: 'quota-low',
+        title: t('dash2.act.quota_title', { pct: quotaPercent }),
+        desc: t('dash2.act.quota_desc', { used, limit }),
+        cta: t('dash2.act.quota_cta'),
+        to: '/user/vip',
+        priority: true,
+        badge: t('dash2.act.badge_quota'),
+      })
+    }
+
+    if (isXhs) {
+      list.push(
+        {
+          id: 'xhs-publish',
+          title: t('dash2.act.xhs_pub_title'),
+          desc: t('dash2.act.xhs_pub_desc'),
+          cta: t('dash2.act.xhs_pub_cta'),
+          to: '/platform-hub?tab=editor',
+          badge: t('dash2.act.badge_hot'),
+        },
+        {
+          id: 'xhs-discover',
+          title: t('dash2.act.xhs_disc_title'),
+          desc: t('dash2.act.xhs_disc_desc'),
+          cta: t('dash2.act.xhs_disc_cta'),
+          to: '/platform-hub?tab=discover',
+        },
+      )
+    } else if (isDouyinScope) {
+      list.push(
+        {
+          id: 'dy-publish',
+          title: t('dash2.act.dy_pub_title'),
+          desc: t('dash2.act.dy_pub_desc'),
+          cta: t('dash2.act.dy_pub_cta'),
+          to: '/content?tab=publish',
+          badge: t('dash2.act.badge_hot'),
+        },
+        {
+          id: 'dy-parse',
+          title: t('dash2.act.dy_parse_title'),
+          desc: t('dash2.act.dy_parse_desc'),
+          cta: t('dash2.act.dy_parse_cta'),
+          to: '/content?tab=parse',
+        },
+      )
+      if (can('live_monitor') && (status.data?.active_rooms ?? 0) === 0 && list.length < 3) {
+        list.push({
+          id: 'dy-live',
+          title: t('dash2.act.dy_live_title'),
+          desc: t('dash2.act.dy_live_desc'),
+          cta: t('dash2.act.dy_live_cta'),
+          to: '/live',
+        })
+      }
+    } else if (activePlatformMeta) {
+      list.push(
+        {
+          id: 'sub-hub',
+          title: t('dash2.act.sub_hub_title', { name: activePlatformMeta.name }),
+          desc: activePlatformMeta.description || t('dash2.act.sub_hub_desc', { name: activePlatformMeta.name }),
+          cta: t('dash2.act.sub_hub_cta'),
+          to: '/platform-hub',
+          badge: t('dash2.act.badge_dedicated'),
+        },
+        {
+          id: 'sub-plugins',
+          title: t('dash2.act.sub_plugins_title', { name: activePlatformMeta.name }),
+          desc: t('dash2.act.sub_plugins_desc'),
+          cta: t('dash2.act.sub_plugins_cta'),
+          to: '/plugins',
+        },
+      )
+    }
+
+    return list.slice(0, 3)
+  }, [
+    isLoggedIn,
+    isAllPlatforms,
+    allAccounts,
+    activePlatform,
+    activePlatformMeta,
+    isUnlimited,
+    quotaPercent,
+    used,
+    limit,
+    isXhs,
+    isDouyinScope,
+    can,
+    status.data?.active_rooms,
+    lang,
+  ])
+
   const pageTitle = isAllPlatforms
     ? t('dash.title')
-    : `${activePlatformMeta?.icon || ''} ${activePlatformMeta?.name || activePlatform}总览`.trim()
+    : `${activePlatformMeta?.icon || ''} ${t('dash2.title.platform', { name: activePlatformMeta?.name || activePlatform })}`.trim()
 
   const pageDesc = isAllPlatforms
-    ? '多平台聚合总览 · 统一管理所有已接入平台、租户配额与跨平台插件生态'
+    ? t('dash2.desc.all')
     : isDouyin
       ? t('dash.desc')
       : isXhs
-        ? '小红书独立总览 · 协议扫码登录、AI 选题与图文成稿、生图服务与定时协议发布'
-        : activePlatformMeta?.description || `${activePlatformMeta?.name || activePlatform}独立平台总览`
+        ? t('dash2.desc.xhs')
+        : activePlatformMeta?.description || t('dash2.desc.platform_fallback', { name: activePlatformMeta?.name || activePlatform })
 
   return (
     <>
       <Page
-        title={pageTitle}
-        desc={pageDesc}
+        title={
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span>{pageTitle}</span>
+            <HelpTipPopover
+              size="md"
+              title={isAllPlatforms ? t('dash2.help.all') : t('dash2.help.platform', { name: activePlatformMeta?.name || activePlatform })}
+              content={pageDesc}
+            />
+          </span>
+        }
         actions={
           isLoggedIn ? (
-            <div className="hstack">
+            <div className="hstack" style={{ gap: 8 }}>
               {isDouyinScope && can('live_monitor') && (
-                <Button size="sm" onClick={() => nav('/rooms')}>
+                <Button size="sm" kind="default" onClick={() => nav('/rooms')}>
                   {t('nav.rooms')}
                 </Button>
               )}
-              {isDouyinScope && <PageSettings prefixes={['scheduler.', 'retention.']} />}
+              {isDouyinScope && <PageSettings prefixes={['scheduler.', 'retention.']} buttonKind="default" />}
               {!isDouyinScope && (
                 <Button size="sm" kind="primary" onClick={() => nav('/platform-hub')}>
-                  进入 {activePlatformMeta?.name || activePlatform} 工作台 →
+                  {t('dash2.action.enter_hub', { name: activePlatformMeta?.name || activePlatform })}
                 </Button>
               )}
             </div>
@@ -212,20 +449,22 @@ export default function Dashboard() {
           }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
               <div>
-                <div style={{ fontWeight: 700, fontSize: 15, color: 'var(--fg)', display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span>👋 欢迎体验控制台（游客体验模式）</span>
-                  <Badge tone="info">免登直接解析</Badge>
-                </div>
-                <div style={{ fontSize: 13, color: 'var(--fg2)', marginTop: 6, lineHeight: 1.5 }}>
-                  当前处于访客体验状态，系统基于 IP + UA + 设备指纹综合防刷评定，每日支持免登免费解析去水印视频（管理员可在系统设置自定义每日试用限额）。登录后解锁批量采集、直播监控与全部中台能力。
+                <div style={{ fontWeight: 700, fontSize: 15, color: 'var(--fg)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span>{t('dash2.guest.welcome')}</span>
+                  <Badge tone="info">{t('dash2.guest.badge')}</Badge>
+                  <HelpTipPopover
+                    size="sm"
+                    title={t('dash2.guest.help_title')}
+                    content={t('dash2.guest.help_content')}
+                  />
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 10 }}>
                 <Button kind="primary" onClick={() => nav('/content')}>
-                  立即去视频解析
+                  {t('dash2.guest.parse_btn')}
                 </Button>
                 <Button onClick={() => nav('/login')}>
-                  登录 / 注册
+                  {t('dash2.guest.login_btn')}
                 </Button>
               </div>
             </div>
@@ -277,7 +516,7 @@ export default function Dashboard() {
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span style={{ fontSize: 16, fontWeight: 800, color: 'var(--fg)' }}>
-                  {isAdmin ? '系统主管理员' : user?.vip_badge || `VIP${tier} 会员`}
+                  {isAdmin ? t('dash2.vip.admin_role') : user?.vip_badge || t('dash2.vip.tier_member', { tier })}
                 </span>
                 <span
                   style={{
@@ -293,21 +532,30 @@ export default function Dashboard() {
                     color: isAdmin ? '#8b5cf6' : (tier >= 2 ? '#d97706' : '#2563eb'),
                   }}
                 >
-                  {isAdmin ? '无限制特权' : (user?.days_left ? `剩余 ${user.days_left} 天` : '永久体验')}
+                  {isAdmin ? t('dash2.vip.unlimited_priv') : (user?.days_left ? t('dash2.vip.days_left', { days: user.days_left }) : t('dash2.vip.permanent_trial'))}
                 </span>
               </div>
               <div style={{ fontSize: 12, color: 'var(--fg2)', marginTop: 3 }}>
-                租户账号: <strong>{user?.username}</strong> · 采集并发性能: <strong>{user?.max_concurrency ?? 1} 线程</strong>
+                {t('dash2.vip.tenant_account')} <strong>{user?.username}</strong> · {t('dash2.vip.concurrency')} <strong>{isAdmin ? t('dash2.vip.unlimited') : t('dash2.vip.channels', { n: user?.max_concurrency ?? 1 })}</strong>
               </div>
             </div>
           </div>
 
           {/* 中间：解析配额使用情况与总量（带平滑进度条） */}
-          <div style={{ flex: '1 1 300px', maxWidth: 440 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, marginBottom: 6 }}>
-              <span style={{ color: 'var(--fg2)', fontWeight: 600 }}>今日视频/图文解析配额</span>
-              <strong style={{ color: isUnlimited ? '#10b981' : (quotaPercent >= 90 ? '#ef4444' : '#3b82f6'), fontSize: 14 }}>
-                {isUnlimited ? '无限制 (不限次)' : `${used} / ${limit} 次`}
+          <div style={isUnlimited ? { flex: '0 1 auto', minWidth: 220 } : { flex: '1 1 260px', maxWidth: 380 }}>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: isUnlimited ? 'flex-start' : 'space-between',
+                alignItems: 'center',
+                gap: 10,
+                fontSize: 12,
+                marginBottom: isUnlimited ? 4 : 6,
+              }}
+            >
+              <span style={{ color: 'var(--fg2)', fontWeight: 600 }}>{t('dash2.vip.quota_label')}</span>
+              <strong style={{ color: isUnlimited ? '#10b981' : (quotaPercent >= 90 ? '#ef4444' : '#3b82f6'), fontSize: 13.5 }}>
+                {isUnlimited ? t('dash2.vip.quota_unlimited') : t('dash2.vip.quota_used', { used, limit })}
                 {!isUnlimited && <span style={{ fontSize: 11, color: 'var(--fg3)', marginLeft: 6 }}>({quotaPercent}%)</span>}
               </strong>
             </div>
@@ -323,41 +571,180 @@ export default function Dashboard() {
                 />
               </div>
             ) : (
-              <div style={{ fontSize: 11, color: '#10b981' }}>✔ 享受无限次高速解析特权，不设日调用上限</div>
+              <div style={{ fontSize: 11.5, color: '#10b981' }}>{t('dash2.vip.quota_unlimited_hint')}</div>
             )}
           </div>
 
           {/* 右侧：托管账号使用情况与快捷操作 */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
             <div style={{ textAlign: 'right' }}>
-              <div style={{ fontSize: 11, color: 'var(--fg3)' }}>多平台账号托管</div>
+              <div style={{ fontSize: 11, color: 'var(--fg3)' }}>{t('dash2.vip.managed_accounts')}</div>
               <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--fg)' }}>
-                {isAdmin ? '无限制' : `${user?.max_accounts ?? 1} 个上限`}
+                {isAdmin ? t('dash2.vip.unlimited') : t('dash2.vip.max_accounts', { n: user?.max_accounts ?? 1 })}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => nav('/user/vip')}
-              className="btn btn-primary"
-              style={{ fontSize: 12, padding: '6px 14px', borderRadius: 8, whiteSpace: 'nowrap' }}
-            >
-              {isAdmin ? '会员配置 →' : '会员权益与升级 →'}
-            </button>
+            <Button size="sm" kind="primary" onClick={() => nav('/user/vip')}>
+              {isAdmin ? t('dash2.vip.admin_cfg_btn') : t('dash2.vip.upgrade_btn')}
+            </Button>
           </div>
         </div>
+
+        {/* 零账号隔离演示沙箱入口（严格按当前平台隔离，无账号或演示态显示） */}
+        <DemoSandboxBanner
+          activePlatform={activePlatform}
+          platformName={activePlatformMeta?.name}
+          scopedAccountCount={scopedAccountCount}
+          onSandboxChanged={() => overview.reload()}
+        />
+
+        {/* 统一单接口 L1 运行总览（GET /api/overview?platform=，隐藏态自动冻结轮询） */}
+        <Card
+          title={
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span>
+                {isAllPlatforms
+                  ? t('dash2.l1.title_all')
+                  : t('dash2.l1.title_plat', { name: activePlatformMeta?.name || activePlatform })}
+              </span>
+              <Badge tone="info">{overview.data?.platform_label || (isAllPlatforms ? t('dash2.l1.badge_all') : activePlatformMeta?.name || activePlatform)}</Badge>
+            </span>
+          }
+          actions={
+            <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <Button
+                size="sm"
+                kind={compilerOpen ? 'default' : 'primary'}
+                onClick={() => {
+                  setCompilerMounted(true)
+                  setCompilerOpen((v) => !v)
+                }}
+              >
+                {compilerOpen ? t('dash2.l1.compiler_close') : isAllPlatforms ? t('dash2.l1.compiler_all') : t('dash2.l1.compiler_single')}
+              </Button>
+              <Button size="sm" kind="ghost" onClick={() => overview.reload()} busy={overview.loading}>
+                {t('dash2.l1.refresh')}
+              </Button>
+            </div>
+          }
+        >
+          <div className="grid equal-4 dense" style={{ gap: 10 }}>
+            <StatTile
+              label={isAllPlatforms ? t('dash2.l1.acct_all') : t('dash2.l1.acct_plat', { name: activePlatformMeta?.name || activePlatform })}
+              value={`${fmtNum(ovSummary?.accounts_enabled ?? 0)} / ${fmtNum(ovSummary?.accounts_total ?? scopedAccountCount)}`}
+              hint={isAllPlatforms ? t('dash2.l1.acct_hint_all') : t('dash2.l1.acct_hint_plat')}
+            />
+            <StatTile
+              label={t('dash2.l1.jobs_label')}
+              value={fmtNum(ovSummary?.publish_jobs_total ?? 0)}
+              hint={t('dash2.l1.jobs_hint', {
+                active: ovSummary?.publish_jobs_active ?? 0,
+                sched: ovSummary?.publish_jobs_scheduled ?? 0,
+                pub: ovSummary?.publish_jobs_published ?? 0,
+                fail: ovSummary?.publish_jobs_failed ?? 0,
+              })}
+            />
+            <StatTile
+              label={t('dash2.l1.handoffs_label')}
+              value={fmtNum(ovSummary?.pending_handoffs_total ?? 0)}
+              hint={ovSummary?.pending_handoffs_total ? t('dash2.l1.handoffs_hint_some') : t('dash2.l1.handoffs_hint_none')}
+            />
+            <StatTile
+              label={t('dash2.l1.preflight_label')}
+              value={fmtNum(ovSummary?.upcoming_preflight_total ?? 0)}
+              hint={ovSummary?.upcoming_preflight_total ? t('dash2.l1.preflight_hint_some') : t('dash2.l1.preflight_hint_none')}
+            />
+          </div>
+        </Card>
+
+        {compilerMounted && (
+          <div style={{ display: compilerOpen ? 'block' : 'none' }}>
+            <ManifestCompilerCard
+              activePlatform={activePlatform}
+              platformName={activePlatformMeta?.name}
+              onQueued={() => overview.reload()}
+            />
+          </div>
+        )}
+
+        {/* 智能行动清单：根据当前平台与账号健康度，主动规划下一步最核心动作 */}
+        {smartActions.length > 0 && (
+          <section className="smart-action-card" aria-label={t('dash2.smart.title')}>
+            <div className="smart-action-head">
+              <div className="smart-action-title">
+                <span aria-hidden="true">🧭</span>
+                <span>{t('dash2.smart.title')}</span>
+                <Badge tone="info">
+                  {isAllPlatforms ? t('dash2.smart.badge_all') : t('dash2.smart.badge_plat', { name: activePlatformMeta?.name || activePlatform })}
+                </Badge>
+                <HelpTipPopover
+                  size="sm"
+                  title={t('dash2.smart.help_title')}
+                  content={t('dash2.smart.help_content')}
+                />
+              </div>
+              <Button size="sm" kind="ghost" onClick={() => openCommandPalette()}>
+                {t('dash2.smart.cmdk')}
+              </Button>
+            </div>
+            <div className="smart-action-grid">
+              {smartActions.map((act) => (
+                <div
+                  key={act.id}
+                  className={`smart-action-item${act.priority ? ' is-priority' : ''}`}
+                >
+                  <div className="smart-action-item-top">
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span className="smart-action-item-name">{act.title}</span>
+                      <HelpTipPopover size="sm" title={act.title} content={act.desc} />
+                    </span>
+                    {act.badge && (
+                      <Badge tone={act.priority ? 'warn' : 'neutral'}>{act.badge}</Badge>
+                    )}
+                  </div>
+                  <div>
+                    <Button
+                      size="sm"
+                      kind={act.priority ? 'primary' : 'ghost'}
+                      onClick={() => nav(act.to)}
+                    >
+                      {act.cta}
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* 智能运营结论 + 21 天分发排期日历（按当前平台严格隔离） */}
+        <InsightsCalendarPanel activePlatform={activePlatform} onNavigate={(route) => nav(route)} />
 
         {/* 多平台聚合矩阵卡片：仅在「全部平台聚合」总览视图展示所有平台，各子平台绝不展示其他平台 */}
         {isAllPlatforms && (
         <Card
-          title="多平台聚合中台矩阵"
-          subtitle="SaaS 租户/会员/配额/大模型与插件引擎全平台共享；点击任意平台进入该平台的独立工作区"
+          title={
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span>{t('dash2.matrix.title')}</span>
+              <HelpTipPopover
+                size="sm"
+                title={t('dash2.matrix.help_title')}
+                content={t('dash2.matrix.help_content')}
+              />
+            </span>
+          }
           actions={
             <Button size="sm" kind="ghost" onClick={() => nav('/plugins')}>
-              前往平台插件市场 →
+              {t('dash2.matrix.market_btn')}
             </Button>
           }
         >
-          <Grid min={210}>
+          <div
+            className="grid equal-5"
+            style={{
+              gap: 12,
+              alignItems: 'stretch',
+            }}
+          >
             {platforms.map((pl) => (
                 <div
                   key={pl.platform_id}
@@ -373,6 +760,8 @@ export default function Dashboard() {
                     background: 'var(--bg2)',
                     display: 'flex',
                     flexDirection: 'column',
+                    height: '100%',
+                    boxSizing: 'border-box',
                     gap: 6,
                   }}
                 >
@@ -381,78 +770,91 @@ export default function Dashboard() {
                       {pl.icon} {pl.name}
                     </span>
                     <Badge tone={pl.status === 'active' ? 'ok' : pl.status === 'beta' ? 'info' : 'neutral'}>
-                      {pl.status === 'active' ? '已接入' : pl.status === 'beta' ? 'Beta' : '扩展槽就绪'}
+                      {pl.status === 'active' ? t('dash2.matrix.status_active') : pl.status === 'beta' ? t('dash2.matrix.status_beta') : t('dash2.matrix.status_planned')}
                     </Badge>
                   </div>
                   <div className="muted hint clamp-2" style={{ fontSize: 12 }}>
                     {pl.description}
                   </div>
-                  <div className="hstack" style={{ justifyContent: 'space-between', fontSize: 11.5, marginTop: 2 }}>
-                    <span className="muted">托管账号: <strong>{pl.account_count ?? 0}</strong></span>
-                    <span className="muted">可用插件: <strong>{pl.market_plugin_count ?? 0}</strong></span>
+                  <div className="hstack" style={{ justifyContent: 'space-between', fontSize: 11.5, marginTop: 'auto', paddingTop: 4 }}>
+                    <span className="muted">{t('dash2.matrix.accounts')} <strong>{pl.account_count ?? 0}</strong></span>
+                    <span className="muted">{t('dash2.matrix.plugins')} <strong>{pl.market_plugin_count ?? 0}</strong></span>
                   </div>
                 </div>
             ))}
-          </Grid>
+          </div>
         </Card>
         )}
 
         {/* 小红书子平台专属总览 KPI 与快捷工作流入口 */}
         {isXhs && (
           <>
-            <StatRow>
+            <div
+              className="grid equal-5 dense"
+              style={{
+                gap: 10,
+              }}
+            >
               <StatTile
-                label="小红书托管账号"
+                label={t('dash2.xhs.stat_accounts')}
                 value={fmtNum(xhsOverview.data?.account_count ?? activePlatformMeta?.account_count ?? 0)}
-                hint="支持协议扫码与 Cookie 托管"
+                hint={t('dash2.xhs.stat_accounts_hint')}
               />
               <StatTile
-                label="AI 选题思路库"
+                label={t('dash2.xhs.stat_ideas')}
                 value={fmtNum(xhsOverview.data?.ideas_count ?? 0)}
-                hint={`待采用新思路 ${xhsOverview.data?.ideas_new_count ?? 0} 条`}
+                hint={t('dash2.xhs.stat_ideas_hint', { n: xhsOverview.data?.ideas_new_count ?? 0 })}
               />
               <StatTile
-                label="协议发布累计"
+                label={t('dash2.xhs.stat_pub')}
                 value={fmtNum(xhsOverview.data?.publish_count ?? 0)}
-                hint={`发布成功 ${xhsOverview.data?.publish_ok_count ?? 0} 篇`}
+                hint={t('dash2.xhs.stat_pub_hint', { n: xhsOverview.data?.publish_ok_count ?? 0 })}
               />
               <StatTile
-                label="已配生图服务"
+                label={t('dash2.xhs.stat_img')}
                 value={fmtNum(xhsOverview.data?.image_service_count ?? 0)}
-                hint={xhsOverview.data?.default_image_service ? `默认：${xhsOverview.data.default_image_service}` : '支持 OpenAI / Gemini / SenseNova'}
+                hint={xhsOverview.data?.default_image_service ? t('dash2.xhs.stat_img_default', { name: xhsOverview.data.default_image_service }) : 'OpenAI / Gemini / SenseNova'}
               />
               <StatTile
-                label="小红书可用插件"
+                label={t('dash2.xhs.stat_plugins')}
                 value={fmtNum(activePlatformMeta?.market_plugin_count ?? 0)}
-                hint="含小红书专属 + 全平台通用插件"
+                hint={t('dash2.xhs.stat_plugins_hint')}
               />
-            </StatRow>
+            </div>
 
             <Card
-              title="📕 小红书创作与协议发布工作流"
-              subtitle="所有数据按当前租户严格隔离，直达笔记版式、AI 选题、生图服务与 XYS_ 协议扫码登录"
+              title={
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span>{t('dash2.xhs.wf_title')}</span>
+                  <HelpTipPopover
+                    size="sm"
+                    title={t('dash2.xhs.wf_help_title')}
+                    content={t('dash2.xhs.wf_help_content')}
+                  />
+                </span>
+              }
             >
               <div className="hstack" style={{ flexWrap: 'wrap', gap: 10 }}>
                 <Button size="sm" kind="primary" onClick={() => nav('/platform-hub?tab=editor')}>
-                  ✍️ 笔记版式与协议发布
+                  {t('dash2.xhs.btn_editor')}
                 </Button>
                 <Button size="sm" onClick={() => nav('/platform-hub?tab=ideas')}>
-                  💡 AI 选题思路库
+                  {t('dash2.xhs.btn_ideas')}
                 </Button>
                 <Button size="sm" onClick={() => nav('/platform-hub?tab=discover')}>
-                  🔥 爆文搜索 &amp; 评论互动
+                  {t('dash2.xhs.btn_discover')}
                 </Button>
                 <Button size="sm" onClick={() => nav('/platform-hub?tab=image')}>
-                  🖼 生图服务配置
+                  {t('dash2.xhs.btn_image')}
                 </Button>
-                <Button size="sm" onClick={() => nav('/platform-hub?tab=qr')}>
-                  📱 协议扫码登录 &amp; 通道探测
+                <Button size="sm" onClick={() => nav('/user/accounts/xiaohongshu')}>
+                  {t('dash2.xhs.btn_accounts')}
                 </Button>
                 <Button size="sm" onClick={() => nav('/platform-hub?tab=parse')}>
-                  🔍 笔记链接解析 &amp; 发布记录
+                  {t('dash2.xhs.btn_parse')}
                 </Button>
                 <Button size="sm" kind="ghost" onClick={() => nav('/plugins')}>
-                  浏览小红书插件 →
+                  <span style={{ whiteSpace: 'nowrap' }}>{t('dash2.xhs.btn_plugins')}</span>
                 </Button>
               </div>
             </Card>
@@ -464,34 +866,42 @@ export default function Dashboard() {
           <>
             <StatRow>
               <StatTile
-                label={`${activePlatformMeta.name}托管账号`}
+                label={t('dash2.sub.stat_accounts', { name: activePlatformMeta.name })}
                 value={fmtNum(activePlatformMeta.account_count ?? 0)}
-                hint="按租户独立加密存储"
+                hint={t('dash2.sub.stat_accounts_hint')}
               />
               <StatTile
-                label="可用插件"
+                label={t('dash2.sub.stat_plugins')}
                 value={fmtNum(activePlatformMeta.market_plugin_count ?? 0)}
-                hint={`专属插件 ${activePlatformMeta.dedicated_plugin_count ?? 0} 个`}
+                hint={t('dash2.sub.stat_plugins_hint', { n: activePlatformMeta.dedicated_plugin_count ?? 0 })}
               />
               <StatTile
-                label="接入状态"
-                value={activePlatformMeta.status === 'active' ? '已接入' : 'Beta'}
-                hint={`命名空间 ${activePlatformMeta.platform_id}`}
+                label={t('dash2.sub.stat_status')}
+                value={activePlatformMeta.status === 'active' ? t('dash2.matrix.status_active') : t('dash2.matrix.status_beta')}
+                hint={t('dash2.sub.stat_ns', { id: activePlatformMeta.platform_id })}
               />
             </StatRow>
             <Card
-              title={`${activePlatformMeta.icon} ${activePlatformMeta.name} 工作台快捷入口`}
-              subtitle={activePlatformMeta.description || `${activePlatformMeta.name}独立内容解析、账号登录态检测与专属插件生态`}
+              title={
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span>{t('dash2.sub.wf_title', { icon: activePlatformMeta.icon, name: activePlatformMeta.name })}</span>
+                  <HelpTipPopover
+                    size="sm"
+                    title={t('dash2.sub.wf_help_title', { name: activePlatformMeta.name })}
+                    content={activePlatformMeta.description || t('dash2.sub.wf_help_fallback', { name: activePlatformMeta.name })}
+                  />
+                </span>
+              }
             >
               <div className="hstack" style={{ flexWrap: 'wrap', gap: 8 }}>
                 <Button size="sm" kind="primary" onClick={() => nav('/platform-hub')}>
-                  进入 {activePlatformMeta.name} 工作台
+                  {t('dash2.sub.btn_hub', { name: activePlatformMeta.name })}
                 </Button>
                 <Button size="sm" onClick={() => nav('/plugins')}>
-                  浏览 {activePlatformMeta.name} 专属插件
+                  {t('dash2.sub.btn_plugins', { name: activePlatformMeta.name })}
                 </Button>
-                <Button size="sm" onClick={() => nav('/user/accounts')}>
-                  管理 {activePlatformMeta.name} 托管账号
+                <Button size="sm" onClick={() => nav(`/user/accounts/${encodeURIComponent(activePlatformMeta.platform_id)}`)}>
+                  {t('dash2.sub.btn_accounts', { name: activePlatformMeta.name })}
                 </Button>
               </div>
             </Card>
@@ -501,25 +911,31 @@ export default function Dashboard() {
         {/* 扩展槽子平台：仅展示本平台规划信息与账号/插件入口，绝不显示其他平台 */}
         {activePlatformMeta && !isAllPlatforms && activePlatformMeta.status === 'planned' && (
           <Card
-            title={`${activePlatformMeta.icon} ${activePlatformMeta.name} 平台扩展工作区`}
-            subtitle={`平台标识: ${activePlatformMeta.platform_id} · 已注册事件命名空间与 Cookie 账号隔离槽位`}
+            title={
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span>{t('dash2.planned.title', { icon: activePlatformMeta.icon, name: activePlatformMeta.name })}</span>
+                <HelpTipPopover
+                  size="sm"
+                  title={t('dash2.planned.help_title', { name: activePlatformMeta.name })}
+                  items={[
+                    t('dash2.planned.help_item1', { id: activePlatformMeta.platform_id }),
+                    t('dash2.planned.help_item2', { desc: activePlatformMeta.description ?? '', name: activePlatformMeta.name }),
+                  ]}
+                />
+              </span>
+            }
           >
-            <Stack gap={10}>
-              <div style={{ fontSize: 13, color: 'var(--fg2)', lineHeight: 1.6 }}>
-                {activePlatformMeta.description}。当前处于「{activePlatformMeta.name}」独立上下文：顶栏托管账号、左侧业务导航与插件市场已自动隔离为本平台，绝不串用其他平台账号。
-              </div>
-              <div className="hstack" style={{ flexWrap: 'wrap', gap: 8 }}>
-                <Button size="sm" kind="primary" onClick={() => nav('/platform-hub')}>
-                  打开 {activePlatformMeta.name} 接入指南
-                </Button>
-                <Button size="sm" onClick={() => nav('/plugins')}>
-                  浏览/新建 {activePlatformMeta.name} 插件
-                </Button>
-                <Button size="sm" onClick={() => nav('/user/accounts')}>
-                  导入 {activePlatformMeta.name} 托管账号
-                </Button>
-              </div>
-            </Stack>
+            <div className="hstack" style={{ flexWrap: 'wrap', gap: 8 }}>
+              <Button size="sm" kind="primary" onClick={() => nav('/platform-hub')}>
+                {t('dash2.planned.btn_guide', { name: activePlatformMeta.name })}
+              </Button>
+              <Button size="sm" onClick={() => nav('/plugins')}>
+                {t('dash2.planned.btn_plugins', { name: activePlatformMeta.name })}
+              </Button>
+              <Button size="sm" onClick={() => nav(`/user/accounts/${encodeURIComponent(activePlatformMeta.platform_id)}`)}>
+                {t('dash2.planned.btn_accounts', { name: activePlatformMeta.name })}
+              </Button>
+            </div>
           </Card>
         )}
 
@@ -540,32 +956,36 @@ export default function Dashboard() {
             background: 'linear-gradient(135deg, color-mix(in srgb, var(--accent) 6%, var(--bg2)), var(--bg2))',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', minWidth: 0 }}>
-            <Badge tone="info">新增业务工作台快捷入口</Badge>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
+            <Badge tone="info">{t('dash2.growth.badge')}</Badge>
             <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--fg)' }}>
-              全网评论/弹幕线索获客闭环 &amp; AI 智能外呼回访
+              {t('dash2.growth.title')}
             </span>
-            <span className="hint">关键词线索雷达 → 拟人防封互动 → 主页钩子引流私信 → AI 语音外呼</span>
+            <HelpTipPopover
+              size="sm"
+              title={t('dash2.growth.help_title')}
+              content={t('dash2.growth.help_content')}
+            />
           </div>
           <div className="hstack" style={{ gap: 8 }}>
             <Button size="sm" kind="primary" onClick={() => nav('/plugins/growth.outbound.suite?tab=radar')}>
               <RadarIcon size={14} />
-              <span>线索获客闭环</span>
+              <span>{t('dash2.growth.btn_radar')}</span>
             </Button>
             <Button size="sm" onClick={() => nav('/plugins/growth.outbound.suite?tab=outbound')}>
               <PhoneBotIcon size={14} />
-              <span>AI 外呼中心</span>
+              <span>{t('dash2.growth.btn_outbound')}</span>
             </Button>
           </div>
         </div>
 
-        <StatRow>
+        <div className="grid tight dash-kpi-grid">
         <StatTile
           label={t('dash.stat.online_rooms')}
           value={fmtNum(status.data?.active_rooms ?? 0)}
-          hint={t('dash.stat.max_bound', {
+          hint={t('dash2.dy.rooms_hint', {
             max: status.data?.max_rooms ?? '—',
-            bound: status.data?.bound ? t('common.yes') : t('common.no'),
+            bound: status.data?.bound ? t('dash2.dy.bound') : t('dash2.dy.unbound'),
           })}
         />
         <StatTile label={t('dash.stat.danmaku')} value={fmtNum(totalDanmaku)} hint={t('dash.stat.rooms_total')} />
@@ -573,10 +993,7 @@ export default function Dashboard() {
         <StatTile
           label={t('dash.stat.total_alerts')}
           value={fmtNum(alerts.data?.sent ?? 0)}
-          hint={t('dash.stat.suppressed_errors', {
-            suppressed: alerts.data?.suppressed ?? 0,
-            errors: alerts.data?.errors ?? 0,
-          })}
+          hint={t('dash2.dy.alerts_hint', { sup: alerts.data?.suppressed ?? 0, err: alerts.data?.errors ?? 0 })}
         />
         <StatTile
           label={t('dash.stat.recent_alerts')}
@@ -584,39 +1001,42 @@ export default function Dashboard() {
           hint={t('dash.stat.recent20')}
           delta={null}
         />
+        {isOpsView && (
         <StatTile
           label={t('dash.stat.ready_rate')}
           value={readyPct === null ? '—' : `${readyPct}%`}
           hint={
             sum
-              ? t('dash.stat.ready_breakdown', {
-                  ready: sum.ready ?? 0,
-                  blocked: sum.blocked ?? 0,
-                  probe: sum.probe ?? 0,
-                  derived: sum.derived ?? 0,
-                })
-              : t('dash.stat.features_fail')
+              ? t('dash2.dy.ready_hint', { ready: sum.ready ?? 0, blocked: sum.blocked ?? 0, probe: sum.probe ?? 0 })
+              : featsPending
+                ? t('common.loading')
+                : featsVisibleError
+                  ? t('dash.stat.features_fail')
+                  : '—'
           }
         />
+        )}
         <StatTile
           label={t('dash.stat.ai_runs')}
           value={fmtNum(ai.data?.stats?.runs ?? 0)}
           hint={
             ai.data?.stats
-              ? t('dash.stat.ai_breakdown', {
+              ? t('dash2.dy.ai_hint', {
                   ok: ai.data.stats.ok ?? 0,
-                  failed: ai.data.stats.failed ?? 0,
-                  injection: ai.data.stats.injection_flagged ?? 0,
+                  fail: ai.data.stats.failed ?? 0,
+                  flagged: ai.data.stats.injection_flagged ?? 0,
                 })
               : '—'
           }
         />
+        {isOpsView && (
         <StatTile
           label={t('dash.stat.samples')}
           value={fmtNum(rooms.reduce((a, r) => a + roomStat(r, 'samples'), 0))}
           hint={t('dash.stat.samples_hint')}
         />
-          </StatRow>
+        )}
+          </div>
         </>
         )}
 
@@ -625,10 +1045,14 @@ export default function Dashboard() {
 
       
 
-      {isAdmin && isDouyinScope && (
+      {isOpsView && isDouyinScope && (
       <Card
-        title={t('dash.caps.title')}
-        subtitle={t('dash.caps.subtitle')}
+        title={
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span>{t('dash.caps.title')}</span>
+            <HelpTipPopover size="sm" title={t('dash2.caps.help_title')} content={t('dash.caps.subtitle')} />
+          </span>
+        }
         bodyClass="flat"
       >
         <div style={{ padding: '0 var(--pad-x)' }}>
@@ -639,10 +1063,13 @@ export default function Dashboard() {
           />
         </div>
         <Async
-          loading={feats.loading}
-          error={feats.error}
+          loading={featsPending}
+          error={featsVisibleError}
           data={feats.data}
-          onRetry={feats.reload}
+          onRetry={() => {
+            setFeatsRetried(true)
+            feats.reload()
+          }}
           empty={flatFeatures.length === 0}
           emptyLabel={t('dash.caps.empty')}
         >
@@ -676,14 +1103,13 @@ export default function Dashboard() {
                         <Badge tone={STATUS_TONE[capTab]}>{t(STATUS_LABEL[capTab])}</Badge>
                       </div>
                       {f.desc && <div className="muted hint clamp-2">{f.desc}</div>}
-                      {(f.backend || (f.needs && f.needs.length)) && (
+                      {f.needs && f.needs.length > 0 && (
                         <div
                           className="hint clamp-2"
                           style={{ color: blocked ? 'var(--bad)' : 'var(--fg3)' }}
                         >
                           {blocked ? t('dash.caps.blocked_prefix') : ''}
-                          {(f.needs && f.needs.length ? f.needs.join('；') : '')}
-                          {f.backend ? `${f.needs && f.needs.length ? ' · ' : ''}${f.backend}` : ''}
+                          {f.needs.join(t('dash2.sep'))}
                         </div>
                       )}
                     </div>

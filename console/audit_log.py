@@ -22,14 +22,15 @@ import sqlite3
 import threading
 import time
 from contextvars import ContextVar
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+from .db_paths import console_db_path
 
 audit_recorded_var: ContextVar[bool] = ContextVar('audit_recorded_var', default=False)
 
 logger = logging.getLogger("console.audit_log")
 
-DB_PATH = Path(__file__).resolve().parent / "data" / "console.db"
+DB_PATH = _STARTUP_DB_PATH = console_db_path()
 _DB_LOCK = threading.RLock()
 
 # 敏感字段正则 (脱敏替换)
@@ -41,8 +42,9 @@ _SENSITIVE_KEYS_PATTERN = re.compile(
 
 def _get_conn() -> sqlite3.Connection:
     """获取 SQLite 连接并配置 WAL 模式。"""
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH), timeout=10.0, check_same_thread=False)
+    path = console_db_path() if DB_PATH == _STARTUP_DB_PATH else DB_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=10.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")

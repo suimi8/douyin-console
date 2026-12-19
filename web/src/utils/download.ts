@@ -46,7 +46,7 @@ export function downloadFileToLocal(category: string, filename: string): void {
       return saveBlobResponse(resp, filename)
     })
     .catch((e) => {
-      console.error('[download] download_file 失败:', e)
+      console.error('[download] download_file failed:', e)
     })
 }
 
@@ -62,7 +62,7 @@ export function downloadUrlToLocal(mediaUrl: string, filename: string): void {
       return saveBlobResponse(resp, filename)
     })
     .catch((e) => {
-      console.error('[download] proxy_stream 失败:', e)
+      console.error('[download] proxy_stream failed:', e)
     })
 }
 
@@ -82,6 +82,6 @@ export function exportAuditCsv(params: URLSearchParams): Promise<void> {
       return saveBlobResponse(resp, `audit_logs_${stamp}.csv`)
     })
     .catch((e) => {
-      console.error('[download] 审计导出失败:', e)
+      console.error('[download] audit export failed:', e)
     })
 }

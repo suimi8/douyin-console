@@ -9,6 +9,7 @@ import { useAccount } from '../AccountContext'
 import { t, useLang } from '../i18n'
 import PageSettings from '../components/settings/PageSettings'
 import { toast } from '../components/Toast'
+import { HelpTipPopover } from '../components/HelpTip'
 import {
   Async,
   Badge,
@@ -21,8 +22,6 @@ import {
   Page,
   Row,
   Stack,
-  StatRow,
-  StatTile,
   Tabs,
   ago,
   fmtNum,
@@ -286,15 +285,15 @@ export default function MyContent() {
     manualRefreshRef.current = null
     const tabLabel = t(TABS.find((x) => x.key === kind)?.label ?? 'me.title')
     if (contentQ.error) {
-      toast.error(contentQ.error.message || '刷新失败', { title: `刷新「${tabLabel}」失败` })
+      toast.error(contentQ.error.message || t('opsEx.me.refreshFail'), { title: t('opsEx.me.refreshFailTitle', { tab: tabLabel }) })
     } else if (content) {
       if (content.error) {
-        toast.warn(content.error, { title: `「${tabLabel}」上游返回异常` })
+        toast.warn(content.error, { title: t('opsEx.me.upstreamErrTitle', { tab: tabLabel }) })
       } else if (content.cached) {
-        toast.warn(content.hint || t('me.cached_hint'), { title: `「${tabLabel}」展示本地缓存` })
+        toast.warn(content.hint || t('me.cached_hint'), { title: t('opsEx.me.cachedTitle', { tab: tabLabel }) })
       } else {
         const n = typeof content.count === 'number' ? content.count : (content.items?.length ?? 0)
-        toast.success(`已刷新「${tabLabel}」，共加载 ${n} 条`)
+        toast.success(t('opsEx.me.refreshed', { tab: tabLabel, n }))
       }
     }
   }, [contentQ.loading, contentQ.error, content, kind])
@@ -316,11 +315,18 @@ export default function MyContent() {
 
   if (!accountId) {
     return (
-      <Page title={t('me.title')} desc={t('me.desc')}>
+      <Page
+        title={
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span>{t('me.title')}</span>
+            <HelpTipPopover size="md" title={t('opsEx.me.helpTitle')} content={t('me.desc')} />
+          </span>
+        }
+      >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'flex-start' }}>
           <Empty label={t('me.no_account')} hint={t('me.no_account_hint')} />
           <Button size="sm" kind="primary" onClick={() => nav('/user/accounts')}>
-            前往账号管理
+            {t('opsEx.me.goAccounts')}
           </Button>
         </div>
       </Page>
@@ -329,8 +335,12 @@ export default function MyContent() {
 
   return (
     <Page
-      title={t('me.title')}
-      desc={t('me.desc')}
+      title={
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <span>{t('me.title')}</span>
+          <HelpTipPopover size="md" title={t('opsEx.me.helpTitle')} content={t('me.desc')} />
+        </span>
+      }
       actions={
         <Row gap={8}>
           <PageSettings prefixes={['collection.']} />
@@ -348,8 +358,8 @@ export default function MyContent() {
         </Row>
       }
     >
-      <Stack>
-        <Card title={t('me.identity.title')}>
+      <Stack gap={10}>
+        <div className="card" style={{ padding: '10px 14px' }}>
           <Async loading={idQ.loading} error={idQ.error} data={idQ.data} onRetry={idQ.reload}>
             {(d) => {
               const p = d.profile
@@ -373,77 +383,122 @@ export default function MyContent() {
               }
               const collect = d.collect_count ?? p.collect_count
               const watchlater = d.watchlater_count ?? p.watchlater_count
+              const metrics = [
+                { label: t('me.identity.works'), value: fmtNum(p.aweme_count) },
+                { label: t('me.identity.following'), value: fmtNum(p.following_count) },
+                { label: t('me.identity.followers'), value: fmtNum(p.follower_count) },
+                { label: t('me.identity.collect'), value: fmtNum(collect) },
+                { label: t('me.identity.watchlater'), value: fmtNum(watchlater) },
+              ]
               return (
-                <>
-                  <div className="row" style={{ gap: 12, alignItems: 'center' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: '10px 16px',
+                    }}
+                  >
+                    <div className="row" style={{ gap: 10, alignItems: 'center', minWidth: 0 }}>
+                      <div
+                        style={{
+                          width: 40,
+                          height: 40,
+                          borderRadius: '50%',
+                          overflow: 'hidden',
+                          background: 'var(--bg3)',
+                          flex: '0 0 40px',
+                        }}
+                      >
+                        {p.avatar ? (
+                          <img
+                            src={p.avatar}
+                            alt=""
+                            referrerPolicy="no-referrer"
+                            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                          />
+                        ) : null}
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+                          <span className="clamp-1" style={{ fontWeight: 600, fontSize: 14 }}>
+                            {p.nickname || '—'}
+                          </span>
+                          <Badge tone={d.ok ? 'ok' : 'warn'}>
+                            {activeAccount?.label || d.account_id || accountId}
+                          </Badge>
+                        </div>
+                        <div className="hint" style={{ fontSize: 11.5 }}>
+                          {t('me.identity.uid')}: <Mono>{p.uid || '—'}</Mono>
+                        </div>
+                      </div>
+                    </div>
                     <div
                       style={{
-                        width: 56,
-                        height: 56,
-                        borderRadius: '50%',
-                        overflow: 'hidden',
-                        background: 'var(--bg3)',
-                        flex: '0 0 56px',
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        gap: '6px 14px',
                       }}
                     >
-                      {p.avatar ? (
-                        <img
-                          src={p.avatar}
-                          alt=""
-                          referrerPolicy="no-referrer"
-                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                        />
-                      ) : null}
-                    </div>
-                    <div style={{ minWidth: 0 }}>
-                      <div className="clamp-1" style={{ fontWeight: 600, fontSize: 15 }}>
-                        {p.nickname || '—'}
-                      </div>
-                      <div className="hint">
-                        {t('me.identity.uid')}: <Mono>{p.uid || '—'}</Mono>
-                      </div>
-                    </div>
-                    <div style={{ marginLeft: 'auto' }}>
-                      <Badge tone={d.ok ? 'ok' : 'warn'}>
-                        {activeAccount?.label || d.account_id || accountId}
-                      </Badge>
+                      {metrics.map((m) => (
+                        <div
+                          key={m.label}
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 1,
+                            minWidth: 52,
+                          }}
+                        >
+                          <span className="muted" style={{ fontSize: 11 }}>{m.label}</span>
+                          <strong style={{ fontSize: 15, fontVariantNumeric: 'tabular-nums', lineHeight: 1.2 }}>
+                            {m.value}
+                          </strong>
+                        </div>
+                      ))}
                     </div>
                   </div>
-                  <StatRow>
-                    <StatTile label={t('me.identity.works')} value={fmtNum(p.aweme_count)} />
-                    <StatTile label={t('me.identity.following')} value={fmtNum(p.following_count)} />
-                    <StatTile label={t('me.identity.followers')} value={fmtNum(p.follower_count)} />
-                    <StatTile label={t('me.identity.collect')} value={fmtNum(collect)} />
-                    <StatTile label={t('me.identity.watchlater')} value={fmtNum(watchlater)} />
-                  </StatRow>
                   {d.status_code !== undefined && d.status_code !== 0 ? (
                     <div className="hint">
                       {t('me.status.code', { code: d.status_code })}
                       {d.status_msg ? ` · ${d.status_msg}` : ''}
                     </div>
                   ) : null}
-                </>
+                </div>
               )
             }}
           </Async>
-        </Card>
+        </div>
 
-        <Tabs tabs={tabs} active={kind} onChange={(k) => setKind(k as MeKind)} />
-
-        <Card
-          title={t(TABS.find((x) => x.key === kind)?.label ?? 'me.title')}
-          subtitle={t('me.count', { n: content?.count ?? tabCounts[kind] ?? 0 })}
-          actions={
-            <Button
-              size="sm"
-              kind="ghost"
-              busy={contentQ.loading}
-              onClick={() => refreshContent(false)}
-            >
-              {t('me.btn.refresh')}
-            </Button>
-          }
-        >
+        <Card>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+              marginBottom: 10,
+            }}
+          >
+            <Tabs tabs={tabs} active={kind} onChange={(k) => setKind(k as MeKind)} />
+            <div className="row" style={{ gap: 8 }}>
+              <span className="muted hint">
+                {t('me.count', { n: content?.count ?? tabCounts[kind] ?? 0 })}
+              </span>
+              <Button
+                size="sm"
+                kind="ghost"
+                busy={contentQ.loading}
+                onClick={() => refreshContent(false)}
+              >
+                {t('me.btn.refresh')}
+              </Button>
+            </div>
+          </div>
           <Async
             loading={contentQ.loading}
             error={contentQ.error}
@@ -480,7 +535,7 @@ export default function MyContent() {
               const errorNotice = upstreamErr ? (
                 <div className="errbox" role="alert">
                   <div className="errbox-hd">
-                    <strong>上游接口返回异常</strong>
+                    <strong>{t('opsEx.me.upstreamErr')}</strong>
                     <Row gap={6}>
                       <Button
                         size="sm"
@@ -488,7 +543,7 @@ export default function MyContent() {
                         busy={contentQ.loading}
                         onClick={() => refreshContent(false)}
                       >
-                        重试
+                        {t('opsEx.me.retry')}
                       </Button>
                       <Button
                         size="sm"

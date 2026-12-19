@@ -1,5 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { usePermissions } from './usePermissions'
+import { HelpTipPopover } from '../components/HelpTip'
+import { t, useLang } from '../i18n'
 
 const PREVIEW_STORAGE_KEY = 'ui.adminPreviewSimple'
 
@@ -103,7 +105,7 @@ export function SimpleUserOnly(props: { children: React.ReactNode }) {
   return <>{props.children}</>
 }
 
-/** 极简操作指引卡片：仅在极简用户视图下显示，用一句大白话告诉普通用户这一步做什么 */
+/** 极简操作指引入口：面向所有等级用户与管理员统一展示紧凑的醒目感叹号说明按钮，点击悬浮窗查看完整教程与快捷操作 */
 export function SimpleGuideBox(props: {
   step?: number
   title?: string
@@ -111,27 +113,30 @@ export function SimpleGuideBox(props: {
   tip?: string
   action?: React.ReactNode
 }) {
-  const { isSimpleMode } = useViewMode()
-  if (!isSimpleMode) return null
+  useLang()
   const bodyText = props.summary || props.tip || ''
+  if (!bodyText && !props.action) return null
+
+  const rawTitle = props.title?.trim() || ''
+  const hasStepPrefix = /^(?:\u7b2c|step\s*\d)/i.test(rawTitle)
+  const popoverTitle =
+    props.step != null && !hasStepPrefix
+      ? (rawTitle
+        ? t('shell.guide.stepWithTitle', { step: props.step, title: rawTitle })
+        : t('shell.guide.stepDefault', { step: props.step }))
+      : rawTitle || (props.step != null ? t('shell.guide.stepGuide', { step: props.step }) : t('shell.help.defaultTitle'))
+  const triggerLabel =
+    rawTitle || (props.step != null ? t('shell.guide.stepGuide', { step: props.step }) : t('shell.help.defaultTitle'))
+
   return (
-    <div className="simple-guide-box">
-      <div className="simple-guide-text">
-        <span className="simple-guide-icon" aria-hidden="true">💡</span>
-        <div>
-          {props.step != null && (
-            <strong className="simple-guide-title">第 {props.step} 步 · </strong>
-          )}
-          {props.title && (
-            <strong className="simple-guide-title">
-              {props.title}
-              {bodyText ? '：' : ''}
-            </strong>
-          )}
-          {bodyText && <span>{bodyText}</span>}
-        </div>
-      </div>
-      {props.action && <div className="simple-guide-action">{props.action}</div>}
+    <div className="simple-guide-inline">
+      <HelpTipPopover
+        size="sm"
+        label={triggerLabel}
+        title={popoverTitle}
+        content={bodyText || undefined}
+        action={props.action}
+      />
     </div>
   )
 }

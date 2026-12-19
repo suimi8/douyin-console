@@ -17,7 +17,7 @@ import {
   Textarea,
   Toggle,
 } from './ui'
-import { t } from '../i18n'
+import { t, useLang } from '../i18n'
 
 /**
  * ==================================================================
@@ -134,8 +134,8 @@ const GATE_DEFS: GateDef[] = [
   },
   {
     key: 'im.allow_protocol_send',
-    label: 'im.allow_protocol_send（纯协议发信授权）',
-    src: '设置项 im.allow_protocol_send（必须显式开启，部分账号可能触发会话 KICK）',
+    labelKey: 'outb.send.protoLabel',
+    srcKey: 'outb.send.protoSrc',
     blockOnTrue: false,
   },
   {
@@ -165,6 +165,7 @@ export default function SendGatePanel(props: {
   conversation: ImConvRow | null
   onGatesChanged?: () => void
 }) {
+  useLang()
   const [text, setText] = useState('')
   const [armed, setArmed] = useState(false)
   const [gateConfirm, setGateConfirm] = useState<null | 'open' | 'close'>(null)
@@ -200,20 +201,20 @@ export default function SendGatePanel(props: {
       const bad = (r.results ?? []).filter((it) => it.ok === false)
       if (bad.length > 0) {
         const detail = bad
-          .map((b) => [b.path || b.key, b.error || '更新失败'].filter(Boolean).join(': '))
-          .join('；')
-        throw new Error(detail || '更新发送闸门失败')
+          .map((b) => [b.path || b.key, b.error || t('outb.send.updateFailed')].filter(Boolean).join(': '))
+          .join('; ')
+        throw new Error(detail || t('outb.send.gateUpdateFailed'))
       }
       toast.success(
         open
-          ? '已开启私信真实发送五道闸门（含 im.allow_protocol_send）'
-          : '已恢复安全默认（关闭协议外发授权并开启急停保护）',
-        { title: '发送闸门已更新' },
+          ? t('outb.send.gateOpenedToast')
+          : t('outb.send.gateClosedToast'),
+        { title: t('outb.send.gateUpdatedTitle') },
       )
       return r
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e || '更新发送闸门失败')
-      toast.error(msg, { title: '发送闸门更新失败' })
+      const msg = e instanceof Error ? e.message : String(e || t('outb.send.gateUpdateFailed'))
+      toast.error(msg, { title: t('outb.send.gateFailedTitle') })
       throw e
     }
   })
@@ -235,13 +236,13 @@ export default function SendGatePanel(props: {
         })
         if (!args.dryRun && r?.sent) {
           const viaMap: Record<string, string> = {
-            browser_web_ui: '官方浏览器通道',
-            desktop: '桌面 IM 通道',
-            cdp: 'CDP 通道',
-            http: '协议通道',
+            browser_web_ui: t('outb.send.viaBrowser'),
+            desktop: t('outb.send.viaDesktop'),
+            cdp: t('outb.send.viaCdp'),
+            http: t('outb.send.viaHttp'),
           }
           const via = r.transport ? viaMap[r.transport] || r.transport : ''
-          toast.success(via ? `私信已通过${via}真实发出` : '私信已真实发出')
+          toast.success(via ? t('outb.send.sentViaToast', { via }) : t('outb.send.sentToast'))
         }
         return r
       } catch (e: unknown) {
@@ -253,8 +254,8 @@ export default function SendGatePanel(props: {
           const reason = (typeof d?.reason === 'string' && d.reason.trim() ? clean(d.reason) : '')
             || (typeof d?.error === 'string' && d.error.trim() ? clean(d.error) : '')
             || (e instanceof ApiError && e.errors.length ? e.errors.map((s) => clean(String(s ?? ''))).filter(Boolean).join(' · ') : '')
-            || (e instanceof Error ? clean(e.message) : '发送失败')
-          toast.error(reason, { title: '私信发送未成功' })
+            || (e instanceof Error ? clean(e.message) : t('outb.send.sendFailed'))
+          toast.error(reason, { title: t('outb.send.sendFailedTitle') })
         }
         throw e
       }
@@ -316,15 +317,15 @@ export default function SendGatePanel(props: {
                 }}
               >
                 <div>
-                  <strong>当前真实发信通道：</strong>
+                  <strong>{t('outb.send.activeChannel')}</strong>
                   <span>{d.transport_status.active_label}</span>
                 </div>
                 <Badge tone={d.transport_status.active_transport === 'protocol_only' ? 'warn' : 'ok'}>
                   {d.transport_status.active_transport === 'browser_web_ui'
-                    ? '防 KICK 浏览器通道已就绪'
+                    ? t('outb.send.browserReady')
                     : d.transport_status.active_transport === 'desktop'
-                      ? '零 KICK 桌面通道已就绪'
-                      : '纯协议兜底'}
+                      ? t('outb.send.desktopReady')
+                      : t('outb.send.protocolFallback')}
                 </Badge>
               </div>
             )}
@@ -407,7 +408,7 @@ export default function SendGatePanel(props: {
                     {t('im.send.gotoSettings')}
                   </Link>
                   <span className="muted hint">
-                    需要五道闸门同时放行：security.allow_write=true · im.kill_switch=false · im.mode≠draft · im.allow_protocol_send=true · im.require_human_confirm=false
+                    {t('outb.send.fiveGatesHint')}
                   </span>
                 </div>
                 {gatePatch.error && <ErrorBox error={gatePatch.error} />}
@@ -654,13 +655,11 @@ export default function SendGatePanel(props: {
         body={
           <div className="stack-sm">
             <div>
-              将同步设置 <code>security.allow_write=true</code>、<code>im.kill_switch=false</code>、
-              <code>im.mode=auto_whitelist</code>、<code>im.allow_protocol_send=true</code> 与{' '}
-              <code>im.require_human_confirm=false</code>。
+              {t('outb.send.confirmOpenBody')}
             </div>
             <div className="muted">{t('im.send.confirmNote')}</div>
             <div className="im-confirm-risk">
-              ⚠️ 风险提示：抖音 Web 纯协议发信在部分账号/会话上可能触发风控 KICK 掉线，建议先小量测试；可随时点击「恢复安全默认」一键重新锁定。
+              {t('outb.send.confirmOpenRisk')}
             </div>
           </div>
         }
@@ -681,8 +680,7 @@ export default function SendGatePanel(props: {
         busy={gatePatch.busy}
         body={
           <div>
-            将关闭 <code>im.allow_protocol_send</code>、重新开启 <code>im.kill_switch</code>、把{' '}
-            <code>im.mode</code> 设回 <code>draft</code> 并开启人工确认 —— 之后只能演练预览，不会真实发出。
+            {t('outb.send.confirmCloseBody')}
           </div>
         }
         onConfirm={() => {

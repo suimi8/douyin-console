@@ -112,7 +112,8 @@ class AdminBatchResetQuotaIn(BaseModel):
 @router.post("/api/auth/login")
 def auth_login(b: AuthLoginIn, request: Request) -> Dict[str, Any]:
     """SaaS 租户用户登录。"""
-    from ..user_auth import authenticate_user, create_user_token
+    from ..user_auth import (authenticate_user, create_user_token,
+                             is_seed_or_initial_admin_password)
     from ..audit_log import record_audit
     from ..login_guard import (check_locked, is_default_seed_password,
                                record_fail, record_success)
@@ -166,9 +167,8 @@ def auth_login(b: AuthLoginIn, request: Request) -> Dict[str, Any]:
         "token": token,
         "user": u,
     }
-    # P1-1: 播种默认口令仅提示不阻断 —— 现网 admin/admin123456 仍在用,
-    # 强制改密会锁死本人; 这里给前端一个提醒信号并留审计痕迹。
-    if is_default_seed_password(b.username):
+    # 首启密码不再使用硬编码默认值；未配置时由 user_auth 生成并保存随机密码。
+    if is_default_seed_password(b.username) or is_seed_or_initial_admin_password(b.username, b.password):
         resp["password_warning"] = True
         record_audit(
             user_id=u["id"],

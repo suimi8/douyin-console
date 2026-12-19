@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, useAction } from '../api'
-import { t } from '../i18n'
+import { t, useLang } from '../i18n'
 import { useWaitSeconds } from '../lib/useWaitSeconds'
 import {
   Badge,
@@ -117,6 +117,7 @@ export default function ReportTaskForm(props: {
   /** 分析成功后回传 (请求的任务, 请求的格式, 后端结果)。 */
   onDone: (task: string, format: ReportFormat, res: AnalyzeResult) => void
 }) {
+  useLang()
   const usable = props.tasks.filter((t) => t.available)
   const [task, setTask] = useState('')
   const [format, setFormat] = useState<ReportFormat>('markdown')
@@ -135,7 +136,7 @@ export default function ReportTaskForm(props: {
 
   const analyze = useAction((body: Record<string, unknown>) =>
     api.post<AnalyzeResult>('/api/ai/analyze', body).then((r) => {
-      assertOk(r, 'AI 分析')
+      assertOk(r, t('opsEx.rt.actAnalyze'))
       return r
     }),
   )
@@ -143,7 +144,7 @@ export default function ReportTaskForm(props: {
 
   const schedule = useAction((enabled: boolean) =>
     api.post<SchedulerStatus>('/api/ai/schedule', { enabled }).then((r) => {
-      assertOk(r, '切换定时分析')
+      assertOk(r, t('opsEx.rt.actToggle'))
       return r
     }),
   )
@@ -225,7 +226,7 @@ export default function ReportTaskForm(props: {
               ))}
             </Row>
             <div className="muted hint" style={{ marginTop: 6 }}>
-              决定前端用哪种渲染器展示这份报告
+              {t('opsEx.rt.fmtHint')}
             </div>
           </div>
           <div style={{ flex: '1 1 320px', minWidth: 0 }}>
@@ -287,19 +288,19 @@ export default function ReportTaskForm(props: {
                 })
             }}
           >
-            {analyze.busy ? `分析中… 已等待 ${waited}s` : '开始分析'}
+            {analyze.busy ? t('opsEx.rt.analyzingWait', { s: waited }) : t('opsEx.rt.startAnalyze')}
           </Button>
           <Button
             size="sm"
             onClick={analyze.clear}
             disabled={!analyze.busy && !analyze.error}
           >
-            清除错误
+            {t('opsEx.rt.clearErr')}
           </Button>
         </div>
         {analyze.busy ? (
           <div className="muted hint" style={{ marginTop: 5, flex: '1 1 100%' }}>
-            正在采集上下文并调用 LLM, 可能要几十秒; 结果缓存命中时很快返回。
+            {t('opsEx.rt.runningHint')}
           </div>
         ) : null}
       </div>
@@ -307,31 +308,32 @@ export default function ReportTaskForm(props: {
       {analyze.error ? <ErrorBox error={analyze.error} onRetry={analyze.clear} /> : null}
       {analyze.result ? (
         <div className="muted hint" style={{ marginTop: 6 }}>
-          {analyze.result.from_cache ? '命中缓存' : '新调用'} · 模型{' '}
-          {analyze.result.model || '未知'} · 耗时 {fmtMs(analyze.result.elapsed_ms ?? null)} · 落库批次{' '}
-          {analyze.result.report_id || '未返回'} (三种格式各存一行, 详情要按行 id 查)
+          {analyze.result.from_cache ? t('opsEx.rt.cacheHit') : t('opsEx.rt.newCall')} · {t('opsEx.rt.modelPrefix')}{' '}
+          {analyze.result.model || t('opsEx.rt.unknown')} · {t('opsEx.rt.elapsedPrefix')} {fmtMs(analyze.result.elapsed_ms ?? null)} · {t('opsEx.rt.batchPrefix')}{' '}
+          {analyze.result.report_id || t('opsEx.rt.notReturned')} {t('opsEx.rt.batchNote')}
         </div>
       ) : null}
 
       <hr style={{ margin: '14px 0 10px', border: 0, borderTop: '1px solid var(--line)' }} />
 
       <div className="muted" style={{ fontSize: 12.5, marginBottom: 4 }}>
-        定时自动分析
-        {!props.schedulerLoaded ? ' · 状态加载中…' : ''}
-        {props.scheduler ? '' : ' · 后端未返回调度器状态'}
+        {t('opsEx.rt.schedTitle')}
+        {!props.schedulerLoaded ? t('opsEx.rt.schedLoading') : ''}
+        {props.scheduler ? '' : t('opsEx.rt.schedNone')}
       </div>
       <Toggle
         checked={schedEnabled}
         disabled={schedule.busy || !props.scheduler}
-        label={schedEnabled ? '已开启' : '已关闭'}
+        label={schedEnabled ? t('opsEx.rt.schedOn') : t('opsEx.rt.schedOff')}
         hint={
           props.scheduler
-            ? `每 ${props.scheduler.config?.interval_min ?? '—'} 分钟跑一次 ${
-                taskLabel(props.scheduler.config?.task ?? 'full')
-              } / ${fmtLabel(props.scheduler.config?.output_format ?? 'markdown')} · 窗口 ${
-                props.scheduler.config?.minutes ?? '—'
-              } 分钟`
-            : '后端没有调度器, 无法切换 (ai_scheduler 未初始化)'
+            ? t('opsEx.rt.schedDesc', {
+                interval: props.scheduler.config?.interval_min ?? '—',
+                task: taskLabel(props.scheduler.config?.task ?? 'full'),
+                fmt: fmtLabel(props.scheduler.config?.output_format ?? 'markdown'),
+                min: props.scheduler.config?.minutes ?? '—',
+              })
+            : t('opsEx.rt.schedUninit')
         }
         onChange={(v) => {
           void schedule.run(v).then((r) => {
@@ -341,10 +343,13 @@ export default function ReportTaskForm(props: {
       />
       {props.scheduler ? (
         <div className="muted hint" style={{ marginTop: 4 }}>
-          调度器 {props.scheduler.running ? '运行中' : '已停止'} · 累计执行{' '}
-          {props.scheduler.runs ?? 0} 次 · 上次 {fmtTime(props.scheduler.last_run ?? null)}
+          {t('opsEx.rt.schedMeta', {
+            state: props.scheduler.running ? t('opsEx.rt.schedRunning') : t('opsEx.rt.schedStopped'),
+            runs: props.scheduler.runs ?? 0,
+            last: fmtTime(props.scheduler.last_run ?? null),
+          })}
           {props.scheduler.last_error ? (
-            <span style={{ color: 'var(--bad)' }}> · 上次错误: {props.scheduler.last_error}</span>
+            <span style={{ color: 'var(--bad)' }}>{t('opsEx.rt.schedLastErr', { err: props.scheduler.last_error })}</span>
           ) : null}
         </div>
       ) : null}

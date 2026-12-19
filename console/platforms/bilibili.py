@@ -41,6 +41,7 @@ BILIBILI_SPEC = PlatformSpec(
 BILIBILI_API_VIEW = "https://api.bilibili.com/x/web-interface/view"
 BILIBILI_API_LIVE_INFO = "https://api.live.bilibili.com/room/v1/Room/get_info"
 BILIBILI_API_NAV = "https://api.bilibili.com/x/web-interface/nav"
+BILIBILI_API_CARD = "https://api.bilibili.com/x/web-interface/card"
 
 _PINNED_API_HOSTS = ("api.bilibili.com", "api.live.bilibili.com")
 _ALLOWED_REDIRECT_DOMAINS = ("b23.tv", "bili2233.cn", "bilibili.com")
@@ -505,14 +506,47 @@ class BilibiliClient:
         vip_label = str((vip_label_obj or {}).get("text") or "")
 
         if logged_in:
+            uid = str(data.get("mid") or "").strip()
+            desc = ""
+            follower_count: Optional[int] = None
+            following_count: Optional[int] = None
+            if uid:
+                try:
+                    card_payload, card_err = self._get_json(BILIBILI_API_CARD, params={"mid": uid})
+                    if not card_err and isinstance(card_payload, dict) and card_payload.get("code") == 0:
+                        card_data = card_payload.get("data") if isinstance(card_payload.get("data"), dict) else {}
+                        card_obj = card_data.get("card") if isinstance(card_data.get("card"), dict) else {}
+                        desc = str(card_obj.get("sign") or "").strip()
+                        raw_followers = card_data.get("follower")
+                        if raw_followers in (None, ""):
+                            raw_followers = card_obj.get("fans")
+                        if raw_followers not in (None, "") and not isinstance(raw_followers, bool):
+                            try:
+                                follower_count = max(0, int(raw_followers))
+                            except (TypeError, ValueError):
+                                follower_count = None
+                        raw_following = card_obj.get("attention")
+                        if raw_following not in (None, "") and not isinstance(raw_following, bool):
+                            try:
+                                following_count = max(0, int(raw_following))
+                            except (TypeError, ValueError):
+                                following_count = None
+                except Exception:  # noqa: BLE001
+                    pass
             return {
                 "ok": True,
                 "platform": "bilibili",
                 "logged_in": True,
-                "uid": str(data.get("mid") or ""),
+                "uid": uid,
                 "nickname": str(data.get("uname") or ""),
                 "avatar": str(data.get("face") or ""),
                 "vip_label": vip_label,
+                "desc": desc,
+                "signature": desc,
+                "followers": follower_count,
+                "follower_count": follower_count,
+                "following": following_count,
+                "following_count": following_count,
                 "message": "登录有效",
             }
 

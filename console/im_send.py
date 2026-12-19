@@ -105,8 +105,8 @@ def _lookup_peer_meta(account_id: str, cid: str, peer_uid: str) -> Tuple[str, st
     """从本地 SQLite im_conversations 反查对方 peer_sec_uid 与 nickname（只读兜底）。"""
     try:
         import sqlite3
-        from pathlib import Path
-        db_path = Path(__file__).resolve().parent / "data" / "console.db"
+        from .db_paths import console_db_path
+        db_path = console_db_path()
         if not db_path.is_file():
             return "", ""
         conn = sqlite3.connect(str(db_path), timeout=2.0)

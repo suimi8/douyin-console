@@ -1,12 +1,16 @@
 import DanmakuPlayer from '../components/DanmakuPlayer'
 import SliderVerifyModal from '../components/SliderVerifyModal'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ApiError, api } from '../api'
 import { useAccount } from '../AccountContext'
 import { useAuth, triggerQuotaRefresh } from '../AuthContext'
+import { usePageActive } from '../app/PageActivityContext'
+import { sendPublishHandoff } from '../lib/handoffStore'
+import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
 import { downloadFileToLocal } from '../utils/download'
 import AiAnalyzeButton from '../components/AiAnalyzeButton'
+import HelpTipPopover from '../components/HelpTip'
 import ImageGallery from '../components/ImageGallery'
 import {
   StepStageBanner,
@@ -17,8 +21,8 @@ import {
 import { fmtStat, statMetaDictOf, statTitle } from '../lib/statFormat'
 import { csvEscapeCell } from '../lib/csv'
 import { safeExternalUrl } from '../lib/safeUrl'
-import { t , useLang } from '../i18n'
-import { useViewMode, SimpleGuideBox } from '../hooks/useViewMode'
+import { getLocaleTag, t, useLang } from '../i18n'
+import { useViewMode } from '../hooks/useViewMode'
 import {
   Async,
   Badge,
@@ -113,6 +117,11 @@ interface Aweme {
   play_error_reason?: string
   cover?: string
   duration?: number
+  video_width?: number
+  video_height?: number
+  width?: number
+  height?: number
+  video?: { width?: number; height?: number }
   images?: string[]
   image_items?: ImageItem[]
   music?: { title?: string; author?: string; duration?: number; play_url?: string }
@@ -374,10 +383,33 @@ export default function Parse() {
   const isUnlimitedQuota = user?.quota_daily_limit === -1 || isAdminUser
   const quotaLimit = user?.quota_daily_limit ?? 20
   const quotaUsed = user?.quota_daily_used ?? 0
-  const [raw, setRaw] = useState('')
+  const parseDraftKey = 'parse.form'
+  const initParseDraft = useMemo(
+    () => readSessionDraft<{ raw?: string; mode?: 'single' | 'batch' }>(user?.id, parseDraftKey, {}),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
+  const [raw, setRaw] = useState(initParseDraft.raw ?? '')
   // 3 步顺序解析向导：提交链接并解析 → 媒体预览与下载 → 评论提取与归档。
   const [sec, setSec] = useState<ParseStep>('parse')
-  const [mode, setMode] = useState<'single' | 'batch'>('single')
+  const [mode, setMode] = useState<'single' | 'batch'>(initParseDraft.mode === 'batch' ? 'batch' : 'single')
+  const draftOwnerRef = useRef<string | undefined>(user?.id)
+  const skipDraftWriteRef = useRef(false)
+  useEffect(() => {
+    if (draftOwnerRef.current === user?.id) return
+    draftOwnerRef.current = user?.id
+    skipDraftWriteRef.current = true
+    const next = readSessionDraft<{ raw?: string; mode?: 'single' | 'batch' }>(user?.id, parseDraftKey, {})
+    setRaw(next.raw ?? '')
+    setMode(next.mode === 'batch' ? 'batch' : 'single')
+  }, [user?.id])
+  useEffect(() => {
+    if (skipDraftWriteRef.current) {
+      skipDraftWriteRef.current = false
+      return
+    }
+    writeSessionDraft(user?.id, parseDraftKey, { raw, mode })
+  }, [user?.id, raw, mode])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<ApiError | null>(null)
   const [sliderOpen, setSliderOpen] = useState(false)
@@ -864,26 +896,30 @@ export default function Parse() {
   }, [accountId, clearAll])
 
   // 从「内容发现」点「解析」跳过来时，location.state 带 aweme_id，自动解析一次。
+  const pageActive = usePageActive()
   const loc = useLocation()
+  const navigate = useNavigate()
   const autoRef = useRef('')
   useEffect(() => {
+    if (!pageActive) return
     const id = (loc.state as { aweme_id?: string } | null)?.aweme_id
     if (!id || autoRef.current === String(id)) return
     autoRef.current = String(id)
     setRaw(String(id))
     void runParse(String(id))
-  }, [loc.state, runParse])
+  }, [loc.state, runParse, pageActive])
 
   // 私信卡片深链: /#/parse?itemId=xxx (兼容 aweme_id=)。keep-alive 页面常驻,
   // 靠 autoRef 防重复 —— 同一 id 只跑一次, 参数变化(换 id)时重新触发, 置空不动。
   const [sp] = useSearchParams()
   const qId = (sp.get('itemId') || sp.get('aweme_id') || '').trim()
   useEffect(() => {
+    if (!pageActive) return
     if (!qId || autoRef.current === qId) return
     autoRef.current = qId
     setRaw(qId)
     void runParse(qId)
-  }, [qId, runParse])
+  }, [qId, runParse, pageActive])
 
   const aw = result?.data
   const isImage = result?.type === 'image' || isImageAweme(aw)
@@ -915,6 +951,13 @@ export default function Parse() {
       has_play_url: !!aw.play_url,
     }
   }, [aw, isImage])
+
+  const aiFieldNames = useMemo<string[]>(() => {
+    if (!aiDigest) return []
+    return Object.entries(aiDigest)
+      .filter(([, v]) => v !== undefined && v !== null && v !== '')
+      .map(([k]) => k)
+  }, [aiDigest])
 
   // 可下载直链表格的行; kind 按行名映射: 视频→video、封面→cover、音频→audio、图片→images。
   const dlRows: DlRow[] = []
@@ -1081,7 +1124,7 @@ export default function Parse() {
   /** 导出当前作品已提取评论为 UTF-8 BOM CSV，方便本地归档。 */
   const exportCommentsCsv = useCallback(() => {
     if (!cmt || cmt.id !== currentId || !cmt.items.length) return
-    const head = ['cid', '用户昵称', '评论内容', '发布时间', '点赞数', '回复数']
+    const head = ['cid', t('opsEx.parse.csvUser'), t('opsEx.parse.csvContent'), t('opsEx.parse.csvTime'), t('opsEx.parse.csvLikes'), t('opsEx.parse.csvReplies')]
     const lines = [head.map(csvEscapeCell).join(',')]
     for (const item of cmt.items) {
       lines.push(
@@ -1128,69 +1171,69 @@ export default function Parse() {
       return [
         {
           id: 'parse',
-          title: '粘贴链接',
-          desc: '复制抖音视频或图文分享链接，点击一键解析',
+          title: t('opsEx.parse.s1SimpleTitle'),
+          desc: t('opsEx.parse.s1SimpleDesc'),
           done: Boolean(result || batch),
-          badge: result ? '已解析' : batch ? '已完成' : '待粘贴',
+          badge: result ? t('opsEx.parse.badgeParsed') : batch ? t('opsEx.parse.badgeDone') : t('opsEx.parse.badgePaste'),
         },
         {
           id: 'detail',
-          title: '预览内容与保存',
-          desc: '在线观看无水印视频或图文，一键保存到电脑',
+          title: t('opsEx.parse.s2SimpleTitle'),
+          desc: t('opsEx.parse.s2SimpleDesc'),
           done: Boolean(aw || batch),
-          lockReason: '请先在第 1 步粘贴抖音链接并点击解析',
+          lockReason: t('opsEx.parse.s2SimpleLock'),
           badge: aw
             ? isImage
-              ? `图文 ${aw.images?.length || 0} 张`
-              : '可保存'
+              ? t('opsEx.parse.badgeImgs', { n: aw.images?.length || 0 })
+              : t('opsEx.parse.badgeSaveable')
             : batch
-              ? `${batch.ok ?? 0} 条成功`
+              ? t('opsEx.parse.badgeBatchOk', { n: batch.ok ?? 0 })
               : undefined,
         },
         {
           id: 'comment',
-          title: '查看评论',
-          desc: '查看热门评论，一键导出为表格保存',
+          title: t('opsEx.parse.s3SimpleTitle'),
+          desc: t('opsEx.parse.s3SimpleDesc'),
           unlocked: Boolean(result || batch),
           done: Boolean(cmt),
-          lockReason: '请先在第 1 步完成解析后再查看评论',
-          badge: cmtMatched ? `${cmt?.items.length ?? 0} 条` : cmtBusy ? '加载中…' : undefined,
+          lockReason: t('opsEx.parse.s3SimpleLock'),
+          badge: cmtMatched ? t('opsEx.parse.badgeItems', { n: cmt?.items.length ?? 0 }) : cmtBusy ? t('opsEx.parse.badgeLoading') : undefined,
         },
       ]
     }
     return [
       {
         id: 'parse',
-        title: '提交链接并解析',
-        desc: '粘贴单条或多条抖音视频/图文分享链接，提取源数据',
+        title: t('opsEx.parse.s1ProTitle'),
+        desc: t('opsEx.parse.s1ProDesc'),
         done: Boolean(result || batch),
-        badge: result ? '已解析' : batch ? '批量完成' : '待输入',
+        badge: result ? t('opsEx.parse.badgeParsed') : batch ? t('opsEx.parse.badgeBatchDone') : t('opsEx.parse.badgeInput'),
       },
       {
         id: 'detail',
-        title: '媒体预览与下载',
-        desc: '无水印视频播放或图文画廊、复制文案与本地落盘下载',
+        title: t('opsEx.parse.s2ProTitle'),
+        desc: t('opsEx.parse.s2ProDesc'),
         done: Boolean(aw || batch),
-        lockReason: '请先在第 1 步提交抖音视频或图文链接并完成解析',
+        lockReason: t('opsEx.parse.s2ProLock'),
         badge: aw
           ? isImage
-            ? `图文 ${aw.images?.length || 0} 张`
-            : '视频就绪'
+            ? t('opsEx.parse.badgeImgs', { n: aw.images?.length || 0 })
+            : t('opsEx.parse.badgeVideoReady')
           : batch
-            ? `${batch.ok ?? 0} 条成功`
+            ? t('opsEx.parse.badgeBatchOk', { n: batch.ok ?? 0 })
             : undefined,
       },
       {
         id: 'comment',
-        title: '评论提取与归档',
-        desc: '查看热评、每 30 秒自动增量补拉与一键归档导出',
+        title: t('opsEx.parse.s3ProTitle'),
+        desc: t('opsEx.parse.s3ProDesc'),
         unlocked: Boolean(result || batch),
         done: Boolean(cmt),
-        lockReason: '请先在第 1 步完成视频解析后再提取评论',
-        badge: cmtMatched ? `${cmt?.items.length ?? 0} 条` : cmtBusy ? '拉取中…' : undefined,
+        lockReason: t('opsEx.parse.s3ProLock'),
+        badge: cmtMatched ? t('opsEx.parse.badgeItems', { n: cmt?.items.length ?? 0 }) : cmtBusy ? t('opsEx.parse.badgeFetching') : undefined,
       },
     ]
-  }, [showDetails, result, batch, aw, isImage, cmt, currentId, cmtBusy])
+  }, [lang, showDetails, result, batch, aw, isImage, cmt, currentId, cmtBusy])
 
   return (
     <Page
@@ -1199,7 +1242,7 @@ export default function Parse() {
       >
       <Stack>
         <StepWizardBar
-          title="视频 / 图文解析流程"
+          title={t('opsEx.parse.wizTitle')}
           steps={wizardSteps}
           activeId={sec}
           onChange={handleStepChange}
@@ -1209,34 +1252,42 @@ export default function Parse() {
       <div className="wiz-panel-stage">
       <StepStageBanner
         stepNumber={1}
-        title={showDetails ? '提交链接并解析' : '粘贴抖音链接'}
+        title={showDetails ? t('opsEx.parse.s1ProTitle') : t('opsEx.parse.stage1Simple')}
         subtitle={
           showDetails
-            ? '支持抖音分享文案、短链、网页链接或纯数字作品 ID；单条解析成功后将自动进入媒体预览'
-            : '直接粘贴抖音分享链接或分享文案，点击解析即可提取无水印视频或图文'
+            ? t('opsEx.parse.stage1ProSub')
+            : t('opsEx.parse.stage1SimpleSub')
         }
         actions={
           result || batch ? (
             <Button size="sm" kind="ghost" onClick={clearAll}>
-              清空并重新输入
+              {t('opsEx.parse.clearReinput')}
             </Button>
           ) : undefined
         }
       />
-      {!showDetails && (
-        <SimpleGuideBox
-          title="第 1 步怎么用"
-          tip="在抖音点击「分享 → 复制链接」，粘贴到下方输入框，点击「解析」即可自动获取无水印视频或图片（每行一条还支持批量解析）。"
-        />
-      )}
       <Card
-        title={t('parse.card.title')}
+        title={
+          <span className="parse-card-title-row">
+            <span>{t('parse.card.title')}</span>
+            <HelpTipPopover
+              size="sm"
+              title={t('parse.howto')}
+              items={[
+                t('parse.howto.1'),
+                lang === 'en'
+                  ? 'Comments load automatically after parsing, 20 by default; while the Comments tab is open, brand-new comments are merged in every 30s — use "Load More" up to 100'
+                  : t('opsEx.parse.cmtAutoTip'),
+                t('parse.howto.3'),
+                t('parse.howto.4'),
+              ]}
+            />
+          </span>
+        }
         subtitle={
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
             <span>
-              {isBatchInput
-                ? t('parse.card.sub.batch', { n: BATCH_LIMIT })
-                : t('parse.card.sub.single')}
+              {isBatchInput ? t('opsEx.parse.batchModeHint', { max: BATCH_LIMIT }) : t('opsEx.parse.singleOrBatch')}
             </span>
             {!isAuthenticated ? (
               <span style={{
@@ -1250,8 +1301,8 @@ export default function Parse() {
                 color: (guestStatus?.remaining ?? 30) > 0 ? '#6366f1' : '#ef4444',
                 fontWeight: 700
               }}>
-                <span>🎁 游客体验模式 · 今日剩余 {guestStatus?.remaining ?? 30} / {guestStatus?.limit ?? 30} 次</span>
-                <a href="/login" style={{ color: '#4f46e5', marginLeft: 4, textDecoration: 'underline' }}>登录解锁</a>
+                <span>{t('opsEx.parse.guestBar', { rem: guestStatus?.remaining ?? 30, lim: guestStatus?.limit ?? 30 })}</span>
+                <a href="/login" style={{ color: '#4f46e5', marginLeft: 4, textDecoration: 'underline' }}>{t('opsEx.parse.loginUnlock')}</a>
               </span>
             ) : (<span style={{
               display: 'inline-flex',
@@ -1264,7 +1315,7 @@ export default function Parse() {
               color: isUnlimitedQuota ? '#10b981' : (quotaUsed >= quotaLimit ? '#ef4444' : '#2563eb'),
               fontWeight: 700
             }}>
-              ⚡ 今日解析配额: {isUnlimitedQuota ? '无限制' : `${quotaUsed} / ${quotaLimit} 次`}
+              {t('opsEx.parse.quotaBar', { val: isUnlimitedQuota ? t('opsEx.parse.unlimited') : t('opsEx.parse.quotaCount', { used: quotaUsed, lim: quotaLimit }) })}
             </span>)}
           </div>
         }
@@ -1278,7 +1329,7 @@ export default function Parse() {
                   ? count > BATCH_LIMIT
                     ? t('parse.field.hint.batchCap', { n: count, max: BATCH_LIMIT })
                     : t('parse.field.hint.batch', { n: count })
-                  : t('parse.field.hint.single')
+                  : undefined
               }
             >
               <div className="scroll" style={{ maxHeight: 200 }}>
@@ -1330,14 +1381,14 @@ export default function Parse() {
           }}>
             <div>
               <div style={{ fontWeight: 700, fontSize: 14, color: '#ef4444' }}>
-                ⚠️ 游客免费体验已达上限
+                {t('opsEx.parse.guestLimitTitle')}
               </div>
               <div style={{ fontSize: 13, color: 'var(--fg2)', marginTop: 4 }}>
-                {error.message || `今日免费试用已达上限（${guestStatus?.limit ?? 30}次）！请登录或注册账号以解锁无限额度。`}
+                {error.message || t('opsEx.parse.guestLimitMsg', { lim: guestStatus?.limit ?? 30 })}
               </div>
             </div>
-            <Button kind="primary" size="sm" onClick={() => window.location.href = '/login'}>
-              立即登录 / 注册
+            <Button kind="primary" size="sm" onClick={() => navigate('/login')}>
+              {t('opsEx.parse.loginRegister')}
             </Button>
           </div>
         )}
@@ -1346,10 +1397,10 @@ export default function Parse() {
             <Async loading={false} error={error} data={null} onRetry={() => void runParse(raw)}>
               {() => null}
             </Async>
-            {/verify|风控|403|2046|1066/i.test(String(error.message || error.detail || '')) && (
+            {/verify|\u98ce\u63a7|403|2046|1066/i.test(String(error.message || error.detail || '')) && (
               <div style={{ marginTop: 8 }}>
                 <Button kind="primary" size="sm" onClick={() => setSliderOpen(true)}>
-                  🧩 手动过滑块验证并重试
+                  {t('opsEx.parse.sliderRetry')}
                 </Button>
               </div>
             )}
@@ -1427,7 +1478,7 @@ export default function Parse() {
                 {
                   key: 'author',
                   label: t('parse.batch.col.author'),
-                  width: 130,
+                  width: 116,
                   clip: 12,
                   shrink: true,
                   render: (r) => <span>{r.aweme?.author?.nickname || '—'}</span>,
@@ -1435,7 +1486,7 @@ export default function Parse() {
                 {
                   key: 'state',
                   label: t('parse.batch.col.state'),
-                  width: 250,
+                  width: 180,
                   shrink: true,
                   render: (r) =>
                     r.ok ? (
@@ -1462,31 +1513,12 @@ export default function Parse() {
         </>
       ) : null}
 
-      {showDetails && !aw && !batch && !busy && !error ? (
-        <Card title={t('parse.howto')}>
-          <ol className="muted hint" style={{ margin: 0, paddingLeft: 20, lineHeight: 1.9 }}>
-            <li>{t('parse.howto.1')}</li>
-            <li>
-              {lang === 'en'
-                ? 'Comments load automatically after parsing, 20 by default; while the Comments tab is open, brand-new comments are merged in every 30s — use "Load More" up to 100'
-                : '评论随解析自动加载，默认取 20 条；评论页打开时每 30 秒自动增量补拉新评论（不与已有内容重复），可「加载更多」到 100 条'}
-            </li>
-            <li>{t('parse.howto.3')}</li>
-            <li>{t('parse.howto.4')}</li>
-          </ol>
-        </Card>
-      ) : null}
-
       <StepWizardFooter
         steps={wizardSteps}
         activeId={sec}
         onChange={handleStepChange}
-        pendingHint="在上方输入抖音视频或图文链接后点击「解析」，解析完成自动解锁下一步"
-        readyHint={
-          result
-            ? '单条作品解析完成，可进入第 2 步预览媒体与下载'
-            : `批量解析完成（成功 ${batch?.ok ?? 0} 条），点击列表行或进入第 2 步预览`
-        }
+        pendingHint={t('opsEx.parse.pendInput')}
+        readyHint={result ? t('opsEx.parse.readyParsed') : t('opsEx.parse.readyBatch', { n: batch?.ok ?? 0 })}
       />
       </div>
       )}
@@ -1495,33 +1527,49 @@ export default function Parse() {
       <div className="wiz-panel-stage">
       <StepStageBanner
         stepNumber={2}
-        title={showDetails ? '媒体预览与下载' : '预览内容与保存到本地'}
+        title={showDetails ? t('opsEx.parse.s2ProTitle') : t('opsEx.parse.stage2Simple')}
         subtitle={
           showDetails
             ? (aw
-                ? `当前作品：${aw.author?.nickname || '未知作者'} · aweme_id ${aw.aweme_id}`
-                : '查看解析后的无水印视频或图文画廊，复制文案/直链并一键下载到本地')
+                ? t('opsEx.parse.curWorkPro', { author: aw.author?.nickname || t('opsEx.parse.unknownAuthor'), id: aw.aweme_id })
+                : t('opsEx.parse.stage2ProSub'))
             : (aw
-                ? `当前作品：${aw.author?.nickname || '抖音创作者'}`
-                : '预览无水印视频或图文内容，点击按钮一键保存到电脑')
+                ? t('opsEx.parse.curWorkSimple', { author: aw.author?.nickname || t('opsEx.parse.dyCreator') })
+                : t('opsEx.parse.stage2SimpleSub'))
         }
         actions={
           <Row gap={6}>
-            {aw?.desc ? <CopyButton text={aw.desc} label="复制文案" /> : null}
+            {aw?.desc ? <CopyButton text={aw.desc} label={t('opsEx.parse.copyCaption')} /> : null}
+            {isAuthenticated && user?.id && aw?.desc ? (
+              <Button
+                size="sm"
+                kind="primary"
+                onClick={() => {
+                  const rawDesc = String(aw.desc || '').trim()
+                  const extractedTags = Array.from(rawDesc.matchAll(/#([^\s#]{1,24})/g)).map((m) => m[1])
+                  const cleanTitle = rawDesc.replace(/#[^\s#]+/g, '').trim().slice(0, 48)
+                  sendPublishHandoff({
+                    ownerId: String(user.id),
+                    platform: 'douyin',
+                    sourceLabel: t('opsEx.parse.handoffSrc'),
+                    title: cleanTitle || aw.author?.nickname || t('opsEx.parse.handoffFallback'),
+                    desc: rawDesc,
+                    tags: extractedTags.slice(0, 8),
+                  })
+                  navigate('/content?tab=publish')
+                }}
+              >
+                {t('opsEx.parse.bringToPublish')}
+              </Button>
+            ) : null}
             {batch && (batch.results?.filter((r) => r.ok).length || 0) > 1 ? (
               <Button size="sm" kind="ghost" onClick={() => setSec('parse')}>
-                切换批量作品
+                {t('opsEx.parse.switchBatch')}
               </Button>
             ) : null}
           </Row>
         }
       />
-      {!showDetails && (
-        <SimpleGuideBox
-          title="第 2 步怎么保存"
-          tip="点击右上角「下载媒体」即可把无水印视频或图片直接保存到电脑；想要连同封面、背景音乐一起打包保存，点击「下载全部」。"
-        />
-      )}
       {!aw ? (
         <Card title={t('parse.detail.emptyTitle')}>
           <Empty label={t('parse.detail.emptyLabel')} hint={t('parse.detail.emptyHint')} />
@@ -1532,7 +1580,7 @@ export default function Parse() {
         <>
           <Card
             title={isImage ? t('parse.detail.image') : t('parse.detail.video')}
-            subtitle={showDetails ? `aweme_id ${aw.aweme_id}` : (aw.author?.nickname ? `作者：${aw.author.nickname}` : undefined)}
+            subtitle={showDetails ? `aweme_id ${aw.aweme_id}` : (aw.author?.nickname ? t('opsEx.parse.authorPrefix', { name: aw.author.nickname }) : undefined)}
             actions={
               <Row gap={8}>
                 {showDetails && !isImage && aw.play_url ? (
@@ -1562,26 +1610,38 @@ export default function Parse() {
                 >
                   {t('parse.btn.downloadAll')}
                 </Button>
-                {/* AI 入口（P2-07）：显式点击才发请求；视频 / 图文文案在组件内差异化 */}
-                <AiAnalyzeButton
-                  scene={isImage ? 'image_text' : 'video'}
-                  awemeId={aw.aweme_id}
-                  digest={aiDigest}
-                />
+                {/* AI 入口（P2-07）：显式点击才发请求；外发白名单与计费说明收进 HelpTipPopover */}
+                <div className="parse-ai-action-wrap">
+                  <div className="parse-ai-btn-host">
+                    <AiAnalyzeButton
+                      scene={isImage ? 'image_text' : 'video'}
+                      awemeId={aw.aweme_id}
+                      digest={aiDigest}
+                    />
+                  </div>
+                  <HelpTipPopover
+                    size="sm"
+                    title={t('opsEx.parse.aiScopeTitle')}
+                    style={{ marginTop: 4 }}
+                    items={[
+                      t('opsEx.parse.aiScope1'),
+                      aiFieldNames.length
+                        ? t('opsEx.parse.aiScope2', { n: aiFieldNames.length, fields: aiFieldNames.join(', ') })
+                        : t('opsEx.parse.aiScope2Fallback'),
+                      t('opsEx.parse.aiScope3'),
+                    ]}
+                  />
+                </div>
               </Row>
             }
           >
             <div
-              className="parse-detail-grid"
-              style={{
-                gridTemplateColumns: isImage
-                  ? 'minmax(0, 1.25fr) minmax(320px, 0.75fr)'
-                  : commentsDrawerOpen
-                    ? 'minmax(460px, 1.35fr) 350px minmax(300px, 1fr)'
-                    : 'minmax(500px, 1.4fr) minmax(320px, 1fr)',
-                gap: 16,
-                alignItems: 'start',
-              }}
+              className={`parse-detail-grid${!isImage && commentsDrawerOpen ? ' has-comments' : ''}`}
+              style={
+                isImage
+                  ? { gridTemplateColumns: 'minmax(0, 1.25fr) minmax(min(100%, 300px), 0.75fr)' }
+                  : undefined
+              }
             >
               {/* 视觉区（P1-11）：视频态只有 <video poster> 一个视觉区域；
                   封面 <img> 仅出现在图文分支或 Failed 占位。 */}
@@ -1636,12 +1696,14 @@ export default function Parse() {
                     key={playNonce}
                     src={playUrl}
                     poster={aw.cover}
-                    title={aw.desc || '视频解析播放'}
-                    onClose={handlePlayError}
+                    title={aw.desc || t('opsEx.parse.videoFallbackTitle')}
+                    onError={handlePlayError}
                     comments={chronologicalDanmaku}
                     onToggleComments={() => setCommentsDrawerOpen((v) => !v)}
                     commentsCount={cmt?.total || aw.statistics?.comment_count || 0}
                     isCommentsOpen={commentsDrawerOpen}
+                    aspectWidth={aw.video_width ?? aw.video?.width ?? aw.width}
+                    aspectHeight={aw.video_height ?? aw.video?.height ?? aw.height}
                   />
                 )}
               </div>
@@ -1674,7 +1736,7 @@ export default function Parse() {
                   >
                     <div style={{ fontWeight: 700, fontSize: 14, display: 'flex', alignItems: 'center', gap: 6 }}>
                       <span>💬</span>
-                      <span>全部评论</span>
+                      <span>{t('opsEx.parse.allComments')}</span>
                       <span style={{ fontSize: 12, color: 'var(--fg3)', fontWeight: 'normal' }}>
                         ({cmt?.items?.length || 0} / {cmt?.total || aw.statistics?.comment_count || 0})
                       </span>
@@ -1690,7 +1752,7 @@ export default function Parse() {
                         fontSize: 16,
                         padding: '2px 6px',
                       }}
-                      title="收起评论抽屉"
+                      title={t('opsEx.parse.collapseDrawer')}
                     >
                       ✕
                     </button>
@@ -1717,7 +1779,7 @@ export default function Parse() {
                   >
                     {(cmt?.items || []).length === 0 ? (
                       <div style={{ padding: '40px 0', textAlign: 'center', color: 'var(--fg3)', fontSize: 13 }}>
-                        {cmtBusy ? '正在加载评论…' : '暂无评论或正在获取中'}
+                        {cmtBusy ? t('opsEx.parse.cmtLoading') : t('opsEx.parse.cmtEmpty')}
                       </div>
                     ) : (
                       (cmt?.items || []).map((c: any, i: number) => (
@@ -1733,10 +1795,10 @@ export default function Parse() {
                         >
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
                             <span style={{ fontWeight: 600, color: 'var(--fg)' }}>
-                              {typeof c.user === 'string' ? c.user : (c.user as any)?.nickname || '抖音网友'}
+                              {typeof c.user === 'string' ? c.user : (c.user as any)?.nickname || t('opsEx.parse.dyUser')}
                             </span>
                             <span style={{ fontSize: 11, color: 'var(--fg3)' }}>
-                              {c.create_time ? new Date(c.create_time * 1000).toLocaleDateString() : ''}
+                              {c.create_time ? new Date(c.create_time * 1000).toLocaleDateString(getLocaleTag()) : ''}
                             </span>
                           </div>
                           <div style={{ color: 'var(--fg)', lineHeight: 1.4, wordBreak: 'break-word' }}>
@@ -1751,7 +1813,7 @@ export default function Parse() {
                     )}
                     {cmtBusy && (
                       <div style={{ textAlign: 'center', padding: '10px 0', fontSize: 12, color: 'var(--primary)' }}>
-                        ⏳ 正在加载更多评论...
+                        {t('opsEx.parse.loadingMoreCmt')}
                       </div>
                     )}
                     {!cmtBusy && cmt?.hasMore && (
@@ -1763,12 +1825,12 @@ export default function Parse() {
                           if (currentId) void loadComments(currentId, Math.min((cmt?.limit || 20) + 20, COMMENT_MAX), false)
                         }}
                       >
-                        ⬇ 下拉或点击加载更多
+                        {t('opsEx.parse.loadMoreCmt')}
                       </button>
                     )}
                     {!cmt?.hasMore && (cmt?.items || []).length > 0 && (
                       <div style={{ textAlign: 'center', padding: '6px 0', fontSize: 11, color: 'var(--fg3)' }}>
-                        已显示全部获取到的评论
+                        {t('opsEx.parse.allCmtShown')}
                       </div>
                     )}
                   </div>
@@ -1854,7 +1916,7 @@ export default function Parse() {
                 empty={t('parse.dl.empty')}
                 rowKey={(r) => r.key}
                 columns={[
-                  { key: 'name', label: t('parse.dl.col.type'), width: 130, shrink: true },
+                  { key: 'name', label: t('parse.dl.col.type'), width: 112, shrink: true },
                   {
                     key: 'url',
                     label: t('parse.dl.col.url'),
@@ -1869,13 +1931,13 @@ export default function Parse() {
                   {
                     key: 'act',
                     label: '',
-                    width: 230,
+                    width: 184,
                     shrink: true,
                     render: (r) => {
                       const st = rowDl[r.key]
                       const safeRowUrl = safeExternalUrl(r.url)
                       return (
-                        <Row gap={6}>
+                        <Row gap={4}>
                           <CopyButton text={r.url} label={t('parse.btn.copy')} />
                           {safeRowUrl && (
                             <a
@@ -1904,7 +1966,7 @@ export default function Parse() {
                   {
                     key: 'dl',
                     label: t('parse.dl.col.result'),
-                    width: 250,
+                    width: 190,
                     render: (r) => {
                       const st = rowDl[r.key]
                       if (!st) return <span className="muted hint">—</span>
@@ -1922,7 +1984,7 @@ export default function Parse() {
                       return (
                         <div className="row" style={{ gap: 6, alignItems: 'center' }}>
                           <span style={{ fontSize: 12, color: 'var(--ok)', fontWeight: 600 }} title={st.path || st.file || ''}>
-                            ✓ 已保存到本地 · {fmtBytes(st.bytes)}
+                            {t('opsEx.parse.savedLocal', { size: fmtBytes(st.bytes) })}
                           </span>
                           {st.file ? (
                             <button
@@ -1930,9 +1992,9 @@ export default function Parse() {
                               className="btn btn-ghost btn-sm"
                               style={{ fontSize: 11, padding: '1px 6px' }}
                               onClick={() => downloadFileToLocal('parse', st.file || '')}
-                              title="再次下载到电脑本地 (Downloads 目录)"
+                              title={t('opsEx.parse.redownloadTip')}
                             >
-                              再次下载
+                              {t('opsEx.parse.redownload')}
                             </button>
                           ) : null}
                         </div>
@@ -1943,11 +2005,9 @@ export default function Parse() {
               />
             </div>
             ) : dlRows.length > 0 ? (
-            <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--line)' }}>
-              <div className="muted hint" style={{ marginBottom: 8 }}>
-                按需单独保存素材：
-              </div>
+            <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--line)' }}>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <span className="muted hint">{t('opsEx.parse.singleSave')}</span>
                 {dlRows.map((r) => {
                   const st = rowDl[r.key]
                   return (
@@ -1959,7 +2019,7 @@ export default function Parse() {
                         disabled={!currentId || !!st?.busy}
                         onClick={() => void runRowDownload(r, currentId)}
                       >
-                        ⬇ 保存{r.name}
+                        {t('opsEx.parse.saveItem', { name: r.name })}
                       </Button>
                       {st?.file ? (
                         <span style={{ fontSize: 11.5, color: 'var(--ok)', fontWeight: 600 }}>
@@ -1967,7 +2027,7 @@ export default function Parse() {
                         </span>
                       ) : st?.error ? (
                         <span style={{ fontSize: 11.5, color: 'var(--bad)' }} title={st.error}>
-                          保存失败
+                          {t('opsEx.parse.saveFail')}
                         </span>
                       ) : null}
                     </div>
@@ -2016,11 +2076,11 @@ export default function Parse() {
             </Card>
             ) : (
             <Card
-              title="已保存到本地"
-              subtitle={`共 ${dl.files?.length || 0} 个文件 · ${fmtBytes(dl.total_bytes)}`}
+              title={t('opsEx.parse.savedCardTitle')}
+              subtitle={t('opsEx.parse.savedCardSub', { n: dl.files?.length || 0, size: fmtBytes(dl.total_bytes) })}
             >
               <div className="muted hint" style={{ marginBottom: 8 }}>
-                文件已自动触发浏览器下载，可在电脑的「下载」文件夹查看。
+                {t('opsEx.parse.savedHint')}
               </div>
               <div style={{ display: 'grid', gap: 6 }}>
                 {(dl.files || []).map((f, i) => (
@@ -2038,7 +2098,7 @@ export default function Parse() {
                           kind="ghost"
                           onClick={() => downloadFileToLocal('parse', f.file || '')}
                         >
-                          再次下载
+                          {t('opsEx.parse.redownload')}
                         </Button>
                       ) : null}
                     </div>
@@ -2068,8 +2128,8 @@ export default function Parse() {
         steps={wizardSteps}
         activeId={sec}
         onChange={handleStepChange}
-        pendingHint="请先在第 1 步完成视频或图文解析以解锁媒体预览与下载"
-        readyHint="媒体预览与下载已就绪，可继续进入第 3 步查看评论与归档"
+        pendingHint={t('opsEx.parse.pendParse')}
+        readyHint={t('opsEx.parse.readyPreview')}
       />
       </div>
       )}
@@ -2078,30 +2138,24 @@ export default function Parse() {
       <div className="wiz-panel-stage">
       <StepStageBanner
         stepNumber={3}
-        title={showDetails ? '评论提取与归档' : '查看热门评论'}
+        title={showDetails ? t('opsEx.parse.s3ProTitle') : t('opsEx.parse.stage3Simple')}
         subtitle={
           showDetails
             ? (cmt && cmt.id === currentId
-                ? `已提取 ${cmt.items.length} 条评论（抓取总量 ${cmt.total} 条），停留本页每 30 秒自动增量补拉`
-                : '解析完成后自动拉取作品热评，支持加载更多与 CSV 归档导出')
+                ? t('opsEx.parse.stage3ProLoaded', { n: cmt.items.length, total: cmt.total })
+                : t('opsEx.parse.stage3ProEmpty'))
             : (cmt && cmt.id === currentId
-                ? `已加载 ${cmt.items.length} 条热门评论，可随时导出表格保存`
-                : '自动整理作品热门评论，支持加载更多与导出保存')
+                ? t('opsEx.parse.stage3SimpleLoaded', { n: cmt.items.length })
+                : t('opsEx.parse.stage3SimpleEmpty'))
         }
         actions={
           cmt && cmt.id === currentId && cmt.items.length > 0 ? (
             <Button size="sm" kind="ghost" onClick={exportCommentsCsv}>
-              导出评论 CSV
+              {t('opsEx.parse.exportCsv')}
             </Button>
           ) : undefined
         }
       />
-      {!showDetails && (
-        <SimpleGuideBox
-          title="第 3 步怎么用"
-          tip="下方展示该作品的热门评论；点「加载更多」可查看更多条数，点右上角「导出评论 CSV」即可用 Excel 打开保存。"
-        />
-      )}
       {!aw ? (
         <Card title={t('parse.cmt.emptyTitle')}>
           <Empty label={t('parse.cmt.emptyLabel')} hint={t('parse.cmt.emptyHint')} />
@@ -2216,11 +2270,11 @@ export default function Parse() {
         steps={wizardSteps}
         activeId={sec}
         onChange={handleStepChange}
-        pendingHint={cmtBusy ? '正在自动提取评论数据，请稍候…' : '点击上方「重新加载」提取该作品评论'}
-        readyHint={`评论已就绪（共 ${cmt?.items.length ?? 0} 条），可导出归档或开始下一条解析`}
+        pendingHint={cmtBusy ? t('opsEx.parse.cmtBusyHint') : t('opsEx.parse.pendCmt')}
+        readyHint={t('opsEx.parse.readyCmt', { n: cmt?.items.length ?? 0 })}
         finishAction={
           <Button size="sm" kind="primary" onClick={() => setSec('parse')}>
-            解析新链接 →
+            {t('opsEx.parse.parseNew')}
           </Button>
         }
       />
@@ -2232,8 +2286,8 @@ export default function Parse() {
         onClose={() => setSliderOpen(false)}
         onSuccess={() => void runParse(raw)}
         scene="parse"
-        title="抖音作品解析安全验证 (手动过滑块)"
-        hint="拖动滑块完成拼图，验证通过后将自动重新发起解析"
+        title={t('opsEx.parse.sliderTitle')}
+        hint={t('opsEx.parse.sliderHint')}
       />
     </Page>
   )

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Async, Badge, Empty, Input, ago } from './ui'
-import { t } from '../i18n'
+import { t, useLang } from '../i18n'
 
 /**
  * 会话行 = console/store.py 的 im_conversations 表原始行 (SELECT c.*)。
@@ -71,7 +71,7 @@ export function convTitle(c: ImConvRow, selfUid?: string): string {
   const n = (c.nickname ?? '').trim()
   if (n) return n
   if (Number(c.conv_type) === 2) {
-    return `群聊 ${c.conversation_short_id || c.conversation_id || ''}`.trim()
+    return t('opsEx.conv.groupPrefix', { id: String(c.conversation_short_id || c.conversation_id || '') }).trim()
   }
   const ids = parseConvId(c.conversation_id, selfUid)
   // 0:1:<self>:<self> 是账号和自己/系统会话，显示 uid 只会让人误以为是陌生人。
@@ -164,6 +164,7 @@ export default function ConversationList(props: {
   onTogglePin?: (c: ImConvRow, pinned: boolean) => void
   onDelete?: (c: ImConvRow) => void
 }) {
+  useLang()
   const rows = props.conversations
 
   // R6+ 缺陷修复: 本库有空闲会话时, /conversations 接口临时失败不应把快照列表

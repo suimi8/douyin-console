@@ -17,7 +17,7 @@ import {
   Toggle,
   ago,
 } from './ui'
-import { t } from '../i18n'
+import { t, useLang } from '../i18n'
 
 interface AutoCfg {
   enabled?: boolean
@@ -82,6 +82,7 @@ interface DryResp {
 }
 
 export default function AutoReplyPanel(props: { accountId: string }) {
+  useLang()
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
   const isUnderVip2 = !isAdmin && (user?.vip_level ?? 0) < 2
@@ -183,7 +184,7 @@ export default function AutoReplyPanel(props: { accountId: string }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ fontSize: 16 }}>🤖</span>
             <span style={{ fontSize: 13, color: '#7c3aed', fontWeight: 600 }}>
-              【VIP2 机构工作室专属特权】智能私信机器人与自动互动为 VIP2 专业机构工作室（及企业版）专属特权。
+              {t('opsEx.autoReply.vipOnly')}
             </span>
           </div>
           <button
@@ -199,7 +200,7 @@ export default function AutoReplyPanel(props: { accountId: string }) {
               cursor: 'pointer',
             }}
           >
-            升级会员解锁
+            {t('opsEx.autoReply.upgrade')}
           </button>
         </div>
       )}

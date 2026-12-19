@@ -3,8 +3,14 @@
 // 这里统一抽成人可读的 message + errors[], 页面不要自己再解析一遍。
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { usePageActive } from './app/PageActivityContext'
+import { clearBackgroundTasks } from './lib/backgroundTaskStore'
 import { isStale } from './lib/querySeq'
+import {
+  DEFAULT_RESUME_DEBOUNCE_MS,
+  shouldPollQuery,
+  shouldTriggerResumeFetch,
+} from './lib/queryPollGuard'
 import {
   getServerPublicKey,
   clearServerPublicKeyCache,
@@ -13,6 +19,71 @@ import {
   decryptResponse,
 } from './lib/crypto'
 import { getDeviceFingerprint } from './lib/fingerprint'
+import { getLang, getLocaleTag, t } from './i18n'
+
+const HAS_CJK_RE = /[\u4e00-\u9fff]/
+
+const ERROR_CODE_I18N_KEY: Record<string, string> = {
+  PAT_SCOPE_DENIED: 'apiErr.code.PAT_SCOPE_DENIED',
+  PAT_ENDPOINT_FORBIDDEN: 'apiErr.code.PAT_ENDPOINT_FORBIDDEN',
+  ADMIN_REQUIRED: 'apiErr.code.ADMIN_REQUIRED',
+  AUTH_REQUIRED: 'apiErr.code.AUTH_REQUIRED',
+  ACCOUNT_FORBIDDEN: 'apiErr.code.ACCOUNT_FORBIDDEN',
+  ACCOUNT_SCOPE_UNAVAILABLE: 'apiErr.code.ACCOUNT_SCOPE_UNAVAILABLE',
+  ZERO_TRUST_UNCLASSIFIED: 'apiErr.code.ZERO_TRUST_UNCLASSIFIED',
+  FEATURE_LOCKED: 'apiErr.code.FEATURE_LOCKED',
+  FEATURE_LOCKED_BATCH_SCRAPE: 'apiErr.code.FEATURE_LOCKED_BATCH_SCRAPE',
+  FEATURE_LOCKED_EXPORT_CSV: 'apiErr.code.FEATURE_LOCKED_EXPORT_CSV',
+  FEATURE_LOCKED_LIVE_RECORD: 'apiErr.code.FEATURE_LOCKED_LIVE_RECORD',
+  FEATURE_LOCKED_LIVE_MONITOR: 'apiErr.code.FEATURE_LOCKED_LIVE_MONITOR',
+  FEATURE_LOCKED_IM_BOT: 'apiErr.code.FEATURE_LOCKED_IM_BOT',
+  QUOTA_EXCEEDED: 'apiErr.code.QUOTA_EXCEEDED',
+  TOKEN_EXPIRED: 'apiErr.code.TOKEN_EXPIRED',
+  UNAUTHORIZED: 'apiErr.code.UNAUTHORIZED',
+  FORBIDDEN: 'apiErr.code.FORBIDDEN',
+  RATE_LIMITED: 'apiErr.code.RATE_LIMITED',
+  RATE_LIMIT: 'apiErr.code.RATE_LIMITED',
+  ACCOUNT_OFFLINE: 'apiErr.code.ACCOUNT_OFFLINE',
+  CRYPTO_KEY_MISMATCH: 'apiErr.code.CRYPTO_KEY_MISMATCH',
+  NOT_FOUND: 'apiErr.code.NOT_FOUND',
+}
+
+const ERROR_MSG_PATTERNS: ReadonlyArray<[RegExp, string]> = [
+  [/不支持使用\s*PAT|PAT.*仅限管理员/i, 'apiErr.code.PAT_ENDPOINT_FORBIDDEN'],
+  [/仅对系统管理员开放|仅限管理员|需要管理员权限/, 'apiErr.code.ADMIN_REQUIRED'],
+  [/批量采集.*VIP|VIP.*批量采集/, 'apiErr.code.FEATURE_LOCKED_BATCH_SCRAPE'],
+  [/导出.*VIP|VIP.*导出/, 'apiErr.code.FEATURE_LOCKED_EXPORT_CSV'],
+  [/录像.*VIP|VIP.*录像/, 'apiErr.code.FEATURE_LOCKED_LIVE_RECORD'],
+  [/直播监控.*VIP|实时弹幕.*VIP/, 'apiErr.code.FEATURE_LOCKED_LIVE_MONITOR'],
+  [/私信机器人.*VIP|自动互动.*VIP/, 'apiErr.code.FEATURE_LOCKED_IM_BOT'],
+  [/暂未对您当前的会员等级开放|请升级会员|会员专属特权/, 'apiErr.code.FEATURE_LOCKED'],
+  [/额度已用尽|配额已用尽|超出.*上限|额度不足|次数已用完/, 'apiErr.code.QUOTA_EXCEEDED'],
+  [/登录会话已失效|登录已过期|会话已过期|令牌已过期|token\s*已过期/i, 'apiErr.code.TOKEN_EXPIRED'],
+  [/未登录|请先登录|需要登录/, 'apiErr.code.AUTH_REQUIRED'],
+  [/用户名或密码错误|密码错误|账号或密码/, 'apiErr.msg.invalidCredentials'],
+  [/账号已被禁用|账号已冻结|用户已被禁用/, 'apiErr.msg.accountDisabled'],
+  [/账号已离线|登录态已失效|登录态失效|Cookie\s*已失效|cookie\s*无效/i, 'apiErr.msg.cookieExpired'],
+  [/无权操作其他租户/, 'apiErr.code.ACCOUNT_FORBIDDEN'],
+  [/无权访问|权限不足|没有权限/, 'apiErr.code.FORBIDDEN'],
+  [/访问太频繁|请求过于频繁|操作过于频繁|触发限流|超出.*rate_limit/i, 'apiErr.code.RATE_LIMITED'],
+  [/非对称加密握手失败|响应解密失败|解密失败/, 'apiErr.code.CRYPTO_KEY_MISMATCH'],
+  [/验证码|滑块校验|人机验证/, 'apiErr.msg.captchaRequired'],
+  [/风控|反爬|拦截/, 'apiErr.msg.riskControl'],
+  [/用户不存在/, 'apiErr.msg.userNotFound'],
+  [/用户名已存在|用户已存在/, 'apiErr.msg.userExists'],
+  [/托管账号不存在|账号不存在|请先选择账号|未选择账号/, 'apiErr.msg.accountNotFound'],
+  [/未绑定.*账号.*反代|0\s*账号.*反代|无可用账号/, 'apiErr.msg.noAiAccount'],
+  [/未开播|直播已结束|直播间不存在/, 'apiErr.msg.roomOffline'],
+  [/文件过大|超出大小限制|超过最大/, 'apiErr.msg.fileTooLarge'],
+  [/不支持的文件|文件格式不支持|不支持该格式/, 'apiErr.msg.unsupportedFile'],
+  [/参数错误|参数无效|缺少必填|格式不正确/, 'apiErr.msg.invalidParam'],
+  [/已存在|重复提交|请勿重复/, 'apiErr.msg.duplicateResource'],
+  [/不存在|未找到|找不到/, 'apiErr.code.NOT_FOUND'],
+  [/响应超时|请求超时|连接超时/, 'apiErr.timeout'],
+  [/网络异常|连接失败|无法连接/, 'apiErr.network'],
+  [/服务暂不可用|服务不可用/, 'apiErr.msg.serviceUnavailable'],
+  [/内部错误|服务器错误/, 'apiErr.msg.serverError'],
+]
 
 export type ErrorKind =
   | 'network'
@@ -24,10 +95,92 @@ export type ErrorKind =
   | 'blocked'
   | 'server'
 
+const PAT_SCOPE_EXTRACT_RE = /(?:权限域|scope)\s*[:：]\s*([A-Za-z0-9_.:-]+)/i
+const LABELED_ERR_RE = /^(error|detail|message|reason|hint):\s*(.+)$/
+
+function extractErrorCode(detail: unknown): string | undefined {
+  if (!detail || typeof detail !== 'object') return undefined
+  const o = detail as Record<string, unknown>
+  if (typeof o.error_code === 'string' && o.error_code) return o.error_code
+  if (typeof o.code === 'string' && o.code) return o.code
+  if (o.detail && typeof o.detail === 'object') {
+    const inner = o.detail as Record<string, unknown>
+    if (typeof inner.error_code === 'string' && inner.error_code) return inner.error_code
+    if (typeof inner.code === 'string' && inner.code) return inner.code
+  }
+  return undefined
+}
+
+/**
+ * 跨端 API 错误本地化：
+ * - 中文模式原样保留 detail；
+ * - 英文模式优先按 error_code 映射，其次匹配高频后端中文报错模式；
+ * - 未命中时保留原文不丢失排障信息。
+ */
+export function localizeApiError(detail: string, code?: string, status?: number): string {
+  const raw = typeof detail === 'string' ? detail : String(detail ?? '')
+  if (getLang() === 'zh') return raw
+
+  const normCode = (code || '').trim().toUpperCase()
+  if (normCode) {
+    if (normCode === 'PAT_SCOPE_DENIED') {
+      const m = PAT_SCOPE_EXTRACT_RE.exec(raw)
+      const mapped = m
+        ? t('apiErr.code.PAT_SCOPE_DENIED_WITH_SCOPE', { scope: m[1] })
+        : t('apiErr.code.PAT_SCOPE_DENIED')
+      return raw.includes(mapped) ? raw : mapped
+    }
+    const mappedKey = ERROR_CODE_I18N_KEY[normCode]
+    if (mappedKey) {
+      const mapped = t(mappedKey)
+      return raw.includes(mapped) ? raw : mapped
+    }
+    if (normCode.startsWith('FEATURE_LOCKED_')) {
+      const mapped = t('apiErr.code.FEATURE_LOCKED')
+      return raw.includes(mapped) ? raw : mapped
+    }
+  }
+
+  if (!raw.trim()) {
+    if (status === 401) return t('apiErr.code.UNAUTHORIZED')
+    if (status === 403) return t('apiErr.code.FORBIDDEN')
+    if (status === 404) return t('apiErr.code.NOT_FOUND')
+    if (status === 409) return t('apiErr.msg.dependencyMissing')
+    if (status === 428) return t('apiErr.msg.confirmRequired')
+    if (status === 429) return t('apiErr.code.RATE_LIMITED')
+    if (status === 502) return t('apiErr.msg.badGateway')
+    if (status === 503) return t('apiErr.msg.serviceUnavailable')
+    if (status !== undefined && status >= 500) return t('apiErr.msg.serverError')
+    return raw
+  }
+
+  if (!HAS_CJK_RE.test(raw)) return raw
+
+  const labeled = LABELED_ERR_RE.exec(raw)
+  if (labeled) {
+    const inner = localizeApiError(labeled[2], undefined, status)
+    return inner === labeled[2] ? raw : `${labeled[1]}: ${inner}`
+  }
+
+  if (/PAT/i.test(raw) && raw.includes('权限域')) {
+    const m = PAT_SCOPE_EXTRACT_RE.exec(raw)
+    return m
+      ? t('apiErr.code.PAT_SCOPE_DENIED_WITH_SCOPE', { scope: m[1] })
+      : t('apiErr.code.PAT_SCOPE_DENIED')
+  }
+
+  for (const [re, key] of ERROR_MSG_PATTERNS) {
+    if (re.test(raw)) return t(key)
+  }
+
+  return raw
+}
+
 export class ApiError extends Error {
   status: number
   errors: string[]
   kind: ErrorKind
+  code?: string
   /** 后端 detail 原文, 页面需要额外字段 (kind/reason/layer/timeout 等) 时从这里取。 */
   detail: unknown
   constructor(
@@ -36,11 +189,17 @@ export class ApiError extends Error {
     errors: string[] = [],
     kind: ErrorKind = 'server',
     detail?: unknown,
+    code?: string,
   ) {
-    super(message)
+    const resolvedCode = code ?? extractErrorCode(detail)
+    const localizedMessage = localizeApiError(message, resolvedCode, status)
+    super(localizedMessage)
     this.name = 'ApiError'
     this.status = status
-    this.errors = errors
+    this.code = resolvedCode
+    this.errors = errors.map((item) =>
+      item === message ? localizedMessage : localizeApiError(item, undefined, status),
+    )
     this.kind = kind
     this.detail = detail
   }
@@ -77,9 +236,12 @@ function buildQuery(params?: Record<string, unknown>): string {
 // 页面不需要逐个参数手工拼；显式传入的 account_id 永远优先（例如 IM 的
 // 「自动」以及账号页任务面板的跨账号操作）。
 let currentAccountId = ''
+let accountRevision = 0
 
 export function setActiveAccountId(id: string | null | undefined): void {
-  currentAccountId = id ? String(id) : ''
+  const next = id ? String(id) : ''
+  if (next !== currentAccountId) accountRevision++
+  currentAccountId = next
 }
 
 export function getActiveAccountId(): string {
@@ -97,6 +259,7 @@ const ACCOUNT_SCOPE_EXCLUDE = [
   '/api/platforms',
   '/api/media_assets',
   '/api/publish',
+  '/api/auto_edit',
 ]
 
 function withAccountScope(
@@ -118,6 +281,7 @@ function extractError(status: number, body: unknown): ApiError {
   let msg = `HTTP ${status}`
   const raw = (body as { detail?: unknown } | null)?.detail
   const d = raw === undefined ? body : raw
+  const errorCode = extractErrorCode(body) ?? extractErrorCode(d)
   if (typeof d === 'string') {
     msg = d
   } else if (d && typeof d === 'object') {
@@ -132,7 +296,7 @@ function extractError(status: number, body: unknown): ApiError {
         else if (k === 'message' && msg.startsWith('HTTP ')) msg = o[k] as string
       }
     }
-    for (const k of ['kind', 'layer', 'code'] as const) {
+    for (const k of ['kind', 'layer', 'code', 'error_code'] as const) {
       if (typeof o[k] === 'string' && o[k]) errors.push(`${k}=${o[k] as string}`)
     }
     if (msg.startsWith('HTTP ') && errors.length) msg = errors[0]
@@ -143,6 +307,7 @@ function extractError(status: number, body: unknown): ApiError {
     [...new Set(errors.length ? errors : [msg])],
     kindOf(status),
     raw,
+    errorCode,
   )
 }
 
@@ -150,6 +315,7 @@ function extractError(status: number, body: unknown): ApiError {
 
 /** localStorage 键: 控制台 API Token (用户从 console/data/console.token 复制粘贴)。 */
 const TOKEN_KEY = 'console.token'
+const TRUSTED_TOKEN_KEY = 'console.token.trusted'
 
 /** 任意请求收到 401 时向 window 广播; App 顶层监听后提示去设置页配置 token。 */
 export const UNAUTHORIZED_EVENT = 'console:unauthorized'
@@ -198,14 +364,16 @@ export function clearStoredActiveAccounts(): void {
 
 const TENANT_CACHE_KEYS = [
   'im.conv.cache.v1',
+  'im.inactiveDays.v3',
   'console.ai.user',
   'live.room.history.v1',
   'live_cart.monitored_rooms',
   'ui.adminPreviewSimple',
 ]
-const TENANT_CACHE_PREFIXES = ['im.fullHistory.']
+const TENANT_CACHE_PREFIXES = ['im.fullHistory.', 'ui.stepFlow.', 'liveRank.', 'castMode.']
 
 export function clearTenantCaches(): void {
+  clearBackgroundTasks()
   try {
     for (const k of TENANT_CACHE_KEYS) {
       localStorage.removeItem(k)
@@ -230,6 +398,7 @@ export function clearAllAuthTokens(): void {
     localStorage.removeItem('saas.token')
     localStorage.removeItem('token')
     localStorage.removeItem('auth_token')
+    sessionStorage.removeItem(TRUSTED_TOKEN_KEY)
     sessionStorage.clear()
   } catch {}
   window.dispatchEvent(new CustomEvent(TOKEN_CHANGED_EVENT, { detail: '' }))
@@ -245,6 +414,9 @@ export function setConsoleToken(token: string): void {
   try {
     if (token) {
       localStorage.setItem(TOKEN_KEY, token)
+      if (!token.startsWith('saas.')) {
+        sessionStorage.setItem(TRUSTED_TOKEN_KEY, '1')
+      }
     } else {
       clearAllAuthTokens()
       return
@@ -300,10 +472,16 @@ export function bootstrapTokenFromUrl(): boolean {
     rawPath.startsWith('/') && !rawPath.startsWith('//') && !rawPath.startsWith('/\\')
       ? rawPath
       : '/'
+  const trustedOrigin = isTrustedFragmentOrigin()
+  if (token && trustedOrigin) {
+    try {
+      sessionStorage.setItem(TRUSTED_TOKEN_KEY, '1')
+    } catch {}
+  }
   // 立即清掉引导片段: 无论来源是否可信，token 均不留在地址栏 / 历史记录里
   window.history.replaceState(
     null, '', `${window.location.pathname}${window.location.search}#${safePath}`)
-  if (!isTrustedFragmentOrigin()) return false
+  if (!trustedOrigin) return false
   if (token) setConsoleToken(token)
   return !!token
 }
@@ -323,6 +501,23 @@ export function bootstrapTokenFromUrl(): boolean {
  */
 const REQUEST_TIMEOUT_MS = 20000
 
+function isCryptoKeyMismatch(res: Response, parsed: unknown, rawText: string): boolean {
+  if (res.headers.get('x-crypto-key-error') === '1') return true
+  if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>
+    if (obj.code === 'CRYPTO_KEY_MISMATCH' || obj.error_code === 'CRYPTO_KEY_MISMATCH') return true
+    if (obj.detail && typeof obj.detail === 'object') {
+      const detailObj = obj.detail as Record<string, unknown>
+      if (detailObj.code === 'CRYPTO_KEY_MISMATCH' || detailObj.error_code === 'CRYPTO_KEY_MISMATCH') {
+        return true
+      }
+    }
+  }
+  const errMsg = extractError(res.status, parsed).message
+  const combined = `${errMsg} ${rawText}`
+  return combined.includes('非对称加密握手失败') || combined.includes('解密失败')
+}
+
 async function request<T>(
   method: string,
   path: string,
@@ -331,6 +526,8 @@ async function request<T>(
     body?: unknown
     /** 单请求超时覆盖：弹幕「采 15s」等长轮询接口需要 60s+ */
     timeoutMs?: number
+    /** 内部标记：RSA 密钥轮换时仅自动刷新公钥重试一次 */
+    _retriedCrypto?: boolean
   } = {},
 ): Promise<T> {
   // 路径里已有 "?"/"&" 时不能盲拼 "?" —— 拼出 `...&limit=6?account_id=..`
@@ -340,10 +537,14 @@ async function request<T>(
   const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS
   const init: RequestInit = {
     method,
-    headers: { Accept: 'application/json' },
+    headers: {
+      Accept: 'application/json',
+      'Accept-Language': getLocaleTag(),
+    },
     credentials: 'same-origin',
   }
   const token = getConsoleToken()
+  const requestRevision = accountRevision
   if (token) init.headers = { ...init.headers, 'X-Console-Token': token }
   const dfp = getDeviceFingerprint()
   if (dfp) init.headers = { ...init.headers, 'X-Device-Fingerprint': dfp }
@@ -407,24 +608,18 @@ async function request<T>(
     if (err?.name === 'AbortError') {
       throw new ApiError(
         0,
-        `后端 ${timeoutMs / 1000} 秒无响应`,
+        t('apiErr.timeout'),
         [
-          '后端进程可能已卡死（端口还在监听，但不处理请求）',
-          '关掉所有控制台窗口，只留一个再重启',
-          '仍不行就用 --debug 重开，终端里会直接打印后端日志',
-          '后端日志也在 %TEMP%\\douyin-console-backend-<端口>.log',
+          t('apiErr.timeoutDetail', { seconds: Math.round(timeoutMs / 1000) }),
+          t('apiErr.timeoutHint'),
         ],
         'network',
       )
     }
     throw new ApiError(
       0,
-      `连不上后端：${err.message}`,
-      [
-        '后端进程可能已经退出（不是卡死）',
-        '确认控制台窗口还开着；关了就得重新启动',
-        '不要同时开两个控制台窗口 —— 会互相抢端口和账号文件',
-      ],
+      t('apiErr.network'),
+      [t('apiErr.networkHint')],
       'network',
     )
   }
@@ -437,7 +632,7 @@ async function request<T>(
       const snippet = text.slice(0, 300)
       throw new ApiError(
         res.ok ? 500 : res.status,
-        res.ok ? '响应不是合法 JSON' : snippet,
+        res.ok ? t('apiErr.invalidJson') : snippet,
         [snippet],
       )
     }
@@ -458,27 +653,24 @@ async function request<T>(
     } catch (e) {
       console.warn('[crypto] 响应解密失败:', e)
       clearServerPublicKeyCache()
-      throw new ApiError(
-        500,
-        '响应解密失败（密钥可能已轮换，请重试）',
-        ['响应解密失败（密钥可能已轮换，请重试）'],
-        'server',
-      )
+      const decryptMsg = t('apiErr.decryptFailed')
+      throw new ApiError(500, decryptMsg, [decryptMsg], 'server')
     }
   }
+  if (res.status === 400 && !opts._retriedCrypto && isCryptoKeyMismatch(res, parsed, text)) {
+    clearServerPublicKeyCache()
+    return request<T>(method, path, { ...opts, _retriedCrypto: true })
+  }
   if (res.status === 401) {
-    // 统一 401 处理: 立刻清空当前账号作用域并广播给 App 顶层
-    setActiveAccountId('')
-    if (getConsoleToken()) {
-      window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
+    // 旧请求仍向发起者报错，但不能清空新会话/新账号（含 A → B → A）的查询参数。
+    if (requestRevision === accountRevision && token === getConsoleToken()) {
+      setActiveAccountId('')
+      if (token) window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
     }
     throw new ApiError(
       401,
-      '控制台鉴权失败: 未配置 Token 或 Token 无效',
-      [
-        '在服务端执行: cat console/data/console.token',
-        '复制输出内容, 粘贴到「设置 → 控制台鉴权」后重试',
-      ],
+      t('apiErr.sessionExpired'),
+      [t('apiErr.sessionExpiredDetail')],
       'unauthorized',
       parsed,
     )
@@ -521,74 +713,21 @@ export function assertOk<T>(body: T, ctx = ''): T {
       const detail = typeof o.error === 'string' ? o.error : ''
       const extra = typeof o.hint === 'string' ? o.hint : ''
       const all = [...errs, detail, extra].filter(Boolean)
+      const fallbackMsg = t('apiErr.operationFailed')
+      const errCode = extractErrorCode(o)
+      const baseMsg = detail || errs[0] || fallbackMsg
+      const resolvedMsg = localizeApiError(baseMsg, errCode, 200)
       throw new ApiError(
         200,
-        ctx ? `${ctx}: ${detail || errs[0] || '操作失败'}` : detail || errs[0] || '操作失败',
-        all.length ? all : ['操作失败'],
+        ctx ? `${ctx}: ${resolvedMsg}` : resolvedMsg,
+        all.length ? all : [fallbackMsg],
         'validation',
         o,
+        errCode,
       )
     }
   }
   return body
-}
-
-// ---------------------------------------------------------------- 多端点
-
-export interface MultiResult<T> {
-  data: T | null
-  error: ApiError | null
-  loading: boolean
-  reload: () => void
-}
-
-/**
- * 一次拉多个互不相关的端点, **逐个隔离错误**。
- * 用于运行时状态这类"一块坏的不该让整块变红"的场景。
- */
-export function useMany<T extends Record<string, unknown>>(
-  loaders: () => Promise<T>,
-  intervalMs = 0,
-): MultiResult<T> {
-  const [data, setData] = useState<T | null>(null)
-  const [error, setError] = useState<ApiError | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [tick, setTick] = useState(0)
-  const ref = useRef(loaders)
-  ref.current = loaders
-
-  useEffect(() => {
-    let cancelled = false
-    setLoading(true)
-    ref
-      .current()
-      .then((d) => {
-        if (!cancelled) {
-          setData(d)
-          setError(null)
-        }
-      })
-      .catch((e: unknown) => {
-        if (!cancelled) {
-          const msg = e instanceof Error ? e.message : String(e)
-          setError(e instanceof ApiError ? e : new ApiError(0, msg, undefined, 'validation'))
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [tick])
-
-  useEffect(() => {
-    if (!intervalMs) return
-    const t = setInterval(() => setTick((n) => n + 1), intervalMs)
-    return () => clearInterval(t)
-  }, [intervalMs])
-
-  return { data, error, loading, reload: useCallback(() => setTick((n) => n + 1), []) }
 }
 
 // ---------------------------------------------------------------- 请求 hook
@@ -605,12 +744,25 @@ export interface QueryResult<T> {
  * 拉一次 + 可选轮询。
  * `fn` 每次渲染都会重建, 所以内部按 deps 决定何时重取, 不要把 fn 放进依赖数组。
  */
+export interface UseQueryOptions {
+  intervalMs?: number
+  /** intervalMs 别名 */
+  pollMs?: number
+  enabled?: boolean
+  /**
+   * 页面或标签页处于隐藏态时是否仍保持轮询（默认 false）。
+   * 仅对进行中的关键后台任务显式设为 true；被动看板轮询默认隐藏冻结。
+   */
+  keepPollingWhenHidden?: boolean
+}
+
 export function useQuery<T>(
   fn: () => Promise<T>,
   deps: unknown[],
-  opts: { intervalMs?: number; enabled?: boolean } = {},
+  opts: UseQueryOptions = {},
 ): QueryResult<T> {
-  const { intervalMs = 0, enabled = true } = opts
+  const { enabled = true, keepPollingWhenHidden = false } = opts
+  const effectiveIntervalMs = opts.intervalMs ?? opts.pollMs ?? 0
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
   const [loading, setLoading] = useState(enabled)
@@ -619,16 +771,37 @@ export function useQuery<T>(
   fnRef.current = fn
   const alive = useRef(true)
   // 竞态序号: 每次取数自增, 只有最新一次请求的响应能落地。
-  // alive 管「组件是否已卸载」, seq 管「响应是否已过期」, 两者互不替代。
   const seqRef = useRef(0)
-  // keep-alive: 页面被切走后仍挂载, 但暂停轮询; 切回来立刻刷新一次。
-  const loc = useLocation()
-  const homePath = useRef(loc.pathname)
-  const active = loc.pathname === homePath.current
+  const inFlightRef = useRef(false)
+  const lastFetchAtRef = useRef(0)
+  // keep-alive + 页面/标签页可见性:
+  // 1) KeepAlivePages / KeepAliveTab 切走时 pageActive=false；
+  // 2) 浏览器切到后台标签页时 docVisible=false。
+  // 任一为 false 且 keepPollingWhenHidden!==true 时暂停轮询，恢复可见时防抖补刷一次。
+  const pageActive = usePageActive()
+  const [docVisible, setDocVisible] = useState(() =>
+    typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
+  )
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const onVis = () => setDocVisible(document.visibilityState !== 'hidden')
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
+  }, [])
+  const active = pageActive && docVisible
+  const shouldPoll = shouldPollQuery({
+    intervalMs: effectiveIntervalMs,
+    enabled,
+    active,
+    keepPollingWhenHidden,
+  })
+  const wasActiveRef = useRef(active)
+  const hasDataRef = useRef(false)
   useEffect(() => {
     alive.current = true
     return () => {
       alive.current = false
+      inFlightRef.current = false
     }
   }, [])
 
@@ -636,16 +809,21 @@ export function useQuery<T>(
   // 因此三者共享同一套序号判定: 只要期间又发起了新请求, 旧响应一律丢弃。
   useEffect(() => {
     if (!enabled) {
+      inFlightRef.current = false
       setLoading(false)
       return
     }
     const seq = ++seqRef.current
-    setLoading(true)
+    inFlightRef.current = true
+    lastFetchAtRef.current = Date.now()
+    // 已有缓存数据时轮询/切回静默刷新，不触发 loading 闪烁
+    if (!hasDataRef.current) setLoading(true)
     fnRef
       .current()
       .then((d) => {
         if (isStale(seq, seqRef.current)) return
         if (alive.current) {
+          hasDataRef.current = true
           setData(d)
           setError(null)
         }
@@ -659,22 +837,44 @@ export function useQuery<T>(
       })
       .finally(() => {
         if (isStale(seq, seqRef.current)) return
+        inFlightRef.current = false
         if (alive.current) setLoading(false)
       })
   }, [...deps, tick, enabled])
 
   useEffect(() => {
-    if (!intervalMs || !enabled || !active) return
-    const t = setInterval(() => setTick((n) => n + 1), intervalMs)
-    return () => clearInterval(t)
+    if (!shouldPoll) return
+    const t = window.setInterval(() => {
+      if (!inFlightRef.current) setTick((n) => n + 1)
+    }, effectiveIntervalMs)
+    return () => window.clearInterval(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [intervalMs, enabled, active, ...deps])
+  }, [shouldPoll, effectiveIntervalMs, ...deps])
 
-  // 切回本页时立即补一次刷新（避免等一个完整轮询周期）。
+  // 从隐藏/切走恢复为活跃时防抖补刷一次（首次挂载、在途请求或冷却期内不重复触发）。
   useEffect(() => {
-    if (active && intervalMs && enabled) setTick((n) => n + 1)
+    const prev = wasActiveRef.current
+    wasActiveRef.current = active
+    if (prev || !active || !effectiveIntervalMs || !enabled || keepPollingWhenHidden) return
+    const timer = window.setTimeout(() => {
+      if (
+        shouldTriggerResumeFetch({
+          wasActive: false,
+          active: true,
+          intervalMs: effectiveIntervalMs,
+          enabled,
+          keepPollingWhenHidden,
+          inFlight: inFlightRef.current,
+          lastFetchAt: lastFetchAtRef.current,
+          now: Date.now(),
+        })
+      ) {
+        setTick((n) => n + 1)
+      }
+    }, DEFAULT_RESUME_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active])
+  }, [active, effectiveIntervalMs, enabled, keepPollingWhenHidden])
 
   const reload = useCallback(() => setTick((n) => n + 1), [])
   return { data, error, loading, reload, setData }
@@ -695,20 +895,36 @@ export function useAction<TArgs extends unknown[], TResult>(
   const [result, setResult] = useState<TResult | null>(null)
   const fnRef = useRef(fn)
   fnRef.current = fn
+  const alive = useRef(true)
+  const seqRef = useRef(0)
+
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
 
   const run = useCallback(async (...args: TArgs) => {
+    const seq = ++seqRef.current
     setBusy(true)
     setError(null)
     try {
       const r = await fnRef.current(...args)
-      setResult(r)
+      if (alive.current && !isStale(seq, seqRef.current)) {
+        setResult(r)
+      }
       return r
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      setError(e instanceof ApiError ? e : new ApiError(0, msg, undefined, 'validation'))
+      if (alive.current && !isStale(seq, seqRef.current)) {
+        const msg = e instanceof Error ? e.message : String(e)
+        setError(e instanceof ApiError ? e : new ApiError(0, msg, undefined, 'validation'))
+      }
       return undefined
     } finally {
-      setBusy(false)
+      if (alive.current && !isStale(seq, seqRef.current)) {
+        setBusy(false)
+      }
     }
   }, [])
 

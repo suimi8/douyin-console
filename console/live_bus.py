@@ -28,7 +28,7 @@ import asyncio
 import logging
 import time
 from collections import OrderedDict
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +47,7 @@ class LiveEventBus:
     """``publish`` / ``subscribe`` 的极简单播; 一账号一实例。"""
 
     def __init__(self) -> None:
-        self._subs: Dict[Key, List[asyncio.Queue]] = {}
+        self._subs: Dict[Key, Dict[asyncio.Queue, Optional[FrozenSet[str]]]] = {}
         # 发布者登记表: key -> 最近活跃时间 (供 /api/collector/status 用)
         self._publishers: "OrderedDict[Key, float]" = OrderedDict()
 
@@ -75,7 +75,9 @@ class LiveEventBus:
         subs = self._subs.get(key)
         if not subs:
             return
-        for q in list(subs):
+        for q, kinds in list(subs.items()):
+            if kinds is not None and event.get("kind") not in kinds:
+                continue
             if q.full():
                 # 消费太慢: 丢最旧的保新事件, 和 LiveHub 同一策略
                 try:
@@ -88,10 +90,13 @@ class LiveEventBus:
                 pass
 
     # ------------------------------------------------------------ 订阅
-    def subscribe(self, account_id: Any, room_id: Any) -> asyncio.Queue:
+    def subscribe(self, account_id: Any, room_id: Any, *,
+                  kinds: Optional[Iterable[str]] = None) -> asyncio.Queue:
+        """默认接收全部事件；按类型在入队前隔离，缩略图专用队列只留最新帧。"""
         key = (_hub_key(account_id), str(room_id))
-        q: asyncio.Queue = asyncio.Queue(maxsize=MAX_QUEUE)
-        self._subs.setdefault(key, []).append(q)
+        accepted = frozenset(kinds) if kinds is not None else None
+        q: asyncio.Queue = asyncio.Queue(maxsize=1 if accepted == {"thumb"} else MAX_QUEUE)
+        self._subs.setdefault(key, {})[q] = accepted
         return q
 
     def unsubscribe(self, account_id: Any, room_id: Any,
@@ -99,12 +104,12 @@ class LiveEventBus:
         key = (_hub_key(account_id), str(room_id))
         subs = self._subs.get(key)
         if subs and q in subs:
-            subs.remove(q)
+            del subs[q]
             if not subs:
                 self._subs.pop(key, None)
 
     def subscriber_count(self, account_id: Any, room_id: Any) -> int:
-        return len(self._subs.get((_hub_key(account_id), str(room_id)), []))
+        return len(self._subs.get((_hub_key(account_id), str(room_id)), {}))
 
     # ------------------------------------------------------------ 诊断
     def public(self) -> Dict[str, Any]:

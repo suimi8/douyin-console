@@ -11,6 +11,18 @@ import { SYSTEM_DICT } from './i18n/system'
 import { COMMON_DICT } from './i18n/common'
 import { AI_DICT } from './i18n/ai'
 import { LIVE_RANK_DICT } from './i18n/liveRank'
+import { CREATOR_AI_DICT } from './i18n/creatorAi'
+import { SHELL_DICT } from './i18n/shell'
+import { CHROME_DICT } from './i18n/chrome'
+import { MAITIAN_DICT } from './i18n/maitian'
+import { API_ERRORS_DICT } from './i18n/apiErrors'
+import { ACCOUNT_OPS_DICT } from './i18n/accountOps'
+import { PUBLISH_HUB_DICT } from './i18n/publishHub'
+import { LIVE_STUDIO_DICT } from './i18n/liveStudio'
+import { OPS_EXTRA_DICT } from './i18n/opsExtra'
+import { AI_PROXY_DICT } from './i18n/aiProxy'
+import { LEAD_GROWTH_DICT } from './i18n/leadGrowth'
+import { OUTBOUND_DICT } from './i18n/outbound'
 
 export type Lang = 'zh' | 'en'
 export type Dict = Record<Lang, Record<string, string>>
@@ -29,15 +41,38 @@ const warnedKeys = new Set<string>()
 const MAX_WARN_KEYS = 50
 
 function read(): Lang {
-  const v = localStorage.getItem(KEY)
-  return v === 'en' ? 'en' : 'zh'
+  try {
+    const v = localStorage.getItem(KEY)
+    return v === 'en' ? 'en' : 'zh'
+  } catch {
+    return 'zh'
+  }
+}
+
+function syncDocumentLang(l: Lang): void {
+  if (typeof document === 'undefined') return
+  document.documentElement.setAttribute('lang', l === 'zh' ? 'zh-CN' : 'en')
+  const title = MERGED[l]?.['app.docTitle']
+  if (title) document.title = title
 }
 
 let current: Lang = 'zh'
 
+function isDevRuntime(): boolean {
+  try {
+    if (typeof process !== 'undefined' && process.env?.NODE_ENV === 'development') return true
+    if (typeof location !== 'undefined' && (location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+      return true
+    }
+  } catch {
+    // 忽略非浏览器环境异常
+  }
+  return false
+}
+
 function report(key: string): void {
   const tag = `[i18n] missing key: ${key} (lang=${current})`
-  if (import.meta.env?.DEV === true) {
+  if (isDevRuntime()) {
     console.error(tag)
     return
   }
@@ -52,17 +87,30 @@ export function getLang(): Lang {
   return current
 }
 
+export function getLocaleTag(): string {
+  return current === 'zh' ? 'zh-CN' : 'en-US'
+}
+
+export function hasKey(key: string): boolean {
+  const dict = MERGED[current]
+  return Object.prototype.hasOwnProperty.call(dict, key) && typeof dict[key] === 'string'
+}
+
 export function setLang(l: Lang): void {
   current = l
-  localStorage.setItem(KEY, l)
-  document.documentElement.setAttribute('lang', l === 'zh' ? 'zh-CN' : 'en')
+  try {
+    localStorage.setItem(KEY, l)
+  } catch {
+    // 忽略无痕/受限存储环境异常
+  }
+  syncDocumentLang(l)
   for (const fn of listeners) fn(l)
 }
 
 /** 翻译：命中判断走自有属性（避免原型链误命中），缺键返回 fallback 或占位文案而非 key 原文。 */
 export function t(
   key: string,
-  vars?: Record<string, string | number>,
+  vars?: Record<string, string | number | null | undefined>,
   fallback?: string,
 ): string {
   const dict = MERGED[current]
@@ -80,7 +128,7 @@ export function t(
   }
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
-      s = s.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v))
+      s = s.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v ?? ''))
     }
   }
   return s
@@ -100,7 +148,7 @@ export function useLang(): [Lang, (l: Lang) => void] {
 
 export function initLang(): void {
   current = read()
-  document.documentElement.setAttribute('lang', current === 'zh' ? 'zh-CN' : 'en')
+  syncDocumentLang(current)
 }
 
 /** 合并所有模块字典（后写的覆盖先写的）。 */
@@ -117,6 +165,18 @@ export const MERGED: Record<Lang, Record<string, string>> = (() => {
     SYSTEM_DICT,
     AI_DICT,
     LIVE_RANK_DICT,
+    CREATOR_AI_DICT,
+    SHELL_DICT,
+    CHROME_DICT,
+    MAITIAN_DICT,
+    API_ERRORS_DICT,
+    ACCOUNT_OPS_DICT,
+    PUBLISH_HUB_DICT,
+    LIVE_STUDIO_DICT,
+    OPS_EXTRA_DICT,
+    AI_PROXY_DICT,
+    LEAD_GROWTH_DICT,
+    OUTBOUND_DICT,
   ] as Dict[]) {
     Object.assign(zh, d.zh)
     Object.assign(en, d.en)

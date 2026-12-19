@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { safeExternalUrl } from '../lib/safeUrl'
+import { t, useLang } from '../i18n'
 import { Button, Row } from './ui'
 
 export interface SliderVerifyModalProps {
@@ -19,9 +20,12 @@ export default function SliderVerifyModal({
   onSuccess,
   accountId,
   scene = 'search',
-  title = '抖音安全验证 (手动过滑块)',
-  hint = '请在下方窗口中拖动滑块完成拼图，验证通过后系统将自动解除风控限制并恢复操作。',
+  title,
+  hint,
 }: SliderVerifyModalProps) {
+  useLang()
+  const resolvedTitle = title ?? t('shell.slider.title')
+  const resolvedHint = hint ?? t('shell.slider.hint')
   const [loading, setLoading] = useState(false)
   const [url, setUrl] = useState('')
   const [token, setToken] = useState('')
@@ -46,10 +50,10 @@ export default function SliderVerifyModal({
         setToken(res.token)
         setUrl(res.url)
       } else {
-        throw new Error('未获取到验证会话地址')
+        throw new Error(t('shell.slider.noSessionUrl'))
       }
     } catch (e: any) {
-      setError(e?.message || '启动安全验证失败，请重试')
+      setError(e?.message || t('shell.slider.startFailed'))
     } finally {
       setLoading(false)
     }
@@ -122,7 +126,7 @@ export default function SliderVerifyModal({
           }, 1200)
         } else if (snap.status === 'failed' || snap.status === 'expired') {
           clearInterval(timer)
-          setError(snap.error || '验证失败或已过期')
+          setError(snap.error || t('shell.slider.failedOrExpired'))
         }
       } catch (_) {}
     }, 1200)
@@ -133,6 +137,8 @@ export default function SliderVerifyModal({
   }, [open, token, verified, onClose, onSuccess])
 
   if (!open) return null
+
+  const safeUrl = safeExternalUrl(url)
 
   return (
     <div
@@ -182,12 +188,13 @@ export default function SliderVerifyModal({
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span style={{ fontSize: '18px' }}>🧩</span>
             <div>
-              <div style={{ fontWeight: 600, fontSize: '15px' }}>{title}</div>
-              <div style={{ fontSize: '12px', color: '#9ca3af' }}>{hint}</div>
+              <div style={{ fontWeight: 600, fontSize: '15px' }}>{resolvedTitle}</div>
+              <div style={{ fontSize: '12px', color: '#9ca3af' }}>{resolvedHint}</div>
             </div>
           </div>
           <button
             onClick={onClose}
+            aria-label={t('common.close')}
             style={{
               background: 'transparent',
               border: 'none',
@@ -220,10 +227,10 @@ export default function SliderVerifyModal({
             >
               <div style={{ fontSize: '48px', color: '#10b981', marginBottom: '12px' }}>✓</div>
               <div style={{ fontSize: '17px', fontWeight: 600, color: '#10b981', marginBottom: '6px' }}>
-                滑块验证通过！
+                {t('shell.slider.passedTitle')}
               </div>
               <div style={{ fontSize: '13px', color: '#d1fae5' }}>
-                设备安全指纹与凭据已同步更新，系统将自动恢复原操作…
+                {t('shell.slider.passedDesc')}
               </div>
             </div>
           ) : loading ? (
@@ -248,7 +255,7 @@ export default function SliderVerifyModal({
                   animation: 'spin 1s linear infinite',
                 }}
               />
-              <span style={{ fontSize: '13px' }}>正在准备安全验证组件…</span>
+              <span style={{ fontSize: '13px' }}>{t('shell.slider.preparing')}</span>
             </div>
           ) : error ? (
             <div
@@ -262,15 +269,16 @@ export default function SliderVerifyModal({
             >
               <div style={{ fontSize: '15px', color: '#ef4444', marginBottom: '12px' }}>{error}</div>
               <Button kind="primary" size="sm" onClick={() => void startSession()}>
-                重新拉起验证
+                {t('shell.slider.retryBtn')}
               </Button>
             </div>
-          ) : url ? (
+          ) : safeUrl ? (
             <div style={{ position: 'relative', width: '100%', borderRadius: '12px', overflow: 'hidden' }}>
               <iframe
                 ref={iframeRef}
-                src={url}
-                title="Douyin Slider Verification"
+                src={safeUrl}
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                title={t('shell.slider.iframeTitle')}
                 style={{
                   width: '100%',
                   height: '380px',
@@ -279,6 +287,23 @@ export default function SliderVerifyModal({
                   display: 'block',
                 }}
               />
+            </div>
+          ) : url ? (
+            <div
+              style={{
+                padding: '24px 16px',
+                backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                border: '1px solid rgba(239, 68, 68, 0.3)',
+                borderRadius: '12px',
+                textAlign: 'center',
+              }}
+            >
+              <div style={{ fontSize: '14px', color: '#ef4444', marginBottom: '12px' }}>
+                {t('shell.slider.unsafeUrl')}
+              </div>
+              <Button kind="primary" size="sm" onClick={() => void startSession()}>
+                {t('shell.slider.retryBtn')}
+              </Button>
             </div>
           ) : null}
 
@@ -293,7 +318,7 @@ export default function SliderVerifyModal({
               color: '#9ca3af',
             }}
           >
-            <span>提示：拖动滑块对准缺口松开即可完成校验</span>
+            <span>{t('shell.slider.footerTip')}</span>
             <Row gap={8}>
               {safeExternalUrl(url) && !verified && (
                 <button
@@ -302,9 +327,9 @@ export default function SliderVerifyModal({
                     const safe = safeExternalUrl(url)
                     if (safe) window.open(safe, '_blank', 'width=460,height=540,noopener,noreferrer')
                   }}
-                  title="在独立弹出窗口中打开验证页"
+                  title={t('shell.slider.popoutTitle')}
                 >
-                  ↗ 独立窗口
+                  {t('shell.slider.popoutBtn')}
                 </button>
               )}
               <button
@@ -312,7 +337,7 @@ export default function SliderVerifyModal({
                 onClick={() => void startSession()}
                 disabled={loading || verified}
               >
-                ↻ 刷新
+                {t('shell.slider.refreshBtn')}
               </button>
             </Row>
           </div>

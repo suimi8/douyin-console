@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { getActiveAccountId, getConsoleToken } from '../api'
 import { Button } from './ui'
 import { usePermissions } from '../hooks/usePermissions'
+import { t, useLang } from '../i18n'
 
 /** 触发浏览器下载后端导出文件（带鉴权头，不可直接用 <a href>）。 */
 export function ExportButton(props: {
@@ -11,6 +12,7 @@ export function ExportButton(props: {
   label?: string
   size?: 'sm' | 'md'
 }) {
+  useLang()
   const { can } = usePermissions()
   const canExport = can('export_csv')
 
@@ -70,7 +72,7 @@ export function ExportButton(props: {
         busy={busy}
         onClick={() => void go()}
       >
-        <span>{props.label || (fmt === 'xlsx' ? '导出 Excel' : '导出 CSV')}</span>
+        <span>{props.label || (fmt === 'xlsx' ? t('shell.export.xlsx') : t('shell.export.csv'))}</span>
       </Button>
       {err ? <span className="muted hint" style={{ color: 'var(--bad)' }}>{err.slice(0, 60)}</span> : null}
     </span>

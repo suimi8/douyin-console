@@ -618,3 +618,35 @@ async def clear_tasks(owner_id: str, is_admin: bool, provider: str = "") -> int:
     n = int((row or {}).get("c") or 0)
     await st.execute_write(f"DELETE FROM ai_proxy_tasks{wsql}", tuple(params))
     return n
+
+
+async def mark_stale_running_tasks_interrupted(reason: str = "服务已重启，原进行中任务已自动终止") -> int:
+    """服务重启时将上次残留的 running 任务统一收敛为 failed，避免历史面板出现永久“进行中”僵尸记录。"""
+    st = store_mod.get_store()
+    rows = st.query(
+        "SELECT task_id, steps_json, created_at FROM ai_proxy_tasks WHERE status = 'running'"
+    )
+    if not rows:
+        return 0
+    now = time.time()
+    for row in rows:
+        tid = str(row.get("task_id") or "")
+        created_at = float(row.get("created_at") or now)
+        steps = _loads_safe(row.get("steps_json"), [])
+        if not isinstance(steps, list):
+            steps = []
+        steps.append(
+            {
+                "ts": now,
+                "elapsed_ms": max(0, int((now - created_at) * 1000)),
+                "stage": "interrupted",
+                "status": "error",
+                "message": reason,
+            }
+        )
+        steps = steps[-_MAX_STEPS:]
+        await st.execute_write(
+            "UPDATE ai_proxy_tasks SET status='failed', error_detail=?, steps_json=?, updated_at=? WHERE task_id=?",
+            (reason, _dump_json_capped(steps), now, tid),
+        )
+    return len(rows)

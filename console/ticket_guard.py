@@ -82,6 +82,12 @@ class TicketGuard:
                     serialization.Encoding.PEM,
                     serialization.PrivateFormat.PKCS8,
                     serialization.NoEncryption()))
+                try:
+                    from . import cryptobox
+
+                    cryptobox.secure_file_permissions(self.key_file)
+                except Exception:
+                    pass
             except Exception:
                 pass
 

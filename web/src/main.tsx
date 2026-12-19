@@ -9,12 +9,13 @@ import { MediaUploadProvider } from './MediaUploadContext'
 import { ViewModeProvider } from './hooks/useViewMode'
 import WhaleCast from './pages/WhaleCast'
 import BackgroundUploadTray from './components/BackgroundUploadTray'
+import BackgroundRenderTray from './components/BackgroundRenderTray'
 import ErrorBoundary from './components/ErrorBoundary'
 import { ToastViewport } from './components/Toast'
 import { isCastEntry } from './lib/castMode'
 import { bootstrapTokenFromUrl } from './api'
 import { initTheme } from './theme'
-import { initLang } from './i18n'
+import { initLang, t } from './i18n'
 import { initAntiDebug } from './lib/antiDebug'
 import { initDeviceFingerprint } from './lib/fingerprint'
 import { triggerChunkReloadOnce } from './lib/lazyRetry'
@@ -60,7 +61,7 @@ const isCast = isCastEntry(window.location.pathname, window.location.hash)
 ReactDOM.createRoot(document.getElementById('root')!).render(
   isCast ? (
     <React.StrictMode>
-      <ErrorBoundary title="推流页面出现异常">
+      <ErrorBoundary title={t('shell.castErrorTitle')}>
         <WhaleCast />
         <ToastViewport />
       </ErrorBoundary>
@@ -76,6 +77,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
                   <MediaUploadProvider>
                     <App />
                     <BackgroundUploadTray />
+                    <BackgroundRenderTray />
                   </MediaUploadProvider>
                 </AccountProvider>
               </PlatformProvider>

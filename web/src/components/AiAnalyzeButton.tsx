@@ -104,8 +104,8 @@ function formatValue(v: unknown): string {
 function buildPrompt(scene: AiAnalyzeScene, awemeId: string, values: Record<string, unknown>): string {
   const lines = [
     scene === 'image_text'
-      ? '请分析这条图文作品的表现，并给出可执行的改进建议。'
-      : '请分析这条视频作品的表现，并给出可执行的改进建议。',
+      ? t('opsEx.aiBtn.promptNote')
+      : t('opsEx.aiBtn.promptVideo'),
     '',
     `aweme_id: ${awemeId}`,
   ]
@@ -113,7 +113,7 @@ function buildPrompt(scene: AiAnalyzeScene, awemeId: string, values: Record<stri
     if (k === 'aweme_id') continue
     lines.push(`${k}: ${formatValue(v)}`)
   }
-  lines.push('', '只依据上面给出的字段作答；字段缺失就说「数据未提供」，不要编造。')
+  lines.push('', t('opsEx.aiBtn.promptRule'))
   return lines.join('\n').slice(0, MAX_PROMPT)
 }
 

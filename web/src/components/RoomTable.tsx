@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { t } from '../i18n'
+import { t, useLang } from '../i18n'
 import { usePermissions } from '../hooks/usePermissions'
 import { Badge, Button, Empty, Mono, Table, ago, fmtNum } from './ui'
 import type { Tone } from './ui'
@@ -85,6 +85,7 @@ export default function RoomTable(props: {
   recBusy?: boolean
   onToggleRecord?: (room: CollectorRoom) => void
 }) {
+  useLang()
   const { can } = usePermissions()
   const canRecord = can('live_record')
 
@@ -187,7 +188,7 @@ export default function RoomTable(props: {
                   {r.last_error}
                 </span>
               ) : r.errors ? (
-                <span className="muted clamp-1">累计失败 {r.errors} 次</span>
+                <span className="muted clamp-1">{t('liveStd.k0022')} {r.errors} {t('liveStd.k0021')}</span>
               ) : (
                 <span className="muted">—</span>
               ),
@@ -204,7 +205,7 @@ export default function RoomTable(props: {
           ? [
               {
                 key: 'record',
-                label: '录像',
+                label: t('liveStd.k0020'),
                 width: 84,
                 shrink: true,
                 render: (r: CollectorRoom) => {
@@ -215,10 +216,10 @@ export default function RoomTable(props: {
                         size="sm"
                         kind={on ? 'danger' : 'ghost'}
                         busy={props.recBusy}
-                        title={`${on ? '停止录制' : '开始录制'} ${r.room_id}`}
+                        title={`${on ? t('liveStd.k0019') : t('liveStd.k0018')} ${r.room_id}`}
                         onClick={() => props.onToggleRecord?.(r)}
                       >
-                        {on ? '停止' : '录制'}
+                        {on ? t('liveStd.k0017') : t('liveStd.k0016')}
                       </Button>
                     </span>
                   )

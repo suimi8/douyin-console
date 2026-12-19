@@ -73,7 +73,7 @@ class AsyncChatPoller:
         params = build_chat_params(self.acct, self.room_id, self.internal_src)
         qs, sig_headers = sign_params(self.client.signer, params)
         url = build_url("live.douyin.com", CHAT_PATH, qs, sig_headers["X-Bogus"])
-        h = web_headers(self.acct.cookies, sig_headers, "https://live.douyin.com/")
+        h = web_headers(self.acct.cookies, sig_headers, "https://live.douyin.com/", guest=True)
         h["Accept"] = "*/*"
         resp = await self.http.fetch(url, headers=h, timeout=self.timeout,
                                      limiter=self.limiter)

@@ -2,13 +2,235 @@
 
 .parse-detail-grid {
   display: grid;
+  grid-template-columns: minmax(360px, 1.25fr) minmax(300px, 1fr);
   gap: 16px;
   align-items: start;
   min-width: 0;
+  max-width: 100%;
+}
+
+.parse-detail-grid.is-image {
+  grid-template-columns: minmax(0, 1.25fr) minmax(300px, 0.75fr);
+}
+
+.parse-detail-grid.has-comments {
+  grid-template-columns: minmax(360px, 1.25fr) 330px minmax(280px, 1fr);
 }
 
 .parse-detail-grid > * {
   min-width: 0;
+}
+
+/* 解析页标题旁帮助浮窗与 AI 分析动作区收敛 */
+.parse-card-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.parse-ai-action-wrap {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.parse-ai-btn-host {
+  min-width: 0;
+}
+
+/* 将 AiAnalyzeButton 自带的冗余内联说明收进旁边 HelpTipPopover，保留按钮、禁用原因、报错与结果卡 */
+.parse-ai-btn-host > div > .row > .muted.hint,
+.parse-ai-btn-host > div > .muted.hint {
+  display: none;
+}
+
+/* ------------------------------------------------------------ 弹幕防碰撞引擎 + 原比例播放器 */
+@keyframes danmaku-scroll-x {
+  0% {
+    transform: translate3d(var(--dm-start-x, 600px), 0, 0);
+  }
+  100% {
+    transform: translate3d(var(--dm-end-x, -100%), 0, 0);
+  }
+}
+
+.danmaku-player-box {
+  background: #000;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.danmaku-player-box.is-inline {
+  position: relative;
+  width: 100%;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #05070d;
+}
+
+.danmaku-player-box.is-inline.is-portrait {
+  max-width: min(100%, 420px);
+  margin-inline: auto;
+}
+
+.danmaku-player-box.is-floating {
+  position: fixed;
+  z-index: var(--z-modal, 1300);
+  background: #0b1120;
+  border-radius: 12px;
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+  resize: both;
+  min-width: 260px;
+  min-height: 220px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+}
+
+.danmaku-player-box.is-floating.is-portrait {
+  width: 320px;
+  height: 520px;
+}
+
+.danmaku-player-box.is-floating.is-landscape {
+  width: 480px;
+  height: 320px;
+}
+
+.danmaku-player-box.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: var(--z-modal, 1300);
+  background: #000;
+  overflow: hidden;
+}
+
+.dm-stage-wrap {
+  position: relative;
+  width: 100%;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+
+.danmaku-player-box.is-floating .dm-stage-wrap,
+.danmaku-player-box.is-fullscreen .dm-stage-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dm-stage-frame {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  background: #000;
+  overflow: hidden;
+}
+
+.danmaku-player-box.is-inline.is-landscape .dm-stage-frame {
+  display: flex;
+  width: 100%;
+}
+
+.danmaku-player-box.is-floating .dm-stage-frame,
+.danmaku-player-box.is-fullscreen .dm-stage-frame {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.dm-video-el {
+  display: block;
+  background: #000;
+  object-fit: contain;
+}
+
+.danmaku-player-box.is-inline.is-portrait .dm-video-el {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(74vh, 660px);
+}
+
+.danmaku-player-box.is-inline.is-landscape .dm-video-el {
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+  max-height: min(68vh, 560px);
+}
+
+.danmaku-player-box.is-floating .dm-video-el,
+.danmaku-player-box.is-fullscreen .dm-video-el {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.dm-stage-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 10;
+}
+
+.dm-stage-item {
+  position: absolute;
+  left: 0;
+  white-space: nowrap;
+  font-weight: 600;
+  line-height: 1.25;
+  padding: 0 6px;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92), 0 0 2px rgba(0, 0, 0, 0.95);
+  pointer-events: none;
+  user-select: none;
+  will-change: transform;
+  animation-name: danmaku-scroll-x;
+  animation-timing-function: linear;
+  animation-iteration-count: 1;
+  animation-fill-mode: forwards;
+}
+
+.dm-control-bar {
+  background: rgba(15, 23, 42, 0.94);
+  backdrop-filter: blur(8px);
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 7px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 12px;
+  color: #cbd5e1;
+  z-index: 20;
+  flex-shrink: 0;
+}
+
+.dm-control-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.danmaku-player-box.is-inline.is-portrait .dm-control-bar,
+.danmaku-player-box.is-floating.is-portrait .dm-control-bar {
+  padding: 6px 10px;
+  gap: 6px;
 }
 
 /* ---------------------------------------------------------------- toolbar */
@@ -481,9 +703,31 @@
 }
 
 /* ---------------------------------------------------------------- responsive */
-@media (max-width: 980px) {
+@media (max-width: 1399px) {
+  .parse-detail-grid.has-comments {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) !important;
+  }
+
+  .parse-detail-grid.has-comments > :nth-child(2) {
+    grid-column: 1 / -1;
+    order: 3;
+  }
+}
+
+@media (max-width: 1079px) {
+  .parse-detail-grid.has-comments {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .parse-detail-grid.has-comments > :nth-child(2) {
+    grid-column: auto;
+    order: 0;
+  }
+}
+
+@media (max-width: 1024px) {
   .parse-detail-grid {
-    /* Inline grid-template-columns is used for video/image variants, so the
+    /* Inline grid-template-columns may be used for legacy variants, so the
        one-column fallback must win when the viewport gets narrow. */
     grid-template-columns: minmax(0, 1fr) !important;
   }

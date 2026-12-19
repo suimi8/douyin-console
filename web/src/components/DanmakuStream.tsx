@@ -1,3 +1,4 @@
+import { t, useLang } from '../i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Badge, Empty, fmtTime } from './ui'
 import type { DanmakuItem } from '../types'
@@ -35,7 +36,7 @@ function toRow(it: DanmakuItem): Row {
   const ts = it.ts ?? it.create_time ?? ''
   return {
     key: rowKey(it),
-    nickname: nick || '匿名',
+    nickname: nick || t('liveStd.k0014'),
     content,
     ts: ts === '' || ts === null || ts === undefined ? '' : fmtTime(ts),
     gift: giftLabel(it.gift),
@@ -52,6 +53,7 @@ export default function DanmakuStream(props: {
   max?: number
   emptyLabel?: string
 }) {
+  useLang()
   const max = props.max ?? DEFAULT_MAX
   const [rows, setRows] = useState<Row[]>([])
   const seen = useRef<Set<string>>(new Set())
@@ -80,12 +82,12 @@ export default function DanmakuStream(props: {
   }, [rows])
 
   const count = useMemo(() => rows.length, [rows])
-  if (!count) return <Empty label={props.emptyLabel ?? '暂无弹幕'} hint="打开「自动刷新」后每轮最多保留 200 条" />
+  if (!count) return <Empty label={props.emptyLabel ?? t('liveStd.k0013')} hint={t('liveStd.k0012')} />
 
   return (
     <div>
       <div className="muted hint" style={{ marginBottom: 6 }}>
-        共 {count} 条 (上限 {max}, 新的在前)
+        {t('liveStd.k0011')} {count} {t('liveStd.k0010')} {max}{t('liveStd.k0009')}
       </div>
       <ul style={{ listStyle: 'none', margin: 0, padding: 0, maxHeight: 340, overflowY: 'auto' }}>
         {rows.map((r) => (
@@ -99,7 +101,7 @@ export default function DanmakuStream(props: {
             <Badge tone="info">{r.nickname}</Badge>
             {r.gift && (
               <span style={{ margin: '0 6px' }}>
-                <Badge tone="warn">礼物 {r.gift}</Badge>
+                <Badge tone="warn">{t('liveStd.k0008')} {r.gift}</Badge>
               </span>
             )}
             <span>{r.content}</span>

@@ -12,11 +12,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, CSSProperties, FormEvent, KeyboardEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ApiError, api, getConsoleToken } from '../api'
+import { t, useLang } from '../i18n'
 import { getDeviceFingerprint } from '../lib/fingerprint'
 import { useAccount } from '../AccountContext'
 import { useAuth } from '../AuthContext'
+import { usePageActive } from '../app/PageActivityContext'
 import { useMediaUpload } from '../MediaUploadContext'
 import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
+import { consumePublishHandoff, PUBLISH_HANDOFF_EVENT } from '../lib/handoffStore'
+import { safeExternalUrl } from '../lib/safeUrl'
 import { toast } from './Toast'
 import XhsCoverMaker from './XhsCoverMaker'
 import XhsDiscoverTab, { type XhsFeedNote } from './XhsDiscoverTab'
@@ -27,7 +31,10 @@ import MediaAssetLibrary, {
   type MediaAssetItem,
 } from './MediaAssetLibrary'
 import MuseOneClickCard from './MuseOneClickCard'
+import { HelpTipPopover } from './HelpTip'
 import { PublishFlowShell, type PublishFlowStepId } from './PublishFlowWizard'
+import { AccountPersonaChip, PublishPreflightBar } from './PublishPreflightBar'
+import PublishPreflightCard from './PublishPreflightCard'
 import {
   Badge,
   Button,
@@ -53,7 +60,16 @@ import {
 
 type StudioTab = 'editor' | 'assets' | 'ideas' | 'discover' | 'image' | 'parse'
 type GenMode = 'both' | 'image' | 'text'
-type Visibility = '仅自己可见' | '公开可见' | '仅互关好友可见'
+const VIS_PRIVATE = '\u4ec5\u81ea\u5df1\u53ef\u89c1' as const
+const VIS_PUBLIC = '\u516c\u5f00\u53ef\u89c1' as const
+const VIS_FRIENDS = '\u4ec5\u4e92\u5173\u597d\u53cb\u53ef\u89c1' as const
+type Visibility = typeof VIS_PRIVATE | typeof VIS_PUBLIC | typeof VIS_FRIENDS
+function visLabel(v: string): string {
+  if (v === VIS_PUBLIC) return t('pubHub.vis.publicText')
+  if (v === VIS_FRIENDS) return t('pubHub.vis.friendsText')
+  if (v === VIS_PRIVATE) return t('pubHub.vis.privateText')
+  return v
+}
 
 interface ComplianceFinding {
   category: string
@@ -188,92 +204,101 @@ interface ParsedXhsNote {
 
 const VALID_TABS: StudioTab[] = ['editor', 'assets', 'ideas', 'discover', 'image', 'parse']
 
-const NOTE_STYLES = [
-  { value: '种草干货', label: '种草干货（方法+高信息密度）' },
-  { value: '爆款标题党', label: '爆款标题党（强钩子+引导互动）' },
-  { value: '清单合集', label: '清单合集（编号罗列+高收藏）' },
-  { value: '故事经历', label: '故事经历（第一人称+强共鸣）' },
-  { value: '避雷拔草', label: '避雷拔草（直白指坑+高讨论）' },
-  { value: '测评对比', label: '测评对比（优缺点拆解+适用人群）' },
-  { value: '保姆级教程', label: '保姆级教程（Step1/2/3+避坑）' },
-  { value: '好物开箱', label: '好物开箱（细节体验+性价比）' },
-  { value: '闺蜜安利', label: '闺蜜安利（聊天口吻+高转化）' },
-  { value: '专业科普', label: '专业科普（通俗类比+消除误区）' },
-]
+function getNoteStyles() {
+  return [
+    { value: t('pubHub.xhs.st.zhongcao'), label: t('pubHub.xhs.st.zhongcaoL') },
+    { value: t('pubHub.xhs.st.clickbait'), label: t('pubHub.xhs.st.clickbaitL') },
+    { value: t('pubHub.xhs.st.list'), label: t('pubHub.xhs.st.listL') },
+    { value: t('pubHub.xhs.st.story'), label: t('pubHub.xhs.st.storyL') },
+    { value: t('pubHub.xhs.st.pitfall'), label: t('pubHub.xhs.st.pitfallL') },
+    { value: t('pubHub.xhs.st.compare'), label: t('pubHub.xhs.st.compareL') },
+    { value: t('pubHub.xhs.st.tutorial'), label: t('pubHub.xhs.st.tutorialL') },
+    { value: t('pubHub.xhs.st.unbox'), label: t('pubHub.xhs.st.unboxL') },
+    { value: t('pubHub.xhs.st.bestie'), label: t('pubHub.xhs.st.bestieL') },
+    { value: t('pubHub.xhs.st.science'), label: t('pubHub.xhs.st.scienceL') },
+  ]
+}
 
-const AUDIENCE_OPTIONS = [
-  { value: '', label: '不限受众（默认通用）' },
-  { value: '职场打工人', label: '职场打工人（效率/省时/通勤）' },
-  { value: '学生党', label: '学生党（高性价比/平价/宿舍）' },
-  { value: '独居青年', label: '独居青年（租房/极简/生活仪式感）' },
-  { value: '精致宝妈', label: '精致宝妈（育儿/家居/省心好物）' },
-  { value: '美妆护肤党', label: '美妆护肤党（成分/实测/肤质适配）' },
-  { value: '数码极客', label: '数码极客（参数对比/真实体验）' },
-  { value: '副业创业者', label: '副业创业者（变现/工具/复盘）' },
-]
+function getAudienceOptions() {
+  return [
+    { value: '', label: t('pubHub.xhs.aud.any') },
+    { value: t('pubHub.xhs.aud.worker'), label: t('pubHub.xhs.aud.workerL') },
+    { value: t('pubHub.xhs.aud.student'), label: t('pubHub.xhs.aud.studentL') },
+    { value: t('pubHub.xhs.aud.solo'), label: t('pubHub.xhs.aud.soloL') },
+    { value: t('pubHub.xhs.aud.mom'), label: t('pubHub.xhs.aud.momL') },
+    { value: t('pubHub.xhs.aud.beauty'), label: t('pubHub.xhs.aud.beautyL') },
+    { value: t('pubHub.xhs.aud.tech'), label: t('pubHub.xhs.aud.techL') },
+    { value: t('pubHub.xhs.aud.hustle'), label: t('pubHub.xhs.aud.hustleL') },
+  ]
+}
 
-const EMOJI_LEVELS = [
-  { value: 'medium', label: '适中自然（推荐）' },
-  { value: 'low', label: '克制偏少' },
-  { value: 'rich', label: '丰富活泼' },
-  { value: 'none', label: '纯文字无 Emoji' },
-]
+function getEmojiLevels() {
+  return [
+    { value: 'medium', label: t('pubHub.xhs.emoji.med') },
+    { value: 'low', label: t('pubHub.xhs.emoji.low') },
+    { value: 'rich', label: t('pubHub.xhs.emoji.rich') },
+    { value: 'none', label: t('pubHub.xhs.emoji.none') },
+  ]
+}
 
-const HOT_TOPIC_SEEDS = [
-  '独居10平出租屋低成本改造',
-  '打工人一周高效带饭清单',
-  '零基础AI效率工具实测',
-  '新手避坑省钱攻略',
-]
+function getHotTopicSeeds() {
+  return [t('pubHub.xhs.seed1'), t('pubHub.xhs.seed2'), t('pubHub.xhs.seed3'), t('pubHub.xhs.seed4')]
+}
 
-const QUICK_EXTRA_CHIPS = [
-  '结尾引导评论互动',
-  '口语化去AI味',
-  '分点编号方便收藏',
-  '加入真实避坑细节',
-  '带成本与数据对比',
-]
+function getQuickExtraChips() {
+  return [t('pubHub.xhs.chip1'), t('pubHub.xhs.chip2'), t('pubHub.xhs.chip3'), t('pubHub.xhs.chip4'), t('pubHub.xhs.chip5')]
+}
 
 const IMG_COUNT_PRESETS = ['0', '3', '6', '9']
 const WORD_COUNT_PRESETS = ['150', '300', '600', '1000', '1500']
 
-const REWRITE_ACTIONS = [
-  { mode: 'polish', label: '✨ 润色' },
-  { mode: 'humanize', label: '去 AI 味' },
-  { mode: 'expand', label: '扩写细节' },
-  { mode: 'shorten', label: '精简提炼' },
-  { mode: 'add_emoji', label: '补 Emoji' },
-  { mode: 'safe_fix', label: '🛡 安全替词' },
-] as const
+function getRewriteActions() {
+  return [
+    { mode: 'polish', label: t('pubHub.rw.polish') },
+    { mode: 'humanize', label: t('pubHub.rw.humanize') },
+    { mode: 'expand', label: t('pubHub.rw.expand') },
+    { mode: 'shorten', label: t('pubHub.rw.shorten') },
+    { mode: 'add_emoji', label: t('pubHub.rw.addEmoji') },
+    { mode: 'safe_fix', label: t('pubHub.rw.safeFix') },
+  ] as const
+}
 
-const IDEA_STYLES = [
-  { value: '通用爆款', label: '通用爆款' },
-  { value: '干货教程', label: '干货教程' },
-  { value: '种草好物', label: '种草好物' },
-  { value: '避雷拔草', label: '避雷拔草' },
-  { value: '故事经历', label: '故事经历' },
-  { value: '观点输出', label: '观点输出' },
-]
+function getIdeaStyles() {
+  return [
+    { value: t('pubHub.xhs.ideaSt.viral'), label: t('pubHub.xhs.ideaSt.viral') },
+    { value: t('pubHub.xhs.ideaSt.guide'), label: t('pubHub.xhs.ideaSt.guide') },
+    { value: t('pubHub.xhs.ideaSt.goods'), label: t('pubHub.xhs.ideaSt.goods') },
+    { value: t('pubHub.xhs.st.pitfall'), label: t('pubHub.xhs.st.pitfall') },
+    { value: t('pubHub.xhs.st.story'), label: t('pubHub.xhs.st.story') },
+    { value: t('pubHub.xhs.ideaSt.opinion'), label: t('pubHub.xhs.ideaSt.opinion') },
+  ]
+}
 
-const IDEA_COUNTS = [
-  { value: '3', label: '3 条' },
-  { value: '6', label: '6 条（推荐）' },
-  { value: '9', label: '9 条' },
-  { value: '12', label: '12 条' },
-]
+function getIdeaCounts() {
+  return [
+    { value: '3', label: t('pubHub.xhs.cnt3') },
+    { value: '6', label: t('pubHub.xhs.cnt6') },
+    { value: '9', label: t('pubHub.xhs.cnt9') },
+    { value: '12', label: t('pubHub.xhs.cnt12') },
+  ]
+}
 
-const GEN_MODES: { value: GenMode; label: string }[] = [
-  { value: 'both', label: '图文兼顾（配图+正文）' },
-  { value: 'image', label: '偏向多图（正文精简≤150字）' },
-  { value: 'text', label: '偏向长文（深度文字不生图）' },
-]
+function getGenModes(): { value: GenMode; label: string }[] {
+  return [
+    { value: 'both', label: t('pubHub.xhs.gm.both') },
+    { value: 'image', label: t('pubHub.xhs.gm.image') },
+    { value: 'text', label: t('pubHub.xhs.gm.text') },
+  ]
+}
 
-const IMG_PROTOCOLS = [
-  { value: '', label: '自动识别（按模型/域名）' },
-  { value: 'openai', label: 'OpenAI 兼容（dall-e-3 / gpt-image-1 / Grok）' },
-  { value: 'gemini', label: 'Gemini 生图（gemini-2.5-flash-image）' },
-  { value: 'sensenova', label: 'SenseNova 商汤（支持人物参考图编辑）' },
-]
+function getImgProtocols() {
+  return [
+    { value: '', label: t('pubHub.xhs.proto.auto') },
+    { value: 'openai', label: t('pubHub.xhs.proto.openai') },
+    { value: 'gemini', label: t('pubHub.xhs.proto.gemini') },
+    { value: 'sensenova', label: t('pubHub.xhs.proto.sensenova') },
+  ]
+}
 
 const IMG_MODEL_PRESETS = [
   'gpt-image-1',
@@ -315,7 +340,7 @@ function readFileAsBase64(file: File): Promise<string> {
       const comma = res.indexOf(',')
       resolve(comma >= 0 ? res.slice(comma + 1) : res)
     }
-    reader.onerror = () => reject(new Error(`读取文件失败：${file.name}`))
+    reader.onerror = () => reject(new Error(t('pubHub.xhs.readFileErr', { name: file.name })))
     reader.readAsDataURL(file)
   })
 }
@@ -327,17 +352,18 @@ function formatDatetimeLocal(dt: Date): string {
 
 function copyText(text: string, label: string): void {
   if (!text.trim()) {
-    toast.warn(`${label}为空`)
+    toast.warn(t('pubHub.dy.copyEmpty', { label }))
     return
   }
   navigator.clipboard
     .writeText(text)
-    .then(() => toast.success(`已复制${label}`))
-    .catch(() => toast.warn('浏览器未授权剪贴板写入'))
+    .then(() => toast.success(t('pubHub.dy.copied', { label })))
+    .catch(() => toast.warn(t('pubHub.dy.clipDenied')))
 }
 
 /** 租户隔离图片安全加载组件：通过认证头拉取图片转 blob URL，绝不在 URL 泄露 Token。 */
 function XhsAuthImage(props: { src: string; alt: string; style?: CSSProperties }) {
+  useLang()
   const [blobUrl, setBlobUrl] = useState<string>('')
   const [failed, setFailed] = useState(false)
 
@@ -385,7 +411,7 @@ function XhsAuthImage(props: { src: string; alt: string; style?: CSSProperties }
           fontSize: 11,
         }}
       >
-        图片加载失败
+        {t('pubHub.xhs.imgLoadFailed')}
       </div>
     )
   }
@@ -402,7 +428,7 @@ function XhsAuthImage(props: { src: string; alt: string; style?: CSSProperties }
           fontSize: 11,
         }}
       >
-        加载中…
+        {t('pubHub.media.loading')}
       </div>
     )
   }
@@ -412,10 +438,22 @@ function XhsAuthImage(props: { src: string; alt: string; style?: CSSProperties }
 // ---------------------------------------------------------------- 主组件
 
 export default function XhsStudioPanel() {
+  const [lang] = useLang()
+  const noteStyles = getNoteStyles()
+  const audienceOptions = getAudienceOptions()
+  const emojiLevels = getEmojiLevels()
+  const hotTopicSeeds = getHotTopicSeeds()
+  const quickExtraChips = getQuickExtraChips()
+  const rewriteActions = getRewriteActions()
+  const ideaStyles = getIdeaStyles()
+  const ideaCounts = getIdeaCounts()
+  const genModes = getGenModes()
+  const imgProtocols = getImgProtocols()
   const navigate = useNavigate()
   const { user } = useAuth()
+  const pageActive = usePageActive()
   const [searchParams, setSearchParams] = useSearchParams()
-  const { accounts, activeAccountId, setActive } = useAccount()
+  const { accounts, activeAccountId, setActive, loading: accountsLoading } = useAccount()
 
   const sessionDraft = useMemo(
     () =>
@@ -432,6 +470,7 @@ export default function XhsStudioPanel() {
         videoAsset?: MediaAssetItem | null
         videoCover?: MediaAssetItem | null
         xhsLocation?: string
+        visibility?: Visibility
       }>(user?.id, 'xhs.publish.editor', {}),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
@@ -451,13 +490,14 @@ export default function XhsStudioPanel() {
   }, [tab])
 
   useEffect(() => {
+    if (!pageActive) return
     const q = (searchParams.get('tab') || '').trim().toLowerCase()
     if (q === 'history') {
       setTabState('parse')
     } else if (VALID_TABS.includes(q as StudioTab)) {
       setTabState(q as StudioTab)
     }
-  }, [searchParams])
+  }, [pageActive, searchParams])
 
   const setTab = (next: StudioTab) => {
     setTabState(next)
@@ -466,7 +506,7 @@ export default function XhsStudioPanel() {
 
   // ---------------- 1. 笔记版式 & AI 成稿 & 生图 & 协议发布 ----------------
   const [aiTopic, setAiTopic] = useState(sessionDraft.aiTopic ?? '')
-  const [aiStyle, setAiStyle] = useState(sessionDraft.aiStyle || '种草干货')
+  const [aiStyle, setAiStyle] = useState(() => sessionDraft.aiStyle || t('pubHub.xhs.st.zhongcao'))
   const [aiAudience, setAiAudience] = useState('')
   const [aiEmojiLevel, setAiEmojiLevel] = useState('medium')
   const [aiModelId, setAiModelId] = useState('')
@@ -521,6 +561,11 @@ export default function XhsStudioPanel() {
     Array.isArray(sessionDraft.images) ? sessionDraft.images : [],
   )
 
+  const [previewIdx, setPreviewIdx] = useState(0)
+  const [previewExpanded, setPreviewExpanded] = useState(false)
+
+  const [visibility, setVisibility] = useState<Visibility>(sessionDraft.visibility || VIS_PRIVATE)
+
   // 自动持久化编辑中笔记草稿（按当前租户 userId 隔离，切换 Tab / 刷新页面不丢失）
   useEffect(() => {
     writeSessionDraft(user?.id, 'xhs.publish.editor', {
@@ -536,12 +581,100 @@ export default function XhsStudioPanel() {
       videoAsset,
       videoCover,
       xhsLocation,
+      visibility,
     })
-  }, [user?.id, flowStep, noteType, aiTopic, aiStyle, aiExtra, title, content, tags, images, videoAsset, videoCover, xhsLocation])
-  const [previewIdx, setPreviewIdx] = useState(0)
-  const [previewExpanded, setPreviewExpanded] = useState(false)
+  }, [user?.id, flowStep, noteType, aiTopic, aiStyle, aiExtra, title, content, tags, images, videoAsset, videoCover, xhsLocation, visibility])
 
-  const [visibility, setVisibility] = useState<Visibility>('仅自己可见')
+  // 接收来自「AI 自动剪辑工坊」或其他模块的小红书一键投递交接包
+  useEffect(() => {
+    let cancelled = false
+    const applyHandoff = () => {
+      const h = consumePublishHandoff(user?.id, 'xiaohongshu')
+      if (!h) return
+      setTabState('editor')
+      if (h.title) {
+        setTitle(h.title.slice(0, 50))
+        setAiTopic((prev) => prev || h.title!.slice(0, 80))
+      }
+      if (h.desc) setContent(h.desc)
+      if (Array.isArray(h.tags) && h.tags.length > 0) {
+        setTags((prev) => Array.from(new Set([...prev, ...h.tags!])).slice(0, 10))
+      }
+
+      const rawIds = Array.isArray(h.mediaAssetIds)
+        ? h.mediaAssetIds.map((x) => String(x || '').trim()).filter(Boolean)
+        : []
+      const coverId = String(h.coverAssetId || '').trim()
+
+      if (rawIds.length === 0 && !coverId) {
+        toast.success(t('pubHub.xhs.handoffCopy', { source: h.sourceLabel }))
+        return
+      }
+
+      const expectedKind: 'video' | 'image' = h.mediaType === 'images' ? 'image' : 'video'
+      if (h.mediaType === 'video') setNoteType('video')
+      else if (h.mediaType === 'images') setNoteType('image')
+
+      const makeFallback = (id: string, kind: 'video' | 'image'): MediaAssetItem => ({
+        id,
+        kind,
+        title: h.title || id,
+        tags: [],
+        source: h.source || 'auto_edit',
+        source_platform: 'xiaohongshu',
+        mime: kind === 'video' ? 'video/mp4' : 'image/jpeg',
+        size_bytes: 0,
+        url: `/api/media_assets/${encodeURIComponent(id)}/file`,
+        created_at: Math.floor(Date.now() / 1000),
+      })
+
+      const applyResolved = (resolved: MediaAssetItem[], cover: MediaAssetItem | null) => {
+        const isVideo =
+          h.mediaType === 'video' ||
+          (h.mediaType !== 'images' && resolved.some((m) => m.kind === 'video'))
+        if (isVideo) {
+          setNoteType('video')
+          if (resolved[0]) setVideoAsset(resolved[0])
+          if (cover) setVideoCover(cover)
+        } else if (resolved.length > 0) {
+          setNoteType('image')
+          const mapped: UploadedImageItem[] = resolved.slice(0, 18).map((a) => ({
+            file_id: a.id,
+            url: a.url,
+            mime: a.mime,
+            width: a.width,
+            height: a.height,
+            size_bytes: a.size_bytes,
+          }))
+          setImages(mapped)
+          setPreviewIdx(0)
+        }
+        toast.success(t('pubHub.dy.handoffMedia', { source: h.sourceLabel, mediaKind: isVideo ? t('pubHub.gen.mediaVideo') : t('pubHub.gen.mediaImageText') }))
+      }
+
+      void api
+        .get<{ ok?: boolean; items?: MediaAssetItem[] }>('/api/media_assets', { limit: 200 })
+        .then((res) => {
+          if (cancelled) return
+          const byId = new Map((Array.isArray(res?.items) ? res.items : []).map((it) => [it.id, it]))
+          const resolved = rawIds.map((id) => byId.get(id) ?? makeFallback(id, expectedKind))
+          const cover = coverId ? byId.get(coverId) ?? makeFallback(coverId, 'image') : null
+          applyResolved(resolved, cover)
+        })
+        .catch(() => {
+          if (cancelled) return
+          const fallbackList = rawIds.map((id) => makeFallback(id, expectedKind))
+          const cover = coverId ? makeFallback(coverId, 'image') : null
+          applyResolved(fallbackList, cover)
+        })
+    }
+    applyHandoff()
+    window.addEventListener(PUBLISH_HANDOFF_EVENT, applyHandoff)
+    return () => {
+      cancelled = true
+      window.removeEventListener(PUBLISH_HANDOFF_EVENT, applyHandoff)
+    }
+  }, [user?.id])
   const [isOriginal, setIsOriginal] = useState(true)
   const [scheduleEnabled, setScheduleEnabled] = useState(false)
   const [scheduleAt, setScheduleAt] = useState('')
@@ -561,7 +694,7 @@ export default function XhsStudioPanel() {
 
   // ---------------- 2. 思路获取 & 历史 ----------------
   const [ideaDomain, setIdeaDomain] = useState('')
-  const [ideaStyle, setIdeaStyle] = useState('通用爆款')
+  const [ideaStyle, setIdeaStyle] = useState(() => t('pubHub.xhs.ideaSt.viral'))
   const [ideaCount, setIdeaCount] = useState('6')
   const [ideaExtra, setIdeaExtra] = useState('')
   const [ideaStatusFilter, setIdeaStatusFilter] = useState<'all' | 'new' | 'used' | 'published'>('all')
@@ -608,6 +741,14 @@ export default function XhsStudioPanel() {
 
   const activeAccount =
     accounts.find((a) => a.account_id === activeAccountId) ?? accounts[0] ?? null
+  const xhsAccountName = (a?: typeof activeAccount): string => {
+    if (!a) return t('pubHub.xhs.myAccount')
+    const nick = (a.profile?.nickname || '').trim()
+    if (nick) return nick
+    const lbl = (a.label || '').trim()
+    if (lbl && lbl !== a.account_id) return lbl
+    return lbl || a.account_id
+  }
 
   useEffect(() => {
     if (images.length === 0) setPreviewIdx(0)
@@ -624,7 +765,7 @@ export default function XhsStudioPanel() {
       )
       setIdeas(Array.isArray(res.ideas) ? res.ideas : [])
     } catch (e) {
-      setIdeasErr(toApiErr(e, '加载选题库失败'))
+      setIdeasErr(toApiErr(e, t('pubHub.xhs.loadIdeasErr')))
     } finally {
       setIdeasLoading(false)
     }
@@ -644,7 +785,7 @@ export default function XhsStudioPanel() {
         return list[0]?.id || ''
       })
     } catch (e) {
-      setImgSvcErr(toApiErr(e, '加载生图服务失败'))
+      setImgSvcErr(toApiErr(e, t('pubHub.xhs.loadImgSvcErr')))
     } finally {
       setImgSvcLoading(false)
     }
@@ -659,7 +800,7 @@ export default function XhsStudioPanel() {
       )
       setHistory(Array.isArray(res.records) ? res.records : [])
     } catch (e) {
-      setHistoryErr(toApiErr(e, '加载发布记录失败'))
+      setHistoryErr(toApiErr(e, t('pubHub.xhs.loadHistErr')))
     } finally {
       setHistoryLoading(false)
     }
@@ -707,7 +848,7 @@ export default function XhsStudioPanel() {
     e.target.value = ''
     if (!file) return
     if (file.size > 3 * 1024 * 1024) {
-      toast.warn('参考文档超过 3MB 上限')
+      toast.warn(t('pubHub.xhs.refTooBig'))
       return
     }
     setRefUploadBusy(true)
@@ -720,22 +861,22 @@ export default function XhsStudioPanel() {
         undefined,
         30000,
       )
-      if (data.ok === false) throw new Error(data.error || '上传解析失败')
+      if (data.ok === false) throw new Error(data.error || t('pubHub.xhs.uploadParseErr'))
       setAiRefText(String(data.text || ''))
       setAiRefName(String(data.name || file.name))
       setRefBoxOpen(true)
-      toast.success(`已解析参考文档：${data.name || file.name}`)
+      toast.success(t('pubHub.xhs.refParsed', { name: data.name || file.name }))
     } catch (err) {
-      setEditorErr(toApiErr(err, '参考文件解析失败'))
+      setEditorErr(toApiErr(err, t('pubHub.xhs.refParseErr')))
     } finally {
       setRefUploadBusy(false)
     }
   }
 
   const handleGenerateNote = async () => {
-    const t = aiTopic.trim()
-    if (!t) {
-      toast.warn('请先输入笔记主题或关键词')
+    const topicTrim = aiTopic.trim()
+    if (!topicTrim) {
+      toast.warn(t('pubHub.xhs.needNoteTopic'))
       return
     }
     const rawImg = aiImgCount.trim() === '' ? 6 : Number(aiImgCount)
@@ -756,7 +897,7 @@ export default function XhsStudioPanel() {
       }>(
         '/api/platforms/xiaohongshu/studio/generate',
         {
-          topic: t,
+          topic: topicTrim,
           style: aiStyle,
           audience: aiAudience,
           emoji_level: aiEmojiLevel,
@@ -779,20 +920,20 @@ export default function XhsStudioPanel() {
       setImagePrompts(nextPrompts)
       setTitleVariants([])
       if (res.compliance) setCompliance(res.compliance)
-      if (res.warn) toast.warn(res.warn, { title: '已成稿（含降级提示）' })
+      if (res.warn) toast.warn(res.warn, { title: t('pubHub.xhs.draftedWithWarn') })
       else {
         toast.success(
           res.used_llm
-            ? `已由模型${res.model ? ` (${res.model})` : ''}完成小红书成稿`
-            : '已使用小红书模板生成草稿',
-          { title: '成稿完成' },
+            ? t('pubHub.xhs.draftedByModel', { model: res.model ? ` (${res.model})` : '' })
+            : t('pubHub.xhs.draftedByTpl'),
+          { title: t('pubHub.xhs.draftedTitle') },
         )
       }
       if (autoGenImages && aiMode !== 'text' && nextPrompts.length > 0 && imageServices.length > 0) {
         void handleGenAllImages(nextPrompts)
       }
     } catch (err) {
-      setEditorErr(toApiErr(err, 'AI 生成笔记失败'))
+      setEditorErr(toApiErr(err, t('pubHub.xhs.genNoteErr')))
     } finally {
       setGenBusy(false)
     }
@@ -803,7 +944,7 @@ export default function XhsStudioPanel() {
   const handleGenTitleVariants = async () => {
     const seed = aiTopic.trim() || title.trim()
     if (!seed && !content.trim()) {
-      toast.warn('请先填写主题、标题或正文再裂变标题')
+      toast.warn(t('pubHub.xhs.needInputTitles'))
       return
     }
     setTitlesBusy(true)
@@ -817,9 +958,9 @@ export default function XhsStudioPanel() {
       )
       const arr = Array.isArray(r.titles) ? r.titles : []
       setTitleVariants(arr)
-      if (arr.length) toast.success(`已裂变 ${arr.length} 个不同点击钩子标题，点击即可替换`)
+      if (arr.length) toast.success(t('pubHub.xhs.titlesDone', { n: arr.length }))
     } catch (err) {
-      setEditorErr(toApiErr(err, '标题裂变失败'))
+      setEditorErr(toApiErr(err, t('pubHub.xhs.titlesErr')))
     } finally {
       setTitlesBusy(false)
     }
@@ -827,7 +968,7 @@ export default function XhsStudioPanel() {
 
   const handleRewriteContent = async (mode: string) => {
     if (!content.trim()) {
-      toast.warn('请先填写或生成正文内容')
+      toast.warn(t('pubHub.xhs.needBodyRewrite'))
       return
     }
     setRewriteBusy(mode)
@@ -846,9 +987,9 @@ export default function XhsStudioPanel() {
       )
       if (r.content) setContent(r.content)
       if (r.compliance) setCompliance(r.compliance)
-      toast.success('正文改写完成')
+      toast.success(t('pubHub.xhs.rewriteOk'))
     } catch (err) {
-      setEditorErr(toApiErr(err, '正文改写失败'))
+      setEditorErr(toApiErr(err, t('pubHub.xhs.rewriteErr')))
     } finally {
       setRewriteBusy('')
     }
@@ -856,7 +997,7 @@ export default function XhsStudioPanel() {
 
   const handleCheckCompliance = async () => {
     if (!title.trim() && !content.trim() && tags.length === 0) {
-      toast.warn('请先输入标题、正文或标签后再体检')
+      toast.warn(t('pubHub.dy.needTextForComp'))
       return
     }
     setComplianceBusy(true)
@@ -866,10 +1007,10 @@ export default function XhsStudioPanel() {
         { title: title.trim(), content: content.trim(), tags },
       )
       setCompliance(r)
-      if (r.level === 'safe') toast.success(`合规体检满分 (${r.score} 分)，未检出限流/违禁词`)
-      else toast.warn(`合规分 ${r.score} 分，检出 ${r.hit_count} 处待优化词`, { title: '建议先替换敏感词' })
+      if (r.level === 'safe') toast.success(t('pubHub.dy.compClean', { score: r.score }))
+      else toast.warn(t('pubHub.xhs.compHits', { score: r.score, hits: r.hit_count }), { title: t('pubHub.xhs.suggestFixSens') })
     } catch (err) {
-      setEditorErr(toApiErr(err, '违禁词体检失败'))
+      setEditorErr(toApiErr(err, t('pubHub.xhs.compErr')))
     } finally {
       setComplianceBusy(false)
     }
@@ -878,7 +1019,7 @@ export default function XhsStudioPanel() {
   const handleSearchTopics = async () => {
     const kw = (tagInput.trim() || aiTopic.trim() || title.trim()).replace(/^#+/, '').slice(0, 24)
     if (!kw) {
-      toast.warn('请先在标签框或主题中输入关键词')
+      toast.warn(t('pubHub.xhs.needTagKw'))
       return
     }
     setTopicSearchBusy(true)
@@ -890,15 +1031,15 @@ export default function XhsStudioPanel() {
         45000,
       )
       if (r.ok === false) {
-        toast.warn(r.error || '联想官方话题暂不可用（可先扫码登录小红书账号）')
+        toast.warn(r.error || t('pubHub.xhs.topicSuggestUnavail'))
       } else {
         const list = Array.isArray(r.topics) ? r.topics : []
         setTopicSuggestions(list)
-        if (list.length === 0) toast.warn(`未找到「${kw}」对应的官方话题，可换更短词重试`)
-        else toast.success(`联想出 ${list.length} 个官方真实话题，点击即可加入标签`)
+        if (list.length === 0) toast.warn(t('pubHub.xhs.topicSuggestEmpty', { kw }))
+        else toast.success(t('pubHub.xhs.topicSuggestOk', { n: list.length }))
       }
     } catch (err) {
-      setEditorErr(toApiErr(err, '官方话题联想失败'))
+      setEditorErr(toApiErr(err, t('pubHub.xhs.topicSuggestErr')))
     } finally {
       setTopicSearchBusy(false)
     }
@@ -906,7 +1047,7 @@ export default function XhsStudioPanel() {
 
   const handleSaveDraft = async () => {
     if (!title.trim() && !content.trim() && images.length === 0) {
-      toast.warn('当前笔记内容为空，无需保存草稿')
+      toast.warn(t('pubHub.xhs.emptyDraft'))
       return
     }
     setDraftSaveBusy(true)
@@ -915,7 +1056,7 @@ export default function XhsStudioPanel() {
         '/api/platforms/xiaohongshu/studio/drafts',
         {
           id: activeDraftId,
-          title: title.trim() || aiTopic.trim() || '未命名笔记草稿',
+          title: title.trim() || aiTopic.trim() || t('pubHub.xhs.untitledDraftName'),
           content: content.trim(),
           tags,
           images,
@@ -937,10 +1078,10 @@ export default function XhsStudioPanel() {
         },
       )
       if (r.draft?.id) setActiveDraftId(r.draft.id)
-      toast.success(activeDraftId ? '已更新当前笔记草稿' : '已保存到我的草稿箱')
+      toast.success(activeDraftId ? t('pubHub.xhs.draftUpdated') : t('pubHub.xhs.draftSaved'))
       void loadDrafts()
     } catch (err) {
-      setEditorErr(toApiErr(err, '保存草稿失败'))
+      setEditorErr(toApiErr(err, t('pubHub.dy.draftSaveFailed')))
     } finally {
       setDraftSaveBusy(false)
     }
@@ -962,7 +1103,7 @@ export default function XhsStudioPanel() {
       })
       .filter((x): x is UploadedImageItem => Boolean(x))
     setImages(normalizedImgs)
-    if (d.visibility === '公开可见' || d.visibility === '仅互关好友可见' || d.visibility === '仅自己可见') {
+    if (d.visibility === VIS_PUBLIC || d.visibility === VIS_FRIENDS || d.visibility === VIS_PRIVATE) {
       setVisibility(d.visibility)
     }
     setIsOriginal(Boolean(d.is_original))
@@ -989,7 +1130,7 @@ export default function XhsStudioPanel() {
     setCompliance(null)
     setTitleVariants([])
     setDraftsModalOpen(false)
-    toast.success(`已载入草稿「${d.title || '未命名'}」`)
+    toast.success(t('pubHub.dy.draftLoaded', { title: d.title || t('pubHub.dy.untitled') }))
   }
 
   const handleDeleteDraft = async (did: string) => {
@@ -997,9 +1138,9 @@ export default function XhsStudioPanel() {
       await api.del(`/api/platforms/xiaohongshu/studio/drafts/${encodeURIComponent(did)}`)
       setDrafts((prev) => prev.filter((x) => x.id !== did))
       if (activeDraftId === did) setActiveDraftId(null)
-      toast.success('已删除草稿')
+      toast.success(t('pubHub.dy.draftDeleted'))
     } catch (err) {
-      setEditorErr(toApiErr(err, '删除草稿失败'))
+      setEditorErr(toApiErr(err, t('pubHub.dy.draftDeleteFailed')))
     }
   }
 
@@ -1009,7 +1150,7 @@ export default function XhsStudioPanel() {
     const p = promptText.trim()
     if (!p) return
     if (imageServices.length === 0) {
-      toast.warn('请先在「🖼 生图服务」页签新增一个生图服务配置')
+      toast.warn(t('pubHub.xhs.needImgSvc'))
       setTab('image')
       return
     }
@@ -1028,10 +1169,10 @@ export default function XhsStudioPanel() {
       )
       if (res.item) {
         setImages((prev) => [...prev, res.item!].slice(0, 18))
-        toast.success(`第 ${idx + 1} 张配图已生成并加入图集`)
+        toast.success(t('pubHub.xhs.imgGenOneOk', { n: idx + 1 }))
       }
     } catch (err) {
-      setEditorErr(toApiErr(err, `第 ${idx + 1} 张 AI 配图生成失败`))
+      setEditorErr(toApiErr(err, t('pubHub.xhs.imgGenOneErr', { n: idx + 1 })))
     } finally {
       setPromptGenBusy((prev) => ({ ...prev, [idx]: false }))
     }
@@ -1041,7 +1182,7 @@ export default function XhsStudioPanel() {
     const promptsToRun = overridePrompts ?? imagePrompts
     if (!promptsToRun.length) return
     if (imageServices.length === 0) {
-      toast.warn('请先在「🖼 生图服务」页签新增一个生图服务配置')
+      toast.warn(t('pubHub.xhs.needImgSvc'))
       setTab('image')
       return
     }
@@ -1071,13 +1212,13 @@ export default function XhsStudioPanel() {
             setImages((prev) => [...prev, res.item!].slice(0, 18))
           }
         } catch (err) {
-          setEditorErr(toApiErr(err, `第 ${i + 1} 张配图生成失败，已中断`))
+          setEditorErr(toApiErr(err, t('pubHub.xhs.imgGenBatchAbort', { n: i + 1 })))
           break
         } finally {
           setPromptGenBusy((prev) => ({ ...prev, [i]: false }))
         }
       }
-      if (okCount > 0) toast.success(`已批量生成 ${okCount} 张配图并写入图集`)
+      if (okCount > 0) toast.success(t('pubHub.xhs.imgGenBatchOk', { n: okCount }))
     } finally {
       setBatchGenBusy(false)
     }
@@ -1093,7 +1234,7 @@ export default function XhsStudioPanel() {
       return
     }
     if (tags.length >= 10) {
-      toast.warn('小红书单篇最多添加 10 个话题标签')
+      toast.warn(t('pubHub.xhs.maxTags'))
       return
     }
     setTags((prev) => [...prev, clean])
@@ -1116,7 +1257,7 @@ export default function XhsStudioPanel() {
     enqueueUploads(files.slice(0, remaining), {
       source: 'xhs_upload',
       sourcePlatform: 'xiaohongshu',
-      tags: ['小红书', '图文配图'],
+      tags: [t('pubHub.plat.xhs'), t('pubHub.xhs.tagImgAsset')],
       restrictKind: 'image',
       onAssetReady: (a) => {
         const mapped: UploadedImageItem = {
@@ -1177,7 +1318,7 @@ export default function XhsStudioPanel() {
     a.download = `xhs_note_${Date.now()}.json`
     a.click()
     URL.revokeObjectURL(url)
-    toast.success('已导出小红书笔记发布 JSON')
+    toast.success(t('pubHub.xhs.exportJsonOk'))
   }
 
   const handleUploadXhsVideo = (e: ChangeEvent<HTMLInputElement>) => {
@@ -1189,7 +1330,7 @@ export default function XhsStudioPanel() {
     enqueueUploads(files.slice(0, 1), {
       source: 'xhs_upload',
       sourcePlatform: 'xiaohongshu',
-      tags: ['小红书', '视频笔记'],
+      tags: [t('pubHub.plat.xhs'), t('pubHub.xhs.typeVideoNote')],
       restrictKind: 'video',
       onAssetReady: (asset) => {
         if (asset.kind === 'video') {
@@ -1203,20 +1344,20 @@ export default function XhsStudioPanel() {
     setEditorErr(null)
     setPubResult(null)
     if (!title.trim() && !content.trim()) {
-      toast.warn('请先填写笔记标题或正文')
+      toast.warn(t('pubHub.xhs.needTitleOrBody'))
       return
     }
     if (noteType === 'video') {
       if (!videoAsset) {
-        toast.warn('小红书视频笔记请先选择或上传 1 个视频素材（支持 Muse 一键生成）')
+        toast.warn(t('pubHub.xhs.needVideoAsset'))
         return
       }
     } else if (images.length === 0) {
-      toast.warn('小红书图文发布至少需要 1 张图片')
+      toast.warn(t('pubHub.xhs.needOneImage'))
       return
     }
     if (!activeAccount) {
-      toast.warn('请先前往「个人管理面板 → 托管账号 → 小红书」完成扫码登录或导入 Cookie')
+      toast.warn(t('pubHub.xhs.needBindLogin'))
       navigate('/user/accounts/xiaohongshu')
       return
     }
@@ -1250,15 +1391,15 @@ export default function XhsStudioPanel() {
       )
       setPubResult({
         ok: Boolean(res.ok),
-        detail: res.detail || (res.ok ? '发布成功' : '发布失败'),
+        detail: res.detail || (res.ok ? t('pubHub.xhs.pubOk') : t('pubHub.xhs.pubFail')),
         note_id: res.note_id || '',
         share_link: res.share_link || '',
         scheduled_at: res.scheduled_at || '',
       })
-      if (res.ok) toast.success(res.detail || '小红书发布成功', { title: '发布完成' })
-      else toast.warn(res.detail || '发布未通过', { title: res.need_verify ? '需本人验证' : '发布未成功' })
+      if (res.ok) toast.success(res.detail || t('pubHub.xhs.xhsPubOk'), { title: t('pubHub.xhs.pubDoneTitle') })
+      else toast.warn(res.detail || t('pubHub.xhs.pubRejected'), { title: res.need_verify ? t('pubHub.dy.resVerify') : t('pubHub.xhs.pubNotOk') })
     } catch (err) {
-      setEditorErr(toApiErr(err, '小红书发布请求失败'))
+      setEditorErr(toApiErr(err, t('pubHub.xhs.pubReqErr')))
     } finally {
       setPubBusy(false)
     }
@@ -1289,13 +1430,13 @@ export default function XhsStudioPanel() {
       const added = res.ideas?.length ?? 0
       const filtered = res.filtered ?? 0
       toast.success(
-        `新增 ${added} 条爆款思路${filtered > 0 ? `（已自动去重 ${filtered} 条）` : ''}`,
-        { title: '思路获取完成' },
+        t('pubHub.xhs.ideasAdded', { added, dedup: filtered > 0 ? t('pubHub.xhs.ideasDedup', { n: filtered }) : '' }),
+        { title: t('pubHub.xhs.ideasDoneTitle') },
       )
       if (res.warn) toast.warn(res.warn)
       await loadIdeas()
     } catch (err) {
-      setIdeasErr(toApiErr(err, '生成选题失败'))
+      setIdeasErr(toApiErr(err, t('pubHub.xhs.ideasErr')))
     } finally {
       setIdeasGenBusy(false)
     }
@@ -1304,12 +1445,12 @@ export default function XhsStudioPanel() {
   const handleUseIdea = async (idea: XhsIdea) => {
     setAiTopic(idea.title)
     const pts = idea.points.length
-      ? `开篇钩子：${idea.hook}\n正文要点：\n- ${idea.points.join('\n- ')}`
+      ? t('pubHub.xhs.ideaExtraTpl', { hook: idea.hook, points: idea.points.join('\n- ') })
       : idea.hook
     setAiExtra(pts)
     if (idea.tags.length) setTags(idea.tags.slice(0, 10))
     setTab('editor')
-    toast.success(`已带入选题「${idea.title}」，点击「✨ AI 一键成稿」即可产出全文`)
+    toast.success(t('pubHub.xhs.ideaApplied', { title: idea.title }))
     if (idea.status === 'new') {
       try {
         await api.post(`/api/platforms/xiaohongshu/studio/ideas/${encodeURIComponent(idea.id)}/mark`, {
@@ -1327,7 +1468,7 @@ export default function XhsStudioPanel() {
       })
       setIdeas((prev) => prev.map((x) => (x.id === ideaId ? { ...x, status } : x)))
     } catch (err) {
-      setIdeasErr(toApiErr(err, '更新选题状态失败'))
+      setIdeasErr(toApiErr(err, t('pubHub.xhs.ideaStatusErr')))
     }
   }
 
@@ -1335,9 +1476,9 @@ export default function XhsStudioPanel() {
     try {
       await api.del(`/api/platforms/xiaohongshu/studio/ideas/${encodeURIComponent(ideaId)}`)
       setIdeas((prev) => prev.filter((x) => x.id !== ideaId))
-      toast.success('已删除选题')
+      toast.success(t('pubHub.xhs.ideaDeleted'))
     } catch (err) {
-      setIdeasErr(toApiErr(err, '删除选题失败'))
+      setIdeasErr(toApiErr(err, t('pubHub.xhs.ideaDeleteErr')))
     }
   }
 
@@ -1385,7 +1526,7 @@ export default function XhsStudioPanel() {
     e.target.value = ''
     if (!f) return
     if (f.size > 7 * 1024 * 1024) {
-      toast.warn('参考图不能超过 7MB')
+      toast.warn(t('pubHub.xhs.refImgLimit'))
       return
     }
     setSvcRefUploadBusy(true)
@@ -1399,10 +1540,10 @@ export default function XhsStudioPanel() {
       )
       if (data.items?.[0]?.url) {
         setSvcRefImage(data.items[0].url)
-        toast.success('已上传人物参考图')
+        toast.success(t('pubHub.xhs.refImgOk'))
       }
     } catch (err) {
-      setImgSvcErr(toApiErr(err, '参考图上传失败'))
+      setImgSvcErr(toApiErr(err, t('pubHub.xhs.refImgErr')))
     } finally {
       setSvcRefUploadBusy(false)
     }
@@ -1410,7 +1551,7 @@ export default function XhsStudioPanel() {
 
   const handleSaveImgSvc = async () => {
     if (!svcBaseUrl.trim() || !svcModel.trim()) {
-      toast.warn('请填写 Base URL 与生图模型')
+      toast.warn(t('pubHub.xhs.needUrlModel'))
       return
     }
     setSvcSaveBusy(true)
@@ -1428,10 +1569,10 @@ export default function XhsStudioPanel() {
       })
       setSvcModalOpen(false)
       setSvcApiKey('')
-      toast.success(svcEditId ? '已更新生图服务配置' : '已新增生图服务并设为默认')
+      toast.success(svcEditId ? t('pubHub.xhs.svcUpdated') : t('pubHub.xhs.svcAdded'))
       await loadImageServices()
     } catch (err) {
-      setImgSvcErr(toApiErr(err, '保存生图服务失败'))
+      setImgSvcErr(toApiErr(err, t('pubHub.xhs.svcSaveErr')))
     } finally {
       setSvcSaveBusy(false)
     }
@@ -1440,20 +1581,20 @@ export default function XhsStudioPanel() {
   const handleSetDefaultImgSvc = async (sid: string) => {
     try {
       await api.post(`/api/platforms/xiaohongshu/image_services/${encodeURIComponent(sid)}/set_default`, {})
-      toast.success('已切换默认生图服务')
+      toast.success(t('pubHub.xhs.svcDefaultOk'))
       await loadImageServices()
     } catch (err) {
-      setImgSvcErr(toApiErr(err, '切换默认服务失败'))
+      setImgSvcErr(toApiErr(err, t('pubHub.xhs.svcDefaultErr')))
     }
   }
 
   const handleDeleteImgSvc = async (sid: string) => {
     try {
       await api.del(`/api/platforms/xiaohongshu/image_services/${encodeURIComponent(sid)}`)
-      toast.success('已删除生图服务')
+      toast.success(t('pubHub.xhs.svcDeleted'))
       await loadImageServices()
     } catch (err) {
-      setImgSvcErr(toApiErr(err, '删除生图服务失败'))
+      setImgSvcErr(toApiErr(err, t('pubHub.xhs.svcDeleteErr')))
     }
   }
 
@@ -1467,10 +1608,10 @@ export default function XhsStudioPanel() {
         120000,
       )
       setSvcTestResults((prev) => ({ ...prev, [sid]: r }))
-      if (r.ok) toast.success(`生图测活通过（${r.latency_ms}ms · ${r.size_kb ?? 0}KB）`)
-      else toast.warn(r.error || '生图测活失败')
+      if (r.ok) toast.success(t('pubHub.xhs.svcTestOk', { ms: r.latency_ms, kb: r.size_kb ?? 0 }))
+      else toast.warn(r.error || t('pubHub.xhs.svcTestFail'))
     } catch (err) {
-      const ae = toApiErr(err, '生图测活异常')
+      const ae = toApiErr(err, t('pubHub.xhs.svcTestErr'))
       setSvcTestResults((prev) => ({ ...prev, [sid]: { ok: false, latency_ms: 0, error: ae.message } }))
     } finally {
       setSvcTestingIds((prev) => ({ ...prev, [sid]: false }))
@@ -1481,15 +1622,15 @@ export default function XhsStudioPanel() {
 
   const handleParseNote = async (e?: FormEvent) => {
     if (e) e.preventDefault()
-    const t = parseTarget.trim()
-    if (!t) return
+    const parseTrim = parseTarget.trim()
+    if (!parseTrim) return
     setParseBusy(true)
     setParseErr(null)
     try {
       const raw = await api.post<Record<string, unknown>>(
         '/api/platforms/xiaohongshu/parse',
         {
-          target: t,
+          target: parseTrim,
           account_id: activeAccount?.account_id || undefined,
           save_to_library: parseSaveLib,
         },
@@ -1497,7 +1638,7 @@ export default function XhsStudioPanel() {
         45000,
       )
       if (raw.ok === false) {
-        throw new Error(String(raw.error || raw.message || '笔记解析失败'))
+        throw new Error(String(raw.error || raw.message || t('pubHub.xhs.noteParseFail')))
       }
       const d = (raw.data && typeof raw.data === 'object' ? raw.data : raw) as Record<string, unknown>
       const author = (d.author && typeof d.author === 'object' ? d.author : {}) as Record<string, unknown>
@@ -1524,9 +1665,9 @@ export default function XhsStudioPanel() {
         savedToLibrary: Boolean(raw.saved_to_library),
         hint: String(d.hint || raw.hint || ''),
       })
-      toast.success('笔记解析成功')
+      toast.success(t('pubHub.xhs.noteParseOk'))
     } catch (err) {
-      setParseErr(toApiErr(err, '小红书笔记解析失败'))
+      setParseErr(toApiErr(err, t('pubHub.xhs.noteParseErr')))
     } finally {
       setParseBusy(false)
     }
@@ -1534,25 +1675,25 @@ export default function XhsStudioPanel() {
 
   const handleUseParsedAsRef = () => {
     if (!parsedNote) return
-    setAiTopic(parsedNote.title || '小红书爆文二创')
+    setAiTopic(parsedNote.title || t('pubHub.xhs.viralRemix'))
     setAiRefText(
-      `【原笔记标题】${parsedNote.title}\n【原笔记正文】\n${parsedNote.desc}\n【原标签】${parsedNote.tags.join('、')}`,
+      t('pubHub.xhs.parsedRefTpl', { title: parsedNote.title, desc: parsedNote.desc, tags: parsedNote.tags.join(', ') }),
     )
-    setAiRefName(`笔记 ${parsedNote.itemId || '解析素材'}`)
+    setAiRefName(t('pubHub.xhs.noteRefName', { id: parsedNote.itemId || t('pubHub.xhs.parsedAssetFallback') }))
     setRefBoxOpen(true)
     if (parsedNote.tags.length) setTags(parsedNote.tags.slice(0, 10))
     setTab('editor')
-    toast.success('已将解析笔记载入为参考素材，可直接点「✨ AI 一键成稿」改写')
+    toast.success(t('pubHub.xhs.parsedLoaded'))
   }
 
   const handleCheckNoteStatus = async (overrideId?: string) => {
     const nid = (overrideId ?? checkNoteId).trim()
     if (!nid) {
-      toast.warn('请输入 note_id')
+      toast.warn(t('pubHub.xhs.needNoteId'))
       return
     }
     if (!activeAccount) {
-      toast.warn('请先绑定或选择一个小红书账号')
+      toast.warn(t('pubHub.xhs.needSelectXhsAcct'))
       return
     }
     if (overrideId) setCheckNoteId(overrideId)
@@ -1567,7 +1708,7 @@ export default function XhsStudioPanel() {
       )
       setNoteStatusRes(r)
     } catch (err) {
-      setHistoryErr(toApiErr(err, '查询笔记状态失败'))
+      setHistoryErr(toApiErr(err, t('pubHub.xhs.queryStatusErr')))
     } finally {
       setNoteStatusBusy(false)
     }
@@ -1579,13 +1720,13 @@ export default function XhsStudioPanel() {
     if (!scheduleEnabled) return { ok: true, msg: '' }
     const ts = Date.parse(scheduleAt)
     if (!scheduleAt || Number.isNaN(ts)) {
-      return { ok: false, msg: '请选择合法的定时发布时间' }
+      return { ok: false, msg: t('pubHub.gen.schedInvalid') }
     }
     const diff = ts - Date.now()
-    if (diff < 1 * 3600 * 1000) return { ok: false, msg: '小红书定时发布时间须至少在当前时间 1 小时之后' }
-    if (diff > 14 * 86400 * 1000) return { ok: false, msg: '小红书定时发布时间不能超过 14 天' }
+    if (diff < 1 * 3600 * 1000) return { ok: false, msg: t('pubHub.xhs.schedTooSoon') }
+    if (diff > 14 * 86400 * 1000) return { ok: false, msg: t('pubHub.xhs.schedTooFar') }
     return { ok: true, msg: '' }
-  }, [scheduleEnabled, scheduleAt])
+  }, [scheduleEnabled, scheduleAt, lang])
 
   const xhsAccountReady = Boolean(activeAccount)
   const xhsMediaReady = museVideoRendering
@@ -1595,36 +1736,36 @@ export default function XhsStudioPanel() {
       : images.length > 0
   const xhsCopyHasText = Boolean(title.trim() || content.trim())
   const xhsCopyReady = xhsCopyHasText && title.length <= 20 && compliance?.level !== 'danger'
-  const xhsTypeLabel = noteType === 'video' ? '视频笔记' : '图文笔记'
+  const xhsTypeLabel = noteType === 'video' ? t('pubHub.xhs.typeVideoNote') : t('pubHub.xhs.typeImageNote')
 
   const xhsGate = useMemo(
     () => ({
-      platformName: '小红书',
+      platformName: t('pubHub.plat.xhs'),
       publishTypeLabel: xhsTypeLabel,
       accountReady: xhsAccountReady,
-      accountBadge: activeAccount?.label || activeAccount?.account_id || '已就绪',
-      accountMissingReason: '尚未绑定小红书账号，请前往「个人管理面板 → 托管账号 → 小红书」完成登录',
+      accountBadge: activeAccount ? xhsAccountName(activeAccount) : t('pubHub.wiz.ready'),
+      accountMissingReason: t('pubHub.xhs.bindAcctReason'),
       mediaReady: xhsMediaReady,
       mediaBadge:
         noteType === 'video'
           ? videoAsset
-            ? `视频已就绪${videoCover ? ' + 封面' : ''}`
+            ? t('pubHub.gen.videoReady', { cover: videoCover ? t('pubHub.gen.plusCover') : '' })
             : undefined
           : images.length > 0
-            ? `${images.length} 张配图`
+            ? t('pubHub.xhs.imgBadgeCount', { n: images.length })
             : undefined,
       mediaMissingReason: museVideoRendering
-        ? 'Muse 正在渲染视频，请等待渲染完成后自动进入下一步'
+        ? t('pubHub.gen.museRendering')
         : noteType === 'video'
-          ? '请先准备 1 段视频素材（素材库 / 本地上传 / Muse 一键生视频）'
-          : '请至少准备 1 张配图（素材库 / 本地上传 / 文字封面 / Muse 一键图文）',
+          ? t('pubHub.gen.needVideo')
+          : t('pubHub.dy.needImageAssets'),
       copyReady: xhsCopyReady,
-      copyBadge: compliance ? `合规 ${compliance.score}分` : `${title.length || content.length}字`,
+      copyBadge: compliance ? t('pubHub.gen.complianceScore', { score: compliance.score }) : t('pubHub.cover.charsBadge', { n: title.length || content.length }),
       copyMissingReason: !xhsCopyHasText
-        ? '请填写笔记标题或正文（支持 AI 10 风格一键成稿）'
+        ? t('pubHub.gen.needCopy')
         : title.length > 20
-          ? '小红书标题不可超过 20 字'
-          : '文案检出高危违禁词，请点击「一键安全替词」消除风险后再进入下一步',
+          ? t('pubHub.xhs.titleOver20')
+          : t('pubHub.gen.needSafeFix'),
       scheduleReady: xhsScheduleCheck.ok,
       scheduleMissingReason: xhsScheduleCheck.msg,
     }),
@@ -1644,6 +1785,7 @@ export default function XhsStudioPanel() {
       content.length,
       xhsCopyHasText,
       xhsScheduleCheck,
+      lang,
     ],
   )
 
@@ -1669,53 +1811,39 @@ export default function XhsStudioPanel() {
           active={tab}
           onChange={(k) => setTab(k as StudioTab)}
           tabs={[
-            { key: 'editor', label: '✍️ 笔记版式' },
-            { key: 'assets', label: '📦 素材库' },
-            { key: 'ideas', label: '💡 思路获取 & 历史', count: ideas.length || undefined },
-            { key: 'discover', label: '🔥 爆文搜索 & 互动' },
-            { key: 'image', label: '🖼 生图服务', count: imageServices.length || undefined },
-            { key: 'parse', label: '🔍 链接解析 & 记录', count: history.length || undefined },
+            { key: 'editor', label: t('pubHub.xhs.tabEditor') },
+            { key: 'assets', label: t('pubHub.xhs.tabAssets') },
+            { key: 'ideas', label: t('pubHub.xhs.tabIdeas'), count: ideas.length || undefined },
+            { key: 'discover', label: t('pubHub.xhs.tabDiscover') },
+            { key: 'image', label: t('pubHub.xhs.tabImage'), count: imageServices.length || undefined },
+            { key: 'parse', label: t('pubHub.xhs.tabParse'), count: history.length || undefined },
           ]}
         />
 
-        <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
-          {accounts.length > 0 ? (
-            <div className="hstack" style={{ gap: 6, fontSize: 12.5 }}>
-              <span className="muted">当前发布号：</span>
-              <div style={{ minWidth: 165 }}>
-                <Select
-                  value={activeAccount?.account_id || ''}
-                  onChange={(v) => setActive(v)}
-                  options={accounts.map((a) => ({
-                    value: a.account_id,
-                    label: `${a.label || a.account_id}${a.is_default ? ' (默认)' : ''}`,
-                  }))}
-                />
-              </div>
-            </div>
-          ) : (
-            <Button size="sm" kind="ghost" onClick={() => navigate('/user/accounts/xiaohongshu')}>
-              前往个人中心绑定小红书号 →
-            </Button>
-          )}
-        </div>
+        {accounts.length === 0 && (
+          <Button size="sm" kind="ghost" onClick={() => navigate('/user/accounts/xiaohongshu')}>
+            {t('pubHub.xhs.goBindXhsTop')}
+          </Button>
+        )}
       </div>
 
       {/* ==================== TAB 1: ✍️ 笔记版式与严格 4 步发布 ==================== */}
       {(visitedTabs.editor || tab === 'editor') && (
         <div
           style={{
-            display: tab === 'editor' ? 'grid' : 'none',
-            gridTemplateColumns: 'minmax(0, 1.45fr) 332px',
+            display: tab === 'editor' ? 'flex' : 'none',
+            flexWrap: 'wrap',
             gap: 16,
-            alignItems: 'start',
+            alignItems: 'flex-start',
           }}
         >
-          {/* 左侧：严格 4 步前置门禁发布流（与抖音/全平台完全一致） */}
+          {/* 左侧：严格 4 步前置门禁发布流（宽屏双栏，窄屏自动换行避免挤压） */}
+          <div style={{ flex: '1 1 460px', minWidth: 0 }}>
           <PublishFlowShell
             gate={xhsGate}
             activeStep={flowStep}
             onStepChange={setFlowStep}
+            accountsLoading={accountsLoading}
             topExtra={
               <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
                 <Button
@@ -1726,10 +1854,10 @@ export default function XhsStudioPanel() {
                     void loadDrafts()
                   }}
                 >
-                  📂 草稿箱{drafts.length > 0 ? ` (${drafts.length})` : ''}
+                  {t('pubHub.xhs.draftsBtn')}{drafts.length > 0 ? ` (${drafts.length})` : ''}
                 </Button>
                 <Button size="sm" kind="ghost" busy={draftSaveBusy} onClick={() => void handleSaveDraft()}>
-                  💾 {activeDraftId ? '更新草稿' : '存草稿'}
+                  💾 {activeDraftId ? t('pubHub.dy.updateDraft') : t('pubHub.dy.saveDraft')}
                 </Button>
               </div>
             }
@@ -1755,11 +1883,11 @@ export default function XhsStudioPanel() {
               >
                 {noteType === 'video'
                   ? scheduleEnabled && scheduleAt
-                    ? '⏰ 提交定时视频笔记发布'
-                    : '🚀 正式发布视频笔记'
+                    ? t('pubHub.xhs.schedVidPub')
+                    : t('pubHub.xhs.pubVidBtn')
                   : scheduleEnabled && scheduleAt
-                    ? '⏰ 提交定时协议发布'
-                    : '🚀 正式协议发布图文'}
+                    ? t('pubHub.xhs.schedImgPub')
+                    : t('pubHub.xhs.pubImgBtn')}
               </Button>
             }
           >
@@ -1769,12 +1897,20 @@ export default function XhsStudioPanel() {
             {flowStep === 'account' && (
               <Stack gap={12}>
                 <Card
-                  title="① 选择小红书发布账号"
-                  subtitle="所有平台账号登录与管理统一位于「个人管理面板 → 托管账号」，此处仅选择已绑定账号"
+                  title={
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span>{t('pubHub.xhs.step1AcctTitle')}</span>
+                      <HelpTipPopover
+                        size="sm"
+                        title={t('pubHub.gen.acctHelpTitle')}
+                        content={t('pubHub.gen.acctHelpContent')}
+                      />
+                    </span>
+                  }
                   actions={
                     accounts.length === 0 ? (
                       <Button size="sm" kind="primary" onClick={() => navigate('/user/accounts/xiaohongshu')}>
-                        前往个人中心「托管账号 → 小红书」登录 →
+                        {t('pubHub.xhs.goBindXhsAcct')}
                       </Button>
                     ) : undefined
                   }
@@ -1787,35 +1923,46 @@ export default function XhsStudioPanel() {
                           onChange={(v) => setActive(v)}
                           options={accounts.map((a) => ({
                             value: a.account_id,
-                            label: `${a.label || a.account_id}${a.is_default ? ' (默认)' : ''}`,
+                            label: `${xhsAccountName(a)}${a.is_default ? t('pubHub.gen.defaultTag') : ''}`,
                           }))}
                         />
                       </div>
-                      <Badge tone="ok">✓ 已选中小红书账号，选择发布形态后即可进入第 2 步</Badge>
+                      <Badge tone="ok">{t('pubHub.gen.acctReadyBadge')}</Badge>
                     </div>
                   ) : (
                     <Empty
-                      label="尚未绑定任何小红书账号"
-                      hint="请点击右上角前往「个人管理面板 → 托管账号 → 小红书」完成扫码或 Cookie 登录，绑定后返回自动解锁第 2 步。"
+                      label={t('pubHub.xhs.noAcctTitle')}
+                      hint={t('pubHub.xhs.noAcctHint')}
                     />
                   )}
                 </Card>
 
-                <Card title="② 选择小红书笔记发布形态" subtitle="图文笔记走高速 XYS 纯协议链路；视频笔记走创作平台视频流，支持自定义封面">
+                <Card
+                  title={
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span>{t('pubHub.xhs.step1FmtTitle')}</span>
+                      <HelpTipPopover
+                        size="sm"
+                        title={t('pubHub.gen.formatHelpTitle')}
+                        content={t('pubHub.xhs.fmtHelpBody')}
+                      />
+                    </span>
+                  }
+                >
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
                     {(
                       [
                         {
                           k: 'image' as const,
                           icon: '🖼',
-                          t: '图文笔记（纯协议极速发布）',
-                          d: '1~18 张配图 · 走 XYS 协议直连发布 + 定时 + 官方话题绑定',
+                          t: t('pubHub.xhs.fmtImgTitle'),
+                          d: t('pubHub.xhs.fmtImgDesc'),
                         },
                         {
                           k: 'video' as const,
                           icon: '🎬',
-                          t: '视频笔记（支持 Muse 一键生视频）',
-                          d: '单段 MP4/MOV/WebM（≤200MB）+ 自定义 3:4 封面 + 定时发布',
+                          t: t('pubHub.xhs.fmtVidTitle'),
+                          d: t('pubHub.xhs.fmtVidDesc'),
                         },
                       ]
                     ).map((m) => {
@@ -1841,7 +1988,7 @@ export default function XhsStudioPanel() {
                           <div className="hstack" style={{ gap: 6 }}>
                             <span>{m.icon}</span>
                             <strong style={{ fontSize: 13.5 }}>{m.t}</strong>
-                            {active && <Badge tone="info">当前</Badge>}
+                            {active && <Badge tone="info">{t('pubHub.gen.current')}</Badge>}
                           </div>
                           <span className="muted" style={{ fontSize: 11.5 }}>{m.d}</span>
                         </button>
@@ -1859,7 +2006,7 @@ export default function XhsStudioPanel() {
               defaultMode={noteType === 'video' ? 'video' : 'image_text'}
               defaultTopic={aiTopic}
               defaultStyle={aiStyle}
-              styleOptions={NOTE_STYLES}
+              styleOptions={noteStyles}
               onVideoRenderingChange={setMuseVideoRendering}
               onImageTextReady={(bundle) => {
                 setNoteType('image')
@@ -1899,8 +2046,16 @@ export default function XhsStudioPanel() {
             <Stack gap={12}>
             {/* AI 生成笔记卡片（10 风格 + 受众/Emoji/模型 + 快捷字数与图数预设 + 草稿箱 + 参考素材独立区） */}
             <Card
-              title="✨ AI 一键生成小红书笔记"
-              subtitle="复用 SaaS 统一大模型路由；支持 10 种爆款风格、目标受众、Emoji 密度、参考链接/文档原创改写与合规体检"
+              title={
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span>{t('pubHub.xhs.aiCardTitle')}</span>
+                  <HelpTipPopover
+                    size="sm"
+                    title={t('pubHub.xhs.aiHelpTitle')}
+                    content={t('pubHub.xhs.aiHelpBody')}
+                  />
+                </span>
+              }
               actions={
                 <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
                   <Button
@@ -1911,7 +2066,7 @@ export default function XhsStudioPanel() {
                       void loadDrafts()
                     }}
                   >
-                    📂 草稿箱{drafts.length > 0 ? ` (${drafts.length})` : ''}
+                    {t('pubHub.xhs.draftsBtn')}{drafts.length > 0 ? ` (${drafts.length})` : ''}
                   </Button>
                   <Button
                     size="sm"
@@ -1919,11 +2074,11 @@ export default function XhsStudioPanel() {
                     busy={draftSaveBusy}
                     onClick={() => void handleSaveDraft()}
                   >
-                    💾 {activeDraftId ? '更新草稿' : '存草稿'}
+                    💾 {activeDraftId ? t('pubHub.dy.updateDraft') : t('pubHub.dy.saveDraft')}
                   </Button>
                   <Button size="sm" kind="ghost" onClick={() => setRefBoxOpen((v) => !v)}>
-                    {refBoxOpen ? '收起参考素材' : '📎 参考链接/文档'}
-                    {(aiRefUrl.trim() || aiRefText.trim()) && ' · 已载入'}
+                    {refBoxOpen ? t('pubHub.xhs.collapseRef') : t('pubHub.xhs.openRef')}
+                    {(aiRefUrl.trim() || aiRefText.trim()) && t('pubHub.xhs.loadedTag')}
                   </Button>
                 </div>
               }
@@ -1932,20 +2087,20 @@ export default function XhsStudioPanel() {
                 <div
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: 'minmax(200px, 1.4fr) minmax(150px, 1fr) minmax(150px, 1fr)',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
                     gap: 10,
                   }}
                 >
-                  <Field label="主题 / 关键词 *">
+                  <Field label={t('pubHub.xhs.topicLabel')}>
                     <Stack gap={5}>
                       <Input
                         value={aiTopic}
                         onChange={setAiTopic}
-                        placeholder="如：独居女生10平出租屋低成本改造"
+                        placeholder={t('pubHub.xhs.topicPh')}
                         disabled={genBusy}
                       />
                       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                        {HOT_TOPIC_SEEDS.map((seed) => (
+                        {hotTopicSeeds.map((seed) => (
                           <button
                             key={seed}
                             type="button"
@@ -1967,19 +2122,19 @@ export default function XhsStudioPanel() {
                       </div>
                     </Stack>
                   </Field>
-                  <Field label="写作风格">
+                  <Field label={t('pubHub.xhs.writingStyle')}>
                     <Select
                       value={aiStyle}
                       onChange={setAiStyle}
-                      options={NOTE_STYLES}
+                      options={noteStyles}
                       disabled={genBusy}
                     />
                   </Field>
-                  <Field label="生成偏向">
+                  <Field label={t('pubHub.xhs.genBias')}>
                     <Select
                       value={aiMode}
                       onChange={setAiMode}
-                      options={GEN_MODES}
+                      options={genModes}
                       disabled={genBusy}
                     />
                   </Field>
@@ -1993,28 +2148,28 @@ export default function XhsStudioPanel() {
                     gap: 10,
                   }}
                 >
-                  <Field label="目标受众 / 人设（可选）">
+                  <Field label={t('pubHub.xhs.audienceLabel')}>
                     <Select
                       value={aiAudience}
                       onChange={setAiAudience}
-                      options={AUDIENCE_OPTIONS}
+                      options={audienceOptions}
                       disabled={genBusy}
                     />
                   </Field>
-                  <Field label="Emoji 密度">
+                  <Field label={t('pubHub.xhs.emojiLabel')}>
                     <Select
                       value={aiEmojiLevel}
                       onChange={setAiEmojiLevel}
-                      options={EMOJI_LEVELS}
+                      options={emojiLevels}
                       disabled={genBusy}
                     />
                   </Field>
-                  <Field label="文本模型（留空自动路由）">
+                  <Field label={t('pubHub.xhs.modelLabel')}>
                     <Select
                       value={aiModelId}
                       onChange={setAiModelId}
                       options={[
-                        { value: '', label: '自动选择 SaaS 默认大模型' },
+                        { value: '', label: t('pubHub.xhs.modelAuto') },
                         ...availableModels.map((m) => ({
                           value: m.id,
                           label: m.provider ? `${m.label} (${m.provider})` : m.label,
@@ -2028,20 +2183,28 @@ export default function XhsStudioPanel() {
                 <div
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: 'minmax(180px, 1.55fr) repeat(auto-fit, minmax(135px, 1fr))',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 160px), 1fr))',
                     gap: 10,
                   }}
                 >
-                  <Field label="补充要求（可选）">
+                  <Field label={t('pubHub.dy.extraLabel')}>
                     <Stack gap={5}>
                       <Input
                         value={aiExtra}
                         onChange={setAiExtra}
-                        placeholder="如：面向新手、口语化、突出省钱细节..."
+                        placeholder={t('pubHub.xhs.extraPh')}
                         disabled={genBusy}
                       />
-                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                        {QUICK_EXTRA_CHIPS.map((chip) => {
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <AccountPersonaChip
+                          nickname={String(activeAccount?.profile?.nickname || activeAccount?.name || '')}
+                          desc={typeof activeAccount?.profile?.signature === 'string' ? activeAccount.profile.signature : undefined}
+                          onApply={(txt) => {
+                            setAiExtra(txt)
+                            toast.success(t('pubHub.xhs.personaApplied'))
+                          }}
+                        />
+                        {quickExtraChips.map((chip) => {
                           const has = aiExtra.includes(chip)
                           return (
                             <button
@@ -2070,7 +2233,7 @@ export default function XhsStudioPanel() {
                     </Stack>
                   </Field>
                   {aiMode !== 'text' && (
-                    <Field label="配图建议 (0~10 张)">
+                    <Field label={t('pubHub.xhs.imgSuggestLabel')}>
                       <Stack gap={5}>
                         <Input
                           value={aiImgCount}
@@ -2095,7 +2258,7 @@ export default function XhsStudioPanel() {
                                 cursor: 'pointer',
                               }}
                             >
-                              {n}张
+                              {t('pubHub.xhs.imgUnit', { n })}
                             </button>
                           ))}
                         </div>
@@ -2103,7 +2266,7 @@ export default function XhsStudioPanel() {
                     </Field>
                   )}
                   {aiMode !== 'image' && (
-                    <Field label="正文字数 (50~2000)">
+                    <Field label={t('pubHub.xhs.wordCountLabel')}>
                       <Stack gap={5}>
                         <Input
                           value={aiWords}
@@ -2150,7 +2313,7 @@ export default function XhsStudioPanel() {
                       gap: 10,
                     }}
                   >
-                    <Field label="参考网页链接（内置 SSRF 校验，留空忽略）">
+                    <Field label={t('pubHub.xhs.refUrlLabel')}>
                       <Input
                         value={aiRefUrl}
                         onChange={setAiRefUrl}
@@ -2172,9 +2335,9 @@ export default function XhsStudioPanel() {
                         disabled={genBusy}
                         onClick={() => refFileInputRef.current?.click()}
                       >
-                        📎 上传参考文件（txt/md/csv/pdf/docx）
+                        {t('pubHub.xhs.uploadRefBtn')}
                       </Button>
-                      {aiRefName && <Badge tone="info">已载入：{aiRefName}</Badge>}
+                      {aiRefName && <Badge tone="info">{t('pubHub.xhs.loadedPrefix', { name: aiRefName })}</Badge>}
                       {(aiRefUrl || aiRefText) && (
                         <Button
                           size="sm"
@@ -2185,16 +2348,16 @@ export default function XhsStudioPanel() {
                             setAiRefName('')
                           }}
                         >
-                          清除参考素材
+                          {t('pubHub.xhs.clearRef')}
                         </Button>
                       )}
                     </div>
-                    <Field label="参考正文内容（支持直接粘贴或文件自动提取）">
+                    <Field label={t('pubHub.xhs.refBodyLabel')}>
                       <Textarea
                         rows={3}
                         value={aiRefText}
                         onChange={setAiRefText}
-                        placeholder="粘贴文章要点或上传文件自动提取，AI 将结合主题原创重写..."
+                        placeholder={t('pubHub.xhs.refBodyPh')}
                         disabled={genBusy}
                       />
                     </Field>
@@ -2205,14 +2368,14 @@ export default function XhsStudioPanel() {
                   <div className="hstack" style={{ gap: 8, fontSize: 12, flexWrap: 'wrap' }}>
                     {imageServices.length > 0 ? (
                       <>
-                        <span className="muted">配图生图服务：</span>
+                        <span className="muted">{t('pubHub.xhs.imgSvcLabel')}</span>
                         <div style={{ minWidth: 160 }}>
                           <Select
                             value={selectedImgSvcId}
                             onChange={setSelectedImgSvcId}
                             options={imageServices.map((s) => ({
                               value: s.id,
-                              label: `${s.name}${s.is_default ? ' (默认)' : ''}`,
+                              label: `${s.name}${s.is_default ? t('pubHub.gen.defaultTag') : ''}`,
                             }))}
                           />
                         </div>
@@ -2224,13 +2387,13 @@ export default function XhsStudioPanel() {
                               onChange={(e) => setAutoGenImages(e.target.checked)}
                               disabled={genBusy}
                             />
-                            <span className="muted">成稿后自动 AI 生图</span>
+                            <span className="muted">{t('pubHub.xhs.autoGenImg')}</span>
                           </label>
                         )}
                       </>
                     ) : (
                       <Button size="sm" kind="ghost" onClick={() => setTab('image')}>
-                        + 配置 AI 生图服务（解锁一键生成配图）
+                        {t('pubHub.xhs.configImgSvcBtn')}
                       </Button>
                     )}
                   </div>
@@ -2241,7 +2404,7 @@ export default function XhsStudioPanel() {
                     disabled={!aiTopic.trim()}
                     onClick={() => void handleGenerateNote()}
                   >
-                    ✨ AI 生成标题 + 正文 + 标签
+                    {t('pubHub.xhs.aiGenAllBtn')}
                   </Button>
                 </div>
               </Stack>
@@ -2249,15 +2412,23 @@ export default function XhsStudioPanel() {
 
             {/* ① 标题 + ② 正文 + ③ 标签（含标题裂变、正文润色、违禁词体检与官方话题联想） */}
             <Card
-              title="① 标题 · ② 正文 · ③ 话题标签"
-              subtitle="右侧手机实时预览同步更新 · 支持 AI 标题裂变、多模式改写与小红书违禁词实时体检"
+              title={
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span>{t('pubHub.xhs.editorCardTitle')}</span>
+                  <HelpTipPopover
+                    size="sm"
+                    title={t('pubHub.xhs.editorHelpTitle')}
+                    content={t('pubHub.xhs.editorHelpBody')}
+                  />
+                </span>
+              }
               actions={
                 <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
                   {compliance && (
                     <Badge tone={compliance.level === 'safe' ? 'ok' : compliance.level === 'danger' ? 'bad' : 'warn'}>
                       {compliance.level === 'safe'
-                        ? `✓ 合规 ${compliance.score} 分`
-                        : `⚠ 合规 ${compliance.score} 分 (${compliance.hit_count} 处)`}
+                        ? t('pubHub.xhs.compOkBadge', { score: compliance.score })
+                        : t('pubHub.xhs.compWarnBadge', { score: compliance.score, hits: compliance.hit_count })}
                     </Badge>
                   )}
                   <Button
@@ -2267,7 +2438,7 @@ export default function XhsStudioPanel() {
                     disabled={pubBusy}
                     onClick={() => void handleCheckCompliance()}
                   >
-                    🛡 违禁词体检
+                    {t('pubHub.dy.bannedCheckBtn')}
                   </Button>
                 </div>
               }
@@ -2276,7 +2447,7 @@ export default function XhsStudioPanel() {
                 <Field
                   label={
                     <span className="hstack" style={{ justifyContent: 'space-between', width: '100%' }}>
-                      <span>① 标题（建议 ≤ 20 字，不含 Emoji）</span>
+                      <span>{t('pubHub.xhs.titleLabel')}</span>
                       <span className="hstack" style={{ gap: 8 }}>
                         <Button
                           size="sm"
@@ -2285,7 +2456,7 @@ export default function XhsStudioPanel() {
                           disabled={pubBusy}
                           onClick={() => void handleGenTitleVariants()}
                         >
-                          🎯 裂变 5 个爆款标题
+                          {t('pubHub.dy.gen5TitlesBtn')}
                         </Button>
                         <strong style={{ color: title.length > 20 ? '#ef4444' : 'var(--fg3)', fontSize: 12 }}>
                           {title.length} / 20
@@ -2298,7 +2469,7 @@ export default function XhsStudioPanel() {
                     <Input
                       value={title}
                       onChange={setTitle}
-                      placeholder="输入吸睛标题..."
+                      placeholder={t('pubHub.xhs.titlePh')}
                       disabled={pubBusy}
                     />
                     {titleVariants.length > 0 && (
@@ -2314,13 +2485,13 @@ export default function XhsStudioPanel() {
                         }}
                       >
                         <div className="hstack" style={{ justifyContent: 'space-between', fontSize: 11.5 }}>
-                          <span className="muted">点击任意备选标题直接替换：</span>
+                          <span className="muted">{t('pubHub.xhs.pickTitleHint')}</span>
                           <button
                             type="button"
                             onClick={() => setTitleVariants([])}
                             style={{ border: 'none', background: 'none', color: 'var(--fg3)', cursor: 'pointer', fontSize: 11.5 }}
                           >
-                            收起
+                            {t('pubHub.muse.collapse')}
                           </button>
                         </div>
                         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -2330,7 +2501,7 @@ export default function XhsStudioPanel() {
                               type="button"
                               onClick={() => {
                                 setTitle(tv.title)
-                                toast.success('已采用备选标题')
+                                toast.success(t('pubHub.dy.titleAdopted'))
                               }}
                               style={{
                                 display: 'inline-flex',
@@ -2360,8 +2531,8 @@ export default function XhsStudioPanel() {
                 <Field
                   label={
                     <span className="hstack" style={{ justifyContent: 'space-between', width: '100%' }}>
-                      <span>② 正文</span>
-                      <span className="muted" style={{ fontSize: 12 }}>{content.length} / 2000 字</span>
+                      <span>{t('pubHub.xhs.bodyLabel')}</span>
+                      <span className="muted" style={{ fontSize: 12 }}>{t('pubHub.xhs.bodyCount', { n: content.length })}</span>
                     </span>
                   }
                 >
@@ -2370,13 +2541,13 @@ export default function XhsStudioPanel() {
                       rows={7}
                       value={content}
                       onChange={setContent}
-                      placeholder="分段写出干货、真实体验与互动引导，支持 Emoji 表情..."
+                      placeholder={t('pubHub.xhs.bodyPh')}
                       disabled={pubBusy}
                     />
                     {/* AI 快捷改写工具条 */}
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                      <span className="muted" style={{ fontSize: 11.5 }}>AI 快捷精修：</span>
-                      {REWRITE_ACTIONS.map((act) => (
+                      <span className="muted" style={{ fontSize: 11.5 }}>{t('pubHub.dy.aiRewriteLabel')}</span>
+                      {rewriteActions.map((act) => (
                         <Button
                           key={act.mode}
                           size="sm"
@@ -2405,7 +2576,7 @@ export default function XhsStudioPanel() {
                         }}
                       >
                         <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-                          <strong>🛡 违禁 / 限流风险提示（当前 {compliance.score} 分）</strong>
+                          <strong>{t('pubHub.dy.riskWarnTitle', { score: compliance.score })}</strong>
                           <Button
                             size="sm"
                             kind="primary"
@@ -2413,7 +2584,7 @@ export default function XhsStudioPanel() {
                             disabled={!content.trim()}
                             onClick={() => void handleRewriteContent('safe_fix')}
                           >
-                            一键安全替词
+                            {t('pubHub.dy.oneClickSafeFix')}
                           </Button>
                         </div>
                         {compliance.findings.map((f, i) => (
@@ -2421,7 +2592,7 @@ export default function XhsStudioPanel() {
                             <Badge tone={f.severity === 'high' ? 'bad' : f.severity === 'medium' ? 'warn' : 'neutral'}>
                               {f.category}
                             </Badge>{' '}
-                            命中：<strong style={{ color: '#dc2626' }}>{f.words.join('、')}</strong>
+                            {t('pubHub.dy.hitLabel')}<strong style={{ color: '#dc2626' }}>{f.words.join('、')}</strong>
                             <span className="muted"> — {f.suggestion}</span>
                           </div>
                         ))}
@@ -2430,7 +2601,7 @@ export default function XhsStudioPanel() {
                   </Stack>
                 </Field>
 
-                <Field label={`③ 标签（输入后按回车添加，最多 10 个，当前 ${tags.length}/10）`}>
+                <Field label={t('pubHub.xhs.tagsLabel', { n: tags.length })}>
                   <Stack gap={8}>
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                       <input
@@ -2438,12 +2609,12 @@ export default function XhsStudioPanel() {
                         style={{ flex: '1 1 200px' }}
                         value={tagInput}
                         disabled={pubBusy}
-                        placeholder="输入标签后按 Enter 添加，如：租房改造"
+                        placeholder={t('pubHub.xhs.tagsPh')}
                         onChange={(e) => setTagInput(e.target.value)}
                         onKeyDown={handleTagKeyDown}
                       />
                       <Button size="sm" onClick={addTag} disabled={!tagInput.trim() || pubBusy}>
-                        + 添加
+                        {t('pubHub.gen.addBtn')}
                       </Button>
                       <Button
                         size="sm"
@@ -2452,7 +2623,7 @@ export default function XhsStudioPanel() {
                         disabled={pubBusy}
                         onClick={() => void handleSearchTopics()}
                       >
-                        🔎 联想官方话题
+                        {t('pubHub.xhs.suggestTopicsBtn')}
                       </Button>
                     </div>
                     {topicSuggestions.length > 0 && (
@@ -2468,13 +2639,13 @@ export default function XhsStudioPanel() {
                         }}
                       >
                         <div className="hstack" style={{ justifyContent: 'space-between', fontSize: 11.5 }}>
-                          <span className="muted">小红书官方实时话题（点击添加到标签，发布时自动绑定官方话题 ID）：</span>
+                          <span className="muted">{t('pubHub.xhs.officialTopicsHint')}</span>
                           <button
                             type="button"
                             onClick={() => setTopicSuggestions([])}
                             style={{ border: 'none', background: 'none', color: 'var(--fg3)', cursor: 'pointer', fontSize: 11.5 }}
                           >
-                            收起
+                            {t('pubHub.muse.collapse')}
                           </button>
                         </div>
                         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -2501,7 +2672,7 @@ export default function XhsStudioPanel() {
                                 }}
                               >
                                 #{tp.name}
-                                {tp.view_num > 0 ? ` · ${fmtNum(tp.view_num)}浏览` : ''}
+                                {tp.view_num > 0 ? t('pubHub.xhs.topicViews', { n: fmtNum(tp.view_num) }) : ''}
                               </button>
                             )
                           })}
@@ -2528,7 +2699,7 @@ export default function XhsStudioPanel() {
                             <span>#{tg}</span>
                             <button
                               type="button"
-                              aria-label={`移除标签 ${tg}`}
+                              aria-label={t('pubHub.xhs.removeTagAria', { tag: tg })}
                               onClick={() => setTags((prev) => prev.filter((x) => x !== tg))}
                               style={{
                                 border: 'none',
@@ -2556,8 +2727,16 @@ export default function XhsStudioPanel() {
             {flowStep === 'media' && (
             noteType === 'video' ? (
               <Card
-                title={`④ 视频笔记素材（${videoAsset ? '已就绪 1 段视频' : '待选择视频'} · 支持最高 200MB）`}
-                subtitle="可直接从全平台统一素材库选用 Muse 一键生成的视频，或上传本地 MP4 / MOV / WebM 视频并自动入库"
+                title={
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span>{t('pubHub.xhs.vidSectionTitle', { count: videoAsset ? '1/1' : '0/1' })}</span>
+                    <HelpTipPopover
+                      size="sm"
+                      title={t('pubHub.xhs.vidRulesTitle')}
+                      content={t('pubHub.xhs.vidRulesBody')}
+                    />
+                  </span>
+                }
                 actions={
                   <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                     <input
@@ -2568,7 +2747,7 @@ export default function XhsStudioPanel() {
                       onChange={handleUploadXhsVideo}
                     />
                     <Button size="sm" kind="primary" disabled={pubBusy} onClick={() => setVideoPickerOpen(true)}>
-                      📦 从素材库选视频
+                      {t('pubHub.xhs.pickVidLib')}
                     </Button>
                     <Button
                       size="sm"
@@ -2576,7 +2755,7 @@ export default function XhsStudioPanel() {
                       disabled={pubBusy}
                       onClick={() => videoInputRef.current?.click()}
                     >
-                      📤 上传本地视频（后台异步）
+                      {t('pubHub.xhs.uploadVidAsync')}
                     </Button>
                     {bgUploadCount > 0 && (
                       <Button
@@ -2587,7 +2766,7 @@ export default function XhsStudioPanel() {
                           setTrayMinimized(false)
                         }}
                       >
-                        ⏳ 后台上传中 ({bgUploadCount})
+                        {t('pubHub.gen.bgUploading', { n: bgUploadCount })}
                       </Button>
                     )}
                   </div>
@@ -2600,8 +2779,10 @@ export default function XhsStudioPanel() {
                         <MediaAuthPreview
                           kind="video"
                           src={videoAsset.url}
+                          signedUrl={videoAsset.signed_url}
+                          posterUrl={videoAsset.poster_url}
                           controls
-                          style={{ width: '100%', maxHeight: 320, display: 'block' }}
+                          style={{ width: '100%', maxHeight: 320, objectFit: 'contain', background: '#000', display: 'block' }}
                         />
                       </div>
                       <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, fontSize: 12.5 }}>
@@ -2610,7 +2791,7 @@ export default function XhsStudioPanel() {
                           <Badge tone="info">{fmtBytes(videoAsset.size_bytes)}</Badge>
                         </div>
                         <Button size="sm" kind="ghost" onClick={() => setVideoAsset(null)}>
-                          移除视频
+                          {t('pubHub.dy.removeVideo')}
                         </Button>
                       </div>
                     </div>
@@ -2627,7 +2808,7 @@ export default function XhsStudioPanel() {
                         fontSize: 13,
                       }}
                     >
-                      🎬 点击从全平台素材库选用视频（支持 Muse 一键生视频），或点击右上角上传本地 MP4/MOV 视频
+                      {t('pubHub.xhs.emptyVidBox')}
                     </div>
                   )}
 
@@ -2645,23 +2826,23 @@ export default function XhsStudioPanel() {
                     }}
                   >
                     <div className="hstack" style={{ gap: 8 }}>
-                      <span style={{ fontSize: 12.5 }}>🖼 视频封面（可选，建议 3:4）：</span>
+                      <span style={{ fontSize: 12.5 }}>{t('pubHub.xhs.vidCoverOpt')}</span>
                       {videoCover ? (
                         <Badge tone="ok">{videoCover.title || videoCover.id}</Badge>
                       ) : (
-                        <span className="muted" style={{ fontSize: 12 }}>未指定时由小红书自动截取视频首帧</span>
+                        <span className="muted" style={{ fontSize: 12 }}>{t('pubHub.xhs.autoFirstFrame')}</span>
                       )}
                     </div>
                     <div className="hstack" style={{ gap: 6 }}>
                       <Button size="sm" kind="ghost" onClick={() => setVideoCoverPickerOpen(true)}>
-                        📦 从素材库选封面
+                        {t('pubHub.xhs.pickCoverFromLib')}
                       </Button>
                       <Button size="sm" kind="ghost" onClick={() => setCoverMakerOpen(true)}>
-                        🎨 做文字封面 (3:4)
+                        {t('pubHub.dy.makeCover34')}
                       </Button>
                       {videoCover && (
                         <Button size="sm" kind="ghost" onClick={() => setVideoCover(null)}>
-                          清除
+                          {t('pubHub.dy.clearCover')}
                         </Button>
                       )}
                     </div>
@@ -2670,7 +2851,16 @@ export default function XhsStudioPanel() {
               </Card>
             ) : (
             <Card
-              title={`④ 图片（已就绪 ${images.length} 张 · 第 1 张为封面，建议 3:4 竖图）`}
+              title={
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span>{t('pubHub.xhs.imgSectionTitle', { n: images.length })}</span>
+                  <HelpTipPopover
+                    size="sm"
+                    title={t('pubHub.xhs.imgRulesTitle')}
+                    content={t('pubHub.xhs.imgRulesBody')}
+                  />
+                </span>
+              }
               actions={
                 <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                   <input
@@ -2686,14 +2876,14 @@ export default function XhsStudioPanel() {
                     disabled={pubBusy}
                     onClick={() => setAssetPickerOpen(true)}
                   >
-                    📦 从素材库选图
+                    {t('pubHub.xhs.pickImgLib')}
                   </Button>
                   <Button
                     size="sm"
                     disabled={pubBusy}
                     onClick={() => setCoverMakerOpen(true)}
                   >
-                    🎨 做文字封面 (3:4)
+                    {t('pubHub.dy.makeCover34')}
                   </Button>
                   <Button
                     size="sm"
@@ -2701,7 +2891,7 @@ export default function XhsStudioPanel() {
                     disabled={pubBusy}
                     onClick={() => imgInputRef.current?.click()}
                   >
-                    📷 选择本地图片（后台异步）
+                    {t('pubHub.xhs.pickLocalImgAsync')}
                   </Button>
                   {bgUploadCount > 0 && (
                     <Button
@@ -2712,7 +2902,7 @@ export default function XhsStudioPanel() {
                         setTrayMinimized(false)
                       }}
                     >
-                      ⏳ 后台上传中 ({bgUploadCount})
+                      {t('pubHub.gen.bgUploading', { n: bgUploadCount })}
                     </Button>
                   )}
                 </div>
@@ -2733,7 +2923,7 @@ export default function XhsStudioPanel() {
                     }}
                   >
                     <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                      <strong style={{ fontSize: 13 }}>🎨 AI 配图建议（共 {imagePrompts.length} 张，可直接逐张或批量生图）</strong>
+                      <strong style={{ fontSize: 13 }}>{t('pubHub.xhs.aiPromptsHeader', { n: imagePrompts.length })}</strong>
                       <div className="hstack" style={{ gap: 6 }}>
                         <Button
                           size="sm"
@@ -2741,16 +2931,16 @@ export default function XhsStudioPanel() {
                           busy={batchGenBusy}
                           onClick={() => void handleGenAllImages()}
                         >
-                          🎨 一键生成全部配图
+                          {t('pubHub.xhs.genAllImgsBtn')}
                         </Button>
                         <Button size="sm" kind="ghost" onClick={() => setImagePrompts([])}>
-                          清空
+                          {t('pubHub.wb.clear')}
                         </Button>
                       </div>
                     </div>
                     {imagePrompts.map((p, idx) => (
                       <div key={idx} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                        <Badge tone="neutral">图 {idx + 1}</Badge>
+                        <Badge tone="neutral">{t('pubHub.wb.imgNAlt', { n: idx + 1 })}</Badge>
                         <input
                           className="input"
                           style={{ flex: 1, fontSize: 12.5 }}
@@ -2766,7 +2956,7 @@ export default function XhsStudioPanel() {
                           disabled={batchGenBusy}
                           onClick={() => void handleGenSingleImage(idx, p)}
                         >
-                          🎨 生图
+                          {t('pubHub.xhs.genOneImgBtn')}
                         </Button>
                       </div>
                     ))}
@@ -2786,7 +2976,7 @@ export default function XhsStudioPanel() {
                       fontSize: 13,
                     }}
                   >
-                    📷 点击上传本地配图（支持多选 PNG / JPG / WebP，单张 ≤ 7MB），或使用上方 AI 一键生图
+                    {t('pubHub.xhs.emptyImgBox')}
                   </div>
                 ) : (
                   <div
@@ -2812,7 +3002,7 @@ export default function XhsStudioPanel() {
                         >
                           <XhsAuthImage
                             src={im.url}
-                            alt={`图 ${idx + 1}`}
+                            alt={t('pubHub.wb.imgNAlt', { n: idx + 1 })}
                             style={{ width: '100%', height: 112, objectFit: 'cover', display: 'block' }}
                           />
                           {idx === 0 && (
@@ -2829,7 +3019,7 @@ export default function XhsStudioPanel() {
                                 borderRadius: 4,
                               }}
                             >
-                              封面
+                              {t('pubHub.disc.coverAlt')}
                             </span>
                           )}
                         </div>
@@ -2842,7 +3032,7 @@ export default function XhsStudioPanel() {
                             disabled={idx === 0}
                             onClick={() => moveImage(idx, -1)}
                             style={{ cursor: idx === 0 ? 'default' : 'pointer', border: 'none', background: 'none', color: 'var(--fg2)' }}
-                            title="前移"
+                            title={t('pubHub.xhs.moveLeft')}
                           >
                             ◀
                           </button>
@@ -2852,7 +3042,7 @@ export default function XhsStudioPanel() {
                             disabled={idx === images.length - 1}
                             onClick={() => moveImage(idx, 1)}
                             style={{ cursor: idx === images.length - 1 ? 'default' : 'pointer', border: 'none', background: 'none', color: 'var(--fg2)' }}
-                            title="后移"
+                            title={t('pubHub.xhs.moveRight')}
                           >
                             ▶
                           </button>
@@ -2860,7 +3050,7 @@ export default function XhsStudioPanel() {
                             type="button"
                             onClick={() => removeImage(idx)}
                             style={{ cursor: 'pointer', border: 'none', background: 'none', color: '#ef4444' }}
-                            title="删除"
+                            title={t('pubHub.media.delete')}
                           >
                             ✕
                           </button>
@@ -2876,21 +3066,86 @@ export default function XhsStudioPanel() {
             {/* ==================== 第 4 步：配置选项并发布 ==================== */}
             {flowStep === 'publish' && (
             <Card
-              title={noteType === 'video' ? '发布选项 · 视频笔记提交' : '发布选项 · 协议发布提交'}
-              subtitle={
-                noteType === 'video'
-                  ? '通过小红书创作平台视频流提交，支持自定义封面、地点位置、定时与可见性控制'
-                  : '走纯协议链路（permit → COS 上传 → POST /web_api/sns/v2/note），支持定时与可见性控制'
+              title={
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span>{noteType === 'video' ? t('pubHub.xhs.pubOptVid') : t('pubHub.xhs.pubOptImg')}</span>
+                  <HelpTipPopover
+                    size="sm"
+                    title={t('pubHub.dy.step4HelpTitle')}
+                    content={
+                      noteType === 'video'
+                        ? t('pubHub.xhs.pubHelpVid')
+                        : t('pubHub.xhs.pubHelpImg')
+                    }
+                  />
+                </span>
               }
             >
               <Stack gap={12}>
+                {/* 发布前一站式绿灯预检 */}
+                <PublishPreflightBar
+                  title={t('pubHub.xhs.preflightTitle')}
+                  checks={[
+                    {
+                      id: 'account',
+                      label: t('pubHub.dy.pfAccount'),
+                      status: activeAccount ? 'ok' : 'fail',
+                      detail: activeAccount
+                        ? t('pubHub.xhs.pfAcctOk', { nick: String(activeAccount.profile?.nickname || activeAccount.name || activeAccount.account_id) })
+                        : t('pubHub.xhs.pfAcctFail'),
+                      fixLabel: t('pubHub.dy.pfFixAcct'),
+                      onFix: () => setFlowStep('account'),
+                    },
+                    {
+                      id: 'media',
+                      label: noteType === 'video' ? t('pubHub.media.videoAsset') : t('pubHub.xhs.pfNoteImgs'),
+                      status: (noteType === 'video' ? Boolean(videoAsset) : images.length > 0) ? 'ok' : 'fail',
+                      detail: noteType === 'video'
+                        ? (videoAsset ? t('pubHub.xhs.pfVidPicked', { name: videoAsset.file_name || videoAsset.title || t('pubHub.xhs.selected') }) : t('pubHub.xhs.pfVidMissing'))
+                        : (images.length > 0 ? t('pubHub.xhs.pfImgPicked', { n: images.length }) : t('pubHub.xhs.pfImgMissing')),
+                      fixLabel: t('pubHub.dy.pfFixMedia'),
+                      onFix: () => setFlowStep('media'),
+                    },
+                    {
+                      id: 'copy',
+                      label: t('pubHub.xhs.pfTitleBody'),
+                      status: (title.trim() && content.trim()) ? 'ok' : (title.trim() || content.trim()) ? 'warn' : 'fail',
+                      detail: t('pubHub.xhs.pfCopyStat', { tLen: title.trim().length, cLen: content.trim().length, tags: tags.length }),
+                      fixLabel: t('pubHub.dy.pfFixCopy'),
+                      onFix: () => setFlowStep('copy'),
+                    },
+                    {
+                      id: 'schedule',
+                      label: t('pubHub.dy.pfSchedule'),
+                      status: !scheduleEnabled || Boolean(scheduleAt) ? 'ok' : 'warn',
+                      detail: scheduleEnabled
+                        ? (scheduleAt ? t('pubHub.dy.pfSchedAt', { at: scheduleAt }) : t('pubHub.dy.pfSchedUnset'))
+                        : t('pubHub.dy.publishNow'),
+                    },
+                  ]}
+                />
+
+                {/* 服务端 4 步硬预检 + MP4 Faststart 一键无损修复 + 封面比例提示 */}
+                <PublishPreflightCard
+                  platform="xiaohongshu"
+                  publishType={noteType}
+                  accountId={activeAccount?.account_id || ''}
+                  mediaRefs={noteType === 'video' ? (videoAsset ? [videoAsset.url] : []) : images.map((i) => i.url)}
+                  coverRef={noteType === 'video' ? videoCover?.url || '' : ''}
+                  title={title}
+                  content={content}
+                  tags={tags}
+                  visibility={visibility}
+                  scheduleAt={scheduleEnabled ? scheduleAt.trim() : ''}
+                />
+
                 {/* 公开范围三枚胶囊单选 */}
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   {(
                     [
-                      ['仅自己可见', '🔒 仅自己可见（推荐先自测）'],
-                      ['公开可见', '🌍 公开可见'],
-                      ['仅互关好友可见', '👥 仅互关好友可见'],
+                      [VIS_PRIVATE, t('pubHub.vis.privateOpt')],
+                      [VIS_PUBLIC, t('pubHub.xhs.visPublicGlobe')],
+                      [VIS_FRIENDS, t('pubHub.vis.friendsOpt')],
                     ] as const
                   ).map(([val, label]) => {
                     const active = visibility === val
@@ -2926,7 +3181,7 @@ export default function XhsStudioPanel() {
                       onChange={(e) => setIsOriginal(e.target.checked)}
                       disabled={pubBusy}
                     />
-                    <span>声明原创（ORIGINAL_STATEMENT）</span>
+                    <span>{t('pubHub.dy.originalFlag')}</span>
                   </label>
                   <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
                     <input
@@ -2941,16 +3196,16 @@ export default function XhsStudioPanel() {
                       }}
                       disabled={pubBusy}
                     />
-                    <span>定时发布（北京时间 · 1 小时 ~ 14 天内）</span>
+                    <span>{t('pubHub.xhs.schedToggle')}</span>
                   </label>
                 </div>
 
                 {noteType === 'video' && (
-                  <Field label="📍 地点 / POI 标记（可选）">
+                  <Field label={t('pubHub.xhs.locLabel')}>
                     <Input
                       value={xhsLocation}
                       onChange={setXhsLocation}
-                      placeholder="如：上海 · 安福路 / 杭州西湖..."
+                      placeholder={t('pubHub.xhs.locPh')}
                       disabled={pubBusy}
                     />
                   </Field>
@@ -2971,7 +3226,7 @@ export default function XhsStudioPanel() {
                       kind="ghost"
                       onClick={() => setScheduleAt(formatDatetimeLocal(new Date(Date.now() + 2 * 3600 * 1000)))}
                     >
-                      +2 小时
+                      {t('pubHub.xhs.plus2h')}
                     </Button>
                     <Button
                       size="sm"
@@ -2983,7 +3238,7 @@ export default function XhsStudioPanel() {
                         setScheduleAt(formatDatetimeLocal(d))
                       }}
                     >
-                      明早 10:00
+                      {t('pubHub.xhs.tomorrow10')}
                     </Button>
                   </div>
                 )}
@@ -3001,24 +3256,24 @@ export default function XhsStudioPanel() {
                   }}
                 >
                   <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
-                    <Button size="sm" kind="ghost" onClick={() => copyText(title, '标题')}>
-                      复制标题
+                    <Button size="sm" kind="ghost" onClick={() => copyText(title, t('pubHub.dy.wordTitle'))}>
+                      {t('pubHub.wb.copyTitle')}
                     </Button>
-                    <Button size="sm" kind="ghost" onClick={() => copyText(content, '正文')}>
-                      复制正文
+                    <Button size="sm" kind="ghost" onClick={() => copyText(content, t('pubHub.dy.wordBody'))}>
+                      {t('pubHub.dy.copyBody')}
                     </Button>
                     <Button
                       size="sm"
                       kind="ghost"
                       onClick={() => {
                         const tagStr = tags.map((x) => `#${x}`).join(' ')
-                        copyText([title.trim(), content.trim(), tagStr].filter(Boolean).join('\n\n'), '全文')
+                        copyText([title.trim(), content.trim(), tagStr].filter(Boolean).join('\n\n'), t('pubHub.dy.wordFull'))
                       }}
                     >
-                      复制全文(含#标签)
+                      {t('pubHub.xhs.copyFullTags')}
                     </Button>
                     <Button size="sm" onClick={handleExportJson}>
-                      ⬇ 导出 JSON
+                      {t('pubHub.dy.exportJson')}
                     </Button>
                   </div>
                   <Button
@@ -3033,11 +3288,11 @@ export default function XhsStudioPanel() {
                   >
                     {noteType === 'video'
                       ? scheduleEnabled && scheduleAt
-                        ? '⏰ 提交定时视频笔记发布'
-                        : '🚀 一键发布视频笔记'
+                        ? t('pubHub.xhs.schedVidPub')
+                        : t('pubHub.xhs.oneClickVid')
                       : scheduleEnabled && scheduleAt
-                        ? '⏰ 提交定时协议发布'
-                        : '🚀 一键协议发布图文'}
+                        ? t('pubHub.xhs.schedImgPub')
+                        : t('pubHub.xhs.oneClickImg')}
                   </Button>
                 </div>
 
@@ -3056,12 +3311,12 @@ export default function XhsStudioPanel() {
                   >
                     <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                       <Badge tone={pubResult.ok ? 'ok' : 'bad'}>
-                        {pubResult.ok ? '✓ 发布已受理' : '✕ 发布失败'}
+                        {pubResult.ok ? t('pubHub.xhs.resAccepted') : t('pubHub.xhs.resFailed')}
                       </Badge>
                       {pubResult.note_id && (
                         <>
                           <Mono>{pubResult.note_id}</Mono>
-                          <CopyButton text={pubResult.note_id} label="复制 ID" />
+                          <CopyButton text={pubResult.note_id} label={t('pubHub.wb.copyId')} />
                         </>
                       )}
                       {safeHttpUrl(pubResult.share_link) && (
@@ -3071,7 +3326,7 @@ export default function XhsStudioPanel() {
                           rel="noopener noreferrer"
                           className="btn btn-default btn-sm"
                         >
-                          打开笔记 ↗
+                          {t('pubHub.xhs.openNote')}
                         </a>
                       )}
                     </div>
@@ -3082,9 +3337,10 @@ export default function XhsStudioPanel() {
             </Card>
             )}
           </PublishFlowShell>
+          </div>
 
           {/* 右侧：吸顶 3:4 小红书手机实时预览 */}
-          <div style={{ position: 'sticky', top: 16 }}>
+          <div style={{ flex: '0 0 300px', width: 300, maxWidth: '100%', position: 'sticky', top: 68, marginInline: 'auto' }}>
             <div
               style={{
                 borderRadius: 28,
@@ -3097,11 +3353,14 @@ export default function XhsStudioPanel() {
               {/* 手机顶部状态栏 */}
               <div
                 style={{
-                  padding: '6px 16px 4px',
+                  padding: '10px 20px 6px',
                   display: 'flex',
+                  alignItems: 'center',
                   justifyContent: 'space-between',
+                  gap: 6,
                   fontSize: 11,
                   fontWeight: 600,
+                  whiteSpace: 'nowrap',
                   color: 'var(--fg2)',
                 }}
               >
@@ -3134,10 +3393,10 @@ export default function XhsStudioPanel() {
                       fontWeight: 700,
                     }}
                   >
-                    {(activeAccount?.label || '红').slice(0, 1)}
+                    {xhsAccountName(activeAccount).slice(0, 1)}
                   </div>
                   <span style={{ fontSize: 12.5, fontWeight: 600 }}>
-                    {activeAccount?.label || '我的小红书号'}
+                    {xhsAccountName(activeAccount)}
                   </span>
                 </div>
                 <span
@@ -3150,7 +3409,7 @@ export default function XhsStudioPanel() {
                     fontWeight: 600,
                   }}
                 >
-                  关注
+                  {t('pubHub.xhs.follow')}
                 </span>
               </div>
 
@@ -3171,28 +3430,31 @@ export default function XhsStudioPanel() {
                     <MediaAuthPreview
                       kind="video"
                       src={videoAsset.url}
+                      signedUrl={videoAsset.signed_url}
+                      posterUrl={videoAsset.poster_url}
                       controls
-                      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                      style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#000', display: 'block' }}
                     />
                   ) : videoCover ? (
                     <MediaAuthPreview
                       kind="image"
                       src={videoCover.url}
-                      alt="视频封面"
+                      signedUrl={videoCover.signed_url}
+                      alt={t('pubHub.dy.videoCoverAlt')}
                       style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                     />
                   ) : (
                     <div className="muted" style={{ textAlign: 'center', padding: 20, fontSize: 12, color: '#cbd5e1' }}>
                       <div style={{ fontSize: 30, marginBottom: 6 }}>🎬</div>
-                      <div style={{ fontWeight: 600 }}>小红书视频笔记预览</div>
-                      <div style={{ marginTop: 4, fontSize: 11 }}>选用或 Muse 一键生成视频后在此预览播放</div>
+                      <div style={{ fontWeight: 600 }}>{t('pubHub.xhs.prevVidTitle')}</div>
+                      <div style={{ marginTop: 4, fontSize: 11 }}>{t('pubHub.xhs.prevVidSub')}</div>
                     </div>
                   )
                 ) : images.length > 0 && images[previewIdx] ? (
                   <>
                     <XhsAuthImage
                       src={images[previewIdx].url}
-                      alt={`预览图 ${previewIdx + 1}`}
+                      alt={t('pubHub.xhs.prevImgN', { n: previewIdx + 1 })}
                       style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                     />
                     {images.length > 1 && (
@@ -3213,7 +3475,7 @@ export default function XhsStudioPanel() {
                         </div>
                         <button
                           type="button"
-                          aria-label="上一张"
+                          aria-label={t('pubHub.dy.prevSlide')}
                           onClick={() => setPreviewIdx((i) => (i > 0 ? i - 1 : images.length - 1))}
                           style={{
                             position: 'absolute',
@@ -3233,7 +3495,7 @@ export default function XhsStudioPanel() {
                         </button>
                         <button
                           type="button"
-                          aria-label="下一张"
+                          aria-label={t('pubHub.dy.nextSlide')}
                           onClick={() => setPreviewIdx((i) => (i + 1) % images.length)}
                           style={{
                             position: 'absolute',
@@ -3257,8 +3519,8 @@ export default function XhsStudioPanel() {
                 ) : (
                   <div className="muted" style={{ textAlign: 'center', padding: 20, fontSize: 12 }}>
                     <div style={{ fontSize: 30, marginBottom: 6 }}>📷</div>
-                    <div style={{ fontWeight: 600 }}>封面 · 3:4</div>
-                    <div style={{ marginTop: 4, fontSize: 11 }}>上传或 AI 生成配图后实时预览</div>
+                    <div style={{ fontWeight: 600 }}>{t('pubHub.xhs.prevCover34')}</div>
+                    <div style={{ marginTop: 4, fontSize: 11 }}>{t('pubHub.xhs.prevCoverSub')}</div>
                   </div>
                 )}
               </div>
@@ -3270,7 +3532,7 @@ export default function XhsStudioPanel() {
                     <button
                       key={idx}
                       type="button"
-                      aria-label={`查看第 ${idx + 1} 张`}
+                      aria-label={t('pubHub.xhs.viewSlideN', { n: idx + 1 })}
                       onClick={() => setPreviewIdx(idx)}
                       style={{
                         width: idx === previewIdx ? 14 : 6,
@@ -3289,7 +3551,7 @@ export default function XhsStudioPanel() {
               {/* 标题、正文与蓝色话题 */}
               <div style={{ padding: '10px 14px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ fontSize: 14.5, fontWeight: 700, lineHeight: 1.4, color: 'var(--fg)' }}>
-                  {title.trim() || '笔记标题实时预览'}
+                  {title.trim() || t('pubHub.xhs.prevTitlePh')}
                 </div>
                 <div
                   style={{
@@ -3302,7 +3564,7 @@ export default function XhsStudioPanel() {
                     overflowY: 'auto',
                   }}
                 >
-                  {content.trim() || '正文内容将在此同步预览，支持分段、清单与 Emoji 表情…'}
+                  {content.trim() || t('pubHub.xhs.prevBodyPh')}
                 </div>
                 {content.length > 120 && (
                   <button
@@ -3318,7 +3580,7 @@ export default function XhsStudioPanel() {
                       cursor: 'pointer',
                     }}
                   >
-                    {previewExpanded ? '收起' : '展开全文'}
+                    {previewExpanded ? t('pubHub.muse.collapse') : t('pubHub.xhs.expandFull')}
                   </button>
                 )}
                 {tags.length > 0 && (
@@ -3329,9 +3591,9 @@ export default function XhsStudioPanel() {
                   </div>
                 )}
                 <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
-                  {visibility}
-                  {isOriginal ? ' · 原创声明' : ''}
-                  {scheduleEnabled && scheduleAt ? ` · ⏰ 定时` : ''}
+                  {visLabel(visibility)}
+                  {isOriginal ? t('pubHub.xhs.origSuffix') : ''}
+                  {scheduleEnabled && scheduleAt ? t('pubHub.xhs.schedSuffix') : ''}
                 </div>
               </div>
 
@@ -3356,9 +3618,9 @@ export default function XhsStudioPanel() {
                     background: 'var(--bg2)',
                   }}
                 >
-                  说点什么…
+                  {t('pubHub.xhs.saySomething')}
                 </span>
-                <span>♡ 赞 &nbsp; ☆ 藏 &nbsp; 💬 评</span>
+                <span>{t('pubHub.xhs.phoneActions')}</span>
               </div>
             </div>
           </div>
@@ -3379,66 +3641,82 @@ export default function XhsStudioPanel() {
           {ideasErr && <ErrorBox error={ideasErr} onRetry={() => void loadIdeas()} onClose={() => setIdeasErr(null)} />}
 
           <Card
-            title="💡 思路获取 · AI 选题灵感"
-            subtitle="留空「领域/关键词」将由 AI 自动挑选当前热门方向，产出后自动与历史库相似度去重并持久化"
+            title={
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span>{t('pubHub.xhs.ideasCardTitle')}</span>
+                <HelpTipPopover
+                  size="sm"
+                  title={t('pubHub.xhs.ideasHelpTitle')}
+                  content={t('pubHub.xhs.ideasHelpBody')}
+                />
+              </span>
+            }
           >
             <Stack gap={10}>
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'minmax(200px, 1.5fr) minmax(140px, 1fr) minmax(110px, 0.7fr)',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 160px), 1fr))',
                   gap: 10,
                 }}
               >
-                <Field label="领域 / 关键词（留空自动选题）">
+                <Field label={t('pubHub.xhs.domainLabel')}>
                   <Input
                     value={ideaDomain}
                     onChange={setIdeaDomain}
-                    placeholder="如：AI 效率工具 / 租房改造 / 减脂餐"
+                    placeholder={t('pubHub.xhs.domainPh')}
                     disabled={ideasGenBusy}
                   />
                 </Field>
-                <Field label="风格">
+                <Field label={t('pubHub.xhs.styleShort')}>
                   <Select
                     value={ideaStyle}
                     onChange={setIdeaStyle}
-                    options={IDEA_STYLES}
+                    options={ideaStyles}
                     disabled={ideasGenBusy}
                   />
                 </Field>
-                <Field label="数量">
+                <Field label={t('pubHub.xhs.countShort')}>
                   <Select
                     value={ideaCount}
                     onChange={setIdeaCount}
-                    options={IDEA_COUNTS}
+                    options={ideaCounts}
                     disabled={ideasGenBusy}
                   />
                 </Field>
               </div>
               <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
                 <div style={{ flex: '1 1 280px' }}>
-                  <Field label="补充要求（可选）">
+                  <Field label={t('pubHub.dy.extraLabel')}>
                     <Input
                       value={ideaExtra}
                       onChange={setIdeaExtra}
-                      placeholder="例如：面向新手、高收藏、带对比案例..."
+                      placeholder={t('pubHub.xhs.ideaExtraPh')}
                       disabled={ideasGenBusy}
                     />
                   </Field>
                 </div>
                 <Button size="sm" kind="primary" busy={ideasGenBusy} onClick={() => void handleGenerateIdeas()}>
-                  ✨ 获取选题思路
+                  {t('pubHub.xhs.getIdeasBtn')}
                 </Button>
               </div>
             </Stack>
           </Card>
 
           <Card
-            title={`📚 思路历史（共 ${filteredIdeas.length} / ${ideas.length} 条）`}
-            subtitle="按租户隔离持久化 · 最新在前 · 雷同自动过滤"
+            title={
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span>{t('pubHub.xhs.ideasHistTitle', { shown: filteredIdeas.length, total: ideas.length })}</span>
+                <HelpTipPopover
+                  size="sm"
+                  title={t('pubHub.xhs.ideasHistHelpTitle')}
+                  content={t('pubHub.xhs.ideasHistHelpBody')}
+                />
+              </span>
+            }
             actions={
               <Button size="sm" kind="ghost" busy={ideasLoading} onClick={() => void loadIdeas()}>
-                刷新
+                {t('pubHub.media.refresh')}
               </Button>
             }
           >
@@ -3449,23 +3727,23 @@ export default function XhsStudioPanel() {
                   <Select
                     value={ideaStyleFilter}
                     onChange={setIdeaStyleFilter}
-                    options={[{ value: '', label: '全部风格' }, ...IDEA_STYLES]}
+                    options={[{ value: '', label: t('pubHub.xhs.allStyles') }, ...ideaStyles]}
                   />
                 </div>
                 <div style={{ flex: '1 1 220px' }}>
                   <Input
                     value={ideaSearch}
                     onChange={setIdeaSearch}
-                    placeholder="🔍 搜索标题 / 钩子 / 标签 / 要点..."
+                    placeholder={t('pubHub.xhs.ideaSearchPh')}
                   />
                 </div>
                 <div className="hstack" style={{ gap: 4 }}>
                   {(
                     [
-                      ['all', '全部'],
-                      ['new', '新思路'],
-                      ['used', '已采用'],
-                      ['published', '已发布'],
+                      ['all', t('pubHub.dy.filterAll')],
+                      ['new', t('pubHub.xhs.stNew')],
+                      ['used', t('pubHub.xhs.stUsed')],
+                      ['published', t('pubHub.xhs.stPublished')],
                     ] as const
                   ).map(([k, lb]) => (
                     <Button
@@ -3481,7 +3759,7 @@ export default function XhsStudioPanel() {
               </div>
 
               {filteredIdeas.length === 0 ? (
-                <Empty label="暂无匹配选题" hint="点击上方「✨ 获取选题思路」批量产出小红书爆款选题。" />
+                <Empty label={t('pubHub.xhs.noIdeas')} hint={t('pubHub.xhs.noIdeasHint')} />
               ) : (
                 <Stack gap={10}>
                   {filteredIdeas.map((it) => (
@@ -3501,7 +3779,7 @@ export default function XhsStudioPanel() {
                         <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
                           <strong style={{ fontSize: 14.5 }}>{it.title}</strong>
                           <Badge tone={it.status === 'published' ? 'ok' : it.status === 'used' ? 'info' : 'neutral'}>
-                            {it.status === 'published' ? '已发布' : it.status === 'used' ? '已采用' : '新思路'}
+                            {it.status === 'published' ? t('pubHub.xhs.stPublished') : it.status === 'used' ? t('pubHub.xhs.stUsed') : t('pubHub.xhs.stNew')}
                           </Badge>
                           {it.domain && <Badge tone="neutral">{it.domain}</Badge>}
                           {it.style && <Badge tone="neutral">{it.style}</Badge>}
@@ -3510,7 +3788,7 @@ export default function XhsStudioPanel() {
                       </div>
                       {it.hook && (
                         <div style={{ fontSize: 13, color: 'var(--fg2)' }}>
-                          <strong>钩子：</strong>
+                          <strong>{t('pubHub.xhs.hookPrefix')}</strong>
                           {it.hook}
                         </div>
                       )}
@@ -3530,15 +3808,15 @@ export default function XhsStudioPanel() {
                       )}
                       <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                         <Button size="sm" kind="primary" onClick={() => void handleUseIdea(it)}>
-                          → 带入版式成稿
+                          {t('pubHub.xhs.adoptToEditor')}
                         </Button>
                         {it.status !== 'published' && (
                           <Button size="sm" kind="ghost" onClick={() => void handleMarkIdea(it.id, 'published')}>
-                            标为已发布
+                            {t('pubHub.xhs.markPublished')}
                           </Button>
                         )}
                         <Button size="sm" kind="ghost" onClick={() => void handleDeleteIdea(it.id)}>
-                          删除
+                          {t('pubHub.media.delete')}
                         </Button>
                       </div>
                     </div>
@@ -3556,12 +3834,12 @@ export default function XhsStudioPanel() {
         <div style={{ display: tab === 'discover' ? 'block' : 'none' }}>
         <XhsDiscoverTab
           onAdoptNote={(note: XhsFeedNote) => {
-            setAiTopic(note.title || '小红书爆文二创')
+            setAiTopic(note.title || t('pubHub.xhs.viralRemix'))
             if (note.url) setAiRefUrl(note.url)
             setAiRefName(note.title || note.note_id)
             setRefBoxOpen(true)
             setTab('editor')
-            toast.success('已载入爆文标题与链接，点击「✨ AI 生成」即可原创仿写')
+            toast.success(t('pubHub.xhs.viralAdoptedToast'))
           }}
         />
         </div>
@@ -3574,15 +3852,23 @@ export default function XhsStudioPanel() {
           {imgSvcErr && <ErrorBox error={imgSvcErr} onRetry={() => void loadImageServices()} onClose={() => setImgSvcErr(null)} />}
 
           <Card
-            title={`🖼 AI 生图服务管理（共 ${imageServices.length} 个 · 默认服务用于笔记配图一键生图）`}
-            subtitle="支持 OpenAI (dall-e-3 / gpt-image-1 / Grok)、Gemini 与 SenseNova 商汤；API Key 经 SecretBox 加密存储，列表仅脱敏展示"
+            title={
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span>{t('pubHub.xhs.svcCardTitle', { n: imageServices.length })}</span>
+                <HelpTipPopover
+                  size="sm"
+                  title={t('pubHub.xhs.svcHelpTitle')}
+                  content={t('pubHub.xhs.svcHelpBody')}
+                />
+              </span>
+            }
             actions={
               <div className="hstack" style={{ gap: 8 }}>
                 <Button size="sm" kind="ghost" busy={imgSvcLoading} onClick={() => void loadImageServices()}>
-                  刷新
+                  {t('pubHub.media.refresh')}
                 </Button>
                 <Button size="sm" kind="primary" onClick={openNewImgSvc}>
-                  + 新增生图服务
+                  {t('pubHub.xhs.addSvcBtn')}
                 </Button>
               </div>
             }
@@ -3590,12 +3876,12 @@ export default function XhsStudioPanel() {
             {imageServices.length === 0 ? (
               <Stack gap={12}>
                 <Empty
-                  label="尚未配置 AI 生图服务"
-                  hint="添加一个 OpenAI / Gemini / SenseNova 生图网关后，即可在「✍️ 笔记版式」一键把 AI 配图建议渲染为小红书 3:4 竖图。"
+                  label={t('pubHub.xhs.noSvc')}
+                  hint={t('pubHub.xhs.noSvcHint')}
                 />
                 <div style={{ display: 'flex', justifyContent: 'center' }}>
                   <Button size="sm" kind="primary" onClick={openNewImgSvc}>
-                    + 立即新增第一个生图服务
+                    {t('pubHub.xhs.addFirstSvcBtn')}
                   </Button>
                 </div>
               </Stack>
@@ -3625,24 +3911,24 @@ export default function XhsStudioPanel() {
                       <div className="hstack" style={{ justifyContent: 'space-between', gap: 8 }}>
                         <strong style={{ fontSize: 14.5 }}>{s.name}</strong>
                         <div className="hstack" style={{ gap: 4 }}>
-                          {s.is_default && <Badge tone="ok">默认生效</Badge>}
-                          <Badge tone="info">{s.protocol || '自动识别'}</Badge>
+                          {s.is_default && <Badge tone="ok">{t('pubHub.xhs.defaultActive')}</Badge>}
+                          <Badge tone="info">{s.protocol || t('pubHub.xhs.autoDetect')}</Badge>
                         </div>
                       </div>
                       <div style={{ fontSize: 12, color: 'var(--fg2)', display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        <div>模型：<Mono>{s.model}</Mono></div>
-                        <div className="clamp-1">地址：<Mono>{s.base_url}</Mono></div>
-                        <div>API Key：<Mono>{s.api_key_masked || (s.has_api_key ? '已加密存储' : '未设置')}</Mono></div>
-                        {s.size && <div>尺寸：<Mono>{s.size}</Mono></div>}
+                        <div>{t('pubHub.xhs.modelColon')}<Mono>{s.model}</Mono></div>
+                        <div className="clamp-1">{t('pubHub.xhs.urlColon')}<Mono>{s.base_url}</Mono></div>
+                        <div>API Key：<Mono>{s.api_key_masked || (s.has_api_key ? t('pubHub.xhs.encryptedStored') : t('pubHub.xhs.notSet'))}</Mono></div>
+                        {s.size && <div>{t('pubHub.xhs.sizeColon')}<Mono>{s.size}</Mono></div>}
                       </div>
                       {s.ref_image && (
                         <div className="hstack" style={{ gap: 8 }}>
                           <XhsAuthImage
                             src={s.ref_image}
-                            alt="人物参考图"
+                            alt={t('pubHub.xhs.charRefAlt')}
                             style={{ width: 38, height: 50, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--line)' }}
                           />
-                          <span className="muted" style={{ fontSize: 11.5 }}>已绑定人物参考图（生图保持人物形象一致）</span>
+                          <span className="muted" style={{ fontSize: 11.5 }}>{t('pubHub.xhs.charRefBound')}</span>
                         </div>
                       )}
                       {tr && (
@@ -3656,14 +3942,14 @@ export default function XhsStudioPanel() {
                           }}
                         >
                           {tr.ok
-                            ? `✓ 测活通过 · ${tr.latency_ms}ms · ${tr.size_kb ?? 0}KB`
-                            : `✕ 测活失败：${tr.error || '未知错误'}`}
+                            ? t('pubHub.xhs.testPassDetail', { ms: tr.latency_ms, kb: tr.size_kb ?? 0 })
+                            : t('pubHub.xhs.testFailDetail', { err: tr.error || t('pubHub.media.unknownErr') })}
                         </div>
                       )}
                       <div className="hstack" style={{ gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
                         {!s.is_default && (
                           <Button size="sm" kind="primary" onClick={() => void handleSetDefaultImgSvc(s.id)}>
-                            设为默认
+                            {t('pubHub.xhs.setDefaultBtn')}
                           </Button>
                         )}
                         <Button
@@ -3671,13 +3957,13 @@ export default function XhsStudioPanel() {
                           busy={Boolean(svcTestingIds[s.id])}
                           onClick={() => void handleTestImgSvc(s.id)}
                         >
-                          ⚡ 测活
+                          {t('pubHub.xhs.testPingBtn')}
                         </Button>
                         <Button size="sm" kind="ghost" onClick={() => openEditImgSvc(s)}>
-                          编辑
+                          {t('pubHub.media.edit')}
                         </Button>
                         <Button size="sm" kind="ghost" onClick={() => void handleDeleteImgSvc(s.id)}>
-                          删除
+                          {t('pubHub.media.delete')}
                         </Button>
                       </div>
                     </div>
@@ -3689,24 +3975,24 @@ export default function XhsStudioPanel() {
 
           <Modal
             open={svcModalOpen}
-            title={svcEditId ? '编辑生图服务' : '新增生图服务'}
+            title={svcEditId ? t('pubHub.xhs.editSvcTitle') : t('pubHub.xhs.newSvcTitle')}
             onClose={() => setSvcModalOpen(false)}
           >
             <Stack gap={10}>
-              <Field label="名称">
-                <Input value={svcName} onChange={setSvcName} placeholder="如：OpenAI 竖图 / Gemini 生图" />
+              <Field label={t('pubHub.xhs.svcNameLabel')}>
+                <Input value={svcName} onChange={setSvcName} placeholder={t('pubHub.xhs.svcNamePh')} />
               </Field>
-              <Field label="接口协议">
-                <Select value={svcProtocol} onChange={setSvcProtocol} options={IMG_PROTOCOLS} />
+              <Field label={t('pubHub.xhs.svcProtoLabel')}>
+                <Select value={svcProtocol} onChange={setSvcProtocol} options={imgProtocols} />
               </Field>
               <Field label="Base URL *">
                 <Input
                   value={svcBaseUrl}
                   onChange={setSvcBaseUrl}
-                  placeholder="https://api.openai.com 或 https://generativelanguage.googleapis.com"
+                  placeholder={t('pubHub.xhs.svcUrlPh')}
                 />
               </Field>
-              <Field label="生图模型 *">
+              <Field label={t('pubHub.xhs.svcModelLabel')}>
                 <Stack gap={6}>
                   <Input value={svcModel} onChange={setSvcModel} placeholder="gpt-image-1 / dall-e-3 / gemini-2.5-flash-image" />
                   <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
@@ -3732,8 +4018,8 @@ export default function XhsStudioPanel() {
                 </Stack>
               </Field>
               <Field
-                label={svcEditId ? 'API Key（留空保持原密文不变）' : 'API Key *'}
-                hint="通过 SecretBox 加密存储，不回显明文"
+                label={svcEditId ? t('pubHub.xhs.svcKeyKeep') : 'API Key *'}
+                hint={t('pubHub.xhs.svcKeyPh')}
               >
                 <input
                   type="password"
@@ -3744,10 +4030,10 @@ export default function XhsStudioPanel() {
                   onChange={(e) => setSvcApiKey(e.target.value)}
                 />
               </Field>
-              <Field label="图片尺寸（可选，留空自动按小红书竖图 2:3 适配）">
-                <Input value={svcSize} onChange={setSvcSize} placeholder="如：1024x1536 / 1024x1792 / 1664x2496" />
+              <Field label={t('pubHub.xhs.svcSizeLabel')}>
+                <Input value={svcSize} onChange={setSvcSize} placeholder={t('pubHub.xhs.svcSizePh')} />
               </Field>
-              <Field label="人物参考图（可选 · 生图时保持人物形象一致）">
+              <Field label={t('pubHub.xhs.svcRefLabel')}>
                 <div className="hstack" style={{ gap: 8 }}>
                   <input
                     ref={svcRefImgInputRef}
@@ -3761,17 +4047,17 @@ export default function XhsStudioPanel() {
                     busy={svcRefUploadBusy}
                     onClick={() => svcRefImgInputRef.current?.click()}
                   >
-                    📷 上传参考图
+                    {t('pubHub.xhs.uploadRefImgBtn')}
                   </Button>
                   {svcRefImage && (
                     <>
                       <XhsAuthImage
                         src={svcRefImage}
-                        alt="参考图预览"
+                        alt={t('pubHub.xhs.refPreviewAlt')}
                         style={{ width: 42, height: 56, objectFit: 'cover', borderRadius: 6 }}
                       />
                       <Button size="sm" kind="ghost" onClick={() => setSvcRefImage('')}>
-                        移除
+                        {t('pubHub.gen.remove')}
                       </Button>
                     </>
                   )}
@@ -3779,10 +4065,10 @@ export default function XhsStudioPanel() {
               </Field>
               <div className="hstack" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
                 <Button size="sm" kind="ghost" onClick={() => setSvcModalOpen(false)}>
-                  取消
+                  {t('pubHub.cover.cancel')}
                 </Button>
                 <Button size="sm" kind="primary" busy={svcSaveBusy} onClick={() => void handleSaveImgSvc()}>
-                  保存服务
+                  {t('pubHub.xhs.saveSvcBtn')}
                 </Button>
               </div>
             </Stack>
@@ -3797,8 +4083,16 @@ export default function XhsStudioPanel() {
         <Stack gap={14}>
           {/* 小红书笔记链接解析 */}
           <Card
-            title="🔍 小红书笔记链接解析（支持一键转入参考素材二创）"
-            subtitle="支持 explore / discovery/item / xhslink.com 分享短链及 24 位笔记 ID（内置 SSRF 防护与 OpenGraph 平滑降级）"
+            title={
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span>{t('pubHub.xhs.parseCardTitle')}</span>
+                <HelpTipPopover
+                  size="sm"
+                  title={t('pubHub.xhs.parseHelpTitle')}
+                  content={t('pubHub.xhs.parseHelpBody')}
+                />
+              </span>
+            }
           >
             <Stack gap={12}>
               <form onSubmit={handleParseNote}>
@@ -3808,12 +4102,12 @@ export default function XhsStudioPanel() {
                       <Input
                         value={parseTarget}
                         onChange={setParseTarget}
-                        placeholder="粘贴小红书笔记链接 / https://xhslink.com/... / 24 位笔记 ID"
+                        placeholder={t('pubHub.xhs.parseInputPh')}
                         disabled={parseBusy}
                       />
                     </div>
                     <Button type="submit" size="sm" kind="primary" busy={parseBusy} disabled={!parseTarget.trim()}>
-                      开始解析
+                      {t('pubHub.wb.startParse')}
                     </Button>
                   </div>
                   <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
@@ -3822,7 +4116,7 @@ export default function XhsStudioPanel() {
                       checked={parseSaveLib}
                       onChange={(e) => setParseSaveLib(e.target.checked)}
                     />
-                    <span className="muted">解析结果同步保存到本地资料库</span>
+                    <span className="muted">{t('pubHub.xhs.parseSaveLib')}</span>
                   </label>
                 </Stack>
               </form>
@@ -3842,23 +4136,31 @@ export default function XhsStudioPanel() {
                   }}
                 >
                   <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-                    {parsedNote.cover && (
-                      <a href={parsedNote.cover} target="_blank" rel="noopener noreferrer">
+                    {parsedNote.cover && (() => {
+                      const safeCover = safeExternalUrl(parsedNote.cover)
+                      const coverImg = (
                         <img
-                          src={parsedNote.cover}
-                          alt={parsedNote.title || '封面'}
+                          src={safeCover || parsedNote.cover}
+                          alt={parsedNote.title || t('pubHub.disc.coverAlt')}
                           referrerPolicy="no-referrer"
                           style={{ width: 150, height: 185, objectFit: 'cover', borderRadius: 10 }}
                         />
-                      </a>
-                    )}
+                      )
+                      return safeCover ? (
+                        <a href={safeCover} target="_blank" rel="noopener noreferrer">
+                          {coverImg}
+                        </a>
+                      ) : (
+                        coverImg
+                      )
+                    })()}
                     <div style={{ flex: '1 1 260px', display: 'flex', flexDirection: 'column', gap: 8 }}>
                       <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
-                        <Badge tone="info">📕 小红书笔记</Badge>
-                        {parsedNote.savedToLibrary && <Badge tone="ok">✓ 已入资料库</Badge>}
+                        <Badge tone="info">{t('pubHub.xhs.xhsNoteBadge')}</Badge>
+                        {parsedNote.savedToLibrary && <Badge tone="ok">{t('pubHub.xhs.savedLibBadge')}</Badge>}
                         {parsedNote.itemId && <Mono>{parsedNote.itemId}</Mono>}
                       </div>
-                      <h3 style={{ margin: 0, fontSize: 15.5 }}>{parsedNote.title || '（无标题）'}</h3>
+                      <h3 style={{ margin: 0, fontSize: 15.5 }}>{parsedNote.title || t('pubHub.dy.untitledParen')}</h3>
                       {parsedNote.authorName && (
                         <div className="hstack" style={{ gap: 6, fontSize: 12.5 }}>
                           {parsedNote.authorAvatar && (
@@ -3891,39 +4193,47 @@ export default function XhsStudioPanel() {
                       )}
                       <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                         <Button size="sm" kind="primary" onClick={handleUseParsedAsRef}>
-                          ✨ 载入为参考素材二创
+                          {t('pubHub.xhs.loadAsRefBtn')}
                         </Button>
-                        {parsedNote.url && (
+                        {safeExternalUrl(parsedNote.url) && (
                           <a
-                            href={parsedNote.url}
+                            href={safeExternalUrl(parsedNote.url)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="btn btn-default btn-sm"
                           >
-                            打开原笔记 ↗
+                            {t('pubHub.xhs.openOrigNote')}
                           </a>
                         )}
                       </div>
                     </div>
                   </div>
                   <StatRow min={110}>
-                    <StatTile label="点赞" value={fmtNum(parsedNote.likes)} />
-                    <StatTile label="收藏" value={fmtNum(parsedNote.favorites)} />
-                    <StatTile label="评论" value={fmtNum(parsedNote.comments)} />
-                    <StatTile label="分享" value={fmtNum(parsedNote.shares)} />
+                    <StatTile label={t('pubHub.wb.stat.likes')} value={fmtNum(parsedNote.likes)} />
+                    <StatTile label={t('pubHub.wb.stat.favorites')} value={fmtNum(parsedNote.favorites)} />
+                    <StatTile label={t('pubHub.wb.stat.comments')} value={fmtNum(parsedNote.comments)} />
+                    <StatTile label={t('pubHub.wb.stat.shares')} value={fmtNum(parsedNote.shares)} />
                   </StatRow>
                   {parsedNote.images.length > 1 && (
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(100px, 1fr))', gap: 8 }}>
-                      {parsedNote.images.map((u, i) => (
-                        <a key={`${u}-${i}`} href={u} target="_blank" rel="noopener noreferrer">
+                      {parsedNote.images.map((u, i) => {
+                        const safeImg = safeExternalUrl(u)
+                        const imgEl = (
                           <img
-                            src={u}
-                            alt={`图 ${i + 1}`}
+                            src={safeImg || u}
+                            alt={t('pubHub.wb.imgNAlt', { n: i + 1 })}
                             referrerPolicy="no-referrer"
                             style={{ width: '100%', height: 100, objectFit: 'cover', borderRadius: 8 }}
                           />
-                        </a>
-                      ))}
+                        )
+                        return safeImg ? (
+                          <a key={`${u}-${i}`} href={safeImg} target="_blank" rel="noopener noreferrer">
+                            {imgEl}
+                          </a>
+                        ) : (
+                          <span key={`${u}-${i}`}>{imgEl}</span>
+                        )
+                      })}
                     </div>
                   )}
                 </div>
@@ -3933,8 +4243,16 @@ export default function XhsStudioPanel() {
 
           {/* 定时状态核验 */}
           <Card
-            title="⏰ 笔记定时发布状态查验 (notePostTiming)"
-            subtitle="直接查询小红书创作平台 business_binds 确认定时发布是否生效"
+            title={
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span>{t('pubHub.xhs.timingCardTitle')}</span>
+                <HelpTipPopover
+                  size="sm"
+                  title={t('pubHub.xhs.timingHelpTitle')}
+                  content={t('pubHub.xhs.timingHelpBody')}
+                />
+              </span>
+            }
           >
             <Stack gap={10}>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -3942,7 +4260,7 @@ export default function XhsStudioPanel() {
                   <Input
                     value={checkNoteId}
                     onChange={setCheckNoteId}
-                    placeholder="输入 24 位 note_id..."
+                    placeholder={t('pubHub.xhs.timingPh')}
                     disabled={noteStatusBusy}
                   />
                 </div>
@@ -3953,13 +4271,13 @@ export default function XhsStudioPanel() {
                   disabled={!checkNoteId.trim() || !activeAccount}
                   onClick={() => void handleCheckNoteStatus()}
                 >
-                  查验状态
+                  {t('pubHub.xhs.checkStatusBtn')}
                 </Button>
               </div>
               {noteStatusRes && (
                 <div style={{ padding: 10, borderRadius: 8, background: 'var(--bg2)', fontSize: 13 }}>
                   <div className="hstack" style={{ gap: 8, marginBottom: 4 }}>
-                    <Badge tone={noteStatusRes.ok ? 'ok' : 'warn'}>{noteStatusRes.ok ? '查询成功' : '查询失败'}</Badge>
+                    <Badge tone={noteStatusRes.ok ? 'ok' : 'warn'}>{noteStatusRes.ok ? t('pubHub.xhs.queryOk') : t('pubHub.xhs.queryFail')}</Badge>
                     {noteStatusRes.title && <strong>{noteStatusRes.title}</strong>}
                     {noteStatusRes.scheduled_at && <Badge tone="info">⏰ {noteStatusRes.scheduled_at}</Badge>}
                   </div>
@@ -3972,15 +4290,15 @@ export default function XhsStudioPanel() {
           {/* 发布历史 */}
           {historyErr && <ErrorBox error={historyErr} onRetry={() => void loadHistory()} onClose={() => setHistoryErr(null)} />}
           <Card
-            title={`📋 我的小红书协议发布记录（共 ${history.length} 条）`}
+            title={t('pubHub.xhs.histCardTitle', { n: history.length })}
             actions={
               <Button size="sm" kind="ghost" busy={historyLoading} onClick={() => void loadHistory()}>
-                刷新
+                {t('pubHub.media.refresh')}
               </Button>
             }
           >
             {history.length === 0 ? (
-              <Empty label="暂无发布记录" hint="在「✍️ 笔记版式」完成协议发布后记录将显示在此处。" />
+              <Empty label={t('pubHub.xhs.noHist')} hint={t('pubHub.xhs.noHistHint')} />
             ) : (
               <Stack gap={10}>
                 {history.map((rec) => (
@@ -3998,9 +4316,9 @@ export default function XhsStudioPanel() {
                   >
                     <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                       <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
-                        <Badge tone={rec.ok ? 'ok' : 'bad'}>{rec.ok ? '成功' : '失败'}</Badge>
-                        <strong>{rec.title || '（无标题）'}</strong>
-                        <Badge tone="neutral">{rec.visibility}</Badge>
+                        <Badge tone={rec.ok ? 'ok' : 'bad'}>{rec.ok ? t('pubHub.xhs.okShort') : t('pubHub.xhs.failShort')}</Badge>
+                        <strong>{rec.title || t('pubHub.dy.untitledParen')}</strong>
+                        <Badge tone="neutral">{visLabel(rec.visibility)}</Badge>
                         {rec.schedule_at && <Badge tone="info">⏰ {rec.schedule_at}</Badge>}
                       </div>
                       <span className="muted hint">{fmtTime(rec.created_at)}</span>
@@ -4010,9 +4328,9 @@ export default function XhsStudioPanel() {
                       {rec.note_id && (
                         <>
                           <Mono>{rec.note_id}</Mono>
-                          <CopyButton text={rec.note_id} label="复制 ID" />
+                          <CopyButton text={rec.note_id} label={t('pubHub.wb.copyId')} />
                           <Button size="sm" kind="ghost" onClick={() => void handleCheckNoteStatus(rec.note_id)}>
-                            查验定时
+                            {t('pubHub.xhs.checkTimingBtn')}
                           </Button>
                         </>
                       )}
@@ -4023,7 +4341,7 @@ export default function XhsStudioPanel() {
                           rel="noopener noreferrer"
                           className="btn btn-default btn-sm"
                         >
-                          打开笔记 ↗
+                          {t('pubHub.xhs.openNote')}
                         </a>
                       )}
                     </div>
@@ -4047,8 +4365,8 @@ export default function XhsStudioPanel() {
             setVideoCover({
               id: item.asset_id || item.file_id,
               kind: 'image',
-              title: title.slice(0, 24) || '小红书文字封面',
-              tags: ['小红书', '文字封面'],
+              title: title.slice(0, 24) || t('pubHub.xhs.textCoverTitle'),
+              tags: [t('pubHub.plat.xhs'), t('pubHub.cover.tagTextCover')],
               source: 'xhs_cover',
               source_platform: 'xiaohongshu',
               mime: item.mime || 'image/png',
@@ -4069,14 +4387,14 @@ export default function XhsStudioPanel() {
         acceptKind="video"
         multiple={false}
         maxSelect={1}
-        title="🎬 从全平台素材库选取小红书视频素材（支持 Muse AI 视频）"
+        title={t('pubHub.xhs.pickVidModal')}
         sourcePlatform="xiaohongshu"
         uploadSource="xhs_upload"
         onClose={() => setVideoPickerOpen(false)}
         onSelect={(picked) => {
           if (picked[0]) {
             setVideoAsset(picked[0])
-            toast.success(`已选入视频「${picked[0].title || picked[0].id}」`)
+            toast.success(t('pubHub.xhs.vidPickedToast', { name: picked[0].title || picked[0].id }))
           }
         }}
       />
@@ -4087,14 +4405,14 @@ export default function XhsStudioPanel() {
         acceptKind="image"
         multiple={false}
         maxSelect={1}
-        title="🖼 从全平台素材库选取小红书视频封面"
+        title={t('pubHub.xhs.pickVidCoverModal')}
         sourcePlatform="xiaohongshu"
         uploadSource="xhs_upload"
         onClose={() => setVideoCoverPickerOpen(false)}
         onSelect={(picked) => {
           if (picked[0]) {
             setVideoCover(picked[0])
-            toast.success(`已设置视频封面「${picked[0].title || picked[0].id}」`)
+            toast.success(t('pubHub.xhs.vidCoverSetToast', { name: picked[0].title || picked[0].id }))
           }
         }}
       />
@@ -4105,7 +4423,7 @@ export default function XhsStudioPanel() {
         acceptKind="image"
         multiple
         maxSelect={Math.max(1, 18 - images.length)}
-        title="📦 从全平台素材库选取小红书配图（支持 Muse 生图与历史素材）"
+        title={t('pubHub.xhs.pickImgsModal')}
         sourcePlatform="xiaohongshu"
         uploadSource="xhs_upload"
         onClose={() => setAssetPickerOpen(false)}
@@ -4119,27 +4437,27 @@ export default function XhsStudioPanel() {
             size_bytes: a.size_bytes,
           }))
           setImages((prev) => [...prev, ...mapped].slice(0, 18))
-          toast.success(`已从统一素材库加入 ${mapped.length} 张配图`)
+          toast.success(t('pubHub.xhs.imgsAddedToast', { n: mapped.length }))
         }}
       />
 
       {/* 多租户笔记草稿箱弹窗 */}
       <Modal
         open={draftsModalOpen}
-        title={`📂 我的小红书笔记草稿箱（共 ${drafts.length} 篇）`}
+        title={t('pubHub.xhs.draftModalTitle', { n: drafts.length })}
         onClose={() => setDraftsModalOpen(false)}
       >
         <Stack gap={10}>
           <div className="hstack" style={{ justifyContent: 'space-between' }}>
             <span className="muted" style={{ fontSize: 12 }}>
-              按当前登录账号严格隔离，支持随时载入继续编辑与协议发布
+              {t('pubHub.xhs.draftModalSub')}
             </span>
             <Button size="sm" kind="ghost" busy={draftsLoading} onClick={() => void loadDrafts()}>
-              刷新
+              {t('pubHub.media.refresh')}
             </Button>
           </div>
           {drafts.length === 0 ? (
-            <Empty label="暂无已保存草稿" hint="编辑完笔记后点击右上角「💾 存草稿」即可保存至此处。" />
+            <Empty label={t('pubHub.xhs.noDrafts')} hint={t('pubHub.xhs.noDraftsHint')} />
           ) : (
             <Stack gap={8}>
               {drafts.map((d) => (
@@ -4157,8 +4475,8 @@ export default function XhsStudioPanel() {
                 >
                   <div className="hstack" style={{ justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                     <div className="hstack" style={{ gap: 6 }}>
-                      <strong style={{ fontSize: 13.5 }}>{d.title || '（无标题草稿）'}</strong>
-                      {activeDraftId === d.id && <Badge tone="info">编辑中</Badge>}
+                      <strong style={{ fontSize: 13.5 }}>{d.title || t('pubHub.dy.untitledDraft')}</strong>
+                      {activeDraftId === d.id && <Badge tone="info">{t('pubHub.xhs.editingBadge')}</Badge>}
                     </div>
                     <span className="muted hint">{fmtTime(d.updated_at)}</span>
                   </div>
@@ -4169,16 +4487,16 @@ export default function XhsStudioPanel() {
                   )}
                   <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                     <div className="hstack" style={{ gap: 6, fontSize: 11.5 }}>
-                      <Badge tone="neutral">{d.visibility}</Badge>
-                      <span className="muted">配图 {d.images.length} 张</span>
-                      <span className="muted">标签 {d.tags.length} 个</span>
+                      <Badge tone="neutral">{visLabel(d.visibility)}</Badge>
+                      <span className="muted">{t('pubHub.xhs.draftImgsCount', { n: d.images.length })}</span>
+                      <span className="muted">{t('pubHub.xhs.draftTagsCount', { n: d.tags.length })}</span>
                     </div>
                     <div className="hstack" style={{ gap: 6 }}>
                       <Button size="sm" kind="primary" onClick={() => handleLoadDraft(d)}>
-                        载入编辑
+                        {t('pubHub.dy.loadEdit')}
                       </Button>
                       <Button size="sm" kind="ghost" onClick={() => void handleDeleteDraft(d.id)}>
-                        删除
+                        {t('pubHub.media.delete')}
                       </Button>
                     </div>
                   </div>

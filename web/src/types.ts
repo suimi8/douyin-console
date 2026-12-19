@@ -1,3 +1,5 @@
+import { t } from './i18n'
+
 // 后端类型定义。
 //
 // 字段全部对照后端源码核实过 (console/api.py, settings.py, accounts.py,
@@ -252,18 +254,18 @@ export interface SettingsPatchIn {
 /** 枚举选项只存在于 settings.py 的 ENUMS, 后端不下发。 */
 export const ENUM_OPTIONS: Record<string, { value: string; label: string }[]> = {
   'llm.mode': [
-    { value: 'serial', label: '串行' },
-    { value: 'parallel', label: '并行' },
+    { value: 'serial', get label() { return t('opsEx.types.enum.serial') } },
+    { value: 'parallel', get label() { return t('opsEx.types.enum.parallel') } },
   ],
   'llm.provider_order': [],
   'im.mode': [
-    { value: 'draft', label: '仅草稿' },
-    { value: 'assist', label: '辅助' },
-    { value: 'auto', label: '自动' },
+    { value: 'draft', get label() { return t('opsEx.types.enum.draft') } },
+    { value: 'assist', get label() { return t('opsEx.types.enum.assist') } },
+    { value: 'auto', get label() { return t('opsEx.types.enum.auto') } },
   ],
   'plugins.full_trust': [
-    { value: 'false', label: '关闭' },
-    { value: 'true', label: '开启' },
+    { value: 'false', get label() { return t('opsEx.types.enum.off') } },
+    { value: 'true', get label() { return t('opsEx.types.enum.on') } },
   ],
 }
 

@@ -9,8 +9,11 @@ import {
   useAction,
   useQuery,
 } from '../api'
+import { useKeepAlivePin } from '../app/keepAlivePin'
 import { getDeviceFingerprint } from '../lib/fingerprint'
-import { t } from '../i18n'
+import { useAuth } from '../AuthContext'
+import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
+import { getLocaleTag, t, useLang } from '../i18n'
 import {
   ago,
   Badge,
@@ -28,7 +31,6 @@ import {
   Row,
   Select,
   Stack,
-  StatRow,
   StatTile,
   Table,
   Textarea,
@@ -42,7 +44,8 @@ import {
   type WizardStepDef,
 } from '../components/StepWizard'
 import { toast } from '../components/Toast'
-import { useViewMode, SimpleGuideBox } from '../hooks/useViewMode'
+import { useViewMode } from '../hooks/useViewMode'
+import { HelpTipPopover } from '../components/HelpTip'
 import '../styles/growth.css'
 
 // ---------------------------------------------------------------- Web Speech 类型定义（无 @ts-ignore）
@@ -255,22 +258,26 @@ interface DispatchResp {
   items?: DispatchPreviewItem[]
 }
 
-const CALL_STAGES = [
-  { key: 'opening', label: '破冰确认' },
-  { key: 'pitch', label: '活动介绍' },
-  { key: 'objection', label: '异议处理' },
-  { key: 'wechat_close', label: '加微收口' },
-  { key: 'farewell', label: '礼貌结束' },
-] as const
+function getCallStages() {
+  return [
+    { key: 'opening', label: t('outb.c.001') },
+    { key: 'pitch', label: t('outb.c.002') },
+    { key: 'objection', label: t('outb.c.003') },
+    { key: 'wechat_close', label: t('outb.c.004') },
+    { key: 'farewell', label: t('outb.c.005') },
+  ] as const
+}
 
-const QUICK_DRIVER_REACTIONS = [
-  '在跑单没空',
-  '押金太高怕套路',
-  '我有车了',
-  '哪家公司什么奖励',
-  '好，发我微信看看',
-  '不需要别打了',
-] as const
+function getQuickDriverReactions() {
+  return [
+    t('outb.c.006'),
+    t('outb.c.007'),
+    t('outb.c.008'),
+    t('outb.c.009'),
+    t('outb.c.010'),
+    t('outb.c.011'),
+  ] as const
+}
 
 const TEMPLATE_VARS = [
   '{name}',
@@ -280,75 +287,66 @@ const TEMPLATE_VARS = [
   '{wechat_hook}',
 ] as const
 
-const FALLBACK_PRESETS: Array<Omit<OutboundCampaign, 'id'>> = [
+function getFallbackPresets(): Array<Omit<OutboundCampaign, 'id'>> {
+  return [
   {
-    name: '高流水冲单奖励通知',
+    name: t('outb.c.012'),
     industry: 'ride_hailing',
     mode: 'simulator',
     voice_style: 'warm_colleague',
     opening_template:
-      '喂你好，请问是{name}吗？我是{city}车队调度小陈，看您之前在{platform}跑单口碑特别好。这周刚出了个高峰冲单补贴，{reward_policy}，占用您几十秒同步下方便吗？',
-    reward_policy: '早晚高峰跑满18单额外奖260元，流水直结不扣点',
-    wechat_hook: '我用这号加您微信把冲单明细发您，您空了看一眼就行，不用现在决定',
+      t('outb.c.013'),
+    reward_policy: t('outb.c.014'),
+    wechat_hook: t('outb.c.015'),
     persona_prompt:
-      '你是经验丰富的网约车车队运营调度，说话像熟人同事一样实在接地气，语气温和有分寸，理解司机跑单辛苦，绝不念稿子也不强行推销。',
+      t('outb.c.016'),
     call_window_start: '09:00',
     call_window_end: '20:00',
     cooldown_days: 3,
     max_turns: 8,
   },
   {
-    name: '纯电合规车低押金换车',
+    name: t('outb.c.017'),
     industry: 'ride_hailing',
     mode: 'simulator',
     voice_style: 'warm_colleague',
     opening_template:
-      '您好，请问是{name}吗？打扰您半分钟，这边是{city}合规运力服务中心的。看您平时跑{platform}，我们刚到一批纯电合规新车，{reward_policy}，想问下您最近有了解换车方案的打算吗？',
-    reward_policy: '纯电合规车押金3000起、首月月租立减400，含全险保养不捆绑流水',
-    wechat_hook: '我加您微信把实车配置和租金明细表发您对照下，合适再约看车',
+      t('outb.c.018'),
+    reward_policy: t('outb.c.019'),
+    wechat_hook: t('outb.c.020'),
     persona_prompt:
-      '你是实在靠谱的车队经理助理，专注帮网约车司机算清电费、租金与押金退还账，遇到质疑押金或套路时坦诚说明写进正规合同，绝不夸大保底。',
+      t('outb.c.021'),
     call_window_start: '09:00',
     call_window_end: '20:00',
     cooldown_days: 3,
     max_turns: 8,
   },
   {
-    name: '老司机回归激活福利',
+    name: t('outb.c.022'),
     industry: 'ride_hailing',
     mode: 'manual_assist',
     voice_style: 'warm_colleague',
     opening_template:
-      '喂{name}您好！我是{city}运力客服小周呀，好久没看到您在{platform}接单啦。最近老司机回归有专属福利，{reward_policy}，刚好想起来给您打个招呼同步一下。',
-    reward_policy: '回归首周免平台信息费，跑满30单再送388元电费补贴',
-    wechat_hook: '您通过下我微信，我把回归激活券直接发您，啥时候想出车随时领',
+      t('outb.c.023'),
+    reward_policy: t('outb.c.024'),
+    wechat_hook: t('outb.c.025'),
     persona_prompt:
-      '你是热心亲切的老司机专属对接专员，像老朋友关心近况一样开场，不催促不强求，如果师傅在忙就客气约定微信发资料并挂断。',
+      t('outb.c.026'),
     call_window_start: '09:00',
     call_window_end: '20:00',
     cooldown_days: 5,
     max_turns: 8,
   },
-]
+  ]
+}
 
-const SAMPLE_WEBHOOK_REQ = `{
-  "call_id": "call_20261205_001",
-  "driver_text": "押金太高了我怕有套路，你们这到底靠谱吗？",
-  "campaign_id": "obc_xxxxxxxx"
-}`
+function getSampleWebhookReq(): string {
+  return t('outb.c.027')
+}
 
-const SAMPLE_WEBHOOK_RESP = `{
-  "ok": true,
-  "call_id": "call_20261205_001",
-  "reply_text": "您放心，咱们押金退还全写进正规合同，退车按约结算绝不乱扣钱。",
-  "stage": "objection",
-  "intent": "objection_deposit",
-  "outcome": "interested",
-  "hangup": false,
-  "summary": "司机对政策感兴趣；共交互2轮；末轮意图:objection_deposit",
-  "engine": "llm",
-  "latency_ms": 420.5
-}`
+function getSampleWebhookResp(): string {
+  return t('outb.c.028')
+}
 
 // ---------------------------------------------------------------- 纯函数工具
 function formatTimer(seconds: number): string {
@@ -361,32 +359,33 @@ function formatTimer(seconds: number): string {
 function normalizeStageIndex(stage?: string): number {
   if (!stage) return 0
   const s = stage.trim().toLowerCase()
-  const byKey = CALL_STAGES.findIndex((st) => st.key === s || st.label === stage.trim())
+  const stages = getCallStages()
+  const byKey = stages.findIndex((st) => st.key === s || st.label === stage.trim())
   if (byKey >= 0) return byKey
-  if (s.includes('open') || s.includes('破冰')) return 0
-  if (s.includes('pitch') || s.includes('介绍')) return 1
-  if (s.includes('object') || s.includes('异议')) return 2
-  if (s.includes('wechat') || s.includes('close') || s.includes('加微')) return 3
-  if (s.includes('farewell') || s.includes('end') || s.includes('结束')) return 4
+  if (s.includes('open') || s.includes('\u7834\u51b0')) return 0
+  if (s.includes('pitch') || s.includes('\u4ecb\u7ecd')) return 1
+  if (s.includes('object') || s.includes('\u5f02\u8bae')) return 2
+  if (s.includes('wechat') || s.includes('close') || s.includes('\u52a0\u5fae')) return 3
+  if (s.includes('farewell') || s.includes('end') || s.includes('\u7ed3\u675f')) return 4
   return 0
 }
 
 function stageLabel(stage?: string): string {
   const idx = normalizeStageIndex(stage)
-  return CALL_STAGES[idx]?.label ?? stage ?? '破冰确认'
+  return getCallStages()[idx]?.label ?? stage ?? t('outb.c.001')
 }
 
 function intentLabel(intent?: string): string {
   const map: Record<string, string> = {
-    dnc_reject: '拒绝勿扰',
-    add_wechat: '同意加微',
-    busy: '在跑单/忙碌',
-    objection_deposit: '顾虑押金风险',
-    objection_has_car: '自有车辆',
-    question_policy: '询问奖励政策',
-    greeting_confirm: '确认接听',
-    safety_block: '安全拦截',
-    other: '常规对话',
+    dnc_reject: t('outb.c.029'),
+    add_wechat: t('outb.c.030'),
+    busy: t('outb.c.031'),
+    objection_deposit: t('outb.c.032'),
+    objection_has_car: t('outb.c.033'),
+    question_policy: t('outb.c.034'),
+    greeting_confirm: t('outb.c.035'),
+    safety_block: t('outb.c.036'),
+    other: t('outb.c.037'),
   }
   if (!intent) return ''
   return map[intent] || intent
@@ -394,30 +393,30 @@ function intentLabel(intent?: string): string {
 
 function driverStatusMeta(status?: string): { label: string; tone: Tone } {
   const s = (status || 'pending').toLowerCase()
-  if (s === 'wechat_added') return { label: '已加微', tone: 'ok' }
-  if (s === 'wechat_intent') return { label: '意向加微', tone: 'ok' }
-  if (s === 'interested') return { label: '高意向', tone: 'warn' }
-  if (s === 'callback') return { label: '待回拨', tone: 'info' }
-  if (s === 'contacted') return { label: '已联系', tone: 'neutral' }
-  if (s === 'dnc') return { label: '勿扰 DNC', tone: 'bad' }
-  if (s === 'no_answer' || s === 'failed') return { label: '未接通', tone: 'neutral' }
-  return { label: '待外呼', tone: 'info' }
+  if (s === 'wechat_added') return { label: t('outb.c.038'), tone: 'ok' }
+  if (s === 'wechat_intent') return { label: t('outb.c.039'), tone: 'ok' }
+  if (s === 'interested') return { label: t('outb.c.040'), tone: 'warn' }
+  if (s === 'callback') return { label: t('outb.c.041'), tone: 'info' }
+  if (s === 'contacted') return { label: t('outb.c.042'), tone: 'neutral' }
+  if (s === 'dnc') return { label: t('outb.c.043'), tone: 'bad' }
+  if (s === 'no_answer' || s === 'failed') return { label: t('outb.c.044'), tone: 'neutral' }
+  return { label: t('outb.c.045'), tone: 'info' }
 }
 
 function callModeMeta(mode?: string): { label: string; tone: Tone } {
-  if (mode === 'simulator') return { label: '模拟调教', tone: 'info' }
-  if (mode === 'manual_assist') return { label: '人工+AI坐席', tone: 'warn' }
-  if (mode === 'webhook') return { label: '外部网关', tone: 'ok' }
-  return { label: mode || '未知', tone: 'neutral' }
+  if (mode === 'simulator') return { label: t('outb.c.046'), tone: 'info' }
+  if (mode === 'manual_assist') return { label: t('outb.c.047'), tone: 'warn' }
+  if (mode === 'webhook') return { label: t('outb.c.048'), tone: 'ok' }
+  return { label: mode || t('outb.c.049'), tone: 'neutral' }
 }
 
 function callStatusMeta(status?: string): { label: string; tone: Tone } {
   const s = (status || '').toLowerCase()
-  if (s === 'completed' || s === 'ended') return { label: '已结束', tone: 'ok' }
-  if (s === 'in_progress' || s === 'live') return { label: '通话中', tone: 'info' }
-  if (s === 'queued') return { label: '待坐席外呼', tone: 'warn' }
-  if (s === 'ringing') return { label: '振铃中', tone: 'warn' }
-  if (s === 'failed') return { label: '失败', tone: 'bad' }
+  if (s === 'completed' || s === 'ended') return { label: t('outb.c.050'), tone: 'ok' }
+  if (s === 'in_progress' || s === 'live') return { label: t('outb.c.051'), tone: 'info' }
+  if (s === 'queued') return { label: t('outb.c.052'), tone: 'warn' }
+  if (s === 'ringing') return { label: t('outb.c.053'), tone: 'warn' }
+  if (s === 'failed') return { label: t('outb.c.054'), tone: 'bad' }
   return { label: status || '—', tone: 'neutral' }
 }
 
@@ -433,16 +432,16 @@ function outcomeTone(outcome?: string): Tone {
 
 function outcomeLabel(outcome?: string): string {
   const map: Record<string, string> = {
-    wechat_added: '已加微',
-    wechat_intent: '意向加微',
-    interested: '高意向待跟进',
-    callback: '在跑单改约',
-    dnc: '加入勿扰 DNC',
-    no_answer: '无人接听',
-    no_intent: '暂无意向',
-    completed: '已完成沟通',
-    failed: '外呼失败',
-    gateway_error: '网关异常',
+    wechat_added: t('outb.c.038'),
+    wechat_intent: t('outb.c.039'),
+    interested: t('outb.c.055'),
+    callback: t('outb.c.056'),
+    dnc: t('outb.c.057'),
+    no_answer: t('outb.c.058'),
+    no_intent: t('outb.c.059'),
+    completed: t('outb.c.060'),
+    failed: t('outb.c.061'),
+    gateway_error: t('outb.c.062'),
   }
   if (!outcome) return '—'
   return map[outcome] || outcome
@@ -450,30 +449,30 @@ function outcomeLabel(outcome?: string): string {
 
 function simpleDriverStatusMeta(status?: string): { label: string; tone: Tone } {
   const s = (status || 'pending').toLowerCase()
-  if (s === 'wechat_added') return { label: '已加微信', tone: 'ok' }
-  if (s === 'wechat_intent') return { label: '愿意加微', tone: 'ok' }
-  if (s === 'interested') return { label: '有意向', tone: 'warn' }
-  if (s === 'callback') return { label: '待回拨', tone: 'info' }
-  if (s === 'contacted') return { label: '已联系', tone: 'neutral' }
-  if (s === 'dnc') return { label: '暂不拨打', tone: 'bad' }
-  if (s === 'no_answer' || s === 'failed') return { label: '未接通', tone: 'neutral' }
-  return { label: '待拨打', tone: 'info' }
+  if (s === 'wechat_added') return { label: t('outb.c.063'), tone: 'ok' }
+  if (s === 'wechat_intent') return { label: t('outb.c.064'), tone: 'ok' }
+  if (s === 'interested') return { label: t('outb.c.065'), tone: 'warn' }
+  if (s === 'callback') return { label: t('outb.c.041'), tone: 'info' }
+  if (s === 'contacted') return { label: t('outb.c.042'), tone: 'neutral' }
+  if (s === 'dnc') return { label: t('outb.c.066'), tone: 'bad' }
+  if (s === 'no_answer' || s === 'failed') return { label: t('outb.c.044'), tone: 'neutral' }
+  return { label: t('outb.c.067'), tone: 'info' }
 }
 
 function simpleOutcomeLabel(outcome?: string): string {
   const map: Record<string, string> = {
-    wechat_added: '已加微信',
-    wechat_intent: '愿意加微信',
-    interested: '有意向跟进',
-    callback: '约好稍后再打',
-    dnc: '暂不需要',
-    no_answer: '无人接听',
-    no_intent: '暂无意向',
-    completed: '已沟通完成',
-    failed: '拨打未成功',
-    gateway_error: '拨打未成功',
+    wechat_added: t('outb.c.063'),
+    wechat_intent: t('outb.c.068'),
+    interested: t('outb.c.069'),
+    callback: t('outb.c.070'),
+    dnc: t('outb.c.071'),
+    no_answer: t('outb.c.058'),
+    no_intent: t('outb.c.059'),
+    completed: t('outb.c.072'),
+    failed: t('outb.c.073'),
+    gateway_error: t('outb.c.073'),
   }
-  if (!outcome) return '待跟进'
+  if (!outcome) return t('outb.c.074')
   return map[outcome] || outcome
 }
 
@@ -482,15 +481,15 @@ function renderOpeningScript(
   driver: { name?: string; city?: string; platform?: string },
   campaign?: OutboundCampaign | null,
 ): string {
-  const name = (driver.name || '师傅').trim() || '师傅'
-  const city = (driver.city || '本地').trim() || '本地'
-  const platform = (driver.platform || '网约车平台').trim() || '网约车平台'
-  const reward = campaign?.reward_policy || '本周高峰冲单额外现金补贴'
-  const hook = campaign?.wechat_hook || '加个微信把详细规则发您看下'
+  const name = (driver.name || t('outb.c.075')).trim() || t('outb.c.075')
+  const city = (driver.city || t('outb.c.076')).trim() || t('outb.c.076')
+  const platform = (driver.platform || t('outb.c.077')).trim() || t('outb.c.077')
+  const reward = campaign?.reward_policy || t('outb.c.078')
+  const hook = campaign?.wechat_hook || t('outb.c.079')
   const raw =
     tpl ||
     campaign?.opening_template ||
-    FALLBACK_PRESETS[0].opening_template ||
+    getFallbackPresets()[0].opening_template ||
     ''
   let out = raw
     .replace(/\{name\}/g, name)
@@ -498,8 +497,9 @@ function renderOpeningScript(
     .replace(/\{platform\}/g, platform)
     .replace(/\{reward_policy\}/g, reward)
     .replace(/\{wechat_hook\}/g, hook)
-  if (name.endsWith('师傅')) {
-    out = out.replace(new RegExp(`${name}师傅`, 'g'), name)
+  const masterSuffix = '\u5e08\u5085'
+  if (name.endsWith(masterSuffix)) {
+    out = out.replace(new RegExp(`${name}${masterSuffix}`, 'g'), name)
   }
   return out.replace(/\s+/g, ' ').trim()
 }
@@ -544,8 +544,8 @@ function parseBatchTextPayload(
   if (
     first.includes('phone') ||
     first.includes('mobile') ||
-    first.includes('手机') ||
-    first.includes('电话')
+    first.includes('\u624b\u673a') ||
+    first.includes('\u7535\u8bdd')
   ) {
     return { csv_text: rawText }
   }
@@ -553,7 +553,7 @@ function parseBatchTextPayload(
     const parts = line.split(/[,，\t]+/).map((p) => p.trim())
     if (parts.length === 1) {
       return {
-        name: '师傅',
+        name: t('outb.c.075'),
         phone: parts[0],
         city: defaultCity,
         platform: defaultPlatform,
@@ -563,7 +563,7 @@ function parseBatchTextPayload(
     }
     const firstIsPhone = /^1[3-9]\d{9}$/.test(parts[0].replace(/\D/g, ''))
     return {
-      name: firstIsPhone ? parts[1] || '师傅' : parts[0] || '师傅',
+      name: firstIsPhone ? parts[1] || t('outb.c.075') : parts[0] || t('outb.c.075'),
       phone: firstIsPhone ? parts[0] : parts[1] || '',
       city: parts[2] || defaultCity,
       platform: parts[3] || defaultPlatform,
@@ -576,8 +576,18 @@ function parseBatchTextPayload(
 
 // ---------------------------------------------------------------- 主页面组件
 export default function OutboundCenter(props?: { embedded?: boolean }) {
+  const [lang] = useLang()
   const embedded = Boolean(props?.embedded)
+  const { user } = useAuth()
   const { showDetails } = useViewMode()
+  const outboundDraftKey = 'outbound.form'
+  const initOutboundDraft = useMemo(
+    () => readSessionDraft<Record<string, unknown>>(user?.id, outboundDraftKey, {}),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
+  const draftStr = (key: string, fallback: string) =>
+    typeof initOutboundDraft[key] === 'string' ? (initOutboundDraft[key] as string) : fallback
   const [activeStep, setActiveStep] = useState<OutboundStep>('drivers')
 
   useEffect(() => {
@@ -603,7 +613,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
 
   // 司机筛选与查询
   const [driverStatusFilter, setDriverStatusFilter] = useState<string>('')
-  const [driverSearchInput, setDriverSearchInput] = useState<string>('')
+  const [driverSearchInput, setDriverSearchInput] = useState<string>(draftStr('driverSearchInput', ''))
   const [driverSearchQuery, setDriverSearchQuery] = useState<string>('')
 
   const driversQ = useQuery(
@@ -673,7 +683,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
         list = undefined
       }
     }
-    const source = list && list.length > 0 ? list : FALLBACK_PRESETS
+    const source = list && list.length > 0 ? list : getFallbackPresets()
     const existingNames = new Set(campaigns.map((c) => c.name.trim()))
     let created = 0
     for (const item of source) {
@@ -692,13 +702,13 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
         cooldown_days: item.cooldown_days ?? 3,
         max_turns: item.max_turns ?? 8,
       })
-      assertOk(res, `加载模板「${item.name}」失败`)
+      assertOk(res, t('outb.t.loadTplFail', { name: item.name }))
       created += 1
     }
     setPresetNotice(
       created > 0
-        ? `已成功加载 ${created} 套网约车行业外呼模板！`
-        : '3 套网约车行业外呼模板已全部就绪。',
+        ? t('outb.t.loadedTpls', { n: created })
+        : t('outb.c.080'),
     )
     campaignsQ.reload()
     statsQ.reload()
@@ -708,21 +718,21 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
   // ---------------------------------------------------------------- Tab 1: AI 语音试拨舱
   const [simCampaignId, setSimCampaignId] = useState<string>('')
   const [simDriverId, setSimDriverId] = useState<string>('__custom__')
-  const [tempName, setTempName] = useState<string>('李师傅')
-  const [tempPhone, setTempPhone] = useState<string>('13800135678')
-  const [tempCity, setTempCity] = useState<string>('成都')
-  const [tempPlatform, setTempPlatform] = useState<string>('滴滴出行')
-  const [tempVehicle, setTempVehicle] = useState<string>('自有油车')
+  const [tempName, setTempName] = useState<string>(draftStr('tempName', t('outb.c.081')))
+  const [tempPhone, setTempPhone] = useState<string>(draftStr('tempPhone', '13800135678'))
+  const [tempCity, setTempCity] = useState<string>(draftStr('tempCity', t('outb.c.082')))
+  const [tempPlatform, setTempPlatform] = useState<string>(draftStr('tempPlatform', t('outb.c.083')))
+  const [tempVehicle, setTempVehicle] = useState<string>(draftStr('tempVehicle', t('outb.c.084')))
 
   const [simCallId, setSimCallId] = useState<string>('')
   const [simStatus, setSimStatus] = useState<CallSimStatus>('idle')
-  const [simStage, setSimStage] = useState<string>(CALL_STAGES[0].key)
+  const [simStage, setSimStage] = useState<string>('opening')
   const [simMessages, setSimMessages] = useState<OutboundTurn[]>([])
   const [simSummary, setSimSummary] = useState<string>('')
   const [simOutcome, setSimOutcome] = useState<string>('')
   const [simPhoneMasked, setSimPhoneMasked] = useState<string>('138****5678')
   const [simElapsed, setSimElapsed] = useState<number>(0)
-  const [driverInput, setDriverInput] = useState<string>('')
+  const [driverInput, setDriverInput] = useState<string>(draftStr('driverInput', ''))
 
   // Web Speech TTS & STT
   const ttsSupported = typeof window !== 'undefined' && 'speechSynthesis' in window
@@ -759,21 +769,24 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     () =>
       selectedSimDriver
         ? {
-            name: selectedSimDriver.name || '师傅',
+            name: selectedSimDriver.name || t('outb.c.075'),
             phone: selectedSimDriver.phone_masked || '138****0000',
-            city: selectedSimDriver.city || '本地',
-            platform: selectedSimDriver.platform || '网约车',
+            city: selectedSimDriver.city || t('outb.c.076'),
+            platform: selectedSimDriver.platform || t('outb.c.085'),
             vehicle_status: selectedSimDriver.vehicle_status || '',
           }
         : {
-            name: tempName || '李师傅',
+            name: tempName || t('outb.c.081'),
             phone: tempPhone || '13800135678',
-            city: tempCity || '成都',
-            platform: tempPlatform || '滴滴出行',
-            vehicle_status: tempVehicle || '自有油车',
+            city: tempCity || t('outb.c.082'),
+            platform: tempPlatform || t('outb.c.083'),
+            vehicle_status: tempVehicle || t('outb.c.084'),
           },
-    [selectedSimDriver, tempName, tempPhone, tempCity, tempPlatform, tempVehicle],
+    [selectedSimDriver, tempName, tempPhone, tempCity, tempPlatform, tempVehicle, lang],
   )
+
+  // 通话进行中钉选保活槽位且计时器不暂停（规则 §6）
+  useKeepAlivePin(simStatus === 'ringing' || simStatus === 'live', { key: 'outbound-sim-call' })
 
   // 通话时长计时器
   useEffect(() => {
@@ -807,11 +820,13 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
       try {
         window.speechSynthesis.cancel()
         const utt = new SpeechSynthesisUtterance(text)
-        utt.lang = 'zh-CN'
+        const localeTag = getLocaleTag()
+        utt.lang = localeTag
         utt.rate = ttsRate
         const voices = window.speechSynthesis.getVoices()
-        const zhVoice = voices.find((v) => v.lang.toLowerCase().startsWith('zh'))
-        if (zhVoice) utt.voice = zhVoice
+        const prefix = localeTag.slice(0, 2).toLowerCase()
+        const matchedVoice = voices.find((v) => v.lang.toLowerCase().startsWith(prefix))
+        if (matchedVoice) utt.voice = matchedVoice
         utt.onstart = () => setIsSpeaking(true)
         utt.onend = () => setIsSpeaking(false)
         utt.onerror = () => setIsSpeaking(false)
@@ -820,7 +835,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
         setIsSpeaking(false)
       }
     },
-    [ttsEnabled, ttsSupported, ttsRate],
+    [ttsEnabled, ttsSupported, ttsRate, lang],
   )
 
   useEffect(() => {
@@ -851,13 +866,13 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     }
     const Ctor = getSpeechRecognitionCtor()
     if (!Ctor) {
-      setSpeechNotice('当前浏览器不支持原生麦克风语音识别，可使用文字输入或快捷反应按钮测试。')
+      setSpeechNotice(t('outb.c.086'))
       return
     }
     setSpeechNotice('')
     try {
       const rec = new Ctor()
-      rec.lang = 'zh-CN'
+      rec.lang = getLocaleTag()
       rec.continuous = false
       rec.interimResults = true
       rec.maxAlternatives = 1
@@ -869,7 +884,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
         if (combined.trim()) setDriverInput(combined.trim())
       }
       rec.onerror = (ev) => {
-        setSpeechNotice(`语音识别异常：${ev.error || '麦克风不可用'}`)
+        setSpeechNotice(t('outb.t.asrErr', { err: ev.error || t('outb.t.micUnavail') }))
         setIsListening(false)
       }
       rec.onend = () => {
@@ -880,7 +895,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
       rec.start()
       setIsListening(true)
     } catch {
-      setSpeechNotice('无法启动麦克风语音识别，请检查浏览器麦克风权限。')
+      setSpeechNotice(t('outb.c.087'))
       setIsListening(false)
     }
   }
@@ -899,7 +914,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     try {
       let targetCampaignId = selectedSimCampaign?.id || ''
       if (!targetCampaignId) {
-        const preset = presetsQ.data?.presets?.[0] ?? FALLBACK_PRESETS[0]
+        const preset = presetsQ.data?.presets?.[0] ?? getFallbackPresets()[0]
         const created = await api.post<{ ok?: boolean; error?: string; item?: OutboundCampaign }>(
           '/api/outbound/campaigns',
           {
@@ -912,7 +927,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
             persona_prompt: preset.persona_prompt || '',
           },
         )
-        assertOk(created, '自动初始化试拨活动失败')
+        assertOk(created, t('outb.c.088'))
         targetCampaignId = created.item?.id || ''
         if (targetCampaignId) {
           setSimCampaignId(targetCampaignId)
@@ -925,7 +940,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
         driver_id: selectedSimDriver ? selectedSimDriver.id : null,
         mock_driver: selectedSimDriver ? null : activeSimDriverInfo,
       })
-      assertOk(res, '发起模拟通话失败')
+      assertOk(res, t('outb.c.089'))
 
       const cid = res.call_id || res.call?.id || ''
       setSimCallId(cid)
@@ -971,7 +986,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
       undefined,
       90000,
     )
-    assertOk(res, '生成 AI 回复失败')
+    assertOk(res, t('outb.c.090'))
 
     if (res.stage) setSimStage(res.stage)
     if (res.reply_text) {
@@ -1010,7 +1025,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     const res = await api.post<SimEndResp>('/api/outbound/sim/end', {
       call_id: simCallId,
     })
-    assertOk(res, '结束通话并保存摘要失败')
+    assertOk(res, t('outb.c.091'))
     setSimStatus('ended')
     if (res.call?.summary) setSimSummary(res.call.summary)
     if (res.call?.outcome) setSimOutcome(res.call.outcome)
@@ -1033,15 +1048,15 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
 
   const [importModalOpen, setImportModalOpen] = useState<boolean>(false)
   const [importModalMode, setImportModalMode] = useState<'batch' | 'single'>('batch')
-  const [batchText, setBatchText] = useState<string>('')
-  const [batchDefaultCity, setBatchDefaultCity] = useState<string>('成都')
-  const [batchDefaultPlatform, setBatchDefaultPlatform] = useState<string>('滴滴')
+  const [batchText, setBatchText] = useState<string>(draftStr('batchText', ''))
+  const [batchDefaultCity, setBatchDefaultCity] = useState<string>(t('outb.c.082'))
+  const [batchDefaultPlatform, setBatchDefaultPlatform] = useState<string>(t('outb.c.092'))
 
   const [newDriverName, setNewDriverName] = useState<string>('')
   const [newDriverPhone, setNewDriverPhone] = useState<string>('')
-  const [newDriverCity, setNewDriverCity] = useState<string>('成都')
-  const [newDriverPlatform, setNewDriverPlatform] = useState<string>('滴滴')
-  const [newDriverVehicle, setNewDriverVehicle] = useState<string>('纯电合规车 · 双证齐全')
+  const [newDriverCity, setNewDriverCity] = useState<string>(t('outb.c.082'))
+  const [newDriverPlatform, setNewDriverPlatform] = useState<string>(t('outb.c.092'))
+  const [newDriverVehicle, setNewDriverVehicle] = useState<string>(t('outb.c.093'))
   const [newDriverTags, setNewDriverTags] = useState<string>('')
   const [newDriverNotes, setNewDriverNotes] = useState<string>('')
 
@@ -1057,7 +1072,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     })
     if (resp.status === 401) {
       if (getConsoleToken()) window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
-      throw new ApiError(401, '控制台鉴权失败 (401)', ['请重新登录或检查控制台 Token'], 'unauthorized')
+      throw new ApiError(401, t('outb.c.094'), [t('outb.c.095')], 'unauthorized')
     }
     const text = await resp.text()
     let parsed: ImportResp = {}
@@ -1072,20 +1087,20 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
       const errMsgs = (parsed.errors ?? []).map((item) =>
         typeof item === 'string'
           ? item
-          : `第 ${item.row ?? '?'} 行 (${item.phone ?? ''}): ${item.reason ?? '格式错误'}`,
+          : t('outb.t.importRowErr', { row: item.row ?? '?', phone: item.phone ?? '', reason: item.reason ?? t('outb.t.fmtErr') }),
       )
       throw new ApiError(
         resp.status,
-        parsed.error || `文件导入失败 (HTTP ${resp.status})`,
+        parsed.error || t('outb.t.fileImportHttp', { status: resp.status }),
         errMsgs.length ? errMsgs : [parsed.error || text.slice(0, 200)],
       )
     }
-    assertOk(parsed, '导入司机文件失败')
+    assertOk(parsed, t('outb.c.096'))
     const inserted = parsed.inserted ?? 0
     const updated = parsed.updated ?? 0
     const skipped = parsed.skipped ?? 0
     setImportFeedback(
-      `导入完成：新增 ${inserted} 条，去重更新 ${updated} 条${skipped ? `，跳过无效格式 ${skipped} 条` : ''}。`,
+      t('outb.t.importDone', { inserted, updated, skippedPart: skipped ? t('outb.t.importSkippedPart', { n: skipped }) : '' }),
     )
     driversQ.reload()
     statsQ.reload()
@@ -1098,7 +1113,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
       credentials: 'same-origin',
     })
     if (!resp.ok) {
-      throw new ApiError(resp.status, `下载模板失败 (HTTP ${resp.status})`)
+      throw new ApiError(resp.status, t('outb.t.dlTplHttp', { status: resp.status }))
     }
     const blob = await resp.blob()
     const url = URL.createObjectURL(blob)
@@ -1123,9 +1138,9 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     if (importModalMode === 'batch') {
       const payload = parseBatchTextPayload(batchText, batchDefaultCity, batchDefaultPlatform)
       const res = await api.post<ImportResp>('/api/outbound/drivers/import', payload)
-      assertOk(res, '批量导入司机失败')
+      assertOk(res, t('outb.c.097'))
       setImportFeedback(
-        `批量文本导入完成：新增 ${res.inserted ?? 0} 条，更新 ${res.updated ?? 0} 条，跳过 ${res.skipped ?? 0} 条。`,
+        t('outb.t.batchImportDone', { inserted: res.inserted ?? 0, updated: res.updated ?? 0, skipped: res.skipped ?? 0 }),
       )
       setBatchText('')
       setImportModalOpen(false)
@@ -1142,8 +1157,8 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
       tags: newDriverTags.trim(),
       notes: newDriverNotes.trim(),
     })
-    assertOk(res, '新增司机失败')
-    setImportFeedback(`已新增司机「${newDriverName.trim() || newDriverPhone.trim()}」。`)
+    assertOk(res, t('outb.c.098'))
+    setImportFeedback(t('outb.t.driverAdded', { name: newDriverName.trim() || newDriverPhone.trim() }))
     setNewDriverName('')
     setNewDriverPhone('')
     setNewDriverTags('')
@@ -1161,7 +1176,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
       `/api/outbound/drivers/${driverId}`,
       patch,
     )
-    assertOk(res, '更新司机状态失败')
+    assertOk(res, t('outb.c.099'))
     driversQ.reload()
     statsQ.reload()
     return res
@@ -1171,37 +1186,37 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     const res = await api.delete<{ ok?: boolean; error?: string }>(
       `/api/outbound/drivers/${driverId}`,
     )
-    assertOk(res, '删除司机失败')
+    assertOk(res, t('outb.c.100'))
     driversQ.reload()
     statsQ.reload()
     return res
   })
 
   // 普通用户极简视图：快速添加客户 / 从线索雷达一键导入 / 快捷修改手机号
-  const [quickName, setQuickName] = useState<string>('')
-  const [quickPhone, setQuickPhone] = useState<string>('')
-  const [quickCity, setQuickCity] = useState<string>('')
+  const [quickName, setQuickName] = useState<string>(draftStr('quickName', ''))
+  const [quickPhone, setQuickPhone] = useState<string>(draftStr('quickPhone', ''))
+  const [quickCity, setQuickCity] = useState<string>(draftStr('quickCity', ''))
   const [editingPhoneId, setEditingPhoneId] = useState<number | null>(null)
   const [editingPhoneVal, setEditingPhoneVal] = useState<string>('')
 
   const quickAddDriver = useAction(async () => {
     setImportFeedback('')
     const phone = quickPhone.trim()
-    const name = quickName.trim() || '意向客户'
+    const name = quickName.trim() || t('outb.c.101')
     if (!phone) {
-      throw new ApiError(400, '请先输入客户手机号')
+      throw new ApiError(400, t('outb.c.102'))
     }
     const res = await api.post<{ ok?: boolean; error?: string }>('/api/outbound/drivers', {
       name,
       phone,
       city: quickCity.trim(),
     })
-    assertOk(res, '添加客户失败')
+    assertOk(res, t('outb.c.103'))
     setQuickName('')
     setQuickPhone('')
     setQuickCity('')
-    setImportFeedback(`已添加客户「${name}」。`)
-    toast.success(`已添加客户「${name}」`)
+    setImportFeedback(t('outb.t.leadAddedDot', { name }))
+    toast.success(t('outb.t.leadAdded', { name }))
     driversQ.reload()
     statsQ.reload()
     return res
@@ -1221,22 +1236,22 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
       if (seenPhones.has(phone)) continue
       seenPhones.add(phone)
       rows.push({
-        name: String(item.author_name ?? item.nickname ?? '抖音线索客户').trim() || '抖音线索客户',
+        name: String(item.author_name ?? item.nickname ?? t('outb.c.104')).trim() || t('outb.c.104'),
         phone,
         city: String(item.peer_ip_label ?? '').trim(),
-        platform: '抖音线索',
+        platform: t('outb.c.105'),
         notes: content.slice(0, 100),
       })
     }
     if (rows.length === 0) {
-      toast.info('线索雷达中暂未发现留有手机号的客户，你可以直接上传表格或在下方手动录入。', {
-        title: '暂无可导入手机号',
+      toast.info(t('outb.c.106'), {
+        title: t('outb.c.107'),
       })
       return null
     }
     const res = await api.post<ImportResp>('/api/outbound/drivers/import', { rows })
-    assertOk(res, '从线索雷达导入失败')
-    const msg = `已从线索雷达导入：新增 ${res.inserted ?? 0} 位客户${res.updated ? `，更新 ${res.updated} 位` : ''}。`
+    assertOk(res, t('outb.c.108'))
+    const msg = t('outb.t.radarImportDone', { inserted: res.inserted ?? 0, updatedPart: res.updated ? t('outb.t.radarUpdatedPart', { n: res.updated }) : '' })
     setImportFeedback(msg)
     toast.success(msg)
     driversQ.reload()
@@ -1247,16 +1262,16 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
   const saveDriverPhone = useAction(async (driverId: number, phone: string) => {
     const cleaned = phone.trim()
     if (!cleaned) {
-      throw new ApiError(400, '手机号不能为空')
+      throw new ApiError(400, t('outb.c.109'))
     }
     const res = await api.patch<{ ok?: boolean; error?: string }>(
       `/api/outbound/drivers/${driverId}`,
       { phone: cleaned },
     )
-    assertOk(res, '更新手机号失败')
+    assertOk(res, t('outb.c.110'))
     setEditingPhoneId(null)
     setEditingPhoneVal('')
-    toast.success('客户手机号已更新')
+    toast.success(t('outb.c.111'))
     driversQ.reload()
     statsQ.reload()
     return res
@@ -1281,8 +1296,8 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
       setActiveStep('sim')
     } else {
       toast.info(
-        `已选定「${driver.name || '该司机'}」作为试拨对象，请先在第 2 步创建并保存外呼活动话术。`,
-        { title: '先配置话术活动' },
+        t('outb.t.pickedForSim', { name: driver.name || t('outb.t.thisDriver') }),
+        { title: t('outb.c.112') },
       )
       setActiveStep('script')
     }
@@ -1290,12 +1305,53 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
 
   // ---------------------------------------------------------------- Step 2 & 4: 活动话术配置与通道下发
   const [editingCampaignId, setEditingCampaignId] = useState<string>('')
-  const [campName, setCampName] = useState<string>(FALLBACK_PRESETS[0].name)
+  const [campName, setCampName] = useState<string>(() => draftStr('campName', getFallbackPresets()[0].name))
   const [campMode, setCampMode] = useState<CampaignMode>('simulator')
-  const [campOpening, setCampOpening] = useState<string>(FALLBACK_PRESETS[0].opening_template || '')
-  const [campReward, setCampReward] = useState<string>(FALLBACK_PRESETS[0].reward_policy || '')
-  const [campWechatHook, setCampWechatHook] = useState<string>(FALLBACK_PRESETS[0].wechat_hook || '')
-  const [campPersona, setCampPersona] = useState<string>(FALLBACK_PRESETS[0].persona_prompt || '')
+  const [campOpening, setCampOpening] = useState<string>(() => draftStr('campOpening', getFallbackPresets()[0].opening_template || ''))
+  const [campReward, setCampReward] = useState<string>(() => draftStr('campReward', getFallbackPresets()[0].reward_policy || ''))
+  const [campWechatHook, setCampWechatHook] = useState<string>(() => draftStr('campWechatHook', getFallbackPresets()[0].wechat_hook || ''))
+  const [campPersona, setCampPersona] = useState<string>(() => draftStr('campPersona', getFallbackPresets()[0].persona_prompt || ''))
+  const draftOwnerRef = useRef<string | undefined>(user?.id)
+  const skipDraftWriteRef = useRef(false)
+  useEffect(() => {
+    if (draftOwnerRef.current === user?.id) return
+    draftOwnerRef.current = user?.id
+    skipDraftWriteRef.current = true
+    const d = readSessionDraft<Record<string, unknown>>(user?.id, outboundDraftKey, {})
+    const pick = (k: string, fb: string) => (typeof d[k] === 'string' ? (d[k] as string) : fb)
+    setDriverSearchInput(pick('driverSearchInput', ''))
+    setTempName(pick('tempName', t('outb.c.081')))
+    setTempPhone(pick('tempPhone', '13800135678'))
+    setTempCity(pick('tempCity', t('outb.c.082')))
+    setTempPlatform(pick('tempPlatform', t('outb.c.083')))
+    setTempVehicle(pick('tempVehicle', t('outb.c.084')))
+    setDriverInput(pick('driverInput', ''))
+    setBatchText(pick('batchText', ''))
+    setQuickName(pick('quickName', ''))
+    setQuickPhone(pick('quickPhone', ''))
+    setQuickCity(pick('quickCity', ''))
+    const fallbackPreset0 = getFallbackPresets()[0]
+    setCampName(pick('campName', fallbackPreset0.name))
+    setCampOpening(pick('campOpening', fallbackPreset0.opening_template || ''))
+    setCampReward(pick('campReward', fallbackPreset0.reward_policy || ''))
+    setCampWechatHook(pick('campWechatHook', fallbackPreset0.wechat_hook || ''))
+    setCampPersona(pick('campPersona', fallbackPreset0.persona_prompt || ''))
+  }, [user?.id])
+  useEffect(() => {
+    if (skipDraftWriteRef.current) {
+      skipDraftWriteRef.current = false
+      return
+    }
+    writeSessionDraft(user?.id, outboundDraftKey, {
+      driverSearchInput, tempName, tempPhone, tempCity, tempPlatform, tempVehicle,
+      driverInput, batchText, quickName, quickPhone, quickCity,
+      campName, campOpening, campReward, campWechatHook, campPersona,
+    })
+  }, [
+    user?.id, driverSearchInput, tempName, tempPhone, tempCity, tempPlatform, tempVehicle,
+    driverInput, batchText, quickName, quickPhone, quickCity,
+    campName, campOpening, campReward, campWechatHook, campPersona,
+  ])
   const [campWinStart, setCampWinStart] = useState<string>('09:00')
   const [campWinEnd, setCampWinEnd] = useState<string>('20:00')
   const [campCooldown, setCampCooldown] = useState<string>('3')
@@ -1315,7 +1371,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
   const [gwToken, setGwToken] = useState<string>('')
   const [gwHasToken, setGwHasToken] = useState<boolean>(false)
   const [gwSaveFeedback, setGwSaveFeedback] = useState<string>('')
-  const [webhookTestAsr, setWebhookTestAsr] = useState<string>('押金太高怕套路，你们靠谱吗？')
+  const [webhookTestAsr, setWebhookTestAsr] = useState<string>(t('outb.c.113'))
   const [webhookTestResp, setWebhookTestResp] = useState<string>('')
   const [protocolOpen, setProtocolOpen] = useState<boolean>(false)
 
@@ -1343,7 +1399,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     setEditingCampaignId('')
     setCampName('')
     setCampMode('simulator')
-    setCampOpening(FALLBACK_PRESETS[0].opening_template || '')
+    setCampOpening(getFallbackPresets()[0].opening_template || '')
     setCampReward('')
     setCampWechatHook('')
     setCampPersona('')
@@ -1390,12 +1446,12 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
           '/api/outbound/campaigns',
           payload,
         )
-    assertOk(res, '保存外呼活动失败')
+    assertOk(res, t('outb.c.114'))
     setGwToken('')
     if (res.item) fillCampaignForm(res.item)
     const msg = isUpdate
-      ? `外呼活动「${res.item?.name || campName.trim()}」话术已保存更新。`
-      : `已创建外呼活动「${res.item?.name || campName.trim()}」，可进入第 3 步试拨调教。`
+      ? t('outb.t.campUpdated', { name: res.item?.name || campName.trim() })
+      : t('outb.t.campCreated', { name: res.item?.name || campName.trim() })
     setCampSaveFeedback(msg)
     toast.success(msg)
     campaignsQ.reload()
@@ -1407,8 +1463,8 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     if (nextMode === 'webhook' && campMode !== 'webhook') {
       const ok = window.confirm(
         showDetails
-          ? '确认切换到「🚀 真实外部外呼网关模式 (webhook)」？\n\n切换后，真实下发队列时将向配置的第三方外呼网关推送真实拨号任务（若未配置网关 URL 可在第 4 步「通道预检与批量下发队列」填写，并可随时先做 Dry Run 预检）。'
-          : '确认切换到「🤖 自动外呼」模式？\n\n切换后，点击「开始批量外呼」将自动拨打客户电话（建议先点「试拨检查名单」核对效果）。',
+          ? t('outb.c.115')
+          : t('outb.c.116'),
       )
       if (!ok) return null
     }
@@ -1419,7 +1475,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
         `/api/outbound/campaigns/${encodeURIComponent(targetId)}`,
         { mode: nextMode },
       )
-      assertOk(res, '切换外呼执行模式失败')
+      assertOk(res, t('outb.c.117'))
       if (res.item) fillCampaignForm(res.item)
       campaignsQ.reload()
     }
@@ -1429,15 +1485,15 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     setLaunchFeedback(
       showDetails
         ? nextMode === 'simulator'
-          ? '已切换为「🧪 模拟测试模式」：可在试拨舱无风险试拨对话或演练预览队列。'
+          ? t('outb.c.118')
           : nextMode === 'manual_assist'
-            ? '已切换为「🎧 人工+AI 坐席辅助模式」：将生成待拨话术清单供人工外呼，不触发外部自动电话。'
-            : '已切换为「🚀 真实外部外呼网关模式」：关闭 Dry Run 并点击下发时将推送第三方网关真实外呼。'
+            ? t('outb.c.119')
+            : t('outb.c.120')
         : nextMode === 'simulator'
-          ? '已切换为「🧪 模拟试拨」：仅模拟检查话术和名单，不会拨打真实电话。'
+          ? t('outb.c.121')
           : nextMode === 'manual_assist'
-            ? '已切换为「📞 人工跟进」：会为每位客户生成开场白清单，方便人工电话联系。'
-            : '已切换为「🤖 自动外呼」：确认名单和话术后，点击「开始批量外呼」即可自动拨打。',
+            ? t('outb.c.122')
+            : t('outb.c.123'),
     )
     return nextMode
   })
@@ -1447,13 +1503,13 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     const useDryRun = forceDryRun !== undefined ? forceDryRun : dryRunDispatch
     const targetId = editingCampaignId || campaigns[0]?.id
     if (!targetId) {
-      throw new ApiError(400, showDetails ? '请先保存或选择一个外呼活动后再生成队列' : '请先在第 2 步保存外呼开场白后再开始外呼')
+      throw new ApiError(400, showDetails ? t('outb.c.124') : t('outb.c.125'))
     }
     if (!useDryRun && campMode === 'webhook') {
       const ok = window.confirm(
         showDetails
-          ? '⚠️ 即将向外部外呼网关真实下发拨号请求！确认继续吗？\n（若只需检查名单与话术，请点「🧪 演练预检队列」）'
-          : '确认开始批量外呼吗？\n（如果只想先检查名单和开场白，请点「🧪 试拨检查名单」）',
+          ? t('outb.c.126')
+          : t('outb.c.127'),
       )
       if (!ok) return null
     }
@@ -1463,7 +1519,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
       undefined,
       120000,
     )
-    assertOk(res, useDryRun ? (showDetails ? '演练预检外呼队列失败' : '试拨检查名单失败') : (showDetails ? '生成队列并下发外呼失败' : '发起批量外呼失败'))
+    assertOk(res, useDryRun ? (showDetails ? t('outb.c.128') : t('outb.c.129')) : (showDetails ? t('outb.c.130') : t('outb.c.131')))
     const sk = res.skipped ?? {}
     if (useDryRun || res.dry_run) {
       setDispatchPreview({
@@ -1475,14 +1531,14 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
       })
       setLaunchFeedback(
         showDetails
-          ? `🧪 演练预检完成：本次将命中 ${res.dispatched ?? 0} 位司机（未真实外呼，跳过勿扰 ${sk.dnc ?? 0} / 已加微 ${sk.wechat_added ?? 0} / 冷却中 ${sk.cooldown ?? 0}）。`
-          : `🧪 试拨检查完成：预计拨打 ${res.dispatched ?? 0} 位客户（未拨打真实电话，已自动跳过已加微信 ${sk.wechat_added ?? 0} 人、暂不拨打 ${sk.dnc ?? 0} 人）。`,
+          ? t('outb.t.dryRunDoneAdv', { n: res.dispatched ?? 0, dnc: sk.dnc ?? 0, wx: sk.wechat_added ?? 0, cool: sk.cooldown ?? 0 })
+          : t('outb.t.dryRunDoneSimple', { n: res.dispatched ?? 0, wx: sk.wechat_added ?? 0, dnc: sk.dnc ?? 0 }),
       )
     } else {
       setLaunchFeedback(
         showDetails
-          ? `🚀 队列真实下发完成：成功 ${res.dispatched ?? 0} 条，失败 ${res.failed ?? 0} 条（跳过勿扰 ${sk.dnc ?? 0} / 已加微 ${sk.wechat_added ?? 0} / 冷却中 ${sk.cooldown ?? 0}）。`
-          : `📞 批量外呼已发起：成功加入 ${res.dispatched ?? 0} 位客户${res.failed ? `，未成功 ${res.failed} 位` : ''}，可在下方查看外呼结果。`,
+          ? t('outb.t.dispatchDoneAdv', { ok: res.dispatched ?? 0, fail: res.failed ?? 0, dnc: sk.dnc ?? 0, wx: sk.wechat_added ?? 0, cool: sk.cooldown ?? 0 })
+          : t('outb.t.dispatchDoneSimple', { ok: res.dispatched ?? 0, failPart: res.failed ? t('outb.t.dispatchFailPart', { n: res.failed }) : '' }),
       )
       callsQ.reload()
       statsQ.reload()
@@ -1495,7 +1551,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     setGwSaveFeedback('')
     const targetId = editingCampaignId || campaigns[0]?.id
     if (!targetId) {
-      throw new ApiError(400, '请先在第 2 步保存或加载一个外呼活动，再绑定外部网关配置')
+      throw new ApiError(400, t('outb.c.132'))
     }
     const payload: Record<string, unknown> = {
       gateway_url: gwUrl.trim(),
@@ -1507,12 +1563,12 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
       `/api/outbound/campaigns/${encodeURIComponent(targetId)}`,
       payload,
     )
-    assertOk(res, '保存外部网关配置失败')
+    assertOk(res, t('outb.c.133'))
     setGwToken('')
     if (res.item) {
       setGwHasToken(!!res.item.has_gateway_token)
     }
-    setGwSaveFeedback('外部外呼网关配置已加密保存！')
+    setGwSaveFeedback(t('outb.c.134'))
     campaignsQ.reload()
     return res
   })
@@ -1524,9 +1580,9 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
       `/api/outbound/campaigns/${encodeURIComponent(targetId)}`,
       { clear_gateway_token: true },
     )
-    assertOk(res, '清除网关密钥失败')
+    assertOk(res, t('outb.c.135'))
     setGwHasToken(false)
-    setGwSaveFeedback('已清除当前活动的网关 Bearer Token。')
+    setGwSaveFeedback(t('outb.c.136'))
     campaignsQ.reload()
     return res
   })
@@ -1537,13 +1593,13 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
       '/api/outbound/webhook/turn',
       {
         call_id: `webhook_test_${Date.now().toString(36)}`,
-        driver_text: webhookTestAsr.trim() || '押金太高怕套路，你们靠谱吗？',
+        driver_text: webhookTestAsr.trim() || t('outb.c.113'),
         campaign_id: cid || undefined,
       },
       undefined,
       90000,
     )
-    assertOk(res, 'Webhook 测试失败')
+    assertOk(res, t('outb.c.137'))
     setWebhookTestResp(JSON.stringify(res, null, 2))
     callsQ.reload()
     return res
@@ -1564,7 +1620,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
       outcome: resolveOutcome,
       summary: resolveSummary.trim() || undefined,
     })
-    assertOk(res, '回填通话结果失败')
+    assertOk(res, t('outb.c.138'))
     setResolveCall(null)
     setResolveSummary('')
     callsQ.reload()
@@ -1632,48 +1688,48 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
   const driverColumns: TableColumn<OutboundDriver>[] = [
     {
       key: 'name',
-      label: '姓名',
+      label: t('outb.c.139'),
       shrink: true,
-      render: (r) => <strong>{r.name || '未命名司机'}</strong>,
+      render: (r) => <strong>{r.name || t('outb.c.140')}</strong>,
     },
     {
       key: 'phone_masked',
-      label: '脱敏手机',
+      label: t('outb.c.141'),
       shrink: true,
       render: (r) => <Mono>{r.phone_masked || '—'}</Mono>,
     },
     {
       key: 'city',
-      label: '城市',
+      label: t('outb.c.142'),
       shrink: true,
       render: (r) => <span>{r.city || '—'}</span>,
     },
     {
       key: 'vehicle_status',
-      label: '车型 / 双证',
+      label: t('outb.c.143'),
       render: (r) => (
         <span className="hint">
-          {r.vehicle_status || '未登记'}
+          {r.vehicle_status || t('outb.c.144')}
           {r.tags ? ` · ${r.tags}` : ''}
         </span>
       ),
     },
     {
       key: 'platform',
-      label: '平台',
+      label: t('outb.c.145'),
       shrink: true,
-      render: (r) => <Badge tone="neutral">{r.platform || '网约车'}</Badge>,
+      render: (r) => <Badge tone="neutral">{r.platform || t('outb.c.085')}</Badge>,
     },
     {
       key: 'call_count',
-      label: '通话次数',
+      label: t('outb.c.146'),
       num: true,
       shrink: true,
       render: (r) => <span>{r.call_count ?? 0}</span>,
     },
     {
       key: 'status',
-      label: '状态',
+      label: t('outb.c.147'),
       shrink: true,
       render: (r) => {
         const meta = driverStatusMeta(r.status)
@@ -1682,7 +1738,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     },
     {
       key: 'last_summary',
-      label: '最近摘要',
+      label: t('outb.c.148'),
       clip: 28,
       render: (r) => (
         <span className="hint clamp-2" title={r.last_summary || r.notes || ''}>
@@ -1692,19 +1748,19 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     },
     {
       key: 'actions',
-      label: '操作',
+      label: t('outb.c.149'),
       shrink: true,
       render: (r) => (
         <Row gap={6}>
           <Button size="sm" kind="primary" onClick={() => handleSimDriver(r)}>
-            试拨
+            {t('outb.c.150')}
           </Button>
           <Button
             size="sm"
             disabled={updateDriverStatus.busy || r.status === 'wechat_added'}
             onClick={() => void updateDriverStatus.run(r.id, 'wechat_added')}
           >
-            标为已加微
+            {t('outb.c.151')}
           </Button>
           <Button
             size="sm"
@@ -1712,7 +1768,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
             disabled={updateDriverStatus.busy || r.status === 'dnc'}
             onClick={() => void updateDriverStatus.run(r.id, 'dnc')}
           >
-            加入勿扰 DNC
+            {t('outb.c.057')}
           </Button>
           <Button
             size="sm"
@@ -1730,18 +1786,18 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
   const callColumns: TableColumn<OutboundCall>[] = [
     {
       key: 'driver_name',
-      label: '司机',
+      label: t('outb.c.152'),
       shrink: true,
       render: (r) => (
         <div className="stack-sm" style={{ gap: 2 }}>
-          <strong>{r.driver_name || '未知司机'}</strong>
+          <strong>{r.driver_name || t('outb.c.153')}</strong>
           <span className="hint">{r.driver_phone_masked || '—'}</span>
         </div>
       ),
     },
     {
       key: 'campaign_id',
-      label: '活动',
+      label: t('outb.c.154'),
       render: (r) => {
         const camp = r.campaign_id ? campaignMap.get(r.campaign_id) : undefined
         return <span className="clamp-1">{camp?.name || r.campaign_id || '—'}</span>
@@ -1749,7 +1805,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     },
     {
       key: 'mode',
-      label: '模式',
+      label: t('outb.c.155'),
       shrink: true,
       render: (r) => {
         const meta = callModeMeta(r.mode)
@@ -1758,7 +1814,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     },
     {
       key: 'call_status',
-      label: '状态',
+      label: t('outb.c.147'),
       shrink: true,
       render: (r) => {
         const meta = callStatusMeta(r.call_status)
@@ -1767,20 +1823,20 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     },
     {
       key: 'outcome',
-      label: '结果标签',
+      label: t('outb.c.156'),
       shrink: true,
       render: (r) => <Badge tone={outcomeTone(r.outcome)}>{outcomeLabel(r.outcome)}</Badge>,
     },
     {
       key: 'turns_count',
-      label: '轮次',
+      label: t('outb.c.157'),
       num: true,
       shrink: true,
       render: (r) => <span>{r.turns_count ?? r.transcript?.length ?? 0}</span>,
     },
     {
       key: 'summary',
-      label: 'AI 摘要',
+      label: t('outb.c.158'),
       clip: 32,
       render: (r) => (
         <span className="hint clamp-2" title={r.summary || ''}>
@@ -1790,13 +1846,13 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     },
     {
       key: 'started_at',
-      label: '时间',
+      label: t('outb.c.159'),
       shrink: true,
       render: (r) => <span className="hint">{ago(r.ended_at || r.started_at)}</span>,
     },
     {
       key: 'actions',
-      label: '操作',
+      label: t('outb.c.149'),
       shrink: true,
       render: (r) => (
         <Row gap={6}>
@@ -1806,7 +1862,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
           {r.mode === 'manual_assist' && (
             <>
               <Button size="sm" onClick={() => handleCopyOpening(r)}>
-                {copiedCallId === r.id ? '已复制开场白' : '复制专属开场白'}
+                {copiedCallId === r.id ? t('outb.c.160') : t('outb.c.161')}
               </Button>
               <Button
                 size="sm"
@@ -1818,7 +1874,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                   setResolveSummary(r.summary || '')
                 }}
               >
-                回填结果
+                {t('outb.c.162')}
               </Button>
             </>
           )}
@@ -1835,25 +1891,25 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
   const simpleDriverColumns: TableColumn<OutboundDriver>[] = [
     {
       key: 'name',
-      label: '客户姓名',
+      label: t('outb.c.163'),
       shrink: true,
-      render: (r) => <strong>{r.name || '意向客户'}</strong>,
+      render: (r) => <strong>{r.name || t('outb.c.101')}</strong>,
     },
     {
       key: 'phone_masked',
-      label: '手机号',
+      label: t('outb.c.164'),
       shrink: true,
-      render: (r) => <Mono>{r.phone_masked || '未填写'}</Mono>,
+      render: (r) => <Mono>{r.phone_masked || t('outb.c.165')}</Mono>,
     },
     {
       key: 'city',
-      label: '城市',
+      label: t('outb.c.142'),
       shrink: true,
       render: (r) => <span>{r.city || '—'}</span>,
     },
     {
       key: 'status',
-      label: '跟进状态',
+      label: t('outb.c.166'),
       shrink: true,
       render: (r) => {
         const meta = simpleDriverStatusMeta(r.status)
@@ -1862,7 +1918,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     },
     {
       key: 'actions',
-      label: '操作',
+      label: t('outb.c.149'),
       shrink: true,
       render: (r) => (
         <Row gap={6}>
@@ -1872,7 +1928,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
             disabled={updateDriverStatus.busy || r.status === 'wechat_added'}
             onClick={() => void updateDriverStatus.run(r.id, 'wechat_added')}
           >
-            {r.status === 'wechat_added' ? '已加微信' : '标为已加微'}
+            {r.status === 'wechat_added' ? t('outb.c.063') : t('outb.c.151')}
           </Button>
           <Button
             size="sm"
@@ -1880,7 +1936,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
             disabled={deleteDriver.busy}
             onClick={() => void deleteDriver.run(r.id)}
           >
-            删除
+            {t('outb.c.167')}
           </Button>
         </Row>
       ),
@@ -1890,20 +1946,20 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
   const simpleConfirmColumns: TableColumn<OutboundDriver>[] = [
     {
       key: 'name',
-      label: '客户姓名',
+      label: t('outb.c.163'),
       shrink: true,
-      render: (r) => <strong>{r.name || '意向客户'}</strong>,
+      render: (r) => <strong>{r.name || t('outb.c.101')}</strong>,
     },
     {
       key: 'phone_masked',
-      label: '手机号',
+      label: t('outb.c.164'),
       render: (r) =>
         editingPhoneId === r.id ? (
           <Row gap={6}>
             <Input
               value={editingPhoneVal}
               onChange={setEditingPhoneVal}
-              placeholder="输入 11 位手机号"
+              placeholder={t('outb.c.168')}
               style={{ width: 150 }}
               autoFocus
             />
@@ -1914,7 +1970,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
               disabled={!editingPhoneVal.trim()}
               onClick={() => void saveDriverPhone.run(r.id, editingPhoneVal)}
             >
-              保存
+              {t('outb.c.169')}
             </Button>
             <Button
               size="sm"
@@ -1925,21 +1981,21 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                 setEditingPhoneVal('')
               }}
             >
-              取消
+              {t('outb.c.170')}
             </Button>
           </Row>
         ) : (
           <Row gap={8}>
-            <Mono>{r.phone_masked || '未填写'}</Mono>
+            <Mono>{r.phone_masked || t('outb.c.165')}</Mono>
             <Badge tone={r.phone_masked ? 'ok' : 'warn'}>
-              {r.phone_masked ? '可拨打' : '缺号码'}
+              {r.phone_masked ? t('outb.c.171') : t('outb.c.172')}
             </Badge>
           </Row>
         ),
     },
     {
       key: 'status',
-      label: '当前状态',
+      label: t('outb.c.173'),
       shrink: true,
       render: (r) => {
         const meta = simpleDriverStatusMeta(r.status)
@@ -1948,7 +2004,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     },
     {
       key: 'actions',
-      label: '快速调整',
+      label: t('outb.c.174'),
       shrink: true,
       render: (r) => (
         <Row gap={6}>
@@ -1962,7 +2018,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                 setEditingPhoneVal('')
               }}
             >
-              ✏️ 改手机号
+              {t('outb.c.175')}
             </Button>
           )}
           <Button
@@ -1971,7 +2027,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
             disabled={updateDriverStatus.busy}
             onClick={() => void updateDriverStatus.run(r.id, r.status === 'dnc' ? 'pending' : 'dnc')}
           >
-            {r.status === 'dnc' ? '恢复拨打' : '暂不拨打'}
+            {r.status === 'dnc' ? t('outb.c.176') : t('outb.c.066')}
           </Button>
         </Row>
       ),
@@ -1981,18 +2037,18 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
   const simpleCallColumns: TableColumn<OutboundCall>[] = [
     {
       key: 'driver_name',
-      label: '客户',
+      label: t('outb.c.177'),
       shrink: true,
       render: (r) => (
         <div className="stack-sm" style={{ gap: 2 }}>
-          <strong>{r.driver_name || '意向客户'}</strong>
+          <strong>{r.driver_name || t('outb.c.101')}</strong>
           <span className="hint">{r.driver_phone_masked || '—'}</span>
         </div>
       ),
     },
     {
       key: 'outcome',
-      label: '外呼结果',
+      label: t('outb.c.178'),
       shrink: true,
       render: (r) => (
         <Badge tone={outcomeTone(r.outcome)}>{simpleOutcomeLabel(r.outcome)}</Badge>
@@ -2000,28 +2056,28 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     },
     {
       key: 'summary',
-      label: '沟通摘要',
+      label: t('outb.c.179'),
       clip: 36,
       render: (r) => (
         <span className="hint clamp-2" title={r.summary || ''}>
-          {r.summary || '暂无摘要'}
+          {r.summary || t('outb.c.180')}
         </span>
       ),
     },
     {
       key: 'started_at',
-      label: '时间',
+      label: t('outb.c.159'),
       shrink: true,
       render: (r) => <span className="hint">{ago(r.ended_at || r.started_at)}</span>,
     },
     {
       key: 'actions',
-      label: '操作',
+      label: t('outb.c.149'),
       shrink: true,
       render: (r) => (
         <Row gap={6}>
           <Button size="sm" kind="ghost" onClick={() => setDetailCall(r)}>
-            查看记录
+            {t('outb.c.181')}
           </Button>
           {r.mode === 'manual_assist' && (
             <Button
@@ -2034,7 +2090,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                 setResolveSummary(r.summary || '')
               }}
             >
-              记录结果
+              {t('outb.c.182')}
             </Button>
           )}
         </Row>
@@ -2070,91 +2126,91 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
       return [
         {
           id: 'drivers',
-          title: '导入意向客户',
-          desc: '从线索雷达导入或手动录入客户',
+          title: t('outb.c.183'),
+          desc: t('outb.c.184'),
           done: driversDone,
-          badge: driverCount > 0 ? `${driverCount} 人` : '待添加',
-          lockReason: '请先在第 1 步添加至少 1 位客户',
+          badge: driverCount > 0 ? t('outb.t.countPeople', { n: driverCount }) : t('outb.c.185'),
+          lockReason: t('outb.c.186'),
         },
         {
           id: 'script',
-          title: '编写外呼开场白',
-          desc: '写好任务名称、开场白和加微信话术',
+          title: t('outb.c.187'),
+          desc: t('outb.c.188'),
           unlocked: driversDone,
           done: scriptDone,
-          badge: campaigns.length > 0 ? `${campaigns.length} 个任务` : '待填写',
-          lockReason: '请先在第 1 步添加至少 1 位客户',
+          badge: campaigns.length > 0 ? t('outb.t.countTasks', { n: campaigns.length }) : t('outb.c.189'),
+          lockReason: t('outb.c.186'),
         },
         {
           id: 'sim',
-          title: '筛选外呼名单',
-          desc: '核对手机号并确认本次要拨打的客户',
+          title: t('outb.c.190'),
+          desc: t('outb.c.191'),
           optional: true,
           unlocked: driversDone && scriptDone,
           done: withPhoneCount > 0 || driversDone,
-          badge: withPhoneCount > 0 ? `${withPhoneCount} 人有号码` : '去核对',
+          badge: withPhoneCount > 0 ? t('outb.t.countWithPhone', { n: withPhoneCount }) : t('outb.c.192'),
           lockReason: !driversDone
-            ? '请先在第 1 步添加至少 1 位客户'
-            : '请先在第 2 步保存外呼开场白',
+            ? t('outb.c.186')
+            : t('outb.c.193'),
         },
         {
           id: 'dispatch',
-          title: '开始外呼与跟进',
-          desc: '试拨检查名单、发起批量外呼并查看结果',
+          title: t('outb.c.194'),
+          desc: t('outb.c.195'),
           unlocked: driversDone && scriptDone,
           done: dispatchDone,
-          badge: totalCallCount > 0 ? `已呼 ${totalCallCount} 通` : '去外呼',
-          lockReason: '请先完成第 1 步导入客户与第 2 步编写开场白',
+          badge: totalCallCount > 0 ? t('outb.t.calledCount', { n: totalCallCount }) : t('outb.c.196'),
+          lockReason: t('outb.c.197'),
         },
       ]
     }
     return [
       {
         id: 'drivers',
-        title: '导入司机 CRM 名单',
-        desc: '上传表格、批量粘贴或新增司机档案',
+        title: t('outb.c.198'),
+        desc: t('outb.c.199'),
         done: driversDone,
-        badge: driverCount > 0 ? `${driverCount} 人` : '待导入',
-        lockReason: '请先在第 1 步导入或新增至少 1 位司机名单',
+        badge: driverCount > 0 ? t('outb.t.countPeople', { n: driverCount }) : t('outb.c.200'),
+        lockReason: t('outb.c.201'),
       },
       {
         id: 'script',
-        title: '外呼活动与 AI 话术',
-        desc: '开场白模板、奖励政策、异议与加微收口',
+        title: t('outb.c.202'),
+        desc: t('outb.c.203'),
         unlocked: driversDone,
         done: scriptDone,
-        badge: campaigns.length > 0 ? `${campaigns.length} 活动` : '待创建',
-        lockReason: '请先在第 1 步导入或新增至少 1 位司机名单',
+        badge: campaigns.length > 0 ? t('outb.t.countCampaigns', { n: campaigns.length }) : t('outb.c.204'),
+        lockReason: t('outb.c.201'),
       },
       {
         id: 'sim',
-        title: 'AI 语音试拨调教',
-        desc: '5 阶段拟人语音试拨验证话术（推荐）',
+        title: t('outb.c.205'),
+        desc: t('outb.c.206'),
         optional: true,
         unlocked: driversDone && scriptDone,
         done: simDone,
-        badge: simDone ? '已试拨' : '建议试拨',
+        badge: simDone ? t('outb.c.207') : t('outb.c.208'),
         lockReason: !driversDone
-          ? '请先在第 1 步导入或新增至少 1 位司机名单'
-          : '请先在第 2 步创建并保存包含开场白的外呼活动',
+          ? t('outb.c.201')
+          : t('outb.c.209'),
       },
       {
         id: 'dispatch',
-        title: '通道预检与批量下发队列',
-        desc: '模式/网关配置、Dry Run 预检与下发',
+        title: t('outb.c.210'),
+        desc: t('outb.c.211'),
         unlocked: driversDone && scriptDone,
         done: dispatchDone,
-        badge: campMode === 'webhook' ? (gwUrl.trim() ? '通道已配' : '待配通道') : '就绪',
-        lockReason: '请先完成第 1 步名单导入与第 2 步活动话术配置',
+        badge: campMode === 'webhook' ? (gwUrl.trim() ? t('outb.c.212') : t('outb.c.213')) : t('outb.c.214'),
+        lockReason: t('outb.c.215'),
       },
       {
         id: 'calls',
-        title: '通话记录与加微复盘',
-        desc: '转录复盘、意向标签与坐席结果回填',
+        title: t('outb.c.216'),
+        desc: t('outb.c.217'),
         unlocked: callsUnlocked,
         done: totalCallCount > 0,
-        badge: totalCallCount > 0 ? `${totalCallCount} 通` : '待外呼',
-        lockReason: '请先完成第 1 步名单导入与第 2 步活动话术配置',
+        badge: totalCallCount > 0 ? t('outb.t.countCalls', { n: totalCallCount }) : t('outb.c.045'),
+        lockReason: t('outb.c.215'),
       },
     ]
   }, [
@@ -2170,19 +2226,20 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     gwUrl,
     callsUnlocked,
     totalCallCount,
+    lang,
   ])
 
   const previewDriverForScript = useMemo(() => {
     const first = drivers[0]
     if (first) {
       return {
-        name: first.name || '李师傅',
-        city: first.city || '成都',
-        platform: first.platform || '滴滴出行',
+        name: first.name || t('outb.c.081'),
+        city: first.city || t('outb.c.082'),
+        platform: first.platform || t('outb.c.083'),
       }
     }
-    return { name: '李师傅', city: '成都', platform: '滴滴出行' }
-  }, [drivers])
+    return { name: t('outb.c.081'), city: t('outb.c.082'), platform: t('outb.c.083') }
+  }, [drivers, lang])
 
   const liveOpeningPreview = useMemo(
     () =>
@@ -2200,6 +2257,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
       campName,
       campReward,
       campWechatHook,
+      lang,
     ],
   )
 
@@ -2212,9 +2270,9 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
     if (!driversDone || !scriptDone) {
       toast.info(
         !driversDone
-          ? '提示：第 1 步尚未导入司机名单，已为你直达网关配置步（正式外呼前请补齐名单与话术）。'
-          : '提示：第 2 步尚未保存外呼话术，已为你直达网关配置步（正式外呼前请补齐话术）。',
-        { title: '前置提醒' },
+          ? t('outb.c.218')
+          : t('outb.c.219'),
+        { title: t('outb.c.220') },
       )
     }
     setActiveStep('dispatch')
@@ -2233,125 +2291,122 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
         onClick={() => void loadPresets.run()}
         busy={loadPresets.busy}
       >
-        ⚡ 一键加载网约车模板
+        {t('outb.c.221')}
       </Button>
     </Row>
   )
 
   const innerContent = (
-      <Stack gap={16}>
+      <Stack gap={10}>
         {showDetails ? (
-          <>
+          /* 单行紧凑模式条（合并插件头 + 模拟测试大框，释放 ≥160px 首屏空间） */
+          <div
+            className={`mode-switch-hero ${heroToneClass}`}
+            role="region"
+            aria-label={t('outb.c.222')}
+            style={{
+              padding: '7px 12px',
+              minHeight: 44,
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '6px 10px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
+              <div className="mode-pill-switch" role="group" aria-label={t('outb.c.223')}>
+                <button
+                  type="button"
+                  className={'mode-pill-btn' + (campMode === 'simulator' ? ' active-test' : '')}
+                  disabled={switchOutboundMode.busy}
+                  onClick={() => void switchOutboundMode.run('simulator')}
+                >
+                  {t('outb.c.224')}
+                </button>
+                <button
+                  type="button"
+                  className={'mode-pill-btn' + (campMode === 'manual_assist' ? ' active-assist' : '')}
+                  disabled={switchOutboundMode.busy}
+                  onClick={() => void switchOutboundMode.run('manual_assist')}
+                >
+                  {t('outb.c.225')}
+                </button>
+                <button
+                  type="button"
+                  className={'mode-pill-btn' + (campMode === 'webhook' ? ' active-live' : '')}
+                  disabled={switchOutboundMode.busy}
+                  onClick={() => void switchOutboundMode.run('webhook')}
+                >
+                  {t('outb.c.226')}
+                </button>
+              </div>
+
+              <Badge tone={isSimOrDry ? 'warn' : campMode === 'manual_assist' ? 'info' : 'bad'}>
+                {campMode === 'simulator'
+                  ? t('outb.c.227')
+                  : dryRunDispatch
+                    ? t('outb.c.228')
+                    : campMode === 'manual_assist'
+                      ? t('outb.c.229')
+                      : gwUrl
+                        ? 'WEBHOOK_LIVE'
+                        : t('outb.c.230')}
+              </Badge>
+
+              <Button
+                size="sm"
+                kind={dryRunDispatch ? 'primary' : 'ghost'}
+                onClick={() => setDryRunDispatch((v) => !v)}
+              >
+                {dryRunDispatch ? t('outb.c.231') : t('outb.c.232')}
+              </Button>
+              {campMode === 'webhook' && !gwUrl && (
+                <Button size="sm" kind="ghost" onClick={handleGoGatewayConfig}>
+                  {t('outb.c.233')}
+                </Button>
+              )}
+            </div>
+
             {embedded && (
-              <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-                <div className="hstack" style={{ gap: 8 }}>
-                  <Badge tone="info">官方插件 · ai.outbound.bot</Badge>
-                  <span className="hint">按 5 步顺序引导：导入司机名单 → 配置活动话术 → 语音试拨 → 通道预检下发 → 加微复盘</span>
-                </div>
-                {headerActions}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <Button
+                  size="sm"
+                  kind="ghost"
+                  onClick={refreshAll}
+                  busy={statsQ.loading || campaignsQ.loading || driversQ.loading || callsQ.loading}
+                >
+                  🔄 {t('common.refresh')}
+                </Button>
+                <Button
+                  size="sm"
+                  kind="primary"
+                  onClick={() => void loadPresets.run()}
+                  busy={loadPresets.busy}
+                >
+                  {t('outb.c.221')}
+                </Button>
               </div>
             )}
-
-            {/* 显眼顶部切换栏：模拟测试 / 人工坐席 / 真实外呼网关 + Dry Run 预检开关 */}
-            <div className={`mode-switch-hero ${heroToneClass}`} role="region" aria-label="外呼测试与真实模式切换">
-              <div className="mode-switch-info">
-                <div className="mode-switch-title-row">
-                  <span className="mode-switch-title">
-                    {campMode === 'simulator'
-                      ? '🧪 当前处于：模拟测试模式（仅网页仿真试拨 · 不拨打任何真实电话）'
-                      : dryRunDispatch
-                        ? `🧪 当前处于：演练预检模式 (${callModeMeta(campMode).label} + Dry Run · 仅预演不真实外呼)`
-                        : campMode === 'manual_assist'
-                          ? '🎧 当前处于：人工+AI 坐席模式（生成话术队列供人工联系 · 不自动外呼）'
-                          : '🚀 当前处于：真实外呼网关模式（下发将触发外部语音线路真实拨打）'}
-                  </span>
-                  <Badge tone={isSimOrDry ? 'warn' : campMode === 'manual_assist' ? 'info' : 'bad'}>
-                    {campMode === 'simulator'
-                      ? 'SIMULATOR · 零消耗测试'
-                      : dryRunDispatch
-                        ? 'DRY_RUN=ON · 安全预检'
-                        : campMode === 'manual_assist'
-                          ? 'MANUAL_ASSIST · 人工坐席'
-                          : gwUrl
-                            ? 'WEBHOOK_LIVE · 实呼就绪'
-                            : 'WEBHOOK · 待填网关 URL'}
-                  </Badge>
-                </div>
-                <div className="mode-switch-desc">
-                  {campMode === 'simulator'
-                    ? '可在第 3 步「AI 语音试拨调教」模拟司机各种刁钻反应打磨话术，也可在第 4 步演练预检司机名单；绝不会向外呼网关发送真实请求。'
-                    : dryRunDispatch
-                      ? '已开启队列演练保护：点击下发仅预览命中的司机人数与千人千面开场白，不会产生真实外呼队列或触发外部线路。'
-                      : campMode === 'manual_assist'
-                        ? '系统会自动过滤勿扰/已加微/冷却中司机并生成 AI 个性化开场白队列，由坐席人工致电后在第 5 步回填转化结果。'
-                        : gwUrl
-                          ? `已绑定网关 ${gwUrl}；开启真实下发后将把合格司机推送到外部线路，并在 /api/outbound/webhook/turn 实时承接 ASR 对话。`
-                          : '⚠️ 已选中真实外部外呼网关，但尚未填写 gateway_url；请前往第 4 步「通道预检与批量下发队列」保存网关地址。'}
-                </div>
-              </div>
-
-              <div className="mode-switch-controls">
-                <div className="mode-pill-switch" role="group" aria-label="外呼通道模式切换">
-                  <button
-                    type="button"
-                    className={'mode-pill-btn' + (campMode === 'simulator' ? ' active-test' : '')}
-                    disabled={switchOutboundMode.busy}
-                    onClick={() => void switchOutboundMode.run('simulator')}
-                  >
-                    🧪 模拟测试
-                  </button>
-                  <button
-                    type="button"
-                    className={'mode-pill-btn' + (campMode === 'manual_assist' ? ' active-assist' : '')}
-                    disabled={switchOutboundMode.busy}
-                    onClick={() => void switchOutboundMode.run('manual_assist')}
-                  >
-                    🎧 人工坐席
-                  </button>
-                  <button
-                    type="button"
-                    className={'mode-pill-btn' + (campMode === 'webhook' ? ' active-live' : '')}
-                    disabled={switchOutboundMode.busy}
-                    onClick={() => void switchOutboundMode.run('webhook')}
-                  >
-                    🚀 真实外呼网关
-                  </button>
-                </div>
-
-                <div className="mode-gate-row">
-                  <Button
-                    size="sm"
-                    kind={dryRunDispatch ? 'primary' : 'ghost'}
-                    onClick={() => setDryRunDispatch((v) => !v)}
-                  >
-                    {dryRunDispatch ? '🧪 下发演练预检：开启 (安全测试)' : '⚡ 下发模式：允许真实生成/外呼'}
-                  </Button>
-                  {campMode === 'webhook' && !gwUrl && (
-                    <Button size="sm" kind="ghost" onClick={handleGoGatewayConfig}>
-                      ⚙️ 去配置网关 URL →
-                    </Button>
-                  )}
-                </div>
-              </div>
-            </div>
-          </>
+          </div>
         ) : (
           <div className="simple-kpi-strip">
             <div className="simple-kpi-item">
-              <span>客户总数</span>
-              <strong>{fmtNum(statsSummary.totalDrivers)} 人</strong>
+              <span>{t('outb.c.234')}</span>
+              <strong>{fmtNum(statsSummary.totalDrivers)} {t('outb.c.235')}</strong>
             </div>
             <div className="simple-kpi-item">
-              <span>有手机号</span>
-              <strong>{fmtNum(withPhoneCount)} 人</strong>
+              <span>{t('outb.c.236')}</span>
+              <strong>{fmtNum(withPhoneCount)} {t('outb.c.235')}</strong>
             </div>
             <div className="simple-kpi-item">
-              <span>外呼任务</span>
-              <strong>{fmtNum(campaigns.length)} 个</strong>
+              <span>{t('outb.c.237')}</span>
+              <strong>{fmtNum(campaigns.length)} {t('outb.c.238')}</strong>
             </div>
             <div className="simple-kpi-item">
-              <span>已加微信</span>
-              <strong>{fmtNum(statsSummary.wechatAdded)} 人</strong>
+              <span>{t('outb.c.063')}</span>
+              <strong>{fmtNum(statsSummary.wechatAdded)} {t('outb.c.235')}</strong>
             </div>
             <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <button
@@ -2360,7 +2415,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                 disabled={switchOutboundMode.busy}
                 onClick={() => void switchOutboundMode.run('simulator')}
               >
-                🧪 模拟试拨
+                {t('outb.c.239')}
               </button>
               <button
                 type="button"
@@ -2368,7 +2423,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                 disabled={switchOutboundMode.busy}
                 onClick={() => void switchOutboundMode.run('manual_assist')}
               >
-                📞 人工跟进
+                {t('outb.c.240')}
               </button>
               <button
                 type="button"
@@ -2376,7 +2431,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                 disabled={switchOutboundMode.busy}
                 onClick={() => void switchOutboundMode.run('webhook')}
               >
-                🤖 自动外呼
+                {t('outb.c.241')}
               </button>
             </div>
           </div>
@@ -2393,44 +2448,56 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
           </div>
         )}
 
-        {/* 顶部 5 栏精简核心 KPI（仅管理员完整视图显示） */}
+        {/* 顶部 5 栏精简核心 KPI（紧凑 5 列行，仅管理员完整视图显示） */}
         {showDetails && (
-          <StatRow min={150}>
+          <div className="grid equal-5" style={{ gap: 8 }}>
             <StatTile
-              label="司机资料总数"
+              label={t('outb.c.242')}
               value={fmtNum(statsSummary.totalDrivers)}
-              hint="已入库潜在司机池"
+              hint={t('outb.c.243')}
             />
             <StatTile
-              label="待外呼司机"
+              label={t('outb.c.244')}
               value={fmtNum(statsSummary.pendingDrivers)}
-              hint="处于待呼叫队列"
+              hint={t('outb.c.245')}
             />
             <StatTile
-              label="已拨通通话"
+              label={t('outb.c.246')}
               value={fmtNum(statsSummary.connectedCalls)}
-              hint={`共 ${fmtNum(statsSummary.totalCalls)} 通记录`}
+              hint={t('outb.t.totalCallRecords', { n: fmtNum(statsSummary.totalCalls) })}
             />
             <StatTile
-              label="意向+加微转化"
+              label={t('outb.c.247')}
               value={fmtNum(statsSummary.convertedCount)}
-              hint={`已加微 ${fmtNum(statsSummary.wechatAdded)} · 高意向 ${fmtNum(statsSummary.interestedDrivers)}`}
+              hint={t('outb.t.wxAndHighIntent', { wx: fmtNum(statsSummary.wechatAdded), hi: fmtNum(statsSummary.interestedDrivers) })}
             />
             <StatTile
-              label="加微转化率"
+              label={t('outb.c.248')}
               value={`${statsSummary.conversionRatePct}%`}
-              hint="成功加微 / 司机总池"
+              hint={t('outb.c.249')}
             />
-          </StatRow>
+          </div>
         )}
 
         {/* 顺序外呼向导 */}
         <div className="wiz-shell">
           <StepWizardBar
-            title={showDetails ? 'AI 语音外呼 · 分步操作向导' : 'AI 外呼操作步骤'}
+            title={showDetails ? t('outb.c.250') : t('outb.c.251')}
             steps={wizardSteps}
             activeId={activeStep}
             onChange={setActiveStep}
+            extra={
+              <HelpTipPopover
+                size="sm"
+                title={t('outb.c.252')}
+                items={[
+                  t('outb.c.253'),
+                  t('outb.c.254'),
+                  t('outb.c.255'),
+                  t('outb.c.256'),
+                ]}
+              />
+            }
           />
 
           <div className="wiz-panel-stage" key={activeStep}>
@@ -2439,20 +2506,15 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                 ======================================================== */}
             {activeStep === 'drivers' && (
               <>
-                <SimpleGuideBox
-                  step={1}
-                  title="把需要联系的客户加进名单"
-                  summary="可以从线索雷达一键导入，或直接在下方填写客户姓名和手机号，加好后点下一步编写开场白。"
-                />
                 {showDetails && (
                   <StepStageBanner
                     stepNumber={1}
-                    title="导入司机 CRM 名单"
-                    subtitle="支持拖拽上传 CSV / XLSX、下载标准模板、粘贴批量导入或新增单个司机；所有手机号自动清洗去重与脱敏存储。"
+                    title={t('outb.c.198')}
+                    subtitle={t('outb.c.257')}
                     actions={
                       <Row gap={8}>
                         <Badge tone={driversDone ? 'ok' : 'warn'}>
-                          {driversDone ? `已入库 ${driverCount} 人` : '待导入名单'}
+                          {driversDone ? t('outb.t.storedDrivers', { n: driverCount }) : t('outb.c.258')}
                         </Badge>
                         <Button size="sm" kind="ghost" onClick={driversQ.reload} busy={driversQ.loading}>
                           🔄 {t('common.refresh')}
@@ -2464,8 +2526,8 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
 
                 {!showDetails && (
                   <Card
-                    title="快速添加意向客户"
-                    subtitle="从线索雷达一键导入，或手动填姓名和手机号"
+                    title={t('outb.c.259')}
+                    subtitle={t('outb.c.260')}
                     actions={
                       <Row gap={8}>
                         <Button
@@ -2474,7 +2536,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           busy={importFromRadar.busy}
                           onClick={() => void importFromRadar.run()}
                         >
-                          📡 从线索雷达导入
+                          {t('outb.c.261')}
                         </Button>
                         <Button
                           size="sm"
@@ -2482,7 +2544,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           busy={uploadDriverFile.busy}
                           onClick={() => fileInputRef.current?.click()}
                         >
-                          📂 上传表格
+                          {t('outb.c.262')}
                         </Button>
                       </Row>
                     }
@@ -2497,18 +2559,18 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                     <Stack gap={10}>
                       <div className="hstack" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
                         <div style={{ flex: '1 1 150px' }}>
-                          <Field label="客户称呼">
-                            <Input value={quickName} onChange={setQuickName} placeholder="例如：张师傅" />
+                          <Field label={t('outb.c.263')}>
+                            <Input value={quickName} onChange={setQuickName} placeholder={t('outb.c.264')} />
                           </Field>
                         </div>
                         <div style={{ flex: '1 1 180px' }}>
-                          <Field label="手机号码 *">
+                          <Field label={t('outb.c.265')}>
                             <Input value={quickPhone} onChange={setQuickPhone} placeholder="13800138000" />
                           </Field>
                         </div>
                         <div style={{ flex: '1 1 120px' }}>
-                          <Field label="所在城市（可选）">
-                            <Input value={quickCity} onChange={setQuickCity} placeholder="成都" />
+                          <Field label={t('outb.c.266')}>
+                            <Input value={quickCity} onChange={setQuickCity} placeholder={t('outb.c.082')} />
                           </Field>
                         </div>
                         <Button
@@ -2518,7 +2580,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           disabled={!quickPhone.trim()}
                           onClick={() => void quickAddDriver.run()}
                         >
-                          ➕ 添加到名单
+                          {t('outb.c.267')}
                         </Button>
                       </div>
                       {quickAddDriver.error && <ErrorBox error={quickAddDriver.error} onClose={quickAddDriver.clear} />}
@@ -2533,8 +2595,8 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                 )}
 
                 <Card
-                  title={showDetails ? '司机资料库 (CRM)' : `客户名单 (${drivers.length} 人)`}
-                  subtitle={showDetails ? '完成至少 1 位司机入库后，将自动解锁第 2 步「创建外呼活动与 AI 话术」' : '核对已添加的客户名单，准备好后点击下方「下一步」'}
+                  title={showDetails ? t('outb.c.268') : t('outb.t.leadListCount', { n: drivers.length })}
+                  subtitle={showDetails ? t('outb.c.269') : t('outb.c.270')}
                   actions={
                     showDetails ? (
                       <Row gap={8}>
@@ -2543,7 +2605,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           onClick={() => void downloadTemplate.run()}
                           busy={downloadTemplate.busy}
                         >
-                          📥 下载模板 CSV
+                          {t('outb.c.271')}
                         </Button>
                         <Button
                           size="sm"
@@ -2553,12 +2615,12 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                             setImportModalOpen(true)
                           }}
                         >
-                          ➕ 粘贴批量导入 / 新增司机
+                          {t('outb.c.272')}
                         </Button>
                       </Row>
                     ) : (
                       <Button size="sm" kind="ghost" onClick={driversQ.reload} busy={driversQ.loading}>
-                        🔄 刷新
+                        {t('outb.c.273')}
                       </Button>
                     )
                   }
@@ -2588,9 +2650,9 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           onChange={handleFileChange}
                         />
                         <div className="stack-sm" style={{ gap: 2 }}>
-                          <strong>📂 拖拽或点击上传司机名单文件 (.csv / .xlsx)</strong>
+                          <strong>{t('outb.c.274')}</strong>
                           <span className="hint">
-                            自动识别姓名、手机号、城市、车型、平台、标签、备注列，并自动清洗去重与脱敏展示
+                            {t('outb.c.275')}
                           </span>
                         </div>
                         <Button
@@ -2598,7 +2660,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           busy={uploadDriverFile.busy}
                           onClick={() => fileInputRef.current?.click()}
                         >
-                          选择文件导入
+                          {t('outb.c.276')}
                         </Button>
                       </div>
                     )}
@@ -2650,21 +2712,21 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           value={driverStatusFilter}
                           onChange={setDriverStatusFilter}
                           options={[
-                            { value: '', label: '全部状态' },
-                            { value: 'pending', label: '待外呼' },
-                            { value: 'interested', label: '高意向' },
-                            { value: 'wechat_intent', label: '意向加微' },
-                            { value: 'wechat_added', label: '已加微' },
-                            { value: 'callback', label: '待回拨' },
-                            { value: 'contacted', label: '已联系' },
-                            { value: 'dnc', label: '勿扰 DNC' },
-                            { value: 'no_answer', label: '未接通' },
+                            { value: '', label: t('outb.c.277') },
+                            { value: 'pending', label: t('outb.c.045') },
+                            { value: 'interested', label: t('outb.c.040') },
+                            { value: 'wechat_intent', label: t('outb.c.039') },
+                            { value: 'wechat_added', label: t('outb.c.038') },
+                            { value: 'callback', label: t('outb.c.041') },
+                            { value: 'contacted', label: t('outb.c.042') },
+                            { value: 'dnc', label: t('outb.c.043') },
+                            { value: 'no_answer', label: t('outb.c.044') },
                           ]}
                         />
                         <Input
                           value={driverSearchInput}
                           onChange={setDriverSearchInput}
-                          placeholder="搜索姓名 / 城市 / 平台 / 标签 / 尾号…"
+                          placeholder={t('outb.c.278')}
                         />
                         <Button type="submit" size="sm" kind="primary">
                           {t('common.search')}
@@ -2691,8 +2753,8 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                       rowKey={(r) => String(r.id)}
                       empty={
                         <Empty
-                          label="还没有添加任何客户"
-                          hint="在上方输入姓名和手机号，或从线索雷达一键导入即可开始。"
+                          label={t('outb.c.279')}
+                          hint={t('outb.c.280')}
                         />
                       }
                     />
@@ -2703,8 +2765,8 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                   steps={wizardSteps}
                   activeId={activeStep}
                   onChange={setActiveStep}
-                  pendingHint="请先在第 1 步添加至少 1 位意向客户"
-                  readyHint={`已添加 ${driverCount} 位客户，可前往第 2 步编写外呼开场白`}
+                  pendingHint={t('outb.c.281')}
+                  readyHint={t('outb.t.step1DoneSimple', { n: driverCount })}
                 />
               </>
             )}
@@ -2714,21 +2776,16 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                 ======================================================== */}
             {activeStep === 'script' && (
               <>
-                <SimpleGuideBox
-                  step={2}
-                  title="设置 AI 打电话时怎么说"
-                  summary="写好任务名称、电话开场白和引导加微信的话术，点「保存」即可；也可以直接点右上角一键套用示例模板。"
-                />
                 {showDetails ? (
                   <>
                     <StepStageBanner
                       stepNumber={2}
-                      title="创建外呼活动与 AI 话术"
-                      subtitle="聚焦活动话术打磨：配置千人千面开场白、奖励政策、人设与异议口语约束、加微收口引导（执行通道与批量下发将在第 4 步完成）。"
+                      title={t('outb.c.282')}
+                      subtitle={t('outb.c.283')}
                       actions={
                         <Row gap={8}>
                           <Button size="sm" onClick={resetCampaignForm}>
-                            + 新建活动
+                            {t('outb.c.284')}
                           </Button>
                           <Button
                             size="sm"
@@ -2736,7 +2793,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                             onClick={() => void loadPresets.run()}
                             busy={loadPresets.busy}
                           >
-                            ⚡ 一键加载网约车预设
+                            {t('outb.c.285')}
                           </Button>
                         </Row>
                       }
@@ -2746,31 +2803,31 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                       {/* 左侧栏：实时开场白渲染预览与 5 阶段话术结构 */}
                       <div className="growth-rail">
                         <Card
-                          title="千人千面开场白实时预览"
-                          subtitle={`按司机「${previewDriverForScript.name} · ${previewDriverForScript.city} · ${previewDriverForScript.platform}」实时渲染`}
+                          title={t('outb.c.286')}
+                          subtitle={t('outb.t.liveRenderFor', { name: previewDriverForScript.name, city: previewDriverForScript.city, platform: previewDriverForScript.platform })}
                         >
                           <Stack gap={12}>
                             <blockquote className="growth-lead-quote">
-                              {liveOpeningPreview || '请在右侧填写开场白模板…'}
+                              {liveOpeningPreview || t('outb.c.287')}
                             </blockquote>
 
                             <div className="growth-risk-box">
-                              <div className="growth-risk-title">🎯 5 阶段 AI 外呼话术链路</div>
+                              <div className="growth-risk-title">{t('outb.c.288')}</div>
                               <div className="growth-risk-body">
-                                {CALL_STAGES.map((st, idx) => (
+                                {getCallStages().map((st, idx) => (
                                   <div key={st.key} style={{ marginTop: idx === 0 ? 0 : 4 }}>
                                     <strong>
                                       {idx + 1}. {st.label}：
                                     </strong>
-                                    {st.key === 'opening' && '使用固定开场白模板确认接听与身份'}
-                                    {st.key === 'pitch' && (campReward.trim() || '介绍核心冲单补贴/低押金政策')}
+                                    {st.key === 'opening' && t('outb.c.289')}
+                                    {st.key === 'pitch' && (campReward.trim() || t('outb.c.290'))}
                                     {st.key === 'objection' &&
                                       (campPersona.trim()
-                                        ? '按自定义人设与口语约束拆解押金/有车/忙碌顾虑'
-                                        : '自动响应押金、有车、跑单忙等网约车常见异议')}
+                                        ? t('outb.c.291')
+                                        : t('outb.c.292'))}
                                     {st.key === 'wechat_close' &&
-                                      (campWechatHook.trim() || '自然过渡到微信发送政策明细')}
-                                    {st.key === 'farewell' && '遇拒绝立即礼貌致谢并标记 DNC 挂断'}
+                                      (campWechatHook.trim() || t('outb.c.293'))}
+                                    {st.key === 'farewell' && t('outb.c.294')}
                                   </div>
                                 ))}
                               </div>
@@ -2778,9 +2835,9 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
 
                             {campaigns.length === 0 && (
                               <div className="growth-risk-box warn">
-                                <div className="growth-risk-title">💡 还没有外呼活动？</div>
+                                <div className="growth-risk-title">{t('outb.c.295')}</div>
                                 <div className="growth-risk-body">
-                                  可直接点击右上角「⚡ 一键加载网约车预设」快速生成 3 套行业高转化模板，或填写右侧表单点击保存创建。
+                                  {t('outb.c.296')}
                                 </div>
                               </div>
                             )}
@@ -2791,18 +2848,18 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                       {/* 右侧主区：外呼活动与 AI 话术编辑器 */}
                       <div className="growth-main">
                         <Card
-                          title="外呼活动与 AI 话术编辑器"
-                          subtitle="支持动态变量自动渲染与网约车口语人设约束"
+                          title={t('outb.c.297')}
+                          subtitle={t('outb.c.298')}
                           actions={
                             <Badge tone={callModeMeta(campMode).tone}>
-                              通道模式：{callModeMeta(campMode).label}
+                              {t('outb.c.299')}{callModeMeta(campMode).label}
                             </Badge>
                           }
                         >
                           <Stack gap={12}>
                             {campaigns.length > 0 && (
                               <div className="growth-kw-chips">
-                                <span className="hint">切换编辑活动：</span>
+                                <span className="hint">{t('outb.c.300')}</span>
                                 {campaigns.map((c) => (
                                   <button
                                     key={c.id}
@@ -2818,17 +2875,17 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                               </div>
                             )}
 
-                            <Field label="活动名称 *">
+                            <Field label={t('outb.c.301')}>
                               <Input
                                 value={campName}
                                 onChange={setCampName}
-                                placeholder="例如：高流水冲单奖励通知"
+                                placeholder={t('outb.c.302')}
                               />
                             </Field>
 
                             <Field
-                              label="固定开场白模板 (破冰确认) *"
-                              hint="点击下方变量标签可快速插入，外呼时自动按司机档案动态渲染"
+                              label={t('outb.c.303')}
+                              hint={t('outb.c.304')}
                             >
                               <Stack gap={6}>
                                 <div className="growth-kw-chips">
@@ -2847,45 +2904,45 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                                   rows={3}
                                   value={campOpening}
                                   onChange={setCampOpening}
-                                  placeholder="喂您好，{name}吗？我们在{city}推出了{reward_policy}，{wechat_hook}？"
+                                  placeholder={t('outb.c.305')}
                                 />
                               </Stack>
                             </Field>
 
-                            <Field label="核心活动奖励与卖点 ({reward_policy} · 活动介绍)">
+                            <Field label={t('outb.c.306')}>
                               <Input
                                 value={campReward}
                                 onChange={setCampReward}
-                                placeholder="早晚高峰跑满18单额外奖260元，流水直结不扣点"
+                                placeholder={t('outb.c.014')}
                               />
                             </Field>
 
-                            <Field label="AI 人设、异议处理与 FAQ 口语约束 (异议应对)">
+                            <Field label={t('outb.c.307')}>
                               <Textarea
                                 rows={3}
                                 value={campPersona}
                                 onChange={setCampPersona}
-                                placeholder="例如：车队老调度口吻，先问跑单顺不顺，遇到押金担忧优先用透明合同和试跑打消顾虑，遇到跑单忙立即礼貌约定改约..."
+                                placeholder={t('outb.c.308')}
                               />
                             </Field>
 
-                            <Field label="加微引导与收口话术 ({wechat_hook} · 加微收口)">
+                            <Field label={t('outb.c.309')}>
                               <Textarea
                                 rows={2}
                                 value={campWechatHook}
                                 onChange={setCampWechatHook}
-                                placeholder="我用这号加您微信把冲单明细发您，您空了看一眼就行"
+                                placeholder={t('outb.c.310')}
                               />
                             </Field>
 
                             <div className="form-grid">
-                              <Field label="拨打开始时间">
+                              <Field label={t('outb.c.311')}>
                                 <Input value={campWinStart} onChange={setCampWinStart} placeholder="09:00" />
                               </Field>
-                              <Field label="拨打结束时间">
+                              <Field label={t('outb.c.312')}>
                                 <Input value={campWinEnd} onChange={setCampWinEnd} placeholder="20:00" />
                               </Field>
-                              <Field label="同司机冷却天数" hint="避免高频骚扰同一司机">
+                              <Field label={t('outb.c.313')} hint={t('outb.c.314')}>
                                 <Input
                                   type="number"
                                   value={campCooldown}
@@ -2902,11 +2959,11 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                                 busy={saveCampaign.busy}
                                 onClick={() => void saveCampaign.run()}
                               >
-                                💾 {editingCampaignId ? '保存活动与话术修改' : '创建并保存外呼活动'}
+                                💾 {editingCampaignId ? t('outb.c.315') : t('outb.c.316')}
                               </Button>
                               {editingCampaignId && (
                                 <Button size="sm" kind="ghost" onClick={resetCampaignForm}>
-                                  重置为新建
+                                  {t('outb.c.317')}
                                 </Button>
                               )}
                             </Row>
@@ -2927,12 +2984,12 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                   </>
                 ) : (
                   <Card
-                    title="外呼开场白与引导话术"
-                    subtitle="只需填写 3 项即可保存使用"
+                    title={t('outb.c.318')}
+                    subtitle={t('outb.c.319')}
                     actions={
                       <Row gap={8}>
                         <Button size="sm" kind="ghost" onClick={resetCampaignForm}>
-                          + 新建任务
+                          {t('outb.c.320')}
                         </Button>
                         <Button
                           size="sm"
@@ -2940,7 +2997,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           onClick={() => void loadPresets.run()}
                           busy={loadPresets.busy}
                         >
-                          ⚡ 套用行业模板
+                          {t('outb.c.321')}
                         </Button>
                       </Row>
                     }
@@ -2948,7 +3005,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                     <Stack gap={12}>
                       {campaigns.length > 0 && (
                         <div className="growth-kw-chips">
-                          <span className="hint">已保存任务：</span>
+                          <span className="hint">{t('outb.c.322')}</span>
                           {campaigns.map((c) => (
                             <button
                               key={c.id}
@@ -2962,29 +3019,29 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                         </div>
                       )}
 
-                      <Field label="任务名称 *">
+                      <Field label={t('outb.c.323')}>
                         <Input
                           value={campName}
                           onChange={setCampName}
-                          placeholder="例如：高流水冲单奖励通知"
+                          placeholder={t('outb.c.302')}
                         />
                       </Field>
 
-                      <Field label="开场白（电话接通后 AI 第一句话）*">
+                      <Field label={t('outb.c.324')}>
                         <Textarea
                           rows={3}
                           value={campOpening}
                           onChange={setCampOpening}
-                          placeholder="喂您好，请问是张师傅吗？我们这边有最新的低押金高补贴跑单政策想发给您看看…"
+                          placeholder={t('outb.c.325')}
                         />
                       </Field>
 
-                      <Field label="引流加微信话术">
+                      <Field label={t('outb.c.326')}>
                         <Textarea
                           rows={2}
                           value={campWechatHook}
                           onChange={setCampWechatHook}
-                          placeholder="我用这个号加您微信，把详细方案发您，您空了看一眼就行"
+                          placeholder={t('outb.c.327')}
                         />
                       </Field>
 
@@ -2995,7 +3052,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           busy={saveCampaign.busy}
                           onClick={() => void saveCampaign.run()}
                         >
-                          💾 {editingCampaignId ? '保存修改' : '保存外呼话术'}
+                          💾 {editingCampaignId ? t('outb.c.328') : t('outb.c.329')}
                         </Button>
                       </Row>
 
@@ -3015,8 +3072,8 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                   steps={wizardSteps}
                   activeId={activeStep}
                   onChange={setActiveStep}
-                  pendingHint="请先在第 2 步填写并保存外呼开场白"
-                  readyHint={showDetails ? `已就绪 ${campaigns.length} 个外呼活动且开场白已配置，可进入第 3 步试拨调教（或直接前往第 4 步下发）` : '开场白已保存，可点击下一步核对外呼名单'}
+                  pendingHint={t('outb.c.330')}
+                  readyHint={showDetails ? t('outb.t.step2DoneAdv', { n: campaigns.length }) : t('outb.c.331')}
                 />
               </>
             )}
@@ -3026,18 +3083,13 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                 ======================================================== */}
             {activeStep === 'sim' && (
               <>
-                <SimpleGuideBox
-                  step={3}
-                  title="核对本次要拨打的客户名单"
-                  summary="检查哪些客户已经有手机号；有漏填或写错的号码可以直接点「修改号码」补齐，确认无误后进入下一步。"
-                />
                 {!showDetails ? (
                   <Card
-                    title={`待外呼客户确认（共 ${drivers.length} 人 · 有效手机号 ${withPhoneCount} 人）`}
-                    subtitle="确认无误后点击下方「下一步」即可开始外呼"
+                    title={t('outb.t.step3ConfirmSimple', { total: drivers.length, valid: withPhoneCount })}
+                    subtitle={t('outb.c.332')}
                     actions={
                       <Button size="sm" kind="primary" onClick={() => setActiveStep('dispatch')}>
-                        确认名单，去外呼 →
+                        {t('outb.c.333')}
                       </Button>
                     }
                   >
@@ -3047,8 +3099,8 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                       rowKey={(r) => String(r.id)}
                       empty={
                         <Empty
-                          label="暂无客户名单"
-                          hint="请返回第 1 步添加或导入客户。"
+                          label={t('outb.c.334')}
+                          hint={t('outb.c.335')}
                         />
                       }
                     />
@@ -3057,15 +3109,15 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                   <>
                 <StepStageBanner
                   stepNumber={3}
-                  title="AI 语音试拨调教"
-                  subtitle="推荐在批量下发前，先在网页试拨舱跑一遍 5 阶段拟人语音对话（破冰 → 介绍 → 异议 → 加微 → 结束）；若已验证话术，也可直接跳过前往第 4 步。"
+                  title={t('outb.c.205')}
+                  subtitle={t('outb.c.336')}
                   actions={
                     <Row gap={8}>
                       <Badge tone={simDone ? 'ok' : 'info'}>
-                        {simDone ? '已完成试拨验证' : '推荐步骤 · 可跳过'}
+                        {simDone ? t('outb.c.337') : t('outb.c.338')}
                       </Badge>
                       <Button size="sm" kind="ghost" onClick={() => setActiveStep('dispatch')}>
-                        跳过试拨，去第 4 步 →
+                        {t('outb.c.339')}
                       </Button>
                     </Row>
                   }
@@ -3074,17 +3126,17 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                 <div className="growth-split">
                   <div className="growth-rail">
                     <Card
-                      title="试拨参数与语音调教"
-                      subtitle="选择网约车话术模板与测试司机档案"
+                      title={t('outb.c.340')}
+                      subtitle={t('outb.c.341')}
                     >
                       <Stack gap={12}>
                         <Field
-                          label="外呼活动模板"
+                          label={t('outb.c.342')}
                           hint={
                             campaigns.length === 0
-                              ? '当前暂无活动模板，点击「开始模拟通话」将自动初始化预设模板，或点击下方按钮一键加载 3 套。'
+                              ? t('outb.c.343')
                               : selectedSimCampaign
-                                ? `模式：${callModeMeta(selectedSimCampaign.mode).label} · 奖励：${selectedSimCampaign.reward_policy || '默认政策'}`
+                                ? t('outb.t.simCampSummary', { mode: callModeMeta(selectedSimCampaign.mode).label, reward: selectedSimCampaign.reward_policy || t('outb.t.defaultPolicy') })
                                 : undefined
                           }
                         >
@@ -3098,7 +3150,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                                     value: c.id,
                                     label: `${c.name} (${callModeMeta(c.mode).label})`,
                                   }))
-                                : [{ value: '', label: '自动使用默认网约车模板' }]
+                                : [{ value: '', label: t('outb.c.344') }]
                             }
                           />
                         </Field>
@@ -3109,20 +3161,20 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                             onClick={() => void loadPresets.run()}
                             busy={loadPresets.busy}
                           >
-                            ⚡ 立即加载 3 套网约车预设模板
+                            {t('outb.c.345')}
                           </Button>
                         )}
 
-                        <Field label="测试司机档案">
+                        <Field label={t('outb.c.346')}>
                           <Select
                             value={simDriverId}
                             onChange={setSimDriverId}
                             disabled={simStatus === 'live' || simStatus === 'ringing'}
                             options={[
-                              { value: '__custom__', label: '✏️ 临时填写模拟司机' },
+                              { value: '__custom__', label: t('outb.c.347') },
                               ...drivers.map((d) => ({
                                 value: String(d.id),
-                                label: `${d.name || '师傅'} · ${d.city || '未知城市'} · ${d.phone_masked || ''}`,
+                                label: t('outb.t.driverOption', { name: d.name || t('outb.t.driverShort'), city: d.city || t('outb.t.unknownCity'), phone: d.phone_masked || '' }),
                               })),
                             ]}
                           />
@@ -3130,31 +3182,31 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
 
                         {simDriverId === '__custom__' ? (
                           <div className="form-grid">
-                            <Field label="司机称呼">
+                            <Field label={t('outb.c.348')}>
                               <Input
                                 value={tempName}
                                 onChange={setTempName}
-                                placeholder="例如：李师傅"
+                                placeholder={t('outb.c.349')}
                                 disabled={simStatus === 'live' || simStatus === 'ringing'}
                               />
                             </Field>
-                            <Field label="所在城市">
+                            <Field label={t('outb.c.350')}>
                               <Input
                                 value={tempCity}
                                 onChange={setTempCity}
-                                placeholder="成都"
+                                placeholder={t('outb.c.082')}
                                 disabled={simStatus === 'live' || simStatus === 'ringing'}
                               />
                             </Field>
-                            <Field label="当前跑单平台">
+                            <Field label={t('outb.c.351')}>
                               <Input
                                 value={tempPlatform}
                                 onChange={setTempPlatform}
-                                placeholder="滴滴 / T3 / 高德"
+                                placeholder={t('outb.c.352')}
                                 disabled={simStatus === 'live' || simStatus === 'ringing'}
                               />
                             </Field>
-                            <Field label="模拟手机号">
+                            <Field label={t('outb.c.353')}>
                               <Input
                                 value={tempPhone}
                                 onChange={setTempPhone}
@@ -3163,11 +3215,11 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                               />
                             </Field>
                             <div className="full">
-                              <Field label="车型 / 双证情况">
+                              <Field label={t('outb.c.354')}>
                                 <Input
                                   value={tempVehicle}
                                   onChange={setTempVehicle}
-                                  placeholder="自有油车 / 租用纯电 / 双证齐全"
+                                  placeholder={t('outb.c.355')}
                                   disabled={simStatus === 'live' || simStatus === 'ringing'}
                                 />
                               </Field>
@@ -3177,11 +3229,11 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           selectedSimDriver && (
                             <div className="growth-risk-box">
                               <div className="growth-risk-title">
-                                🚕 已选司机：{selectedSimDriver.name}（{selectedSimDriver.city || '本地'}）
+                                {t('outb.c.356')}{selectedSimDriver.name}（{selectedSimDriver.city || t('outb.c.076')}）
                               </div>
                               <div className="growth-risk-body">
-                                平台：{selectedSimDriver.platform || '网约车'} · 车型：
-                                {selectedSimDriver.vehicle_status || '未登记'} · 号码：
+                                {t('outb.c.357')}{selectedSimDriver.platform || t('outb.c.085')} {t('outb.c.358')}
+                                {selectedSimDriver.vehicle_status || t('outb.c.144')} {t('outb.c.359')}
                                 {selectedSimDriver.phone_masked || '—'}
                               </div>
                             </div>
@@ -3189,9 +3241,9 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                         )}
 
                         <div className="growth-risk-box warn">
-                          <div className="growth-risk-title">🗣️ AI 人味儿口语调教提示</div>
+                          <div className="growth-risk-title">{t('outb.c.360')}</div>
                           <div className="growth-risk-body">
-                            单轮口语回复严格控制在 15–45 字，模拟老调度同事口吻；遇到押金顾虑先讲合同保障，遇到跑单忙或明确拒绝立即礼貌挂断并归档勿扰。
+                            {t('outb.c.361')}
                           </div>
                         </div>
 
@@ -3200,18 +3252,18 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                             checked={ttsEnabled}
                             onChange={setTtsEnabled}
                             disabled={!ttsSupported}
-                            label="浏览器语音朗读 (TTS)"
+                            label={t('outb.c.362')}
                             hint={
                               ttsSupported
                                 ? isSpeaking
-                                  ? '🔊 正在播报 AI 语音回复…'
-                                  : 'AI 每轮回复将自动通过浏览器语音念出'
-                                : '当前环境不支持 window.speechSynthesis'
+                                  ? t('outb.c.363')
+                                  : t('outb.c.364')
+                                : t('outb.c.365')
                             }
                           />
                           {ttsSupported && (
                             <div className="outbound-range-row">
-                              <span>朗读语速</span>
+                              <span>{t('outb.c.366')}</span>
                               <input
                                 type="range"
                                 min={0.8}
@@ -3219,15 +3271,15 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                                 step={0.05}
                                 value={ttsRate}
                                 onChange={(e) => setTtsRate(Number(e.target.value))}
-                                aria-label="朗读语速"
+                                aria-label={t('outb.c.366')}
                               />
                               <Mono>{ttsRate.toFixed(2)}x</Mono>
                             </div>
                           )}
                           <div className="hint">
                             {sttSupported
-                              ? '🎤 已检测到浏览器语音识别，可在通话区点击麦克风口述司机反应。'
-                              : '💬 当前浏览器不支持原生 SpeechRecognition，可直接输入文字或点击快捷反应试拨。'}
+                              ? t('outb.c.367')
+                              : t('outb.c.368')}
                           </div>
                         </Stack>
 
@@ -3238,7 +3290,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                             busy={startSim.busy}
                             onClick={() => void startSim.run()}
                           >
-                            📞 开始模拟通话
+                            {t('outb.c.369')}
                           </Button>
                           <Button
                             kind="danger"
@@ -3246,7 +3298,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                             busy={endSim.busy}
                             onClick={() => void endSim.run()}
                           >
-                            结束并保存摘要
+                            {t('outb.c.370')}
                           </Button>
                         </Row>
 
@@ -3280,10 +3332,10 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                             }
                           >
                             <span className="outbound-status-dot" aria-hidden />
-                            {simStatus === 'idle' && '待拨号'}
-                            {simStatus === 'ringing' && '正在接通振铃…'}
-                            {simStatus === 'live' && 'AI 语音通话中'}
-                            {simStatus === 'ended' && '通话已结束'}
+                            {simStatus === 'idle' && t('outb.c.371')}
+                            {simStatus === 'ringing' && t('outb.c.372')}
+                            {simStatus === 'live' && t('outb.c.373')}
+                            {simStatus === 'ended' && t('outb.c.374')}
                           </span>
                           <strong>{activeSimDriverInfo.name}</strong>
                           <Mono>{simPhoneMasked}</Mono>
@@ -3291,16 +3343,16 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           <Badge tone="info">{activeSimDriverInfo.platform}</Badge>
                         </div>
                         <Row gap={8}>
-                          {isSpeaking && <Badge tone="ok">🔊 播报中</Badge>}
-                          <span className="outbound-call-timer" title="模拟通话计时">
+                          {isSpeaking && <Badge tone="ok">{t('outb.c.375')}</Badge>}
+                          <span className="outbound-call-timer" title={t('outb.c.376')}>
                             ⏱ {formatTimer(simElapsed)}
                           </span>
                         </Row>
                       </div>
 
                       {/* 5 阶段流转条 */}
-                      <div className="outbound-stage-bar" aria-label="外呼话术阶段">
-                        {CALL_STAGES.map((st, idx) => {
+                      <div className="outbound-stage-bar" aria-label={t('outb.c.377')}>
+                        {getCallStages().map((st, idx) => {
                           const isDone =
                             simStatus === 'ended'
                               ? idx <= currentStageIdx
@@ -3329,14 +3381,14 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           <Empty
                             label={
                               simStatus === 'ringing'
-                                ? '正在接通模拟线路并生成开场白…'
-                                : '点击左侧「📞 开始模拟通话」，体验拟人化网约车外呼对话'
+                                ? t('outb.c.378')
+                                : t('outb.c.379')
                             }
-                            hint={`开场白预览：「${renderOpeningScript(
+                            hint={t('outb.t.openingPreviewQuote', { text: renderOpeningScript(
                               selectedSimCampaign?.opening_template,
                               activeSimDriverInfo,
                               selectedSimCampaign,
-                            )}」`}
+                            ) })}
                           />
                         ) : (
                           simMessages.map((msg, i) => {
@@ -3347,11 +3399,11 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                                 className={'outbound-bubble ' + (isAi ? 'ai' : 'driver')}
                               >
                                 <div className="outbound-bubble-meta">
-                                  <span className="outbound-avatar">{isAi ? 'AI' : '司'}</span>
-                                  <strong>{isAi ? 'AI 外呼坐席' : activeSimDriverInfo.name}</strong>
+                                  <span className="outbound-avatar">{isAi ? 'AI' : t('outb.c.380')}</span>
+                                  <strong>{isAi ? t('outb.c.381') : activeSimDriverInfo.name}</strong>
                                   {msg.stage && isAi && <Badge tone="info">{stageLabel(msg.stage)}</Badge>}
                                   {msg.intent && (
-                                    <Badge tone="warn">意图：{intentLabel(msg.intent)}</Badge>
+                                    <Badge tone="warn">{t('outb.c.382')}{intentLabel(msg.intent)}</Badge>
                                   )}
                                   {msg.engine && <Badge tone="neutral">{msg.engine}</Badge>}
                                   {msg.latency_ms !== undefined && (
@@ -3371,7 +3423,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                         <div style={{ padding: '0 16px 12px' }}>
                           <div className="growth-risk-box ok">
                             <div className="growth-risk-title">
-                              ✅ 通话已归档
+                              {t('outb.c.383')}
                               {simOutcome && (
                                 <Badge tone={outcomeTone(simOutcome)}>{outcomeLabel(simOutcome)}</Badge>
                               )}
@@ -3384,15 +3436,15 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                       {/* 快捷反应按钮 */}
                       <div className="outbound-quick-chips">
                         <span className="hint" style={{ fontWeight: 600 }}>
-                          司机高频反应：
+                          {t('outb.c.384')}
                         </span>
-                        {QUICK_DRIVER_REACTIONS.map((phrase) => (
+                        {getQuickDriverReactions().map((phrase) => (
                           <button
                             key={phrase}
                             type="button"
                             className="outbound-quick-chip"
                             disabled={simStatus !== 'live' || sendSimTurn.busy}
-                            title={simStatus !== 'live' ? '请先开始模拟通话' : `发送「${phrase}」`}
+                            title={simStatus !== 'live' ? t('outb.c.385') : t('outb.t.sendPhrase', { phrase })}
                             onClick={() => void sendSimTurn.run(phrase)}
                           >
                             {phrase}
@@ -3409,13 +3461,13 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           title={
                             sttSupported
                               ? isListening
-                                ? '点击停止语音识别'
-                                : '点击开启麦克风口述司机回复'
-                              : '当前浏览器不支持原生 SpeechRecognition'
+                                ? t('outb.c.386')
+                                : t('outb.c.387')
+                              : t('outb.c.388')
                           }
                           onClick={toggleListening}
                         >
-                          {isListening ? '🔴 聆听中…' : '🎤 语音'}
+                          {isListening ? t('outb.c.389') : t('outb.c.390')}
                         </Button>
                         <Input
                           value={driverInput}
@@ -3423,8 +3475,8 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           disabled={simStatus !== 'live' || sendSimTurn.busy}
                           placeholder={
                             simStatus === 'live'
-                              ? '模拟司机开口回复（支持回车发送，或点上方快捷反应）…'
-                              : '请先点击左侧「开始模拟通话」'
+                              ? t('outb.c.391')
+                              : t('outb.c.392')
                           }
                         />
                         <Button
@@ -3433,7 +3485,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           disabled={simStatus !== 'live' || !driverInput.trim()}
                           busy={sendSimTurn.busy}
                         >
-                          发送说话
+                          {t('outb.c.393')}
                         </Button>
                         {simStatus === 'live' && (
                           <Button
@@ -3442,7 +3494,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                             busy={endSim.busy}
                             onClick={() => void endSim.run()}
                           >
-                            结束保存
+                            {t('outb.c.394')}
                           </Button>
                         )}
                       </form>
@@ -3461,8 +3513,8 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                   steps={wizardSteps}
                   activeId={activeStep}
                   onChange={setActiveStep}
-                  pendingHint={showDetails ? '建议发起 1 通模拟通话验证 AI 话术；若话术已验证，可直接点击右侧前往第 4 步' : '确认客户手机号无误后，点下一步开始外呼'}
-                  readyHint={showDetails ? 'AI 语音试拨已完成，话术验证通过，可进入第 4 步进行通道预检与批量下发' : '名单已确认，可进入下一步发起外呼'}
+                  pendingHint={showDetails ? t('outb.c.395') : t('outb.c.396')}
+                  readyHint={showDetails ? t('outb.c.397') : t('outb.c.398')}
                 />
               </>
             )}
@@ -3472,21 +3524,16 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                 ======================================================== */}
             {activeStep === 'dispatch' && (
               <>
-                <SimpleGuideBox
-                  step={4}
-                  title="一键试拨检查并开始批量外呼"
-                  summary="先点「🧪 试拨检查名单」预览要拨打的客户和开场白，没问题再点「📞 开始批量外呼」，下方会实时显示拨打记录。"
-                />
                 {!showDetails ? (
                   <>
                     <Card
-                      title="开始批量外呼"
-                      subtitle="选择外呼任务，先试拨检查再正式开始"
+                      title={t('outb.c.399')}
+                      subtitle={t('outb.c.400')}
                     >
                       <Stack gap={12}>
                         {campaigns.length > 0 && (
                           <div className="growth-kw-chips">
-                            <span className="hint">选择外呼任务：</span>
+                            <span className="hint">{t('outb.c.401')}</span>
                             {campaigns.map((c) => (
                               <button
                                 key={c.id}
@@ -3505,7 +3552,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                             busy={launchCampaign.busy}
                             onClick={() => void launchCampaign.run(true)}
                           >
-                            🧪 试拨检查名单
+                            {t('outb.c.402')}
                           </Button>
                           <Button
                             kind="primary"
@@ -3513,7 +3560,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                             busy={launchCampaign.busy}
                             onClick={() => void launchCampaign.run(false)}
                           >
-                            📞 开始批量外呼
+                            {t('outb.c.403')}
                           </Button>
                         </Row>
                         {launchFeedback && (
@@ -3528,10 +3575,10 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                     </Card>
 
                     <Card
-                      title={`近期外呼结果与跟进 (${filteredCalls.length} 通)`}
+                      title={t('outb.t.recentCallsSimple', { n: filteredCalls.length })}
                       actions={
                         <Button size="sm" kind="ghost" onClick={callsQ.reload} busy={callsQ.loading}>
-                          🔄 刷新
+                          {t('outb.c.273')}
                         </Button>
                       }
                     >
@@ -3543,8 +3590,8 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                         onRowClick={(r) => setDetailCall(r)}
                         empty={
                           <Empty
-                            label="还没有外呼记录"
-                            hint="点击上方「🧪 试拨检查名单」或「📞 开始批量外呼」即可开始。"
+                            label={t('outb.c.404')}
+                            hint={t('outb.c.405')}
                           />
                         }
                       />
@@ -3554,13 +3601,13 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                   <>
                 <StepStageBanner
                   stepNumber={4}
-                  title="通道预检与批量下发队列"
-                  subtitle="选择外呼通道模式、配置并在线联调 SIP / Webhook 网关，先做 Dry Run 演练预检核对命中名单与开场白，再执行真实队列下发。"
+                  title={t('outb.c.210')}
+                  subtitle={t('outb.c.406')}
                   actions={
                     <Badge tone={campMode === 'webhook' ? (gwUrl.trim() ? 'ok' : 'warn') : 'info'}>
                       {activeDispatchCampaign
-                        ? `当前活动：${activeDispatchCampaign.name}`
-                        : '未选择活动'}
+                        ? t('outb.t.activeCamp', { name: activeDispatchCampaign.name })
+                        : t('outb.c.407')}
                     </Badge>
                   }
                 />
@@ -3568,18 +3615,18 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                 <div className="grid equal-2">
                   {/* 左侧：通道模式选择、演练预检与真实队列下发 */}
                   <Card
-                    title="外呼通道模式与批量队列下发"
-                    subtitle="支持模拟器队列、人工+AI 坐席队列与外部 SIP 网关三种通道"
+                    title={t('outb.c.408')}
+                    subtitle={t('outb.c.409')}
                     actions={
                       <Button size="sm" kind="ghost" onClick={() => setActiveStep('script')}>
-                        ✏️ 返回改话术
+                        {t('outb.c.410')}
                       </Button>
                     }
                   >
                     <Stack gap={12}>
                       {campaigns.length > 0 && (
                         <div className="growth-kw-chips">
-                          <span className="hint">选择下发活动：</span>
+                          <span className="hint">{t('outb.c.411')}</span>
                           {campaigns.map((c) => (
                             <button
                               key={c.id}
@@ -3596,40 +3643,40 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                       )}
 
                       <Field
-                        label="外呼执行模式"
-                        hint="切换将实时同步到当前外呼活动；选择外部网关时请先在右侧配置并保存 URL 与 Token"
+                        label={t('outb.c.412')}
+                        hint={t('outb.c.413')}
                       >
                         <Select
                           value={campMode}
                           disabled={switchOutboundMode.busy}
                           onChange={(v) => void switchOutboundMode.run(v)}
                           options={[
-                            { value: 'simulator', label: 'simulator · 模拟调教（零外部消耗）' },
-                            { value: 'manual_assist', label: 'manual_assist · 人工+AI 坐席队列' },
-                            { value: 'webhook', label: 'webhook · 外部 SIP / Webhook 外呼网关' },
+                            { value: 'simulator', label: t('outb.c.414') },
+                            { value: 'manual_assist', label: t('outb.c.415') },
+                            { value: 'webhook', label: t('outb.c.416') },
                           ]}
                         />
                       </Field>
 
                       <div className="growth-risk-box">
                         <div className="growth-risk-title">
-                          📋 下发前状态总览
+                          {t('outb.c.417')}
                           <Badge tone={callModeMeta(campMode).tone}>
                             {callModeMeta(campMode).label}
                           </Badge>
                         </div>
                         <div className="growth-risk-body">
-                          司机池：{fmtNum(statsSummary.totalDrivers)} 人（待外呼{' '}
-                          {fmtNum(statsSummary.pendingDrivers)} 人） · 拨打窗口：{campWinStart || '09:00'}–
-                          {campWinEnd || '20:00'} · 同司机冷却：{campCooldown || '3'} 天
+                          {t('outb.c.418')}{fmtNum(statsSummary.totalDrivers)} {t('outb.c.419')}{' '}
+                          {fmtNum(statsSummary.pendingDrivers)} {t('outb.c.420')}{campWinStart || '09:00'}–
+                          {campWinEnd || '20:00'} {t('outb.c.421')}{campCooldown || '3'} {t('outb.c.422')}
                         </div>
                       </div>
 
                       {campMode === 'webhook' && !gwUrl.trim() && (
                         <div className="growth-risk-box warn">
-                          <div className="growth-risk-title">⚠️ 外部外呼网关尚未配置 URL</div>
+                          <div className="growth-risk-title">{t('outb.c.423')}</div>
                           <div className="growth-risk-body">
-                            请先在右侧卡片填写并保存「外部外呼网关 URL」后再执行真实推送；当前仍可点击下方「🧪 演练预检队列」预览命中名单。
+                            {t('outb.c.424')}
                           </div>
                         </div>
                       )}
@@ -3637,14 +3684,14 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                       <Toggle
                         checked={dryRunDispatch}
                         onChange={setDryRunDispatch}
-                        label="默认开启 Dry Run 演练预检保护"
-                        hint="开启后顶部状态栏与默认操作优先走演练预检，不产生真实呼叫与外部网关推送"
+                        label={t('outb.c.425')}
+                        hint={t('outb.c.426')}
                       />
                       <Toggle
                         checked={ignoreWindow}
                         onChange={setIgnoreWindow}
-                        label="忽略拨打时段校验（非营业时段测试）"
-                        hint="跳过允许拨打时段（09:00–20:00）校验，用于随时预演或测试下发"
+                        label={t('outb.c.427')}
+                        hint={t('outb.c.428')}
                       />
 
                       <Row gap={8}>
@@ -3653,7 +3700,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           busy={launchCampaign.busy}
                           onClick={() => void launchCampaign.run(true)}
                         >
-                          🧪 演练预检队列 (Dry Run)
+                          {t('outb.c.429')}
                         </Button>
                         <Button
                           kind="primary"
@@ -3662,10 +3709,10 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           onClick={() => void launchCampaign.run(false)}
                         >
                           {campMode === 'webhook'
-                            ? '🚀 真实推送外部外呼网关'
+                            ? t('outb.c.430')
                             : campMode === 'manual_assist'
-                              ? '🎧 真实生成人工坐席队列'
-                              : '🎯 生成模拟队列'}
+                              ? t('outb.c.431')
+                              : t('outb.c.432')}
                         </Button>
                       </Row>
 
@@ -3678,7 +3725,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                               kind="ghost"
                               onClick={() => setActiveStep('calls')}
                             >
-                              📋 前往第 5 步查看通话记录与坐席队列 →
+                              {t('outb.c.433')}
                             </Button>
                           </div>
                         </div>
@@ -3692,18 +3739,18 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
 
                   {/* 右侧：SIP / Webhook 网关配置 + 在线联调 + 可折叠协议文档 */}
                   <Card
-                    title="外部 SIP / Webhook 网关对接与联调"
-                    subtitle="对接阿里云语音 / FreeSWITCH / 第三方 SIP 线路实时对话回调"
+                    title={t('outb.c.434')}
+                    subtitle={t('outb.c.435')}
                     actions={
                       <Badge tone={gwUrl || gwHasToken ? 'ok' : 'neutral'}>
-                        {gwUrl || gwHasToken ? '当前活动已配置网关' : '待配置网关'}
+                        {gwUrl || gwHasToken ? t('outb.c.436') : t('outb.c.437')}
                       </Badge>
                     }
                   >
                     <Stack gap={12}>
                       <Field
-                        label="外部外呼网关 URL"
-                        hint="支持 SSRF 防护校验；下发 webhook 模式任务时向此 URL 推送拨号请求"
+                        label={t('outb.c.438')}
+                        hint={t('outb.c.439')}
                       >
                         <Input
                           value={gwUrl}
@@ -3713,11 +3760,11 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                       </Field>
 
                       <Field
-                        label="Bearer Token 密钥"
+                        label={t('outb.c.440')}
                         hint={
                           gwHasToken
-                            ? '当前活动已加密保存密钥；留空提交保持不变，输入新密钥将覆盖'
-                            : '密钥经 SecretBox 加密入库，保存后接口永不回显明文'
+                            ? t('outb.c.441')
+                            : t('outb.c.442')
                         }
                       >
                         <Input
@@ -3726,16 +3773,16 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           onChange={setGwToken}
                           placeholder={
                             gwHasToken
-                              ? '已加密入库（留空保持不变）'
-                              : '输入外部外呼网关 Bearer Token'
+                              ? t('outb.c.443')
+                              : t('outb.c.444')
                           }
                         />
                       </Field>
 
                       <div className="growth-risk-box">
-                        <div className="growth-risk-title">🔐 凭据安全与 SSRF 防护</div>
+                        <div className="growth-risk-title">{t('outb.c.445')}</div>
                         <div className="growth-risk-body">
-                          Token 密钥通过服务端 SecretBox 加密存储且永不回显明文；网关 URL 默认受内网 SSRF 防护拦截（本地调试需在设置中开启 allow_private_base_url）。
+                          {t('outb.c.446')}
                         </div>
                       </div>
 
@@ -3745,7 +3792,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           busy={saveGateway.busy}
                           onClick={() => void saveGateway.run()}
                         >
-                          保存网关配置
+                          {t('outb.c.447')}
                         </Button>
                         {gwHasToken && (
                           <Button
@@ -3754,7 +3801,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                             busy={clearGatewayToken.busy}
                             onClick={() => void clearGatewayToken.run()}
                           >
-                            清除已存密钥
+                            {t('outb.c.448')}
                           </Button>
                         )}
                       </Row>
@@ -3785,13 +3832,13 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           gap: 10,
                         }}
                       >
-                        <Field label="在线联调测试 (POST /api/outbound/webhook/turn)">
+                        <Field label={t('outb.c.449')}>
                           <Row gap={8}>
                             <div style={{ flex: '1 1 200px', minWidth: 0 }}>
                               <Input
                                 value={webhookTestAsr}
                                 onChange={setWebhookTestAsr}
-                                placeholder="输入模拟 ASR 识别文本…"
+                                placeholder={t('outb.c.450')}
                               />
                             </div>
                             <Button
@@ -3800,7 +3847,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                               busy={testWebhookTurn.busy}
                               onClick={() => void testWebhookTurn.run()}
                             >
-                              🧪 发送测试回调
+                              {t('outb.c.451')}
                             </Button>
                           </Row>
                         </Field>
@@ -3809,10 +3856,28 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           <ErrorBox error={testWebhookTurn.error} onClose={testWebhookTurn.clear} />
                         )}
                         {webhookTestResp && (
-                          <Stack gap={4}>
-                            <span className="hint">实时响应结果：</span>
-                            <pre className="plain">{webhookTestResp}</pre>
-                          </Stack>
+                          <details
+                            style={{
+                              border: '1px solid var(--line)',
+                              borderRadius: 8,
+                              padding: '6px 10px',
+                              background: 'var(--bg3)',
+                            }}
+                          >
+                            <summary style={{ cursor: 'pointer', fontSize: 12.5, fontWeight: 600 }}>
+                              {t('outb.c.452')}
+                            </summary>
+                            <pre
+                              className="plain"
+                              style={{
+                                marginTop: 8,
+                                maxHeight: 240,
+                                overflow: 'auto',
+                              }}
+                            >
+                              {webhookTestResp}
+                            </pre>
+                          </details>
                         )}
 
                         {/* 可折叠 JSON 回调协议参考 */}
@@ -3826,7 +3891,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                         >
                           <div className="growth-lead-hd">
                             <span style={{ fontSize: 12.5, fontWeight: 600 }}>
-                              📖 标准实时对话回调 JSON 协议{' '}
+                              {t('outb.c.453')}{' '}
                               <Mono>POST /api/outbound/webhook/turn</Mono>
                             </span>
                             <Button
@@ -3834,7 +3899,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                               kind="ghost"
                               onClick={() => setProtocolOpen((v) => !v)}
                             >
-                              {protocolOpen ? '收起协议样例 ▲' : '展开协议样例 ▼'}
+                              {protocolOpen ? t('outb.c.454') : t('outb.c.455')}
                             </Button>
                           </div>
 
@@ -3843,18 +3908,18 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                               <Stack gap={10}>
                                 <Stack gap={6}>
                                   <div className="growth-lead-hd">
-                                    <span className="hint">请求体 JSON 样例 (ASR 转写文本上行)</span>
-                                    <CopyButton text={SAMPLE_WEBHOOK_REQ} label={t('common.copy')} />
+                                    <span className="hint">{t('outb.c.456')}</span>
+                                    <CopyButton text={getSampleWebhookReq()} label={t('common.copy')} />
                                   </div>
-                                  <pre className="plain">{SAMPLE_WEBHOOK_REQ}</pre>
+                                  <pre className="plain">{getSampleWebhookReq()}</pre>
                                 </Stack>
 
                                 <Stack gap={6}>
                                   <div className="growth-lead-hd">
-                                    <span className="hint">响应体 JSON 样例 (AI TTS 口语下发)</span>
-                                    <CopyButton text={SAMPLE_WEBHOOK_RESP} label={t('common.copy')} />
+                                    <span className="hint">{t('outb.c.457')}</span>
+                                    <CopyButton text={getSampleWebhookResp()} label={t('common.copy')} />
                                   </div>
-                                  <pre className="plain">{SAMPLE_WEBHOOK_RESP}</pre>
+                                  <pre className="plain">{getSampleWebhookResp()}</pre>
                                 </Stack>
                               </Stack>
                             </div>
@@ -3871,13 +3936,13 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                   steps={wizardSteps}
                   activeId={activeStep}
                   onChange={setActiveStep}
-                  pendingHint={showDetails ? '建议先点击「🧪 演练预检队列」确认命中名单与开场白，再执行下发（也可直接进入第 5 步查看记录）' : '先点「试拨检查名单」确认无误，再点「开始批量外呼」'}
+                  pendingHint={showDetails ? t('outb.c.458') : t('outb.c.459')}
                   readyHint={
                     showDetails
                       ? (launchFeedback
-                          ? '外呼队列已就绪，请前往第 5 步查看通话记录、坐席队列与加微复盘'
-                          : `已有 ${totalCallCount} 条通话记录，可前往第 5 步复盘对话与加微转化`)
-                      : `已记录 ${totalCallCount} 通外呼，可在上方随时查看沟通摘要`
+                          ? t('outb.c.460')
+                          : t('outb.t.step4DoneAdv', { n: totalCallCount }))
+                      : t('outb.t.step4DoneSimple', { n: totalCallCount })
                   }
                 />
               </>
@@ -3890,14 +3955,14 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
               <>
                 <StepStageBanner
                   stepNumber={5}
-                  title="通话记录与加微复盘"
-                  subtitle="点击任意通话记录查看完整对话转录、阶段流转与意图标签；manual_assist 坐席队列支持复制专属开场白并一键回填加微转化结果。"
+                  title={t('outb.c.216')}
+                  subtitle={t('outb.c.461')}
                   actions={
                     <Row gap={8}>
                       <Badge tone={totalCallCount > 0 ? 'ok' : 'neutral'}>
                         {totalCallCount > 0
-                          ? `共 ${totalCallCount} 通 · 已加微 ${statsSummary.wechatAdded} 人`
-                          : '待产生通话'}
+                          ? t('outb.t.step5Summary', { total: totalCallCount, wx: statsSummary.wechatAdded })
+                          : t('outb.c.462')}
                       </Badge>
                       <Button size="sm" onClick={callsQ.reload} busy={callsQ.loading}>
                         🔄 {t('common.refresh')}
@@ -3907,8 +3972,8 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                 />
 
                 <Card
-                  title="通话记录与人工坐席辅助队列"
-                  subtitle="按模式与通话状态快速筛选，复盘高意向司机并回填加微转化"
+                  title={t('outb.c.463')}
+                  subtitle={t('outb.c.464')}
                 >
                   <Stack gap={12}>
                     <div className="growth-filter-bar">
@@ -3916,21 +3981,21 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                         value={callModeFilter}
                         onChange={setCallModeFilter}
                         options={[
-                          { value: '', label: '全部模式' },
-                          { value: 'simulator', label: '模拟调教 (simulator)' },
-                          { value: 'manual_assist', label: '人工+AI坐席 (manual_assist)' },
-                          { value: 'webhook', label: '外部外呼网关 (webhook)' },
+                          { value: '', label: t('outb.c.465') },
+                          { value: 'simulator', label: t('outb.c.466') },
+                          { value: 'manual_assist', label: t('outb.c.467') },
+                          { value: 'webhook', label: t('outb.c.468') },
                         ]}
                       />
                       <Select
                         value={callStatusFilter}
                         onChange={setCallStatusFilter}
                         options={[
-                          { value: '', label: '全部状态' },
-                          { value: 'queued', label: '待坐席外呼 (queued)' },
-                          { value: 'in_progress', label: '通话中 (in_progress)' },
-                          { value: 'completed', label: '已结束 (completed)' },
-                          { value: 'failed', label: '失败 (failed)' },
+                          { value: '', label: t('outb.c.277') },
+                          { value: 'queued', label: t('outb.c.469') },
+                          { value: 'in_progress', label: t('outb.c.470') },
+                          { value: 'completed', label: t('outb.c.471') },
+                          { value: 'failed', label: t('outb.c.472') },
                         ]}
                       />
                       {(callModeFilter || callStatusFilter) && (
@@ -3956,8 +4021,8 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                       onRowClick={(r) => setDetailCall(r)}
                       empty={
                         <Empty
-                          label="暂无通话记录或坐席队列"
-                          hint="可先在第 3 步「AI 语音试拨调教」发起模拟通话，或在第 4 步「通道预检与批量下发队列」生成外呼队列。"
+                          label={t('outb.c.473')}
+                          hint={t('outb.c.474')}
                         />
                       }
                     />
@@ -3968,15 +4033,15 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                   steps={wizardSteps}
                   activeId={activeStep}
                   onChange={setActiveStep}
-                  pendingHint="暂无通话记录，可返回第 3 步试拨体验或第 4 步批量下发队列"
-                  readyHint={`已归档 ${totalCallCount} 通记录，已加微 ${statsSummary.wechatAdded} 人（转化率 ${statsSummary.conversionRatePct}%）`}
+                  pendingHint={t('outb.c.475')}
+                  readyHint={t('outb.t.step5Footer', { total: totalCallCount, wx: statsSummary.wechatAdded, rate: statsSummary.conversionRatePct })}
                   finishAction={
                     <Row gap={8}>
                       <Button size="sm" kind="ghost" onClick={() => setActiveStep('drivers')}>
-                        👥 导入更多司机
+                        {t('outb.c.476')}
                       </Button>
                       <Button size="sm" kind="primary" onClick={() => setActiveStep('dispatch')}>
-                        🚀 继续下发新批次
+                        {t('outb.c.477')}
                       </Button>
                     </Row>
                   }
@@ -3991,7 +4056,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
           ======================================================== */}
       <Modal
         open={importModalOpen}
-        title="导入司机资料"
+        title={t('outb.c.478')}
         onClose={() => setImportModalOpen(false)}
         width={600}
         footer={
@@ -4009,7 +4074,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
               }
               onClick={() => void importDriversText.run()}
             >
-              {importModalMode === 'batch' ? '提交批量导入' : '保存司机资料'}
+              {importModalMode === 'batch' ? t('outb.c.479') : t('outb.c.480')}
             </Button>
           </>
         }
@@ -4021,14 +4086,14 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
               className={'growth-kw-chip' + (importModalMode === 'batch' ? ' active' : '')}
               onClick={() => setImportModalMode('batch')}
             >
-              📋 粘贴文本批量导入
+              {t('outb.c.481')}
             </button>
             <button
               type="button"
               className={'growth-kw-chip' + (importModalMode === 'single' ? ' active' : '')}
               onClick={() => setImportModalMode('single')}
             >
-              👤 新增单个司机
+              {t('outb.c.482')}
             </button>
           </div>
 
@@ -4039,71 +4104,71 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
           {importModalMode === 'batch' ? (
             <Stack gap={10}>
               <div className="form-grid">
-                <Field label="默认城市（无表头粘贴时补全）">
-                  <Input value={batchDefaultCity} onChange={setBatchDefaultCity} placeholder="成都" />
+                <Field label={t('outb.c.483')}>
+                  <Input value={batchDefaultCity} onChange={setBatchDefaultCity} placeholder={t('outb.c.082')} />
                 </Field>
-                <Field label="默认平台（无表头粘贴时补全）">
+                <Field label={t('outb.c.484')}>
                   <Input
                     value={batchDefaultPlatform}
                     onChange={setBatchDefaultPlatform}
-                    placeholder="滴滴"
+                    placeholder={t('outb.c.092')}
                   />
                 </Field>
               </div>
               <Field
-                label="批量文本内容"
-                hint="支持直接粘贴带表头 CSV，或无表头按行录入（姓名,手机号,城市,平台,车型,标签）"
+                label={t('outb.c.485')}
+                hint={t('outb.c.486')}
               >
                 <Textarea
                   rows={7}
                   value={batchText}
                   onChange={setBatchText}
                   placeholder={
-                    '姓名,手机号,城市,车型,平台,标签,备注\n张师傅,13800138001,成都,自有油车,滴滴,高流水,早高峰常在线\n李师傅,13912345678,杭州,租用纯电,高德,意向换车,下周到期'
+                    t('outb.c.487')
                   }
                 />
               </Field>
             </Stack>
           ) : (
             <div className="form-grid">
-              <Field label="司机姓名">
+              <Field label={t('outb.c.488')}>
                 <Input
                   value={newDriverName}
                   onChange={setNewDriverName}
-                  placeholder="例如：赵师傅"
+                  placeholder={t('outb.c.489')}
                   autoFocus
                 />
               </Field>
-              <Field label="手机号码 *">
+              <Field label={t('outb.c.265')}>
                 <Input
                   value={newDriverPhone}
                   onChange={setNewDriverPhone}
-                  placeholder="11 位大陆手机号或区号座机"
+                  placeholder={t('outb.c.490')}
                 />
               </Field>
-              <Field label="所在城市">
-                <Input value={newDriverCity} onChange={setNewDriverCity} placeholder="成都" />
+              <Field label={t('outb.c.350')}>
+                <Input value={newDriverCity} onChange={setNewDriverCity} placeholder={t('outb.c.082')} />
               </Field>
-              <Field label="常跑平台">
-                <Input value={newDriverPlatform} onChange={setNewDriverPlatform} placeholder="滴滴" />
+              <Field label={t('outb.c.491')}>
+                <Input value={newDriverPlatform} onChange={setNewDriverPlatform} placeholder={t('outb.c.092')} />
               </Field>
-              <Field label="车型 / 双证情况">
+              <Field label={t('outb.c.354')}>
                 <Input
                   value={newDriverVehicle}
                   onChange={setNewDriverVehicle}
-                  placeholder="纯电合规车 · 双证齐全"
+                  placeholder={t('outb.c.093')}
                 />
               </Field>
-              <Field label="标签">
-                <Input value={newDriverTags} onChange={setNewDriverTags} placeholder="高流水;老司机" />
+              <Field label={t('outb.c.492')}>
+                <Input value={newDriverTags} onChange={setNewDriverTags} placeholder={t('outb.c.493')} />
               </Field>
               <div className="full">
-                <Field label="备注">
+                <Field label={t('outb.c.494')}>
                   <Textarea
                     rows={2}
                     value={newDriverNotes}
                     onChange={setNewDriverNotes}
-                    placeholder="例如：之前租过车，关心押金和夜间冲单补贴"
+                    placeholder={t('outb.c.495')}
                   />
                 </Field>
               </div>
@@ -4119,8 +4184,8 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
         open={detailCall !== null}
         title={
           detailCall
-            ? `通话详情 · ${detailCall.driver_name || '司机'} (${detailCall.driver_phone_masked || '—'})`
-            : '通话详情'
+            ? t('outb.t.callDetailTitle', { name: detailCall.driver_name || t('outb.t.driverWord'), phone: detailCall.driver_phone_masked || '—' })
+            : t('outb.c.496')
         }
         onClose={() => setDetailCall(null)}
         width={720}
@@ -4130,7 +4195,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
               {detailCall.mode === 'manual_assist' && (
                 <>
                   <Button onClick={() => handleCopyOpening(detailCall)}>
-                    {copiedCallId === detailCall.id ? '已复制开场白' : '复制专属开场白'}
+                    {copiedCallId === detailCall.id ? t('outb.c.160') : t('outb.c.161')}
                   </Button>
                   <Button
                     kind="primary"
@@ -4143,7 +4208,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                       setResolveSummary(target.summary || '')
                     }}
                   >
-                    回填通话结果
+                    {t('outb.c.497')}
                   </Button>
                 </>
               )}
@@ -4167,13 +4232,13 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                 </Badge>
               )}
               {detailCall.stage && (
-                <Badge tone="info">阶段：{stageLabel(detailCall.stage)}</Badge>
+                <Badge tone="info">{t('outb.c.498')}{stageLabel(detailCall.stage)}</Badge>
               )}
             </Row>
 
             {detailCall.summary && (
               <div className="growth-risk-box ok">
-                <div className="growth-risk-title">📝 AI 通话摘要</div>
+                <div className="growth-risk-title">{t('outb.c.499')}</div>
                 <div className="growth-risk-body">{detailCall.summary}</div>
               </div>
             )}
@@ -4181,9 +4246,9 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
             {detailCall.mode === 'manual_assist' && (
               <div className="growth-lead-card">
                 <div className="growth-lead-hd">
-                  <strong>人工坐席专属开场白</strong>
+                  <strong>{t('outb.c.500')}</strong>
                   <Button size="sm" onClick={() => handleCopyOpening(detailCall)}>
-                    {copiedCallId === detailCall.id ? '已复制' : t('common.copy')}
+                    {copiedCallId === detailCall.id ? t('outb.c.501') : t('common.copy')}
                   </Button>
                 </div>
                 <blockquote className="growth-lead-quote">
@@ -4201,7 +4266,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
 
             <div className="outbound-chat-log" style={{ maxHeight: 360 }}>
               {!detailCall.transcript || detailCall.transcript.length === 0 ? (
-                <Empty label="暂无多轮对话转录" hint="人工外呼队列在坐席回填后可记录摘要与结果。" />
+                <Empty label={t('outb.c.502')} hint={t('outb.c.503')} />
               ) : (
                 detailCall.transcript.map((turn, idx) => {
                   const isAi = turn.role === 'assistant' || turn.role === 'ai'
@@ -4211,8 +4276,8 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                       className={'outbound-bubble ' + (isAi ? 'ai' : 'driver')}
                     >
                       <div className="outbound-bubble-meta">
-                        <span className="outbound-avatar">{isAi ? 'AI' : '司'}</span>
-                        <strong>{isAi ? 'AI 坐席' : detailCall.driver_name || '司机'}</strong>
+                        <span className="outbound-avatar">{isAi ? 'AI' : t('outb.c.380')}</span>
+                        <strong>{isAi ? t('outb.c.504') : detailCall.driver_name || t('outb.c.152')}</strong>
                         {turn.stage && <Badge tone="info">{stageLabel(turn.stage)}</Badge>}
                         {turn.intent && <Badge tone="warn">{intentLabel(turn.intent)}</Badge>}
                         {turn.engine && <Badge tone="neutral">{turn.engine}</Badge>}
@@ -4239,8 +4304,8 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
         open={resolveCall !== null}
         title={
           resolveCall
-            ? `回填坐席外呼结果 · ${resolveCall.driver_name || '司机'}`
-            : '回填外呼结果'
+            ? t('outb.t.resolveCallTitle', { name: resolveCall.driver_name || t('outb.t.driverWord') })
+            : t('outb.c.505')
         }
         onClose={() => setResolveCall(null)}
         width={480}
@@ -4263,27 +4328,27 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
           {submitResolveCall.error && (
             <ErrorBox error={submitResolveCall.error} onClose={submitResolveCall.clear} />
           )}
-          <Field label="通话结果标签">
+          <Field label={t('outb.c.506')}>
             <Select
               value={resolveOutcome}
               onChange={setResolveOutcome}
               options={[
-                { value: 'wechat_added', label: '✅ 已加微 (wechat_added)' },
-                { value: 'wechat_intent', label: '📲 意向加微 (wechat_intent)' },
-                { value: 'interested', label: '🔥 高意向待跟进 (interested)' },
-                { value: 'callback', label: '🚕 在跑单改约回拨 (callback)' },
-                { value: 'no_answer', label: '📵 无人接听 (no_answer)' },
-                { value: 'no_intent', label: '✖️ 暂无意向 (no_intent)' },
-                { value: 'dnc', label: '⛔ 拒绝并加入勿扰 DNC (dnc)' },
+                { value: 'wechat_added', label: t('outb.c.507') },
+                { value: 'wechat_intent', label: t('outb.c.508') },
+                { value: 'interested', label: t('outb.c.509') },
+                { value: 'callback', label: t('outb.c.510') },
+                { value: 'no_answer', label: t('outb.c.511') },
+                { value: 'no_intent', label: t('outb.c.512') },
+                { value: 'dnc', label: t('outb.c.513') },
               ]}
             />
           </Field>
-          <Field label="坐席跟进摘要">
+          <Field label={t('outb.c.514')}>
             <Textarea
               rows={3}
               value={resolveSummary}
               onChange={setResolveSummary}
-              placeholder="记录司机车型需求、关注政策或加微进度…"
+              placeholder={t('outb.c.515')}
             />
           </Field>
         </Stack>
@@ -4294,7 +4359,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
           ======================================================== */}
       <Modal
         open={dispatchPreview.open}
-        title="🧪 外呼队列演练预检报告（Dry Run · 未真实拨号）"
+        title={t('outb.c.516')}
         onClose={() => setDispatchPreview((prev) => ({ ...prev, open: false }))}
         width={640}
         footer={
@@ -4302,23 +4367,23 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
             kind="primary"
             onClick={() => setDispatchPreview((prev) => ({ ...prev, open: false }))}
           >
-            知道了
+            {t('outb.c.517')}
           </Button>
         }
       >
         <Stack gap={10}>
           <div className="growth-risk-box">
             <div className="growth-risk-title">
-              模式：{callModeMeta(dispatchPreview.mode).label} · 预计命中 {dispatchPreview.items.length} 位司机
+              {t('outb.c.518')}{callModeMeta(dispatchPreview.mode).label} {t('outb.c.519')} {dispatchPreview.items.length} {t('outb.c.520')}
             </div>
             <div className="growth-risk-body">
-              跳过勿扰 (DNC) {dispatchPreview.skipped.dnc ?? 0} 人 · 已加微{' '}
-              {dispatchPreview.skipped.wechat_added ?? 0} 人 · 冷却中{' '}
-              {dispatchPreview.skipped.cooldown ?? 0} 人
+              {t('outb.c.521')} {dispatchPreview.skipped.dnc ?? 0} {t('outb.c.522')}{' '}
+              {dispatchPreview.skipped.wechat_added ?? 0} {t('outb.c.523')}{' '}
+              {dispatchPreview.skipped.cooldown ?? 0} {t('outb.c.235')}
             </div>
           </div>
           {dispatchPreview.items.length === 0 ? (
-            <Empty label="暂无符合条件的待外呼司机" hint="请先在第 1 步「导入司机 CRM 名单」导入或添加待呼司机。" />
+            <Empty label={t('outb.c.524')} hint={t('outb.c.525')} />
           ) : (
             dispatchPreview.items.map((item, idx) => (
               <div
@@ -4328,9 +4393,9 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
               >
                 <div className="hstack" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
                   <strong>
-                    {item.driver_name || '司机'} · {item.phone_masked || ''}
+                    {item.driver_name || t('outb.c.152')} · {item.phone_masked || ''}
                   </strong>
-                  <Badge tone="warn">演练预览</Badge>
+                  <Badge tone="warn">{t('outb.c.526')}</Badge>
                 </div>
                 <div style={{ fontSize: 13, lineHeight: 1.5 }}>{item.opening_text}</div>
               </div>
@@ -4348,8 +4413,7 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
   return (
     <Page
       fullWidth
-      title="网约车 AI 外呼与司机转化中心"
-      desc="第 1 步导入名单 → 第 2 步配置话术 → 第 3 步语音试拨 → 第 4 步预检下发 → 第 5 步加微复盘"
+      title={t('outb.c.527')}
       actions={headerActions}
     >
       {innerContent}

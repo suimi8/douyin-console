@@ -7,7 +7,7 @@
 
 抖音多功能数据采集 / 直播监听 / 私信管理 / AI 自动互动与运营控制台。
 后端基于 **FastAPI + SQLite (WAL模式)**，前端基于 **React 18 + TypeScript + Vite**。
-前端静态资源已完整编译并集成于 `console/static/`，生产运行与轻量部署**无需安装 Node.js 环境**，开箱即用。
+Git 源码不包含 `console/static/`。从源码启动需先构建前端；Docker 多阶段构建会自动完成这一步，运行镜像无需安装 Node.js。
 
 > **免责声明**：本项目仅供学习研究、个人账号授权管理与技术交流使用。请遵守抖音平台使用条款及当地法律法规，严禁用于任何商业侵权或违法用途。默认开启 `dry_run` 安全模式，不会自动对外发送敏感消息。
 
@@ -38,8 +38,8 @@
 | 属性 | 默认值 | 说明 |
 |---|---|---|
 | **默认管理员用户名** | `admin` | 系统超级管理员角色 (`admin`) |
-| **默认管理员初始密码** | 环境变量 `DY_ADMIN_INITIAL_PASSWORD` 或首启随机生成 | 首次启动日志输出初始口令，登录后建议立即修改 |
-| **控制台访问端口** | `1635` | 默认监听 `http://127.0.0.1:1635` |
+| **默认管理员初始密码** | 环境变量 `DY_ADMIN_INITIAL_PASSWORD` 或首启随机生成 | 未指定时写入数据库同目录的 `admin_initial_password.txt`，日志仅提示路径；首次登录后及时修改并妥善移除该文件 |
+| **控制台访问端口** | 本地 `8848` / Docker `1635` | 默认只向本机开放 |
 | **系统 API Token** | 见 `console/data/console.token` | 首次启动自动生成，用于免密 API 自动化调用 |
 
 ### 管理员密码修改与重置
@@ -89,34 +89,38 @@ python scripts/reset_admin_pwd.py 新密码
 # 方式 A：轻量生产运行（推荐，仅安装控制台运行必需依赖）：
 pip install -r requirements-server.txt
 
-# 方式 B：完整环境（包含开发、代码审查与全套 900+ 离线测试用例）：
+# 方式 B：桌面版与离线回归测试环境（python -m pytest -q tests/）：
 pip install -r requirements.txt
 ```
 
-#### 3. 启动服务
+#### 3. 构建前端并启动服务
 
 ```bash
-# 直接以模块方式运行，默认监听 0.0.0.0:1635
+# 源码检出后或前端更新时执行，推荐 Node.js 22.12+
+npm --prefix web ci
+npm --prefix web run build
+
+# 默认 127.0.0.1:8848；可用 DY_CONSOLE_HOST / DY_CONSOLE_PORT 覆盖
 python -m console.run
 ```
 
-*注：Windows 环境下亦可直接双击运行根目录下的快捷启动脚本：*
-- `run_web.cmd`：启动 Web 控制台并自动监听 1635 端口。
-- `start_gui.cmd`：启动桌面式控制台窗口。
+桌面模式可改用 `python -m console.desktop`，它会自动选择本机空闲端口。不要同时启动两种模式。
 
 #### 4. 浏览器访问
 
-在浏览器中打开：[http://127.0.0.1:1635](http://127.0.0.1:1635)，使用管理员账号 `admin` 及首次启动日志中生成的初始密码（或 `DY_ADMIN_INITIAL_PASSWORD`）登录。
+本地默认打开 [http://127.0.0.1:8848](http://127.0.0.1:8848)，Docker 默认打开 [http://127.0.0.1:1635](http://127.0.0.1:1635)。使用管理员账号 `admin` 及初始密码文件中的口令（或 `DY_ADMIN_INITIAL_PASSWORD`）登录。
 
 #### 5. （可选）前端二次开发调试
 
-如需修改前端 UI 代码，需使用 Node.js (v18+)：
+前端调试推荐使用 Node.js 22.12+：
 ```bash
 cd web
 npm install
 npm run dev     # 启动 Vite 前端热更新调试服务器
 npm run build   # 重新构建前端静态文件到 console/static/ 目录
 ```
+
+在仓库根目录可执行 `npm --prefix web test`。构建完成后，用安装了 `playwright>=1.48,<2` 的 Python 和本机 Chrome 运行 `python -I -X utf8 web/scripts/check_layout.py --channel chrome`；如已安装 Playwright 自带的 Chromium 则省略 `--channel chrome`。测试使用隔离浏览器和合成账号，不需要启动后端。
 
 ---
 
@@ -126,29 +130,9 @@ npm run build   # 重新构建前端静态文件到 console/static/ 目录
 
 #### 方式 A：使用 Docker Compose 一键启动（最推荐）
 
-项目根目录已准备好 `docker-compose.yml` 配置文件：
+使用仓库根目录的 `docker-compose.yml`，默认绑定 `127.0.0.1:1635`。首次部署前请保证 `./console/data` 已创建且容器用户（UID 1000）可写。**从旧版升级请先看下方持久化说明，备份旧容器中的文件再重建。**
 
-```yaml
-version: '3.8'
-
-services:
-  douyin-console:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: douyin-console
-    restart: unless-stopped
-    ports:
-      - "1635:1635"
-    environment:
-      - DY_CONSOLE_HOST=0.0.0.0
-      - DY_CONSOLE_PORT=1635
-      - PYTHONUNBUFFERED=1
-    volumes:
-      - ./console/data:/app/console/data
-```
-
-只需在项目根目录下执行：
+在项目根目录下执行：
 
 ```bash
 # 构建并后台启动容器
@@ -171,8 +155,12 @@ docker build -t douyin-console:latest .
 docker run -d \
   --name douyin-console \
   --restart unless-stopped \
-  -p 1635:1635 \
-  -v $(pwd)/console/data:/app/console/data \
+  -p 127.0.0.1:1635:1635 \
+  -v "$(pwd)/console/data:/app/console/data" \
+  -v douyin-console_recordings:/app/recordings \
+  -v douyin-console_exports:/app/out \
+  -v douyin-console_installed_plugins:/app/console/plugins/installed \
+  -v douyin-console_imported_plugins:/app/console/plugins/market/imported \
   douyin-console:latest
 
 # 3. 检查健康状态与日志
@@ -181,7 +169,9 @@ docker logs -f douyin-console
 ```
 
 #### 数据持久化说明
-通过挂载宿主机的 `./console/data` 到容器内的 `/app/console/data`，所有的 SQLite 数据库（`console.db`）、主 Token、账号 Cookie 凭据及会话数据均保存在宿主机中，容器重建升级不会导致数据丢失。
+默认将 `./console/data` 绑定到 `/app/console/data`。录制、下载、安装插件、导入插件分别使用 `recordings`、`exports`、`installed_plugins`、`imported_plugins` 四个命名卷。不要用 `docker compose down -v` 保留数据；该命令会删除卷。自定义数据库或录制路径需自行配置挂载。
+
+旧容器的可写层不会自动迁移到新卷。升级前先停止写入并备份 `/app/recordings`、`/app/out`、`/app/console/plugins/installed` 和 `/app/console/plugins/market/imported`，确认备份有效后再重建并恢复。已有 Compose 项目请沿用原项目名（`docker compose -p 原项目名 ...`）。
 
 ---
 

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { safeExternalUrl } from '../lib/safeUrl'
+import { t, useLang } from '../i18n'
 
 interface TgContactModalProps {
   isOpen: boolean
@@ -13,18 +14,25 @@ export default function TgContactModal({
   isOpen,
   onClose,
   productTitle,
-  contactTg = '@suimigg',
-  qrUrl = '/tg_suimigg_qr.jpg',
+  contactTg = '',
+  qrUrl = '',
 }: TgContactModalProps) {
+  useLang()
   const [copied, setCopied] = useState<boolean>(false)
+  const [qrBroken, setQrBroken] = useState<boolean>(false)
 
   if (!isOpen) return null
 
-  const cleanHandle = contactTg.replace(/^@/, '').trim()
-  const directLink = safeExternalUrl(`https://t.me/${encodeURIComponent(cleanHandle)}`)
+  const normalizedContact = contactTg.trim()
+  const cleanHandle = normalizedContact.replace(/^@/, '').trim()
+  const directLink = cleanHandle
+    ? safeExternalUrl(`https://t.me/${encodeURIComponent(cleanHandle)}`)
+    : undefined
+  const safeQrUrl = safeExternalUrl(qrUrl)
 
   const handleCopy = () => {
-    navigator.clipboard.writeText(contactTg)
+    if (!normalizedContact) return
+    void navigator.clipboard?.writeText(normalizedContact)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }
@@ -79,10 +87,10 @@ export default function TgContactModal({
             <span style={{ fontSize: 24 }}>✈️</span>
             <div style={{ textAlign: 'left' }}>
               <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800, color: '#fff' }}>
-                联系站长 / 商务咨询
+                {t('acctOps.tg.title')}
               </h3>
               <p style={{ margin: '2px 0 0', fontSize: 11, opacity: 0.85 }}>
-                Telegram 专属客服 · 扫码直达
+                {t('acctOps.tg.subtitle')}
               </p>
             </div>
           </div>
@@ -124,87 +132,123 @@ export default function TgContactModal({
                 textAlign: 'left',
               }}
             >
-              <span style={{ color: 'var(--primary)', fontWeight: 700 }}>咨询商品：</span>
+              <span style={{ color: 'var(--primary)', fontWeight: 700 }}>{t('acctOps.tg.productLabel')}</span>
               <span style={{ fontWeight: 600 }}>{productTitle}</span>
             </div>
           )}
 
-          {/* TG QR Code Card (Matches uploaded picture) */}
-          <div
-            style={{
-              width: 220,
-              borderRadius: 18,
-              overflow: 'hidden',
-              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.15)',
-              border: '2px solid rgba(14, 165, 233, 0.3)',
-              marginBottom: 16,
-              background: '#fff',
-            }}
-          >
-            <img
-              src={qrUrl}
-              alt="Telegram QR Code"
-              style={{ width: '100%', height: 'auto', display: 'block' }}
-            />
-          </div>
-
-          {/* Handle Name */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-            <span style={{ fontSize: 18, fontWeight: 900, color: 'var(--fg)', letterSpacing: 0.5 }}>
-              Telegram: <strong style={{ color: '#0ea5e9' }}>{contactTg}</strong>
-            </span>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={handleCopy}
+          {/* 客服二维码（未配置或加载失败时优雅降级为文字提示） */}
+          {safeQrUrl && !qrBroken ? (
+            <div
               style={{
-                fontSize: 11,
-                padding: '3px 8px',
-                borderRadius: 6,
-                fontWeight: 600,
+                width: 220,
+                borderRadius: 18,
+                overflow: 'hidden',
+                boxShadow: '0 8px 24px rgba(0, 0, 0, 0.15)',
+                border: '2px solid rgba(14, 165, 233, 0.3)',
+                marginBottom: 16,
+                background: '#fff',
               }}
             >
-              {copied ? '✅ 已复制' : '📋 复制'}
-            </button>
-          </div>
+              <img
+                src={safeQrUrl}
+                alt={t('acctOps.tg.qrAlt')}
+                onError={() => setQrBroken(true)}
+                style={{ width: '100%', height: 'auto', display: 'block' }}
+              />
+            </div>
+          ) : (
+            <div
+              style={{
+                width: '100%',
+                borderRadius: 14,
+                padding: '18px 16px',
+                border: '1px dashed var(--line)',
+                background: 'var(--bg2)',
+                marginBottom: 16,
+                fontSize: 13,
+                color: 'var(--fg2)',
+              }}
+            >
+              {t('acctOps.tg.channelTitle')}
+              <div style={{ fontSize: 12, marginTop: 6, color: 'var(--fg3)' }}>
+                {normalizedContact
+                  ? t('acctOps.tg.copyOrClickHint')
+                  : t('acctOps.tg.askAdminHint')}
+              </div>
+            </div>
+          )}
+
+          {/* 客服账号 */}
+          {normalizedContact && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+              <span style={{ fontSize: 18, fontWeight: 900, color: 'var(--fg)', letterSpacing: 0.5 }}>
+                {t('acctOps.tg.supportLabel')} <strong style={{ color: '#0ea5e9' }}>{normalizedContact}</strong>
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={handleCopy}
+                style={{
+                  fontSize: 11,
+                  padding: '3px 8px',
+                  borderRadius: 6,
+                  fontWeight: 600,
+                }}
+              >
+                {copied ? t('acctOps.tg.copiedShort') : t('acctOps.tg.copyShort')}
+              </button>
+            </div>
+          )}
 
           <p style={{ margin: '0 0 18px', fontSize: 12, color: 'var(--fg2)', lineHeight: 1.5 }}>
-            支持打开手机 Telegram 扫码，或点击下方按钮直接唤起 Telegram 发送消息。
-            <br />
-            涵盖<strong>各种发货方式对接</strong>、<strong>自动发卡</strong>、<strong>人工专属交付</strong>与<strong>商务推广合作</strong>。
+            {t('acctOps.tg.enterpriseHint')}
           </p>
 
           {/* Buttons */}
           <div style={{ display: 'flex', gap: 10, width: '100%' }}>
-            <button
-              type="button"
-              className="btn"
-              onClick={handleCopy}
-              style={{ flex: 1, fontSize: 13, fontWeight: 600 }}
-            >
-              {copied ? '✅ 复制成功' : '📋 复制 TG 号'}
-            </button>
+            {normalizedContact && (
+              <button
+                type="button"
+                className="btn"
+                onClick={handleCopy}
+                style={{ flex: 1, fontSize: 13, fontWeight: 600 }}
+              >
+                {copied ? t('acctOps.tg.copiedBtn') : t('acctOps.tg.copyHandleBtn')}
+              </button>
+            )}
 
-            <a
-              href={directLink}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-primary"
-              style={{
-                flex: 1.2,
-                fontSize: 13,
-                fontWeight: 700,
-                textDecoration: 'none',
-                background: 'linear-gradient(135deg, #0ea5e9 0%, #0284c7 100%)',
-                borderColor: '#0284c7',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 6,
-              }}
-            >
-              ✈️ 唤起 TG 沟通 ↗
-            </a>
+            {directLink ? (
+              <a
+                href={directLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-primary"
+                style={{
+                  flex: 1.2,
+                  fontSize: 13,
+                  fontWeight: 700,
+                  textDecoration: 'none',
+                  background: 'linear-gradient(135deg, #0ea5e9 0%, #0284c7 100%)',
+                  borderColor: '#0284c7',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                }}
+              >
+                {t('acctOps.tg.contactBtn')}
+              </a>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={onClose}
+                style={{ flex: 1, fontSize: 13, fontWeight: 700 }}
+              >
+                {t('acctOps.tg.gotIt')}
+              </button>
+            )}
           </div>
         </div>
       </div>

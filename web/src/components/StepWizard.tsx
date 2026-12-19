@@ -1,14 +1,24 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import { useAuth } from '../AuthContext'
+import { t, useLang } from '../i18n'
 import { Button } from './ui'
+import { HelpTipPopover } from './HelpTip'
 import { toast } from './Toast'
 import {
   applyCustomStepOrder,
   deriveFlowKey,
   resolveStepAccess,
   type CustomFlowPref,
+  type StepAccessCopy,
   type StepFlowMode,
   type WizardStepDef,
 } from '../lib/stepFlow'
+
+const WIZARD_STEP_COPY: StepAccessCopy = {
+  stepTag: (n, title) => t('shell.wizard.stepTag', { n, title }),
+  lockNeedStep: (step) => t('shell.wizard.lockNeedStep', { step }),
+  lockNeedPrev: () => t('shell.wizard.lockNeedPrev'),
+}
 import '../styles/wizard.css'
 
 export {
@@ -51,13 +61,18 @@ const DEFAULT_PREF: CustomFlowPref = { mode: 'sequential', order: [], hidden: []
 const memStore = new Map<string, CustomFlowPref>()
 const listeners = new Map<string, Set<() => void>>()
 
-function readFlowPref(flowKey: string, defaultMode: StepFlowMode = 'sequential'): CustomFlowPref {
-  const cached = memStore.get(flowKey)
+function scopedFlowKey(tenantId: string, flowKey: string): string {
+  const scope = (tenantId || 'guest').trim() || 'guest'
+  return `${scope}::${flowKey}`
+}
+
+function readFlowPref(scopedKey: string, defaultMode: StepFlowMode = 'sequential'): CustomFlowPref {
+  const cached = memStore.get(scopedKey)
   if (cached) return cached
   let loaded: CustomFlowPref = { ...DEFAULT_PREF, mode: defaultMode }
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      const raw = window.localStorage.getItem(STORAGE_PREFIX + flowKey)
+      const raw = window.localStorage.getItem(STORAGE_PREFIX + scopedKey)
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<CustomFlowPref>
         loaded = {
@@ -70,20 +85,20 @@ function readFlowPref(flowKey: string, defaultMode: StepFlowMode = 'sequential')
   } catch {
     /* ignore storage errors */
   }
-  memStore.set(flowKey, loaded)
+  memStore.set(scopedKey, loaded)
   return loaded
 }
 
-function writeFlowPref(flowKey: string, next: CustomFlowPref): void {
-  memStore.set(flowKey, next)
+function writeFlowPref(scopedKey: string, next: CustomFlowPref): void {
+  memStore.set(scopedKey, next)
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(STORAGE_PREFIX + flowKey, JSON.stringify(next))
+      window.localStorage.setItem(STORAGE_PREFIX + scopedKey, JSON.stringify(next))
     }
   } catch {
     /* ignore storage errors */
   }
-  const set = listeners.get(flowKey)
+  const set = listeners.get(scopedKey)
   if (set) {
     set.forEach((fn) => fn())
   }
@@ -93,29 +108,32 @@ export function useStepFlowPref(
   flowKey: string,
   defaultMode: StepFlowMode = 'sequential',
 ): [CustomFlowPref, (updater: CustomFlowPref | ((prev: CustomFlowPref) => CustomFlowPref)) => void] {
-  const [pref, setPrefState] = useState<CustomFlowPref>(() => readFlowPref(flowKey, defaultMode))
+  const { user } = useAuth()
+  const tenantId = user?.id ? String(user.id) : 'guest'
+  const scopedKey = useMemo(() => scopedFlowKey(tenantId, flowKey), [tenantId, flowKey])
+  const [pref, setPrefState] = useState<CustomFlowPref>(() => readFlowPref(scopedKey, defaultMode))
 
   useEffect(() => {
-    setPrefState(readFlowPref(flowKey, defaultMode))
-    let set = listeners.get(flowKey)
+    setPrefState(readFlowPref(scopedKey, defaultMode))
+    let set = listeners.get(scopedKey)
     if (!set) {
       set = new Set()
-      listeners.set(flowKey, set)
+      listeners.set(scopedKey, set)
     }
-    const sync = () => setPrefState(readFlowPref(flowKey, defaultMode))
+    const sync = () => setPrefState(readFlowPref(scopedKey, defaultMode))
     set.add(sync)
     return () => {
       set?.delete(sync)
     }
-  }, [flowKey, defaultMode])
+  }, [scopedKey, defaultMode])
 
   const update = useCallback(
     (updater: CustomFlowPref | ((prev: CustomFlowPref) => CustomFlowPref)) => {
-      const cur = readFlowPref(flowKey, defaultMode)
+      const cur = readFlowPref(scopedKey, defaultMode)
       const next = typeof updater === 'function' ? updater(cur) : updater
-      writeFlowPref(flowKey, next)
+      writeFlowPref(scopedKey, next)
     },
-    [flowKey, defaultMode],
+    [scopedKey, defaultMode],
   )
 
   return [pref, update]
@@ -142,7 +160,7 @@ export function StepWizardBar<T extends string = string>(props: StepWizardProps<
     steps,
     activeId,
     onChange,
-    title = '分步操作向导',
+    title,
     compact = false,
     allowFreeMode = true,
     allowReorder = true,
@@ -153,9 +171,46 @@ export function StepWizardBar<T extends string = string>(props: StepWizardProps<
     extra,
   } = props
 
+  const [lang] = useLang()
+  const resolvedTitle = title ?? t('shell.wizard.defaultTitle')
+  const { user } = useAuth()
+  const tenantId = user?.id ? String(user.id) : 'guest'
   const flowKey = useMemo(() => deriveFlowKey(steps, explicitFlowKey), [steps, explicitFlowKey])
+  const collapsedKey = `ui.stepFlow.collapsed.${tenantId}.${flowKey}`
   const [pref, setPref] = useStepFlowPref(flowKey, defaultMode)
   const [customizerOpen, setCustomizerOpen] = useState(false)
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage?.getItem(collapsedKey) === '1'
+    } catch {
+      return false
+    }
+  })
+
+  useEffect(() => {
+    try {
+      setCollapsed(typeof window !== 'undefined' && window.localStorage?.getItem(collapsedKey) === '1')
+    } catch {
+      setCollapsed(false)
+    }
+  }, [collapsedKey])
+  const [lockedNotice, setLockedNotice] = useState<{
+    reason: string
+    blockingStepId?: T
+    fixAction?: { label: string; onClick: () => void }
+  } | null>(null)
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev
+      try {
+        window.localStorage?.setItem(collapsedKey, next ? '1' : '0')
+      } catch {
+        /* ignore */
+      }
+      return next
+    })
+  }
 
   const effectiveMode: StepFlowMode = allowFreeMode
     ? (controlledMode ?? pref.mode)
@@ -172,8 +227,8 @@ export function StepWizardBar<T extends string = string>(props: StepWizardProps<
   )
 
   const resolved = useMemo(
-    () => resolveStepAccess(displaySteps, effectiveMode),
-    [displaySteps, effectiveMode],
+    () => resolveStepAccess(displaySteps, effectiveMode, WIZARD_STEP_COPY),
+    [displaySteps, effectiveMode, lang],
   )
 
   // 计算自定义编排面板里的完整步骤顺序（含已隐藏的可选步，方便重新勾选）
@@ -220,49 +275,61 @@ export function StepWizardBar<T extends string = string>(props: StepWizardProps<
 
   const resetCustomLayout = () => {
     setPref((prev) => ({ ...prev, order: [], hidden: [] }))
-    toast.success('已恢复默认步骤顺序与全部步骤')
+    toast.success(t('shell.wizard.resetToast'))
   }
 
   const handleClick = (step: (typeof resolved)[number]) => {
     if (!step.isUnlocked) {
-      toast.info(step.effectiveLockReason, { title: '需先完成前置步骤' })
+      setLockedNotice({
+        reason: step.effectiveLockReason,
+        blockingStepId: step.blockingStepId,
+        fixAction: step.effectiveFixAction,
+      })
+      toast.info(step.effectiveLockReason, { title: t('shell.wizard.needPrevTitle') })
       return
     }
+    setLockedNotice(null)
     onChange(step.id)
   }
 
+  const activeStep = resolved[activeIdx]
+
   return (
     <div
-      className={`wiz-bar${compact ? ' is-compact' : ''}${effectiveMode === 'custom' ? ' is-custom-mode' : ''}`}
+      className={`wiz-bar${compact ? ' is-compact' : ''}${effectiveMode === 'custom' ? ' is-custom-mode' : ''}${collapsed ? ' is-collapsed' : ''}`}
       role="navigation"
-      aria-label={title}
+      aria-label={resolvedTitle}
     >
       <div className="wiz-bar-head">
         <div className="wiz-bar-title">
-          <span>{title}</span>
+          <span>{resolvedTitle}</span>
           <span className="wiz-bar-progress">
-            · 当前第 {activeIdx + 1}/{resolved.length} 步 · 已完成 {doneCount}/{resolved.length}
+            {collapsed && activeStep
+              ? t('shell.wizard.progressStepCollapsed', { cur: activeIdx + 1, total: resolved.length, title: activeStep.title })
+              : t('shell.wizard.progressStep', { cur: activeIdx + 1, total: resolved.length })}
+            {' '}{t('shell.wizard.progressDone', { done: doneCount, total: resolved.length })}
           </span>
         </div>
         <div className="wiz-bar-actions">
           {extra}
           {allowFreeMode && (
-            <div className="wiz-mode-seg" role="group" aria-label="流程操作模式">
+            // 顺序操作 / 自定义操作 双模式切换
+            <div className="wiz-mode-seg" role="group" aria-label={t('shell.wizard.modeGroupAria')}>
               <button
                 type="button"
                 className={`wiz-mode-btn${effectiveMode === 'sequential' ? ' is-active' : ''}`}
-                title="严格按步骤顺序执行：满足前置条件后依次解锁下一步"
+                title={t('shell.wizard.modeSequentialTitle')}
                 onClick={() => switchMode('sequential')}
               >
-                🔒 顺序操作
+                {t('shell.wizard.modeSequential')}
               </button>
               <button
                 type="button"
                 className={`wiz-mode-btn${effectiveMode === 'custom' ? ' is-active' : ''}`}
-                title="自定义操作模式：可自由直达任意步骤、调整步骤顺序，并实时展示前置条件就绪态"
+                title={t('shell.wizard.modeCustomTitle')}
                 onClick={() => switchMode('custom')}
               >
-                🎛️ 自定义操作
+                {t('shell.wizard.modeCustom')}
               </button>
             </div>
           )}
@@ -270,12 +337,21 @@ export function StepWizardBar<T extends string = string>(props: StepWizardProps<
             <button
               type="button"
               className={`wiz-free-toggle${customizerOpen || hasCustomLayout ? ' is-on' : ''}`}
-              title="自定义步骤执行顺序或隐藏可选步骤"
+              title={t('shell.wizard.reorderTitle')}
               onClick={() => setCustomizerOpen((v) => !v)}
             >
-              ⚙️ 编排{hasCustomLayout ? ' · 已定制' : ''}
+              {hasCustomLayout ? t('shell.wizard.reorderCustomized') : t('shell.wizard.reorder')}
             </button>
           )}
+          <button
+            type="button"
+            className="wiz-free-toggle"
+            title={collapsed ? t('shell.wizard.expandTitle') : t('shell.wizard.collapseTitle')}
+            aria-expanded={!collapsed}
+            onClick={toggleCollapsed}
+          >
+            {collapsed ? t('shell.wizard.expand') : t('shell.wizard.collapse')}
+          </button>
         </div>
       </div>
 
@@ -283,14 +359,14 @@ export function StepWizardBar<T extends string = string>(props: StepWizardProps<
       {effectiveMode === 'custom' && (
         <div className="wiz-custom-banner">
           <span>
-            🎛️ <strong>自定义操作模式</strong>：已解锁全部步骤自由直达与按需操作
+            🎛️ <strong>{t('shell.wizard.customBannerLead')}</strong>
             {requiredPendingCount > 0
-              ? `（当前还有 ${requiredPendingCount} 项必选前置待完善，最终提交前补齐即可）`
-              : '（全部必选前置条件已就绪 ✓）'}
+              ? t('shell.wizard.customBannerPending', { count: requiredPendingCount })
+              : t('shell.wizard.customBannerReady')}
           </span>
           {hasCustomLayout && (
             <button type="button" className="wiz-inline-link" onClick={resetCustomLayout}>
-              ↺ 恢复默认顺序
+              {t('shell.wizard.restoreDefaultOrder')}
             </button>
           )}
         </div>
@@ -300,13 +376,13 @@ export function StepWizardBar<T extends string = string>(props: StepWizardProps<
       {effectiveMode === 'custom' && customizerOpen && allowReorder && (
         <div className="wiz-customizer">
           <div className="wiz-customizer-head">
-            <span>⚙️ 自定义步骤顺序与可选步裁剪（仅作用于当前流程的自定义模式）</span>
+            <span>{t('shell.wizard.customizerHeading')}</span>
             <div className="wiz-bar-actions">
               <button type="button" className="wiz-inline-link" onClick={resetCustomLayout}>
-                ↺ 恢复默认
+                {t('shell.wizard.restoreDefault')}
               </button>
               <button type="button" className="wiz-inline-link" onClick={() => setCustomizerOpen(false)}>
-                收起
+                {t('shell.wizard.collapseShort')}
               </button>
             </div>
           </div>
@@ -321,14 +397,14 @@ export function StepWizardBar<T extends string = string>(props: StepWizardProps<
                     {s.done ? ' ✓' : ''}
                   </span>
                   <span className="wiz-customizer-tag">
-                    {s.optional ? '可选' : '必需'}
+                    {s.optional ? t('shell.wizard.tagOptional') : t('shell.wizard.tagRequired')}
                   </span>
                   <div className="wiz-customizer-ops">
                     <button
                       type="button"
                       className="wiz-mini-btn"
                       disabled={idx === 0}
-                      title="上移一步"
+                      title={t('shell.wizard.moveUp')}
                       onClick={() => moveStep(s.id, -1)}
                     >
                       ↑
@@ -337,7 +413,7 @@ export function StepWizardBar<T extends string = string>(props: StepWizardProps<
                       type="button"
                       className="wiz-mini-btn"
                       disabled={idx === customizerSteps.length - 1}
-                      title="下移一步"
+                      title={t('shell.wizard.moveDown')}
                       onClick={() => moveStep(s.id, 1)}
                     >
                       ↓
@@ -346,10 +422,10 @@ export function StepWizardBar<T extends string = string>(props: StepWizardProps<
                       <button
                         type="button"
                         className="wiz-mini-btn"
-                        title={isHidden ? '恢复显示该可选步骤' : '在自定义流程中跳过该可选步骤'}
+                        title={isHidden ? t('shell.wizard.showStepTitle') : t('shell.wizard.skipStepTitle')}
                         onClick={() => toggleOptionalHidden(s.id)}
                       >
-                        {isHidden ? '显示' : '跳过'}
+                        {isHidden ? t('shell.wizard.showStep') : t('shell.wizard.skipStep')}
                       </button>
                     )}
                   </div>
@@ -360,6 +436,7 @@ export function StepWizardBar<T extends string = string>(props: StepWizardProps<
         </div>
       )}
 
+      {!collapsed && (
       <div className="wiz-track">
         {resolved.map((s, idx) => {
           const isActive = s.id === activeId
@@ -404,6 +481,58 @@ export function StepWizardBar<T extends string = string>(props: StepWizardProps<
           )
         })}
       </div>
+      )}
+
+      {/* 前置未满足一键修复引导条 */}
+      {lockedNotice && (
+        <div className="wiz-fix-banner" role="status">
+          <span>⚠️ {lockedNotice.reason}</span>
+          <div className="wiz-bar-actions">
+            {lockedNotice.fixAction ? (
+              <Button
+                size="sm"
+                kind="primary"
+                onClick={() => {
+                  const fn = lockedNotice.fixAction?.onClick
+                  setLockedNotice(null)
+                  fn?.()
+                }}
+              >
+                {lockedNotice.fixAction.label}
+              </Button>
+            ) : lockedNotice.blockingStepId ? (
+              <Button
+                size="sm"
+                kind="primary"
+                onClick={() => {
+                  const target = lockedNotice.blockingStepId
+                  setLockedNotice(null)
+                  if (target) onChange(target)
+                }}
+              >
+                {t('shell.wizard.goPrevStep')}
+              </Button>
+            ) : null}
+            <button
+              type="button"
+              className="wiz-inline-link"
+              onClick={() => setLockedNotice(null)}
+            >
+              {t('shell.wizard.gotIt')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 当前步骤未完成且提供快捷修复入口时的轻量引导 */}
+      {!lockedNotice && activeStep && !activeStep.done && activeStep.fixAction && (
+        <div className="wiz-fix-banner is-hint" role="status">
+          <span>💡 {activeStep.desc || t('shell.wizard.stepIncomplete', { title: activeStep.title })}</span>
+          <Button size="sm" kind="primary" onClick={activeStep.fixAction.onClick}>
+            {activeStep.fixAction.label}
+          </Button>
+        </div>
+      )}
     </div>
   )
 }
@@ -436,6 +565,7 @@ export function StepWizardFooter<T extends string = string>(props: StepWizardFoo
     finishAction,
   } = props
 
+  const [lang] = useLang()
   const flowKey = useMemo(() => deriveFlowKey(steps, explicitFlowKey), [steps, explicitFlowKey])
   const [pref] = useStepFlowPref(flowKey)
   const effectiveMode: StepFlowMode = controlledMode ?? pref.mode
@@ -449,8 +579,8 @@ export function StepWizardFooter<T extends string = string>(props: StepWizardFoo
     [steps, effectivePref, activeId],
   )
   const resolved = useMemo(
-    () => resolveStepAccess(ordered, effectiveMode),
-    [ordered, effectiveMode],
+    () => resolveStepAccess(ordered, effectiveMode, WIZARD_STEP_COPY),
+    [ordered, effectiveMode, lang],
   )
 
   const idx = resolved.findIndex((s) => s.id === activeId)
@@ -469,15 +599,15 @@ export function StepWizardFooter<T extends string = string>(props: StepWizardFoo
       <div className="wiz-footer-left">
         {prev && (
           <Button size="sm" kind="ghost" onClick={() => onChange(prev.id)}>
-            ← 上一步：{prev.title}
+            {t('shell.wizard.prevBtn', { title: prev.title })}
           </Button>
         )}
         <span className={`wiz-footer-hint ${cur.done ? 'is-ready' : 'is-waiting'}`}>
           {cur.done
-            ? `✓ ${readyHint || '当前步骤已完成，可进入下一步'}`
+            ? `✓ ${readyHint || t('shell.wizard.readyDefault')}`
             : effectiveMode === 'custom'
-              ? `🎛️ 自定义模式：本步暂未完成（${pendingHint || '可先跳过稍后补齐'}），可直接推进或自由切换步骤`
-              : `⏳ ${pendingHint || (next ? next.effectiveLockReason : '完成本步操作以推进流程')}`}
+              ? t('shell.wizard.customFooterPending', { hint: pendingHint || t('shell.wizard.customPendingDefault') })
+              : `⏳ ${pendingHint || (next ? next.effectiveLockReason : t('shell.wizard.waitingDefault'))}`}
         </span>
       </div>
       <div className="wiz-footer-right">
@@ -486,18 +616,18 @@ export function StepWizardFooter<T extends string = string>(props: StepWizardFoo
             size="sm"
             kind="primary"
             disabled={!canGoNext}
-            title={!canGoNext ? next.effectiveLockReason : `进入第 ${idx + 2} 步：${next.title}`}
+            title={!canGoNext ? next.effectiveLockReason : t('shell.wizard.nextBtnTitle', { n: idx + 2, title: next.title })}
             onClick={() => {
               if (!canGoNext) {
-                toast.info(next.effectiveLockReason, { title: '请先完成当前步骤' })
+                toast.info(next.effectiveLockReason, { title: t('shell.wizard.finishCurrentTitle') })
                 return
               }
               onChange(next.id)
             }}
           >
             {effectiveMode === 'custom' && !cur.done
-              ? `自由前往：${next.title} →`
-              : `下一步：第${idx + 2}步 · ${next.title} →`}
+              ? t('shell.wizard.freeNextBtn', { title: next.title })
+              : t('shell.wizard.nextBtn', { n: idx + 2, title: next.title })}
           </Button>
         ) : (
           finishAction ?? null
@@ -513,15 +643,24 @@ export function StepStageBanner(props: {
   subtitle?: string
   actions?: ReactNode
 }) {
+  useLang()
+  const hasActions = Boolean(props.actions)
   return (
-    <div className="wiz-stage-banner">
-      <div>
-        <div className="wiz-stage-banner-title">
-          <span>第 {props.stepNumber} 步</span>
-          <span>·</span>
-          <span>{props.title}</span>
-        </div>
-        {props.subtitle && <div className="wiz-stage-banner-sub">{props.subtitle}</div>}
+    <div
+      className="wiz-stage-banner"
+      style={!hasActions ? { padding: '6px 12px' } : undefined}
+    >
+      <div className="wiz-stage-banner-title">
+        <span>{t('shell.wizard.stageNum', { n: props.stepNumber })}</span>
+        <span>·</span>
+        <span>{props.title}</span>
+        {props.subtitle && (
+          <HelpTipPopover
+            size="sm"
+            title={t('shell.wizard.stepTag', { n: props.stepNumber, title: props.title })}
+            content={props.subtitle}
+          />
+        )}
       </div>
       {props.actions && <div className="wiz-bar-actions">{props.actions}</div>}
     </div>

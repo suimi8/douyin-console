@@ -131,11 +131,20 @@ interface LlmChainResp {
 }
 
 const PROVIDER_KINDS = [
-  { value: 'openai_compatible', label: 'OpenAI 兼容 (DeepSeek/硅基/Moonshot/OpenRouter/Groq/xAI)' },
+  { value: 'openai_compatible', labelKey: 'outb.llm.kindOpenai' },
   { value: 'openai_responses', label: 'OpenAI Responses API' },
   { value: 'anthropic', label: 'Anthropic Messages API' },
-  { value: 'ollama', label: 'Ollama 本地 (需开 ai.allow_private_base_url)' },
-  { value: 'deepseek_web', label: 'DeepSeek 网页端 (账号 token / PoW / 免费额度)' },
+  { value: 'ollama', labelKey: 'outb.llm.kindOllama' },
+  { value: 'deepseek_web', labelKey: 'outb.llm.kindDeepseekWeb' },
+]
+
+/** 官方 API 一键预设：预填 name/kind/base_url；API Key 仍由用户手填并加密入库。
+ *  2026-12-12 需求③：设置面板支持自定义反代网关（手填 base_url）或一键接入官方 API。 */
+const OFFICIAL_PRESETS = [
+  { nameKey: 'outb.llm.presetOpenai', kind: 'openai_compatible', baseUrl: 'https://api.openai.com/v1' },
+  { nameKey: 'outb.llm.presetAnthropic', kind: 'anthropic', baseUrl: 'https://api.anthropic.com' },
+  { nameKey: 'outb.llm.presetMistral', kind: 'openai_compatible', baseUrl: 'https://api.mistral.ai/v1' },
+  { nameKey: 'outb.llm.presetDeepseek', kind: 'openai_compatible', baseUrl: 'https://api.deepseek.com/v1' },
 ]
 
 const PROVIDER_STATE_TONE: Record<string, 'ok' | 'warn' | 'bad' | 'neutral' | 'info'> = {
@@ -154,7 +163,7 @@ const CRED_STATE_TONE: Record<string, 'ok' | 'warn' | 'bad' | 'neutral'> = {
 /** 内网 base_url 会被后端 SSRF 防护拒绝 (llm_registry.validate_base_url)。 */
 function isSsrfRejection(err: ApiError | null): boolean {
   if (!err) return false
-  return /内网|SSRF|allow_private_base_url|127\.0\.0\.1|localhost|私有/.test(
+  return /\u5185\u7f51|SSRF|allow_private_base_url|127\.0\.0\.1|localhost|\u79c1\u6709/.test(
     [err.message, ...err.errors].join(' '),
   )
 }
@@ -225,17 +234,20 @@ export function LlmSection() {
             onClick={() =>
               void op('probe_all', async () => {
                 const r = await api.post<Dict>('/api/llm/probe_all')
-                return `全量探活完成: provider ${Array.isArray(r.providers) ? r.providers.length : 0} 个, key ${Array.isArray(r.credentials) ? r.credentials.length : 0} 个`
+                return t('outb.llm.probeAllDone', {
+                  p: Array.isArray(r.providers) ? r.providers.length : 0,
+                  k: Array.isArray(r.credentials) ? r.credentials.length : 0,
+                })
               })
             }
           >
-            全量探活
+            {t('outb.llm.probeAll')}
           </Button>
           <Button size="sm" kind="ghost" busy={providersQ.loading} onClick={refreshAll}>
             {t('common.refresh')}
           </Button>
           <Button size="sm" kind="primary" onClick={() => setAddProv(true)}>
-            添加 provider
+            {t('outb.llm.addProvider')}
           </Button>
         </>
       }
@@ -300,14 +312,17 @@ export function LlmSection() {
                 {t('llm.available')}
               </Badge>
               <Badge tone="neutral">
-                冷却 {num(h.registry?.credentials_cooldown)} · 封禁 {num(h.registry?.credentials_revoked)}
+                {t('outb.llm.credCoolRevoked', {
+                  cool: num(h.registry?.credentials_cooldown),
+                  revoked: num(h.registry?.credentials_revoked),
+                })}
               </Badge>
-              <Badge tone="neutral">兜底链长度 {num(h.registry?.chain_length)}</Badge>
+              <Badge tone="neutral">{t('outb.llm.chainLen', { n: num(h.registry?.chain_length) })}</Badge>
               {typeof h.crypto?.algo === 'string' && (
-                <Badge tone="info">密钥加密 {h.crypto.algo}</Badge>
+                <Badge tone="info">{t('outb.llm.cryptoAlgo', { algo: h.crypto.algo })}</Badge>
               )}
               {typeof h.crypto?.error === 'string' && (
-                <Badge tone="bad">加密后端异常: {h.crypto.error}</Badge>
+                <Badge tone="bad">{t('outb.llm.cryptoErr', { err: h.crypto.error })}</Badge>
               )}
             </div>
             <div style={{ marginTop: 10 }}>
@@ -334,14 +349,18 @@ export function LlmSection() {
               columns={[
                 {
                   key: 'name',
-                  label: '名称 / kind',
+                  label: t('outb.llm.colNameKind'),
                   render: (r) => (
                     <>
                       <div>
                         {r.name} <Mono>{r.id}</Mono>
                       </div>
                       <div className="muted hint">
-                        {r.kind} · 探测 {r.probe_mode} / {r.probe_interval_s}s
+                        {t('outb.llm.probeMeta', {
+                          kind: r.kind ?? '',
+                          mode: r.probe_mode ?? '',
+                          interval: r.probe_interval_s ?? '',
+                        })}
                       </div>
                     </>
                   ),
@@ -373,7 +392,7 @@ export function LlmSection() {
                 },
                 {
                   key: 'count',
-                  label: '模型 / key',
+                  label: t('outb.llm.colModelKey'),
                   render: (r) => (
                     <span className="muted">
                       {r.model_count ?? 0} / {r.cred_active ?? 0}·{r.cred_count ?? 0}
@@ -399,7 +418,7 @@ export function LlmSection() {
                 },
                 {
                   key: 'ops',
-                  label: '操作',
+                  label: t('outb.llm.colOps'),
                   render: (r) => (
                     <Row gap={4}>
                       <Button
@@ -411,7 +430,12 @@ export function LlmSection() {
                             const res = await api.post<Dict>(
                               `/api/llm/providers/${encodeURIComponent(r.id)}/probe`,
                             )
-                            return `探活 ${r.name}: ok=${String(res.ok)} checked=${String(res.checked ?? 0)}${res.reason ? ` reason=${String(res.reason)}` : ''}`
+                            return t('outb.llm.probeProvDone', {
+                              name: r.name ?? '',
+                              ok: String(res.ok),
+                              checked: String(res.checked ?? 0),
+                              reason: res.reason ? ` reason=${String(res.reason)}` : '',
+                            })
                           })
                         }
                       >
@@ -455,7 +479,7 @@ export function LlmSection() {
               columns={[
                 {
                   key: 'model',
-                  label: '模型',
+                  label: t('outb.llm.colModel'),
                   render: (r) => (
                     <>
                       <div>{r.display_name || r.model_name}</div>
@@ -467,7 +491,7 @@ export function LlmSection() {
                 },
                 {
                   key: 'params',
-                  label: '参数',
+                  label: t('outb.llm.colParams'),
                   render: (r) => (
                     <span className="muted">
                       priority {r.priority} · max_tokens {r.max_tokens} · temp {r.temperature}
@@ -525,7 +549,7 @@ export function LlmSection() {
               columns={[
                 {
                   key: 'label',
-                  label: '密钥',
+                  label: t('outb.llm.colKey'),
                   render: (r) => (
                     <>
                       <div>{r.label || r.provider_name || r.provider_id}</div>
@@ -578,7 +602,11 @@ export function LlmSection() {
                             const res = await api.post<Dict>(
                               `/api/llm/keys/${encodeURIComponent(r.id)}/probe`,
                             )
-                            return `探活: ok=${String(res.ok)} kind=${String(res.kind ?? res.via ?? '—')} http=${String(res.http_status ?? '—')}`
+                            return t('outb.llm.probeKeyDone', {
+                              ok: String(res.ok),
+                              kind: String(res.kind ?? res.via ?? '—'),
+                              http: String(res.http_status ?? '—'),
+                            })
                           })
                         }
                       >
@@ -689,11 +717,13 @@ export function LlmSection() {
             if (key && created?.id) {
               await api.post(
                 `/api/llm/providers/${encodeURIComponent(created.id)}/keys`,
-                { secret: key, label: '默认密钥' },
+                { secret: key, label: t('outb.llm.defaultKeyLabel') },
               )
             }
             setAddProv(false)
-            return `已添加 provider ${String(body.name)}${key ? '（含密钥）' : ''}`
+            return key
+              ? t('outb.llm.addedProvWithKey', { name: String(body.name) })
+              : t('outb.llm.addedProv', { name: String(body.name) })
           })
         }
       />
@@ -708,7 +738,7 @@ export function LlmSection() {
             ? op('prov:save', async () => {
                 await api.patch(`/api/llm/providers/${encodeURIComponent(editProv.id)}`, body)
                 setEditProv(null)
-                return `已保存 ${editProv.name}`
+                return t('outb.llm.savedProv', { name: editProv.name ?? '' })
               })
             : undefined
         }
@@ -755,7 +785,7 @@ export function LlmSection() {
           op('model:add', async () => {
             await api.post(`/api/llm/providers/${encodeURIComponent(addModelFor.id)}/models`, body)
             setAddModelFor(null)
-            return `已添加模型 ${String(body.model_name)}`
+            return t('outb.llm.addedModel', { name: String(body.model_name) })
           })
         }
       />
@@ -769,7 +799,7 @@ export function LlmSection() {
           op('key:add', async () => {
             await api.post(`/api/llm/providers/${encodeURIComponent(addKeyFor.id)}/keys`, body)
             setAddKeyFor(null)
-            return '密钥已加密入库'
+            return t('outb.llm.keyEncryptedSaved')
           })
         }
       />
@@ -897,7 +927,7 @@ function ProviderModal(props: {
   if (headers.trim()) {
     try {
       const o: unknown = JSON.parse(headers)
-      if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('必须是 JSON 对象')
+      if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error(t('outb.llm.errJsonObj'))
       headersObj = o as Dict
     } catch (e) {
       headersObj = undefined
@@ -907,11 +937,11 @@ function ProviderModal(props: {
 
   const submit = () => {
     if (props.mode === 'add' && (!name.trim() || !baseUrl.trim())) {
-      setErr('名称与 base_url 必填')
+      setErr(t('outb.llm.errNameBaseReq'))
       return
     }
     if (headers.trim() && !headersObj) {
-      setErr('headers 不是合法 JSON 对象')
+      setErr(t('outb.llm.errHeadersJson'))
       return
     }
     // UA 并入 headers（provider 级，优先于 headers 里的同名键）
@@ -963,6 +993,28 @@ function ProviderModal(props: {
         </>
       }
     >
+      {props.mode === 'add' && (
+        <Field label={t('llm.presetField')} hint={t('llm.presetHint')}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            {OFFICIAL_PRESETS.map((ps) => {
+              const presetName = t(ps.nameKey)
+              return (
+                <Button
+                  key={ps.nameKey}
+                  onClick={() => {
+                    setName(presetName)
+                    setKind(ps.kind)
+                    setBaseUrl(ps.baseUrl)
+                  }}
+                  disabled={props.busy}
+                >
+                  {presetName}
+                </Button>
+              )
+            })}
+          </div>
+        </Field>
+      )}
       <Field label={t('llm.nameField')}>
         <Input value={name} onChange={setName} disabled={props.busy} />
       </Field>
@@ -970,7 +1022,10 @@ function ProviderModal(props: {
         <Select
           value={kind}
           onChange={setKind}
-          options={PROVIDER_KINDS}
+          options={PROVIDER_KINDS.map((k) => ({
+            value: k.value,
+            label: k.labelKey ? t(k.labelKey) : (k.label ?? k.value),
+          }))}
           disabled={props.busy}
         />
       </Field>
@@ -1277,7 +1332,7 @@ function RevealModal(props: { cred: LlmCredRow | null; onClose: () => void }) {
         <>
           <Row gap={8}>
             <Mono>{plain.secret}</Mono>
-            <Badge tone="warn">{left}s 后自动隐藏</Badge>
+            <Badge tone="warn">{t('outb.llm.autoHideIn', { s: left })}</Badge>
           </Row>
           <div className="muted hint" style={{ marginTop: 4 }}>
             {t('llm.noShareHint')}

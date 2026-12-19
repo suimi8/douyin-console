@@ -27,7 +27,7 @@ from .platforms import douyin_publish as dy_pub
 from .platforms import xhs_studio
 
 _MUSE_MEDIA_NAME_RE = re.compile(
-    r"^(?:/api/ai_proxies/muse/v1/media/|/v1/media/)?([A-Za-z0-9._-]{1,128})$"
+    r"^(?:https?://(?:127\.0\.0\.1|localhost)(?::\d+)?)?(?:/api/ai_proxies/muse/v1/media/|/v1/media/)?([A-Za-z0-9._-]{1,128})$"
 )
 
 # 内存级异步视频任务归属表（严格按 owner_id 隔离，防止跨租户轮询或窃取视频资产）
@@ -96,15 +96,104 @@ def _extract_json_obj(raw: str) -> Optional[Dict[str, Any]]:
         j = cand.rfind("}")
         if i >= 0 and j > i:
             cand = cand[i : j + 1]
+    for candidate in (cand, re.sub(r"(?<!\\)\r?\n", " ", cand)):
+        try:
+            obj = json.loads(candidate)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            continue
+    return None
+
+
+def _normalize_muse_status(raw_status: Any) -> str:
+    s = str(raw_status or "").strip().lower()
+    if s in ("succeeded", "success", "completed", "done", "finished"):
+        return "completed"
+    if s in ("failed", "error", "refused", "timeout"):
+        return "failed"
+    if s in ("cancelled", "canceled", "interrupted"):
+        return "cancelled"
+    if s in ("queued", "pending", "running", "processing"):
+        return s
+    return "processing"
+
+
+def _normalize_muse_progress(raw_progress: Any, norm_status: str) -> float:
+    if norm_status == "completed":
+        return 1.0
     try:
-        obj = json.loads(cand)
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
+        p = float(raw_progress or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if p > 1.0:
+        p = p / 100.0
+    return max(0.0, min(1.0, round(p, 4)))
+
+
+def _diagnose_muse_upstream_error(
+    raw_msg: str, err_code: str = "", media_kind: str = "video"
+) -> Tuple[str, str]:
+    """将 Muse 上游报错/纯文本拒收转为清晰中文说明，并保留 Muse 原始回复文本。"""
+    msg = (raw_msg or "").strip()
+    code = (err_code or "").strip().lower()
+    kind_cn = "视频" if media_kind == "video" else "图片"
+    low = msg.lower()
+    upstream_reply = ""
+    for marker in (
+        "upstream replied with text only:",
+        f"upstream replied with text only (no {media_kind} generated):",
+        f"instead of {media_kind}:",
+        "upstream refused:",
+    ):
+        idx = low.find(marker)
+        if idx >= 0:
+            upstream_reply = msg[idx + len(marker) :].strip()
+            break
+
+    if any(
+        k in low
+        for k in (
+            "country or region",
+            "isn't available for your account",
+            "is not available for your account",
+            "not available in your region",
+            "video generation isn't available",
+            "video generation is not available",
+            "当前地区不支持",
+        )
+    ):
+        friendly = (
+            f"Muse 当前账号所在地区或权限暂不支持生成{kind_cn}"
+            "（建议在「AI 反代网关 → Muse」切换美区等支持视频生成的代理节点/账号，或先改用「Muse 一键生成图文」）。"
+        )
+    elif f"instead of {media_kind}" in low:
+        friendly = f"Muse 返回了其他媒体类型而非目标{kind_cn}，经系统自动拒收并催促后仍未生成{kind_cn}。"
+    elif "replied with text only" in low or code == "upstream_refused":
+        friendly = f"Muse 仅回复了纯文本而未生成{kind_cn}文件，系统已自动拒收并多次催促生成{kind_cn}，上游仍未产出媒体。"
+    elif "stalled with no page activity" in low:
+        m_last = re.search(r"\(last reply:\s*(.+)\)\s*$", msg, re.IGNORECASE | re.DOTALL)
+        if m_last and not upstream_reply:
+            upstream_reply = m_last.group(1).strip()
+        friendly = f"Muse {kind_cn}任务连续超过 3 分钟无任何页面进展（可能上游云端工作区卡死），已自动中止。"
+    elif "stuck connecting" in low:
+        friendly = "Muse 云端工作区长时间处于 Connecting 卡死状态（VM 可能未就绪/403），请前往「AI 反代网关 → Muse」检查代理节点与账号续期。"
+    elif "timed out" in low or "timeout" in code:
+        m_last = re.search(r"\(last reply:\s*(.+)\)\s*$", msg, re.IGNORECASE | re.DOTALL)
+        if m_last and not upstream_reply:
+            upstream_reply = m_last.group(1).strip()
+        friendly = f"Muse {kind_cn}生成超时未返回文件，请稍后重试或前往「AI 反代网关 → Muse」排查节点网络。"
+    elif "quota" in low or "limit" in low or "quota" in code:
+        friendly = "Muse 账号额度不足或触发频控，请前往「AI 反代网关 → Muse」检查账号配额。"
+    elif msg:
+        friendly = f"Muse {kind_cn}生成失败：{msg[:280]}"
+    else:
+        friendly = f"Muse {kind_cn}生成失败（上游未返回详细原因）"
+    return friendly, upstream_reply
 
 
 async def _muse_chat_json(
-    muse: Any, system_prompt: str, user_prompt: str
+    muse: Any, system_prompt: str, user_prompt: str, *, timeout: float = 65.0
 ) -> Optional[Dict[str, Any]]:
     try:
         code, _hdrs, content = await muse.request(
@@ -118,7 +207,7 @@ async def _muse_chat_json(
                 ],
                 "stream": False,
             },
-            timeout=90.0,
+            timeout=timeout,
             auto_start=False,
         )
         if code != 200 or not content:
@@ -275,14 +364,22 @@ async def muse_generate_image_text_bundle(
         # 平滑降级至已有平台 AI/模板生成器，确保文案绝不落空
         warnings.append("Muse 对话未返回标准 JSON，文案已平滑回退至平台文案引擎，配图仍由 Muse 生成")
         if plat_id == "douyin":
-            fb = await dy_pub.generate_douyin_copy(
-                owner_id,
-                topic=clean_topic,
-                publish_type="image_text",
-                style=style or "图文种草干货",
-                extra=extra,
-            )
-            p_fb = fb.get("parsed") or {}
+            try:
+                fb = await asyncio.wait_for(
+                    dy_pub.generate_douyin_copy(
+                        owner_id,
+                        topic=clean_topic,
+                        publish_type="image_text",
+                        style=style or "图文种草干货",
+                        extra=extra,
+                    ),
+                    timeout=15.0,
+                )
+                p_fb = fb.get("parsed") or {}
+            except Exception:
+                p_fb = dy_pub._fallback_douyin_copy(
+                    clean_topic, "image_text", style or "图文种草干货", extra
+                )
             title = str(p_fb.get("title") or clean_topic)[:max_title_len]
             content = str(p_fb.get("content") or "")
             tags = list(p_fb.get("tags") or [])
@@ -336,7 +433,21 @@ async def muse_generate_image_text_bundle(
             )
             if code != 200 or not raw_resp:
                 failed_count += 1
-                warnings.append(f"第 {idx} 张 Muse 配图生成失败（HTTP {code}）")
+                raw_err = ""
+                err_code = ""
+                try:
+                    ejs = json.loads((raw_resp or b"{}").decode("utf-8", errors="replace"))
+                    eo = ejs.get("error") if isinstance(ejs, dict) else None
+                    if isinstance(eo, dict):
+                        raw_err = str(eo.get("message") or "")
+                        err_code = str(eo.get("code") or "")
+                    elif isinstance(ejs, dict) and ejs.get("detail"):
+                        raw_err = str(ejs.get("detail") or "")
+                except Exception:
+                    pass
+                friendly, up_reply = _diagnose_muse_upstream_error(raw_err, err_code, media_kind="image")
+                tail = f"（Muse回复：{up_reply[:160]}）" if up_reply else ""
+                warnings.append(f"第 {idx} 张配图失败（HTTP {code}）：{friendly}{tail}")
                 continue
             js = json.loads(raw_resp.decode("utf-8", errors="replace"))
             data_list = js.get("data") if isinstance(js, dict) else None
@@ -488,14 +599,22 @@ async def muse_start_video_bundle(
         hook_tip = str(parsed_copy.get("hook_tip") or "")[:120]
     else:
         warnings.append("Muse 对话未返回标准 JSON，文案已平滑回退至平台文案引擎，视频仍由 Muse 渲染")
-        fb = await dy_pub.generate_douyin_copy(
-            owner_id,
-            topic=clean_topic,
-            publish_type="video",
-            style=style or "爆款短视频钩子",
-            extra=extra,
-        )
-        p_fb = fb.get("parsed") or {}
+        try:
+            fb = await asyncio.wait_for(
+                dy_pub.generate_douyin_copy(
+                    owner_id,
+                    topic=clean_topic,
+                    publish_type="video",
+                    style=style or "爆款短视频钩子",
+                    extra=extra,
+                ),
+                timeout=15.0,
+            )
+            p_fb = fb.get("parsed") or {}
+        except Exception:
+            p_fb = dy_pub._fallback_douyin_copy(
+                clean_topic, "video", style or "爆款短视频钩子", extra
+            )
         title = str(p_fb.get("title") or clean_topic)[:max_title_len]
         content = str(p_fb.get("content") or "")
         tags = list(p_fb.get("tags") or [])
@@ -554,7 +673,7 @@ async def muse_start_video_bundle(
         detail={"video_prompt": video_prompt[:400]},
     )
 
-    # 2) 可选同步生成匹配视频封面并归档至统一素材库
+    # 2) 可选同步生成匹配视频封面并归档至统一素材库（限定 60s 超时防止拖垮视频提交响应）
     cover_asset: Optional[Dict[str, Any]] = None
     if generate_cover:
         try:
@@ -569,7 +688,7 @@ async def muse_start_video_bundle(
                     "response_format": "url",
                     "async": False,
                 },
-                timeout=180.0,
+                timeout=60.0,
                 auto_start=False,
             )
             if c_code == 200 and c_raw:
@@ -593,6 +712,15 @@ async def muse_start_video_bundle(
                         prompt=cover_prompt,
                         meta={"origin": "muse_oneclick_video_cover", "target_platform": plat_id, "video_task_id": task_id},
                     )
+            else:
+                c_err = ""
+                try:
+                    ce = json.loads((c_raw or b"{}").decode("utf-8", errors="replace"))
+                    c_err = str((ce.get("error") or {}).get("message") or ce.get("detail") or "")
+                except Exception:
+                    pass
+                friendly_c, _ = _diagnose_muse_upstream_error(c_err, media_kind="image")
+                warnings.append(f"视频封面未生成（不影响视频渲染，HTTP {c_code}）：{friendly_c}")
         except Exception as exc:
             warnings.append(f"视频封面生成未成功（不影响视频渲染）：{type(exc).__name__}")
 
@@ -615,19 +743,27 @@ async def muse_start_video_bundle(
 
     # 若同步返回即已完成（如 mock 驱动快速完成），立即自动归档入素材库
     archived_video: Optional[Dict[str, Any]] = None
-    v_status = str(v_js.get("status") or "queued")
+    v_status = _normalize_muse_status(v_js.get("status") or "queued")
     if v_status == "completed" and isinstance(v_js.get("result"), dict) and v_js["result"].get("url"):
         polled = await muse_poll_video_job(owner_id, task_id)
         archived_video = polled.get("asset")
         v_status = str(polled.get("status") or v_status)
 
+    v_progress = _normalize_muse_progress(v_js.get("progress"), v_status)
+    if archived_video:
+        v_progress = 1.0
     compliance = xhs_studio.check_xhs_compliance(title, content)
     return {
         "ok": True,
         "platform": plat_id,
         "task_id": task_id,
         "status": v_status,
-        "progress": float(v_js.get("progress") or (1.0 if archived_video else 0.0)),
+        "progress": v_progress,
+        "stage_message": (
+            "视频已生成并归档至素材库"
+            if archived_video
+            else f"已提交 Muse 异步视频渲染任务 {task_id}，正在实时追踪进度…"
+        ),
         "title": title,
         "content": content,
         "tags": tags,
@@ -663,8 +799,11 @@ async def muse_poll_video_job(
             "task_id": tid,
             "status": "completed",
             "progress": 1.0,
+            "stage_message": "Muse 视频已渲染完成并归档至素材库",
             "asset": job["archived_asset"],
             "error": "",
+            "upstream_reply": "",
+            "error_code": "",
         }
 
     muse = get_ai_proxy_manager().muse
@@ -675,76 +814,110 @@ async def muse_poll_video_job(
         raise RuntimeError(f"查询 Muse 视频任务状态失败（HTTP {code}）")
 
     js = json.loads(raw.decode("utf-8", errors="replace"))
-    status = str(js.get("status") or "processing")
-    progress = float(js.get("progress") or 0.0)
+    status = _normalize_muse_status(js.get("status") or "processing")
+    progress = _normalize_muse_progress(js.get("progress"), status)
+    live_detail = str(js.get("detail") or "").strip()
     err_obj = js.get("error")
     err_msg = ""
+    err_code = ""
     if isinstance(err_obj, str):
         err_msg = err_obj
     elif isinstance(err_obj, dict):
         err_msg = str(err_obj.get("message") or "")
+        err_code = str(err_obj.get("code") or "")
 
     asset: Optional[Dict[str, Any]] = None
     result_obj = js.get("result")
-    if status == "completed" and isinstance(result_obj, dict) and result_obj.get("url"):
-        async with _VIDEO_JOBS_LOCK:
-            cur = _VIDEO_JOBS.get(tid)
-            if cur and cur.get("archived_asset"):
-                return {
-                    "ok": True,
-                    "task_id": tid,
-                    "status": "completed",
-                    "progress": 1.0,
-                    "asset": cur["archived_asset"],
-                    "error": "",
-                }
-        mp4_bytes, fname = await _fetch_muse_media_bytes(
-            muse,
-            media_url=str(result_obj.get("url") or ""),
-            default_name=f"muse_video_{tid[:8]}.mp4",
-        )
-        asset = await ml_mod.save_media_asset(
-            str(job.get("owner_id") or owner_id),
-            mp4_bytes,
-            fname,
-            title=f"{str(job.get('topic') or 'Muse视频')[:28]} - AI视频",
-            tags=[str(job.get("platform_name") or "全平台"), "Muse", "一键视频"],
-            source="muse_video",
-            source_platform="muse",
-            prompt=str(job.get("video_prompt") or ""),
-            meta={
-                "origin": "muse_oneclick_video",
-                "target_platform": str(job.get("platform") or ""),
-                "video_task_id": tid,
-            },
-        )
-        async with _VIDEO_JOBS_LOCK:
-            if tid in _VIDEO_JOBS:
-                _VIDEO_JOBS[tid]["archived_asset"] = asset
+    if status == "completed":
+        if not (isinstance(result_obj, dict) and result_obj.get("url")):
+            status = "failed"
+            err_code = err_code or "missing_media_url"
+            err_msg = err_msg or "Muse 标记视频任务已完成，但未返回有效的视频文件链接（可能仅输出了纯文本）"
+        else:
+            async with _VIDEO_JOBS_LOCK:
+                cur = _VIDEO_JOBS.get(tid)
+                if cur and cur.get("archived_asset"):
+                    return {
+                        "ok": True,
+                        "task_id": tid,
+                        "status": "completed",
+                        "progress": 1.0,
+                        "stage_message": "Muse 视频已渲染完成并归档至素材库",
+                        "asset": cur["archived_asset"],
+                        "error": "",
+                        "upstream_reply": "",
+                        "error_code": "",
+                    }
+            mp4_bytes, fname = await _fetch_muse_media_bytes(
+                muse,
+                media_url=str(result_obj.get("url") or ""),
+                default_name=f"muse_video_{tid[:8]}.mp4",
+            )
+            asset = await ml_mod.save_media_asset(
+                str(job.get("owner_id") or owner_id),
+                mp4_bytes,
+                fname,
+                title=f"{str(job.get('topic') or 'Muse视频')[:28]} - AI视频",
+                tags=[str(job.get("platform_name") or "全平台"), "Muse", "一键视频"],
+                source="muse_video",
+                source_platform="muse",
+                prompt=str(job.get("video_prompt") or ""),
+                meta={
+                    "origin": "muse_oneclick_video",
+                    "target_platform": str(job.get("platform") or ""),
+                    "video_task_id": tid,
+                },
+            )
+            async with _VIDEO_JOBS_LOCK:
+                if tid in _VIDEO_JOBS:
+                    _VIDEO_JOBS[tid]["archived_asset"] = asset
 
+    friendly_err = ""
+    upstream_reply = ""
     if status == "completed" and asset:
+        stage_message = f"Muse 视频渲染完成并已自动归档至素材库（{asset.get('id')}）"
         await ptasks.update_upstream_task(
             tid,
             str(job.get("owner_id") or owner_id),
             upstream_status="completed",
             progress=100,
             response_payload={"asset_id": asset.get("id"), "media_urls": [str(asset.get("url") or "")]},
-            step_message=f"Muse 视频渲染完成并已自动归档至素材库（{asset.get('id')}）",
+            step_message=stage_message,
         )
-    elif status in ("failed", "error", "cancelled", "interrupted"):
+    elif status in ("failed", "cancelled"):
+        friendly_err, upstream_reply = _diagnose_muse_upstream_error(
+            err_msg, err_code, media_kind="video"
+        )
+        stage_message = friendly_err
         await ptasks.update_upstream_task(
             tid,
             str(job.get("owner_id") or owner_id),
             upstream_status=status,
-            error_detail=err_msg or f"Muse 视频任务状态：{status}",
-            step_message=f"Muse 视频渲染失败：{(err_msg or status)[:240]}",
+            error_detail=friendly_err + (f"\n[Muse原始回复] {upstream_reply}" if upstream_reply else ""),
+            step_message=f"Muse 视频生成结束（{status}）：{friendly_err[:240]}",
         )
     else:
+        pct = int(round(progress * 100))
+        if live_detail:
+            stage_message = live_detail
+        else:
+            stage_message = (
+                "排队中，正在分配 Muse 浏览器通道…"
+                if status == "queued"
+                else f"Muse 正在生成视频（{pct}%），如上游仅回复纯文本系统将自动拒收并催促生成…"
+            )
+        prev_detail = str(job.get("last_detail") or "")
+        step_msg = live_detail if (live_detail and live_detail != prev_detail) else None
+        if live_detail and live_detail != prev_detail:
+            async with _VIDEO_JOBS_LOCK:
+                if tid in _VIDEO_JOBS:
+                    _VIDEO_JOBS[tid]["last_detail"] = live_detail
         await ptasks.update_upstream_task(
             tid,
             str(job.get("owner_id") or owner_id),
             upstream_status=status,
-            progress=int(round(progress * 100)) if progress <= 1.0 else int(progress),
+            progress=pct,
+            step_message=step_msg,
         )
 
     return {
@@ -752,6 +925,44 @@ async def muse_poll_video_job(
         "task_id": tid,
         "status": status,
         "progress": 1.0 if status == "completed" else progress,
+        "stage_message": stage_message,
         "asset": asset,
-        "error": err_msg,
+        "error": friendly_err or err_msg,
+        "upstream_reply": upstream_reply,
+        "error_code": err_code,
+    }
+
+
+async def muse_cancel_video_job(
+    owner_id: str, task_id: str, *, is_admin: bool = False
+) -> Dict[str, Any]:
+    """手动取消进行中的 Muse 视频渲染任务并同步历史状态。"""
+    tid = (task_id or "").strip()
+    if not tid or len(tid) > 128 or not re.fullmatch(r"[A-Za-z0-9._-]+", tid):
+        raise ValueError("无效的视频任务 ID")
+    async with _VIDEO_JOBS_LOCK:
+        job = _VIDEO_JOBS.get(tid)
+    if job is not None and not is_admin and str(job.get("owner_id") or "") != owner_id:
+        raise PermissionError("无权取消他人的 Muse 视频生成任务")
+    muse = get_ai_proxy_manager().muse
+    try:
+        await muse.request("POST", f"/v1/videos/{tid}/cancel", timeout=15.0, auto_start=False)
+    except Exception:
+        pass
+    await ptasks.update_upstream_task(
+        tid,
+        str((job or {}).get("owner_id") or owner_id),
+        upstream_status="cancelled",
+        error_detail="用户手动取消了 Muse 视频生成任务",
+        step_message="任务已由用户手动取消",
+    )
+    return {
+        "ok": True,
+        "task_id": tid,
+        "status": "cancelled",
+        "progress": 0.0,
+        "stage_message": "已手动取消本次 Muse 视频生成任务",
+        "error": "任务已由用户手动取消",
+        "upstream_reply": "",
+        "error_code": "cancelled",
     }

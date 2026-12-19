@@ -192,6 +192,34 @@ class CommentAI:
     # ------------------------------------------------------------ 身份
     async def identity(self, account_id: str, ac: Any,
                        *, refresh: bool = False) -> Dict[str, Any]:
+        acct = getattr(ac, "acct", None)
+        plat = str(getattr(acct, "platform", "douyin") or "douyin").strip().lower() or "douyin"
+        if plat != "douyin":
+            prof = (
+                dict(getattr(acct, "profile", None) or {})
+                if isinstance(getattr(acct, "profile", None), dict)
+                else {}
+            )
+            return {
+                "ok": False,
+                "platform": plat,
+                "unsupported_platform": True,
+                "profile": {
+                    "uid": str(prof.get("uid") or prof.get("user_id") or prof.get("red_id") or ""),
+                    "sec_uid": str(prof.get("sec_uid") or ""),
+                    "nickname": str(prof.get("nickname") or getattr(acct, "label", "") or ""),
+                },
+                "hint": f"当前账号属于 {plat} 平台，不支持抖音身份接口",
+            }
+        raw_client = getattr(ac, "client", None)
+        if raw_client is not None and not hasattr(raw_client, "signer"):
+            return {
+                "ok": False,
+                "platform": plat,
+                "unsupported_platform": True,
+                "profile": {},
+                "hint": "当前账号客户端不支持抖音签名身份查询",
+            }
         now = time.time()
         cur_rev = 0
         try:

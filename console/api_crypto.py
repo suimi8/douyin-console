@@ -12,25 +12,22 @@
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
 import logging
 import math
-import os
 import secrets
 import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
 
 from .cryptobox import secure_file_permissions
 
@@ -183,10 +180,101 @@ _CRYPTO_FAIL_WINDOW = 60.0
 _CRYPTO_FAIL_MAX_IPS = 10000
 
 
-def _crypto_client_ip(request: Request) -> str:
+# 超过该大小的 JSON 响应不缓冲加密，直接流式透传防 OOM
+_MAX_ENCRYPT_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+def _scope_client_ip(scope: Dict[str, Any]) -> str:
+    client = scope.get("client")
+    if client and len(client) >= 1 and client[0]:
+        return str(client[0]).strip()
+    return "unknown"
+
+
+def _crypto_client_ip(request: Any) -> str:
     client = getattr(request, "client", None)
     host = getattr(client, "host", None) if client else None
     return str(host or "unknown").strip()
+
+
+def _get_scope_header(scope: Dict[str, Any], name_lower: bytes) -> str:
+    for hk, hv in scope.get("headers") or ():
+        if hk.lower() == name_lower:
+            return bytes(hv).decode("latin-1", "replace").strip()
+    return ""
+
+
+async def _send_json_response(
+    send: Any,
+    status_code: int,
+    payload: Dict[str, Any],
+    extra_headers: Optional[List[Tuple[bytes, bytes]]] = None,
+) -> None:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers: List[Tuple[bytes, bytes]] = [
+        (b"content-type", b"application/json; charset=utf-8"),
+        (b"content-length", str(len(body)).encode("ascii")),
+    ]
+    if extra_headers:
+        headers.extend(extra_headers)
+    await send({
+        "type": "http.response.start",
+        "status": status_code,
+        "headers": headers,
+    })
+    await send({
+        "type": "http.response.body",
+        "body": body,
+        "more_body": False,
+    })
+
+
+async def _read_request_body(receive: Any) -> Tuple[bytes, bool]:
+    chunks: List[bytes] = []
+    disconnected = False
+    while True:
+        message = await receive()
+        mtype = message.get("type")
+        if mtype == "http.disconnect":
+            disconnected = True
+            break
+        if mtype == "http.request":
+            chunk = message.get("body") or b""
+            if chunk:
+                chunks.append(chunk)
+            if not message.get("more_body", False):
+                break
+    return b"".join(chunks), disconnected
+
+
+def _make_replay_receive(body_bytes: bytes, orig_receive: Any) -> Any:
+    """将已读取/解密的请求体通过纯 ASGI receive 回调注入下游，不修改 Starlette 私有属性。"""
+    delivered = False
+
+    async def _receive() -> Dict[str, Any]:
+        nonlocal delivered
+        if not delivered:
+            delivered = True
+            return {
+                "type": "http.request",
+                "body": body_bytes,
+                "more_body": False,
+            }
+        return await orig_receive()
+
+    return _receive
+
+
+def _with_updated_content_length(scope: Dict[str, Any], new_len: int) -> Dict[str, Any]:
+    """返回浅拷贝的 scope，更新 content-length 并保留原始 state 引用。"""
+    scope.setdefault("state", {})
+    new_headers: List[Tuple[bytes, bytes]] = [
+        (hk, hv)
+        for hk, hv in (scope.get("headers") or ())
+        if hk.lower() != b"content-length"
+    ]
+    new_headers.append((b"content-length", str(new_len).encode("ascii")))
+    return {**scope, "headers": new_headers}
 
 
 def _is_crypto_rate_limited(ip: str, now: Optional[float] = None) -> bool:
@@ -226,45 +314,75 @@ def _prune_replay_locked(now: float) -> None:
             break
 
 
-class ApiCryptoMiddleware(BaseHTTPMiddleware):
-    """FastAPI 传输层全量加解密中间件。"""
+class ApiCryptoMiddleware:
+    """纯 ASGI 传输层全量加解密中间件（对 SSE / 流式二进制响应零缓冲、零包装，RSA 解密 offload 至线程池）。"""
 
     def __init__(self, app: Any, manager: Optional[ApiCryptoManager] = None):
-        super().__init__(app)
+        self.app = app
         self.manager = manager or get_crypto_manager()
 
-    async def dispatch(self, request: Request, call_next: Any) -> Response:
-        path = request.url.path
+    async def __call__(self, scope: Dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = str(scope.get("path") or "/")
 
         # 豁免不需要加密的公开探针与静态端点
         if path in EXEMPT_PATHS or path.startswith("/assets/") or path.startswith("/static/"):
-            return await call_next(request)
+            await self.app(scope, receive, send)
+            return
 
+        method = str(scope.get("method") or "GET").upper()
         client_aes_key: Optional[bytes] = None
-        client_ip = _crypto_client_ip(request)
+        client_ip = _scope_client_ip(scope)
+        state = scope.setdefault("state", {})
 
-        # 1. 检查请求头中的 GET 加密密钥协商 (X-Enc-Key / X-Enc-Iv)
-        hdr_enc_key = request.headers.get("x-enc-key")
+        # 1. 检查请求头中的 GET/通用加密密钥协商 (X-Enc-Key)
+        hdr_enc_key = _get_scope_header(scope, b"x-enc-key")
         if hdr_enc_key:
             if _is_crypto_rate_limited(client_ip):
-                return JSONResponse(status_code=429, content={"detail": "加密握手失败次数过多，请稍后重试"})
+                await _send_json_response(
+                    send, 429, {"detail": "加密握手失败次数过多，请稍后重试"}
+                )
+                return
             try:
-                client_aes_key = self.manager.decrypt_aes_key(hdr_enc_key)
+                client_aes_key = await asyncio.to_thread(
+                    self.manager.decrypt_aes_key, hdr_enc_key
+                )
                 if len(client_aes_key) not in (16, 24, 32):
                     _record_crypto_failure(client_ip)
-                    return JSONResponse(status_code=400, content={"detail": "AES密钥长度无效，解密失败"})
-                request.state.client_aes_key = client_aes_key
+                    await _send_json_response(
+                        send,
+                        400,
+                        {"detail": "非对称加密握手失败", "code": "CRYPTO_KEY_MISMATCH"},
+                        extra_headers=[(b"x-crypto-key-error", b"1")],
+                    )
+                    return
+                state["client_aes_key"] = client_aes_key
             except Exception as e:
                 _record_crypto_failure(client_ip)
                 logger.warning("[api_crypto] 解密请求头 AES 密钥失败: %s", e)
-                return JSONResponse(status_code=400, content={"detail": "非对称加密握手失败"})
+                await _send_json_response(
+                    send,
+                    400,
+                    {"detail": "非对称加密握手失败", "code": "CRYPTO_KEY_MISMATCH"},
+                    extra_headers=[(b"x-crypto-key-error", b"1")],
+                )
+                return
+
+        downstream_scope = scope
+        downstream_receive = receive
 
         # 2. 检查请求体是否包含加密信封 (POST/PUT/PATCH/DELETE，跳过二进制 multipart / octet-stream 大文件上传)
-        req_ct = (request.headers.get("content-type") or "").lower()
-        if request.method in ("POST", "PUT", "PATCH", "DELETE") and not req_ct.startswith(
+        req_ct = _get_scope_header(scope, b"content-type").lower()
+        if method in ("POST", "PUT", "PATCH", "DELETE") and not req_ct.startswith(
             ("multipart/form-data", "application/octet-stream")
         ):
-            body_bytes = await request.body()
+            body_bytes, disconnected = await _read_request_body(receive)
+            if disconnected and not body_bytes:
+                return
+            final_body = body_bytes
             if body_bytes:
                 try:
                     payload = json.loads(body_bytes.decode("utf-8"))
@@ -279,104 +397,229 @@ class ApiCryptoMiddleware(BaseHTTPMiddleware):
 
                     # 防重放：必须提供合法有限数值时戳且在 120 秒窗口内
                     if t is None or isinstance(t, bool):
-                        return JSONResponse(status_code=400, content={"detail": "缺少请求时戳，防重放拦截"})
+                        await _send_json_response(
+                            send, 400, {"detail": "缺少请求时戳，防重放拦截"}
+                        )
+                        return
                     try:
                         ts = float(t)
                     except (TypeError, ValueError):
-                        return JSONResponse(status_code=400, content={"detail": "请求时戳无效，防重放拦截"})
+                        await _send_json_response(
+                            send, 400, {"detail": "请求时戳无效，防重放拦截"}
+                        )
+                        return
                     now = time.time()
                     if math.isnan(ts) or math.isinf(ts) or abs(now - ts) > 120.0:
-                        return JSONResponse(status_code=400, content={"detail": "请求时戳失效，防重放拦截"})
+                        await _send_json_response(
+                            send, 400, {"detail": "请求时戳失效，防重放拦截"}
+                        )
+                        return
 
                     if not k_b64 or not iv_b64 or not d_b64:
-                        return JSONResponse(status_code=400, content={"detail": "加密信封字段缺失"})
+                        await _send_json_response(
+                            send, 400, {"detail": "加密信封字段缺失"}
+                        )
+                        return
 
                     if _is_crypto_rate_limited(client_ip, now):
-                        return JSONResponse(status_code=429, content={"detail": "加密握手失败次数过多，请稍后重试"})
+                        await _send_json_response(
+                            send, 429, {"detail": "加密握手失败次数过多，请稍后重试"}
+                        )
+                        return
 
                     # 预检重放缓存（只读查询，绝不在此写入，防止伪造包污染/驱逐合法缓存）
-                    replay_key = hashlib.sha256(f"{k_b64}:{iv_b64}".encode("utf-8")).hexdigest()
+                    replay_key = hashlib.sha256(
+                        f"{k_b64}:{iv_b64}".encode("utf-8")
+                    ).hexdigest()
                     with _REPLAY_LOCK:
                         _prune_replay_locked(now)
                         prev_ts = _REPLAY_CACHE.get(replay_key)
                         if prev_ts is not None and (now - prev_ts) <= _REPLAY_TTL:
-                            return JSONResponse(status_code=400, content={"detail": "重复请求，防重放拦截"})
+                            await _send_json_response(
+                                send, 400, {"detail": "重复请求，防重放拦截"}
+                            )
+                            return
 
                     # MED-04: v=2 信封启用 AAD 绑定 method:path:ts，防跨路由/篡改重放；未提供 v 保持兼容
                     aad: Optional[bytes] = None
                     if payload.get("v") == 2:
-                        aad = f"{request.method.upper()}:{path}:{int(ts)}".encode("utf-8")
+                        aad = f"{method}:{path}:{int(ts)}".encode("utf-8")
 
                     try:
-                        client_aes_key = self.manager.decrypt_aes_key(k_b64)
+                        client_aes_key = await asyncio.to_thread(
+                            self.manager.decrypt_aes_key, k_b64
+                        )
                         if len(client_aes_key) not in (16, 24, 32):
                             raise ValueError("AES密钥长度无效")
+                    except Exception as exc:
+                        _record_crypto_failure(client_ip, now)
+                        logger.warning("[api_crypto] 请求体 RSA 密钥解包失败: %s", exc)
+                        await _send_json_response(
+                            send,
+                            400,
+                            {"detail": "非对称加密握手失败", "code": "CRYPTO_KEY_MISMATCH"},
+                            extra_headers=[(b"x-crypto-key-error", b"1")],
+                        )
+                        return
+
+                    try:
                         decrypted_bytes = self.manager.decrypt_payload(
                             client_aes_key, iv_b64, d_b64, aad=aad
                         )
                     except Exception as exc:
                         _record_crypto_failure(client_ip, now)
                         logger.warning("[api_crypto] 请求解密失败: %s", exc)
-                        return JSONResponse(status_code=400, content={"detail": "密文数据解密失败或被篡改"})
+                        await _send_json_response(
+                            send, 400, {"detail": "密文数据解密失败或被篡改"}
+                        )
+                        return
 
                     # 仅在 RSA+AES 解密验签全部通过后才登记防重放缓存（并复检并发重放）
                     with _REPLAY_LOCK:
                         _prune_replay_locked(now)
                         prev_ts = _REPLAY_CACHE.get(replay_key)
                         if prev_ts is not None and (now - prev_ts) <= _REPLAY_TTL:
-                            return JSONResponse(status_code=400, content={"detail": "重复请求，防重放拦截"})
+                            await _send_json_response(
+                                send, 400, {"detail": "重复请求，防重放拦截"}
+                            )
+                            return
                         _REPLAY_CACHE[replay_key] = now
                         _REPLAY_CACHE.move_to_end(replay_key)
                         while len(_REPLAY_CACHE) > _REPLAY_MAX:
                             _REPLAY_CACHE.popitem(last=False)
 
-                    request.state.client_aes_key = client_aes_key
-                    # 将解密后的明文 JSON 注入请求体，使后续业务路由完全透明感知
-                    request._body = decrypted_bytes
+                    state["client_aes_key"] = client_aes_key
+                    final_body = decrypted_bytes
+                    downstream_scope = _with_updated_content_length(
+                        scope, len(final_body)
+                    )
 
-        # 3. 执行后续路由和业务逻辑
-        response = await call_next(request)
+            downstream_receive = _make_replay_receive(final_body, receive)
 
-        # 4. 如果客户端启用了端到端加密，对输出响应进行统一加密（跳过流式 SSE）
-        active_aes_key = getattr(request.state, "client_aes_key", None)
-        content_type = response.headers.get("content-type", "").lower()
-        if (
-            active_aes_key is not None
-            and response.status_code != 204
-            and "text/event-stream" not in content_type
-        ):
-            # 读取原始响应体
-            resp_body_chunks = []
-            async for chunk in response.body_iterator:
-                if isinstance(chunk, bytes):
-                    resp_body_chunks.append(chunk)
-                else:
-                    resp_body_chunks.append(chunk.encode("utf-8"))
-            raw_response_bytes = b"".join(resp_body_chunks)
+        # 3. 无协商 AES 密钥时直接零包装透传
+        active_aes_key: Optional[bytes] = state.get("client_aes_key")
+        if active_aes_key is None or method == "HEAD":
+            await self.app(downstream_scope, downstream_receive, send)
+            return
 
-            try:
-                # 使用本次请求的 AES-256-GCM 密钥加密响应体
-                iv_b64, enc_d_b64 = self.manager.encrypt_payload(active_aes_key, raw_response_bytes)
-                encrypted_response_data = {
-                    "_enc": True,
-                    "iv": iv_b64,
-                    "d": enc_d_b64,
-                }
-                enc_json_bytes = json.dumps(encrypted_response_data, ensure_ascii=False).encode("utf-8")
+        # 4. 启用了端到端加密：仅对 <=10MB 的 application/json 响应做加密；
+        #    SSE (text/event-stream) / 二进制 / 视频 / 图片 / CSV / 204 / 超大响应全部零缓冲直通
+        passthrough = False
+        start_message: Optional[Dict[str, Any]] = None
+        body_chunks: List[bytes] = []
+        buffered_len = 0
 
-                new_headers = dict(response.headers)
-                new_headers["content-type"] = "application/json; charset=utf-8"
-                new_headers["content-length"] = str(len(enc_json_bytes))
-                new_headers["x-encrypted-response"] = "1"
+        async def _encrypting_send(message: Dict[str, Any]) -> None:
+            nonlocal passthrough, start_message, buffered_len
 
-                return Response(
-                    content=enc_json_bytes,
-                    status_code=response.status_code,
-                    headers=new_headers,
-                    media_type="application/json",
+            mtype = message.get("type")
+            if mtype == "http.response.start":
+                status = int(message.get("status", 200))
+                raw_headers = list(message.get("headers") or ())
+                ct = ""
+                cl_val: Optional[int] = None
+                for hk, hv in raw_headers:
+                    lk = hk.lower()
+                    if lk == b"content-type":
+                        ct = bytes(hv).decode("latin-1", "replace").strip().lower()
+                    elif lk == b"content-length":
+                        try:
+                            cl_val = int(bytes(hv).decode("latin-1", "replace").strip())
+                        except ValueError:
+                            cl_val = None
+
+                should_encrypt = (
+                    status >= 200
+                    and status not in (204, 304)
+                    and ct.startswith("application/json")
+                    and (cl_val is None or cl_val <= _MAX_ENCRYPT_RESPONSE_BYTES)
                 )
-            except Exception as e:
-                logger.error("[api_crypto] 响应加密异常: %s", e)
-                return JSONResponse(status_code=500, content={"ok": False, "detail": "响应加密失败"})
+                if not should_encrypt:
+                    passthrough = True
+                    await send(message)
+                    return
 
-        return response
+                start_message = message
+                return
+
+            if mtype == "http.response.body":
+                if passthrough:
+                    await send(message)
+                    return
+
+                chunk = message.get("body") or b""
+                more_body = bool(message.get("more_body", False))
+                if chunk:
+                    body_chunks.append(chunk)
+                    buffered_len += len(chunk)
+
+                # 无 Content-Length 的超大 JSON 响应超过 10MB 时立即降级为流式透传防 OOM
+                if buffered_len > _MAX_ENCRYPT_RESPONSE_BYTES:
+                    passthrough = True
+                    assert start_message is not None
+                    await send(start_message)
+                    flushed = b"".join(body_chunks)
+                    body_chunks.clear()
+                    await send({
+                        "type": "http.response.body",
+                        "body": flushed,
+                        "more_body": more_body,
+                    })
+                    return
+
+                if more_body:
+                    return
+
+                raw_response_bytes = b"".join(body_chunks)
+                body_chunks.clear()
+                assert start_message is not None
+                status = int(start_message.get("status", 200))
+                orig_headers = list(start_message.get("headers") or ())
+
+                try:
+                    iv_b64, enc_d_b64 = self.manager.encrypt_payload(
+                        active_aes_key, raw_response_bytes
+                    )
+                    enc_json_bytes = json.dumps(
+                        {"_enc": True, "iv": iv_b64, "d": enc_d_b64},
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                except Exception as e:
+                    logger.error("[api_crypto] 响应加密异常: %s", e)
+                    await _send_json_response(
+                        send, 500, {"ok": False, "detail": "响应加密失败"}
+                    )
+                    return
+
+                new_headers: List[Tuple[bytes, bytes]] = [
+                    (hk, hv)
+                    for hk, hv in orig_headers
+                    if hk.lower()
+                    not in (
+                        b"content-type",
+                        b"content-length",
+                        b"content-encoding",
+                        b"x-encrypted-response",
+                    )
+                ]
+                new_headers.append((b"content-type", b"application/json; charset=utf-8"))
+                new_headers.append(
+                    (b"content-length", str(len(enc_json_bytes)).encode("ascii"))
+                )
+                new_headers.append((b"x-encrypted-response", b"1"))
+
+                await send({
+                    "type": "http.response.start",
+                    "status": status,
+                    "headers": new_headers,
+                })
+                await send({
+                    "type": "http.response.body",
+                    "body": enc_json_bytes,
+                    "more_body": False,
+                })
+                return
+
+            await send(message)
+
+        await self.app(downstream_scope, downstream_receive, _encrypting_send)

@@ -9,6 +9,7 @@ import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ApiError, api } from '../api'
+import { t, useLang } from '../i18n'
 import { useAccount } from '../AccountContext'
 import { toast } from './Toast'
 import {
@@ -36,11 +37,11 @@ type XhsDiscoverStep = 'search' | 'pick' | 'draft' | 'send'
 
 const XHS_DISCOVER_FLOW_KEY = 'xhs.discover_engage'
 
-const STEP_SUBTITLES: Record<XhsDiscoverStep, string> = {
-  search: '通过 XYS_ + mnsv2 签名协议关键词搜爆文，或按 11 个热门频道拉取实时发现流',
-  pick: '在爆文列表中挑选目标笔记：可直接一键「✨ 仿写」，或点击「💬 进入评论截流」进入评论互动',
-  draft: '实时采集目标笔记评论区，选定要回复的评论对象并使用 AI 生成或手动起草高情商回复',
-  send: '核验当前绑定的小红书托管账号与回复正文预览，确认无误后通过协议直接发表评论',
+function getStepSubtitle(s: XhsDiscoverStep): string {
+  if (s === 'search') return t('pubHub.disc.sub.search')
+  if (s === 'pick') return t('pubHub.disc.sub.pick')
+  if (s === 'draft') return t('pubHub.disc.sub.draft')
+  return t('pubHub.disc.sub.send')
 }
 
 export interface XhsFeedNote {
@@ -71,19 +72,38 @@ interface XhsCommentItem {
   }[]
 }
 
-const CATEGORIES = ['推荐', '穿搭', '美食', '彩妆', '家居', '职场', '情感', '影视', '旅行', '健身', '游戏']
+const DEFAULT_CAT = '\u63a8\u8350'
+function getCategories() {
+  return [
+    { value: '\u63a8\u8350', label: t('pubHub.disc.cat.recommend') },
+    { value: '\u7a7f\u642d', label: t('pubHub.disc.cat.fashion') },
+    { value: '\u7f8e\u98df', label: t('pubHub.disc.cat.food') },
+    { value: '\u5f69\u5986', label: t('pubHub.disc.cat.beauty') },
+    { value: '\u5bb6\u5c45', label: t('pubHub.disc.cat.home') },
+    { value: '\u804c\u573a', label: t('pubHub.disc.cat.career') },
+    { value: '\u60c5\u611f', label: t('pubHub.disc.cat.love') },
+    { value: '\u5f71\u89c6', label: t('pubHub.disc.cat.movie') },
+    { value: '\u65c5\u884c', label: t('pubHub.disc.cat.travel') },
+    { value: '\u5065\u8eab', label: t('pubHub.disc.cat.fitness') },
+    { value: '\u6e38\u620f', label: t('pubHub.disc.cat.gaming') },
+  ]
+}
 
-const SORT_OPTIONS = [
-  { value: 'general', label: '综合排序' },
-  { value: 'popularity_descending', label: '热度最高（点赞优先）' },
-  { value: 'time_descending', label: '最新发布' },
-]
+function getSortOptions() {
+  return [
+    { value: 'general', label: t('pubHub.disc.sort.general') },
+    { value: 'popularity_descending', label: t('pubHub.disc.sort.hot') },
+    { value: 'time_descending', label: t('pubHub.disc.sort.latest') },
+  ]
+}
 
-const TYPE_OPTIONS = [
-  { value: '0', label: '全部类型' },
-  { value: '2', label: '仅图文笔记' },
-  { value: '1', label: '仅视频笔记' },
-]
+function getTypeOptions() {
+  return [
+    { value: '0', label: t('pubHub.disc.type.all') },
+    { value: '2', label: t('pubHub.disc.type.image') },
+    { value: '1', label: t('pubHub.disc.type.video') },
+  ]
+}
 
 function safeHttpUrl(raw: unknown): string {
   const s = typeof raw === 'string' ? raw.trim() : ''
@@ -102,6 +122,10 @@ function toErr(err: unknown, fallback: string): ApiError {
 export default function XhsDiscoverTab(props: {
   onAdoptNote: (note: XhsFeedNote) => void
 }) {
+  const [lang] = useLang()
+  const categories = getCategories()
+  const sortOptions = getSortOptions()
+  const typeOptions = getTypeOptions()
   const navigate = useNavigate()
   const { accounts, activeAccountId } = useAccount()
   const activeAccount =
@@ -113,7 +137,7 @@ export default function XhsDiscoverTab(props: {
   const [keyword, setKeyword] = useState('')
   const [sort, setSort] = useState('popularity_descending')
   const [noteType, setNoteType] = useState('0')
-  const [category, setCategory] = useState('推荐')
+  const [category, setCategory] = useState(DEFAULT_CAT)
   const [busy, setBusy] = useState(false)
   const [feedBusy, setFeedBusy] = useState(false)
   const [err, setErr] = useState<ApiError | null>(null)
@@ -155,17 +179,17 @@ export default function XhsDiscoverTab(props: {
         60000,
       )
       if (!r.ok) {
-        throw new Error(r.error || r.hint || '站内搜索未返回结果')
+        throw new Error(r.error || r.hint || t('pubHub.disc.searchEmpty'))
       }
       const list = Array.isArray(r.notes) ? r.notes : []
       setNotes(list)
-      setListLabel(`关键词「${kw}」站内搜索结果`)
-      toast.success(`协议搜索命中 ${list.length} 篇小红书笔记`)
+      setListLabel(t('pubHub.disc.searchLabel', { kw }))
+      toast.success(t('pubHub.disc.searchHit', { n: list.length }))
       if (list.length > 0) {
         setStep('pick')
       }
     } catch (ex) {
-      setErr(toErr(ex, '站内搜索失败'))
+      setErr(toErr(ex, t('pubHub.disc.searchFailed')))
     } finally {
       setBusy(false)
     }
@@ -186,15 +210,15 @@ export default function XhsDiscoverTab(props: {
         undefined,
         60000,
       )
-      if (!r.ok) throw new Error(r.error || '拉取频道热点失败')
+      if (!r.ok) throw new Error(r.error || t('pubHub.disc.feedFailed'))
       const list = Array.isArray(r.notes) ? r.notes : []
       setNotes(list)
-      setListLabel(`「${cat}」频道热门发现`)
+      setListLabel(t('pubHub.disc.feedLabel', { cat: categories.find((c) => c.value === cat)?.label || cat }))
       if (list.length > 0) {
         setStep('pick')
       }
     } catch (ex) {
-      setErr(toErr(ex, '拉取频道热点失败'))
+      setErr(toErr(ex, t('pubHub.disc.feedFailed')))
     } finally {
       setFeedBusy(false)
     }
@@ -213,10 +237,10 @@ export default function XhsDiscoverTab(props: {
         },
         45000,
       )
-      if (!r.ok) throw new Error(r.error || '拉取评论区失败')
+      if (!r.ok) throw new Error(r.error || t('pubHub.disc.commentsFailed'))
       setComments(Array.isArray(r.comments) ? r.comments : [])
     } catch (ex) {
-      setCommentsErr(toErr(ex, '采集评论区失败'))
+      setCommentsErr(toErr(ex, t('pubHub.disc.collectCommentsFailed')))
     } finally {
       setCommentsBusy(false)
     }
@@ -242,7 +266,7 @@ export default function XhsDiscoverTab(props: {
   const handleAiDraftReply = async (commentText: string, commentId?: string, authorName?: string) => {
     if (commentId) {
       setReplyTargetId(commentId)
-      setReplyTargetName(authorName || '该评论')
+      setReplyTargetName(authorName || t('pubHub.disc.thisComment'))
     }
     setReplyAiBusy(true)
     try {
@@ -251,7 +275,7 @@ export default function XhsDiscoverTab(props: {
         {
           note_title: commentNote?.title || '',
           comment_text: commentText,
-          tone: '真诚热情',
+          tone: t('pubHub.disc.toneWarm'),
         },
         undefined,
         45000,
@@ -261,7 +285,7 @@ export default function XhsDiscoverTab(props: {
         setLastSentOk(false)
       }
     } catch (ex) {
-      toast.error(ex instanceof Error ? ex.message : 'AI 生成回复失败')
+      toast.error(ex instanceof Error ? ex.message : t('pubHub.disc.aiReplyFailed'))
     } finally {
       setReplyAiBusy(false)
     }
@@ -269,16 +293,16 @@ export default function XhsDiscoverTab(props: {
 
   const handleSendComment = async () => {
     if (!commentNote) {
-      toast.warn('请先选定目标爆文笔记')
+      toast.warn(t('pubHub.disc.needTargetNote'))
       return
     }
     const txt = replyDraft.trim()
     if (!txt) {
-      toast.warn('请先输入或 AI 生成评论正文')
+      toast.warn(t('pubHub.disc.needReplyBody'))
       return
     }
     if (!activeAccount) {
-      toast.warn('协议发表评论需先前往「托管账号 → 小红书」绑定小红书账号')
+      toast.warn(t('pubHub.disc.needXhsAccount'))
       return
     }
     setSendBusy(true)
@@ -296,21 +320,21 @@ export default function XhsDiscoverTab(props: {
         45000,
       )
       if (r.ok) {
-        toast.success(r.detail || '协议评论发送成功')
-        const targetInfo = replyTargetId ? `回复 @${replyTargetName}` : '发表一级公开评论'
+        toast.success(r.detail || t('pubHub.disc.sendOk'))
+        const targetInfo = replyTargetId ? t('pubHub.disc.replyToUser', { name: replyTargetName }) : t('pubHub.disc.topCommentAction')
         setLastSentOk(true)
         setLastSentSummary(
-          `已通过账号「${activeAccount.label || activeAccount.account_id}」向《${commentNote.title || commentNote.note_id}》${targetInfo}：${txt.slice(0, 60)}${txt.length > 60 ? '…' : ''}`,
+          t('pubHub.disc.sentSummary', { acct: activeAccount.label || activeAccount.account_id, note: commentNote.title || commentNote.note_id, target: targetInfo, body: `${txt.slice(0, 60)}${txt.length > 60 ? '…' : ''}` }),
         )
         setReplyDraft('')
         setReplyTargetId('')
         setReplyTargetName('')
         void fetchComments(commentNote)
       } else {
-        toast.warn(r.detail || '评论未发送成功')
+        toast.warn(r.detail || t('pubHub.disc.sendNotOk'))
       }
     } catch (ex) {
-      setCommentsErr(toErr(ex, '协议发送评论失败'))
+      setCommentsErr(toErr(ex, t('pubHub.disc.sendFailed')))
     } finally {
       setSendBusy(false)
     }
@@ -323,55 +347,55 @@ export default function XhsDiscoverTab(props: {
     () => [
       {
         id: 'search',
-        title: '检索爆文或浏览频道',
-        desc: notes.length > 0 ? `已拉取 ${notes.length} 篇小红书笔记` : '关键词协议搜爆文或点击频道发现流',
+        title: t('pubHub.disc.step1Title'),
+        desc: notes.length > 0 ? t('pubHub.disc.step1DescDone', { n: notes.length }) : t('pubHub.disc.step1DescIdle'),
         done: notes.length > 0,
         unlocked: true,
-        badge: notes.length > 0 ? `${notes.length} 篇` : '待检索',
+        badge: notes.length > 0 ? t('pubHub.disc.notesCount', { n: notes.length }) : t('pubHub.disc.pendingSearch'),
       },
       {
         id: 'pick',
-        title: '筛选目标爆文',
+        title: t('pubHub.disc.step2Title'),
         desc: commentNote
-          ? `已选评论目标：${(commentNote.title || commentNote.note_id).slice(0, 14)}`
+          ? t('pubHub.disc.step2DescTarget', { title: (commentNote.title || commentNote.note_id).slice(0, 14) })
           : adoptedNoteId
-            ? '已送入笔记版式仿写'
-            : '挑选高赞爆文进行仿写或评论截流',
+            ? t('pubHub.disc.step2DescAdopted')
+            : t('pubHub.disc.step2DescIdle'),
         done: Boolean(commentNote || adoptedNoteId),
         unlocked: notes.length > 0,
-        lockReason: '请先在第 1 步通过关键词或频道拉取爆文列表',
-        badge: commentNote ? '已选目标' : adoptedNoteId ? '已仿写' : notes.length > 0 ? '待筛选' : '待前置',
+        lockReason: t('pubHub.disc.step1First'),
+        badge: commentNote ? t('pubHub.disc.badgeTarget') : adoptedNoteId ? t('pubHub.disc.badgeAdopted') : notes.length > 0 ? t('pubHub.disc.badgePick') : t('pubHub.wiz.pendingPrereq'),
       },
       {
         id: 'draft',
-        title: '采集评论与 AI 生成回复',
+        title: t('pubHub.disc.step3Title'),
         desc: hasDraft
-          ? `回复草稿已就绪 (${replyDraft.trim().length} 字)`
+          ? t('pubHub.disc.step3DescDraft', { n: replyDraft.trim().length })
           : commentNote
-            ? `已采集 ${comments.length} 条评论，起草回复`
-            : '拉取目标笔记评论区并 AI 起草高情商回复',
+            ? t('pubHub.disc.step3DescComments', { n: comments.length })
+            : t('pubHub.disc.step3DescIdle'),
         done: hasDraft,
         unlocked: Boolean(commentNote),
-        lockReason: '请先在第 2 步点击任意爆文的「💬 进入评论截流」选定目标笔记',
-        badge: hasDraft ? `${replyDraft.trim().length}字` : comments.length > 0 ? `${comments.length} 条` : '待起草',
+        lockReason: t('pubHub.disc.step2First'),
+        badge: hasDraft ? t('pubHub.cover.charsBadge', { n: replyDraft.trim().length }) : comments.length > 0 ? t('pubHub.disc.commentsCount', { n: comments.length }) : t('pubHub.disc.badgeDraft'),
       },
       {
         id: 'send',
-        title: '核验小红书账号并协议发评',
+        title: t('pubHub.disc.step4Title'),
         desc: lastSentOk
-          ? '协议评论已发送成功'
+          ? t('pubHub.disc.step4DescSent')
           : activeAccount
-            ? `将使用 ${activeAccount.label || activeAccount.account_id} 发送`
-            : '需先绑定小红书托管账号后发评',
+            ? t('pubHub.disc.step4DescAcct', { acct: activeAccount.label || activeAccount.account_id })
+            : t('pubHub.disc.step4DescNoAcct'),
         done: Boolean(lastSentOk),
         unlocked: Boolean((commentNote && hasDraft) || lastSentOk),
         lockReason: !commentNote
-          ? '请先在第 2 步选定目标爆文'
-          : '请先在第 3 步输入或 AI 生成评论回复内容',
-        badge: lastSentOk ? '已发送' : activeAccount ? '账号就绪' : '未绑号',
+          ? t('pubHub.disc.lockStep2')
+          : t('pubHub.disc.lockStep3'),
+        badge: lastSentOk ? t('pubHub.disc.badgeSent') : activeAccount ? t('pubHub.disc.badgeAcctReady') : t('pubHub.disc.badgeNoAcct'),
       },
     ],
-    [notes.length, commentNote, adoptedNoteId, hasDraft, replyDraft, comments.length, lastSentOk, activeAccount],
+    [notes.length, commentNote, adoptedNoteId, hasDraft, replyDraft, comments.length, lastSentOk, activeAccount, lang],
   )
 
   const activeIdx = Math.max(0, steps.findIndex((s) => s.id === step))
@@ -379,29 +403,29 @@ export default function XhsDiscoverTab(props: {
 
   const pendingHint =
     step === 'search'
-      ? '输入关键词点击「🔍 协议搜爆文」，或任选下方 11 个频道拉取热点爆文'
+      ? t('pubHub.disc.pendSearch')
       : step === 'pick'
-        ? '点击任意爆文卡片的「✨ 仿写」或「💬 进入评论截流」进入下一步'
+        ? t('pubHub.disc.pendPick')
         : step === 'draft'
           ? !commentNote
-            ? '请先返回第 2 步点击「💬 进入评论截流」选定目标爆文'
-            : '在上方起草回复正文，或点击评论旁的「✨ AI 写回复」生成草稿'
+            ? t('pubHub.disc.pendDraftNoNote')
+            : t('pubHub.disc.pendDraft')
           : !activeAccount
-            ? '请先前往「托管账号 → 小红书」绑定账号后再协议发评'
+            ? t('pubHub.disc.pendSendNoAcct')
             : !canSend
-              ? '请先补齐目标爆文与评论回复内容'
-              : '核对回复预览无误后，点击「🚀 协议发送评论」完成互动'
+              ? t('pubHub.disc.pendSendIncomplete')
+              : t('pubHub.disc.pendSendReady')
 
   const readyHint =
     step === 'search'
-      ? `已获取 ${notes.length} 篇小红书笔记，点击进入第 2 步筛选目标爆文`
+      ? t('pubHub.disc.readySearch', { n: notes.length })
       : step === 'pick'
         ? commentNote
-          ? '已选定评论截流目标，点击进入第 3 步采集评论与 AI 生成回复'
-          : '已送入仿写，如需评论截流请点击某篇笔记的「💬 进入评论截流」'
+          ? t('pubHub.disc.readyPickTarget')
+          : t('pubHub.disc.readyPickAdopted')
         : step === 'draft'
-          ? '回复草稿已就绪，点击进入第 4 步核验账号并协议发送'
-          : '评论已通过协议发送成功，可返回第 3 步继续回复或换一篇爆文'
+          ? t('pubHub.disc.readyDraft')
+          : t('pubHub.disc.readySent')
 
   const commentCoverUrl = commentNote ? safeHttpUrl(commentNote.cover) : ''
   const commentLinkUrl = commentNote ? safeHttpUrl(commentNote.url) : ''
@@ -409,7 +433,7 @@ export default function XhsDiscoverTab(props: {
   return (
     <Stack gap={14}>
       <StepWizardBar
-        title="小红书爆文发现与评论截流向导"
+        title={t('pubHub.disc.wizTitle')}
         steps={steps}
         activeId={step}
         onChange={setStep}
@@ -421,13 +445,13 @@ export default function XhsDiscoverTab(props: {
       <StepStageBanner
         stepNumber={activeIdx + 1}
         title={curStep.title}
-        subtitle={STEP_SUBTITLES[step]}
+        subtitle={getStepSubtitle(step)}
         actions={
           <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
             <Badge tone={activeAccount ? 'ok' : 'warn'}>
               {activeAccount
-                ? `📕 小红书账号：${activeAccount.label || activeAccount.account_id}`
-                : '⚠️ 未绑定小红书账号'}
+                ? t('pubHub.disc.xhsAcctBadge', { acct: activeAccount.label || activeAccount.account_id })
+                : t('pubHub.disc.noXhsAcctBadge')}
             </Badge>
             {!activeAccount && (
               <Button
@@ -435,7 +459,7 @@ export default function XhsDiscoverTab(props: {
                 kind="primary"
                 onClick={() => navigate('/user/accounts/xiaohongshu')}
               >
-                去绑定账号 →
+                {t('pubHub.disc.goBindAcct')}
               </Button>
             )}
           </div>
@@ -447,14 +471,14 @@ export default function XhsDiscoverTab(props: {
       {/* 第 1 步：检索爆文或浏览频道 */}
       {step === 'search' && (
         <Card
-          title="🔥 协议爆文搜索 & 频道热点雷达（XYS_ + mnsv2 实时协议）"
-          subtitle="直接通过签名协议搜索小红书高赞爆文或抓取 11 个频道热门发现流，拉取后自动进入第 2 步筛选"
+          title={t('pubHub.disc.searchCardTitle')}
+          subtitle={t('pubHub.disc.searchCardSub')}
           actions={
             <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
               <Badge tone={activeAccount ? 'ok' : 'warn'}>
                 {activeAccount
-                  ? `已绑号 · ${activeAccount.label || activeAccount.account_id}`
-                  : '未绑号（部分搜索/发评受限）'}
+                  ? t('pubHub.disc.boundBadge', { acct: activeAccount.label || activeAccount.account_id })
+                  : t('pubHub.disc.unboundLimited')}
               </Badge>
               {!activeAccount && (
                 <Button
@@ -462,7 +486,7 @@ export default function XhsDiscoverTab(props: {
                   kind="ghost"
                   onClick={() => navigate('/user/accounts/xiaohongshu')}
                 >
-                  绑定小红书账号 →
+                  {t('pubHub.disc.bindXhsBtn')}
                 </Button>
               )}
             </div>
@@ -475,33 +499,33 @@ export default function XhsDiscoverTab(props: {
                   <Input
                     value={keyword}
                     onChange={setKeyword}
-                    placeholder="输入关键词搜小红书爆文，如：出租屋改造 / AI 提效 / 减脂餐"
+                    placeholder={t('pubHub.disc.searchPh')}
                     disabled={busy}
                   />
                 </div>
                 <div style={{ width: 170 }}>
-                  <Select value={sort} onChange={setSort} options={SORT_OPTIONS} disabled={busy} />
+                  <Select value={sort} onChange={setSort} options={sortOptions} disabled={busy} />
                 </div>
                 <div style={{ width: 130 }}>
-                  <Select value={noteType} onChange={setNoteType} options={TYPE_OPTIONS} disabled={busy} />
+                  <Select value={noteType} onChange={setNoteType} options={typeOptions} disabled={busy} />
                 </div>
                 <Button type="submit" size="sm" kind="primary" busy={busy} disabled={!keyword.trim()}>
-                  🔍 协议搜爆文
+                  {t('pubHub.disc.searchBtn')}
                 </Button>
               </div>
             </form>
 
             <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
-              <span className="muted" style={{ fontSize: 12 }}>频道热点发现（11 个频道）：</span>
-              {CATEGORIES.map((cat) => (
+              <span className="muted" style={{ fontSize: 12 }}>{t('pubHub.disc.channelLabel')}</span>
+              {categories.map((cat) => (
                 <Button
-                  key={cat}
+                  key={cat.value}
                   size="sm"
-                  kind={category === cat && listLabel.includes(cat) ? 'primary' : 'ghost'}
-                  busy={feedBusy && category === cat}
-                  onClick={() => void handleLoadFeed(cat)}
+                  kind={category === cat.value && listLabel.includes(cat.label) ? 'primary' : 'ghost'}
+                  busy={feedBusy && category === cat.value}
+                  onClick={() => void handleLoadFeed(cat.value)}
                 >
-                  {cat}
+                  {cat.label}
                 </Button>
               ))}
             </div>
@@ -521,10 +545,10 @@ export default function XhsDiscoverTab(props: {
                 }}
               >
                 <span>
-                  ✓ 已就绪：<strong>{listLabel || '爆文列表'}</strong>（共 {notes.length} 篇笔记）
+                  {t('pubHub.disc.readyPrefix')}<strong>{listLabel || t('pubHub.disc.viralList')}</strong>{t('pubHub.disc.notesTotalSuffix', { n: notes.length })}
                 </span>
                 <Button size="sm" kind="primary" onClick={() => setStep('pick')}>
-                  进入第 2 步筛选目标爆文 →
+                  {t('pubHub.disc.goStep2Btn')}
                 </Button>
               </div>
             )}
@@ -549,26 +573,26 @@ export default function XhsDiscoverTab(props: {
                 fontSize: 12.5,
               }}
             >
-              <span>⚠️ 前置提醒：尚未检索爆文或拉取频道热点列表，请先在第 1 步获取笔记。</span>
+              <span>{t('pubHub.disc.warnNoNotes')}</span>
               <Button size="sm" kind="primary" onClick={() => setStep('search')}>
-                前往第 1 步检索爆文 →
+                {t('pubHub.disc.goStep1Search')}
               </Button>
             </div>
           )}
 
           <Card
-            title={listLabel ? `${listLabel}（共 ${notes.length} 篇）` : '爆文与热点列表'}
-            subtitle="点击「✨ 仿写」立即送入笔记版式拆解；点击「💬 进入评论截流」采集评论区并推进到第 3 步"
+            title={listLabel ? t('pubHub.disc.listTitleCount', { label: listLabel, n: notes.length }) : t('pubHub.disc.listDefaultTitle')}
+            subtitle={t('pubHub.disc.listSub')}
             actions={
               <Button size="sm" kind="ghost" onClick={() => setStep('search')}>
-                ↻ 换关键词 / 频道重搜
+                {t('pubHub.disc.reSearchBtn')}
               </Button>
             }
           >
             {notes.length === 0 ? (
               <Empty
-                label="暂无爆文结果，请先返回第 1 步输入关键词搜索或点击频道拉取热门笔记"
-                hint="提示：绑定已登录的小红书账号后，站内关键词搜索命中率更高且可直接使用协议评论互动。"
+                label={t('pubHub.disc.emptyNotes')}
+                hint={t('pubHub.disc.emptyNotesHint')}
               />
             ) : (
               <div
@@ -601,12 +625,12 @@ export default function XhsDiscoverTab(props: {
                         {coverUrl ? (
                           <img
                             src={coverUrl}
-                            alt={n.title || '封面'}
+                            alt={n.title || t('pubHub.disc.coverAlt')}
                             referrerPolicy="no-referrer"
                             style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                           />
                         ) : (
-                          <div className="muted" style={{ padding: 20, textAlign: 'center', fontSize: 12 }}>无封面</div>
+                          <div className="muted" style={{ padding: 20, textAlign: 'center', fontSize: 12 }}>{t('pubHub.disc.noCover')}</div>
                         )}
                         {(isSelectedComment || isAdopted) && (
                           <span
@@ -622,7 +646,7 @@ export default function XhsDiscoverTab(props: {
                               borderRadius: 999,
                             }}
                           >
-                            {isSelectedComment ? '已选评论目标' : '已送入仿写'}
+                            {isSelectedComment ? t('pubHub.disc.tagSelected') : t('pubHub.disc.tagAdopted')}
                           </span>
                         )}
                         <span
@@ -645,18 +669,18 @@ export default function XhsDiscoverTab(props: {
                           className="clamp-2"
                           style={{ fontSize: 13, fontWeight: 600, lineHeight: 1.4, minHeight: 36 }}
                         >
-                          {n.title || '（无标题笔记）'}
+                          {n.title || t('pubHub.disc.untitledNote')}
                         </div>
                         <div className="hstack" style={{ justifyContent: 'space-between', fontSize: 11.5 }}>
-                          <span className="muted clamp-1">{n.author?.name || '小红书博主'}</span>
-                          <Badge tone="neutral">{n.type === 'video' ? '视频' : '图文'}</Badge>
+                          <span className="muted clamp-1">{n.author?.name || t('pubHub.disc.xhsCreator')}</span>
+                          <Badge tone="neutral">{n.type === 'video' ? t('pubHub.disc.typeVideoShort') : t('pubHub.disc.typeImageShort')}</Badge>
                         </div>
                         <div className="hstack" style={{ gap: 6, marginTop: 'auto', paddingTop: 6, flexWrap: 'wrap' }}>
                           <Button size="sm" kind="primary" onClick={() => handleAdopt(n)}>
-                            ✨ 仿写
+                            {t('pubHub.disc.adoptBtn')}
                           </Button>
                           <Button size="sm" onClick={() => void openComments(n)}>
-                            💬 进入评论截流
+                            {t('pubHub.disc.engageBtn')}
                           </Button>
                           {linkUrl && (
                             <a
@@ -665,7 +689,7 @@ export default function XhsDiscoverTab(props: {
                               rel="noopener noreferrer"
                               className="btn btn-ghost btn-sm"
                             >
-                              原帖 ↗
+                              {t('pubHub.disc.origPost')}
                             </a>
                           )}
                         </div>
@@ -696,15 +720,15 @@ export default function XhsDiscoverTab(props: {
                 fontSize: 12.5,
               }}
             >
-              <span>⚠️ 前置提醒：尚未选定要截流互动的目标爆文，请先选定一篇小红书笔记。</span>
+              <span>{t('pubHub.disc.warnNoTarget')}</span>
               <div className="hstack" style={{ gap: 6 }}>
                 {notes.length === 0 && (
                   <Button size="sm" kind="ghost" onClick={() => setStep('search')}>
-                    去第 1 步检索爆文
+                    {t('pubHub.disc.goStep1Short')}
                   </Button>
                 )}
                 <Button size="sm" kind="primary" onClick={() => setStep(notes.length > 0 ? 'pick' : 'search')}>
-                  {notes.length > 0 ? '去第 2 步筛选爆文 →' : '先去检索爆文 →'}
+                  {notes.length > 0 ? t('pubHub.disc.goStep2Pick') : t('pubHub.disc.goSearchFirst')}
                 </Button>
               </div>
             </div>
@@ -730,7 +754,7 @@ export default function XhsDiscoverTab(props: {
                 {commentCoverUrl && (
                   <img
                     src={commentCoverUrl}
-                    alt={commentNote.title || '封面'}
+                    alt={commentNote.title || t('pubHub.disc.coverAlt')}
                     referrerPolicy="no-referrer"
                     style={{
                       width: 44,
@@ -744,10 +768,10 @@ export default function XhsDiscoverTab(props: {
                 )}
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--fg)' }} className="clamp-1">
-                    {commentNote.title || '（无标题笔记）'}
+                    {commentNote.title || t('pubHub.disc.untitledNote')}
                   </div>
                   <div className="hstack muted" style={{ gap: 8, fontSize: 12, flexWrap: 'wrap', marginTop: 3 }}>
-                    <span>博主：{commentNote.author?.name || '小红书博主'}</span>
+                    <span>{t('pubHub.disc.creatorLabel')}{commentNote.author?.name || t('pubHub.disc.xhsCreator')}</span>
                     <span>❤️ {commentNote.liked_count || '0'}</span>
                     <Mono>{commentNote.note_id}</Mono>
                   </div>
@@ -755,10 +779,10 @@ export default function XhsDiscoverTab(props: {
               </div>
               <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
                 <Button size="sm" kind="ghost" busy={commentsBusy} onClick={() => void fetchComments(commentNote)}>
-                  ↻ 刷新评论区
+                  {t('pubHub.disc.refreshComments')}
                 </Button>
                 <Button size="sm" kind="ghost" onClick={() => setStep('pick')}>
-                  更换目标爆文
+                  {t('pubHub.disc.changeTarget')}
                 </Button>
                 {commentLinkUrl && (
                   <a
@@ -767,7 +791,7 @@ export default function XhsDiscoverTab(props: {
                     rel="noopener noreferrer"
                     className="btn btn-ghost btn-sm"
                   >
-                    原帖 ↗
+                    {t('pubHub.disc.origPost')}
                   </a>
                 )}
               </div>
@@ -776,16 +800,16 @@ export default function XhsDiscoverTab(props: {
 
           {/* 回复草稿起草区 */}
           <Card
-            title="✍️ 回复草稿与 AI 高情商生成"
-            subtitle="可直接让 AI 针对爆文主题或某条精准评论生成拟人回复，完成后前往第 4 步核验发评"
+            title={t('pubHub.disc.draftCardTitle')}
+            subtitle={t('pubHub.disc.draftCardSub')}
           >
             <Stack gap={10}>
               <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, fontSize: 12.5 }}>
                 <span>
                   {replyTargetId ? (
-                    <>当前回复对象：<strong>@{replyTargetName}</strong>（子评论回复）</>
+                    <>{t('pubHub.disc.replyingPrefix')}<strong>@{replyTargetName}</strong>{t('pubHub.disc.subReplySuffix')}</>
                   ) : (
-                    <>当前发表模式：<strong>一级公开评论</strong></>
+                    <>{t('pubHub.disc.postModePrefix')}<strong>{t('pubHub.disc.topComment')}</strong></>
                   )}
                 </span>
                 {replyTargetId && (
@@ -797,7 +821,7 @@ export default function XhsDiscoverTab(props: {
                       setReplyTargetName('')
                     }}
                   >
-                    改为一级评论
+                    {t('pubHub.disc.switchToTop')}
                   </Button>
                 )}
               </div>
@@ -809,22 +833,22 @@ export default function XhsDiscoverTab(props: {
                   setReplyDraft(v)
                   setLastSentOk(false)
                 }}
-                placeholder="输入评论/回复内容，或点击下方任意评论旁的「✨ AI 写回复」..."
+                placeholder={t('pubHub.disc.replyPh')}
                 disabled={sendBusy}
               />
 
               <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  当前字数：{replyDraft.trim().length} 字
+                  {t('pubHub.disc.charCount', { n: replyDraft.trim().length })}
                 </span>
                 <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                   <Button
                     size="sm"
                     busy={replyAiBusy}
                     disabled={!commentNote}
-                    onClick={() => void handleAiDraftReply(commentNote?.title || '好实用的分享')}
+                    onClick={() => void handleAiDraftReply(commentNote?.title || t('pubHub.disc.greatShare'))}
                   >
-                    ✨ AI 生成评论
+                    {t('pubHub.disc.aiGenComment')}
                   </Button>
                   <Button
                     size="sm"
@@ -832,7 +856,7 @@ export default function XhsDiscoverTab(props: {
                     disabled={!commentNote || !hasDraft}
                     onClick={() => setStep('send')}
                   >
-                    前往第 4 步核验发评 →
+                    {t('pubHub.disc.goStep4Btn')}
                   </Button>
                 </div>
               </div>
@@ -841,15 +865,15 @@ export default function XhsDiscoverTab(props: {
 
           {/* 采集到的评论列表 */}
           <Card
-            title={`💬 已采集评论区（${comments.length} 条）`}
-            subtitle="点击任意评论的「✨ AI 写回复」可自动定位目标评论并生成贴合语境的回复草稿"
+            title={t('pubHub.disc.commentsTitle', { n: comments.length })}
+            subtitle={t('pubHub.disc.commentsSub')}
           >
             {commentsBusy ? (
-              <div className="muted" style={{ textAlign: 'center', padding: 20 }}>正在协议拉取评论区…</div>
+              <div className="muted" style={{ textAlign: 'center', padding: 20 }}>{t('pubHub.disc.fetchingComments')}</div>
             ) : comments.length === 0 ? (
               <Empty
-                label={commentNote ? '暂无评论或需登录账号后拉取' : '请先选定目标爆文后采集评论区'}
-                hint="绑定已登录的小红书账号后可采集完整评论与子回复。"
+                label={commentNote ? t('pubHub.disc.noComments') : t('pubHub.disc.pickNoteFirstComments')}
+                hint={t('pubHub.disc.commentsLoginHint')}
               />
             ) : (
               <div style={{ maxHeight: 380, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -870,8 +894,8 @@ export default function XhsDiscoverTab(props: {
                     >
                       <div className="hstack" style={{ justifyContent: 'space-between', fontSize: 12 }}>
                         <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
-                          <strong>{c.nickname || '网友'}</strong>
-                          {isPicked && <Badge tone="info">当前回复目标</Badge>}
+                          <strong>{c.nickname || t('pubHub.disc.netizen')}</strong>
+                          {isPicked && <Badge tone="info">{t('pubHub.disc.currentTargetBadge')}</Badge>}
                           {c.ip_location && <span className="muted">· {c.ip_location}</span>}
                           <span className="muted">♡ {c.like_count}</span>
                         </div>
@@ -885,17 +909,17 @@ export default function XhsDiscoverTab(props: {
                           busy={replyAiBusy && replyTargetId === c.id}
                           onClick={() => void handleAiDraftReply(c.content, c.id, c.nickname)}
                         >
-                          ✨ AI 写回复
+                          {t('pubHub.disc.aiWriteReply')}
                         </Button>
                         <Button
                           size="sm"
                           kind="ghost"
                           onClick={() => {
                             setReplyTargetId(c.id)
-                            setReplyTargetName(c.nickname || '网友')
+                            setReplyTargetName(c.nickname || t('pubHub.disc.netizen'))
                           }}
                         >
-                          选为回复目标
+                          {t('pubHub.disc.pickAsTarget')}
                         </Button>
                         <Mono>{c.id.slice(0, 8)}</Mono>
                       </div>
@@ -926,24 +950,17 @@ export default function XhsDiscoverTab(props: {
               }}
             >
               <span>
-                ⚠️ 协议发评前尚缺少前置项：
-                {[
-                  !commentNote ? '未选定目标爆文' : '',
-                  !hasDraft && !lastSentOk ? '尚未起草评论回复内容' : '',
-                ]
-                  .filter(Boolean)
-                  .join('、')}
-                。
+                {t('pubHub.disc.missingBeforeSend', { items: [!commentNote ? t('pubHub.disc.missingTarget') : '', !hasDraft && !lastSentOk ? t('pubHub.disc.missingDraft') : ''].filter(Boolean).join(', ') })}
               </span>
               <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
                 {!commentNote && (
                   <Button size="sm" kind="ghost" onClick={() => setStep(notes.length > 0 ? 'pick' : 'search')}>
-                    {notes.length > 0 ? '去第 2 步选爆文' : '去第 1 步搜爆文'}
+                    {notes.length > 0 ? t('pubHub.disc.goStep2Short') : t('pubHub.disc.goStep1Short2')}
                   </Button>
                 )}
                 {commentNote && !hasDraft && !lastSentOk && (
                   <Button size="sm" kind="primary" onClick={() => setStep('draft')}>
-                    去第 3 步起草回复 →
+                    {t('pubHub.disc.goStep3Draft')}
                   </Button>
                 )}
               </div>
@@ -954,8 +971,8 @@ export default function XhsDiscoverTab(props: {
 
           {/* 账号核验卡 */}
           <Card
-            title="🔐 小红书托管账号核验"
-            subtitle="协议发送评论需要已绑定的小红书登录态 Cookie；未绑定时点击右侧一键前往绑定"
+            title={t('pubHub.disc.verifyCardTitle')}
+            subtitle={t('pubHub.disc.verifyCardSub')}
           >
             {activeAccount ? (
               <div
@@ -972,12 +989,12 @@ export default function XhsDiscoverTab(props: {
                 }}
               >
                 <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
-                  <Badge tone="ok">✓ 账号已就绪</Badge>
+                  <Badge tone="ok">{t('pubHub.gen.acctReadyBadge')}</Badge>
                   <strong>{activeAccount.label || activeAccount.account_id}</strong>
                   <Mono>{activeAccount.account_id}</Mono>
                 </div>
                 <Button size="sm" kind="ghost" onClick={() => navigate('/user/accounts/xiaohongshu')}>
-                  管理 / 切换小红书账号 →
+                  {t('pubHub.disc.manageXhsAcct')}
                 </Button>
               </div>
             ) : (
@@ -994,13 +1011,13 @@ export default function XhsDiscoverTab(props: {
                   fontSize: 13,
                 }}
               >
-                <span>⚠️ 当前未绑定小红书托管账号，无法通过协议发表评论，请先完成账号绑定。</span>
+                <span>{t('pubHub.disc.noAcctWarn')}</span>
                 <Button
                   size="sm"
                   kind="primary"
                   onClick={() => navigate('/user/accounts/xiaohongshu')}
                 >
-                  前往绑定小红书账号 →
+                  {t('pubHub.disc.goBindXhs')}
                 </Button>
               </div>
             )}
@@ -1008,8 +1025,8 @@ export default function XhsDiscoverTab(props: {
 
           {/* 回复内容核对与协议发评 */}
           <Card
-            title="🚀 预览回复正文并协议发评"
-            subtitle="确认目标笔记、回复对象与文案无误后，调用 POST /api/platforms/xiaohongshu/protocol/comment 直发"
+            title={t('pubHub.disc.previewCardTitle')}
+            subtitle={t('pubHub.disc.previewCardSub')}
           >
             <Stack gap={12}>
               <div
@@ -1026,15 +1043,15 @@ export default function XhsDiscoverTab(props: {
               >
                 <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
                   <span>
-                    <span className="muted">目标爆文：</span>
-                    <strong>{commentNote ? (commentNote.title || commentNote.note_id) : '（未选定）'}</strong>
+                    <span className="muted">{t('pubHub.disc.targetNoteRow')}</span>
+                    <strong>{commentNote ? (commentNote.title || commentNote.note_id) : t('pubHub.disc.notSelected')}</strong>
                   </span>
                   {commentNote && <Mono>{commentNote.note_id}</Mono>}
                 </div>
                 <div>
-                  <span className="muted">发送类型：</span>
+                  <span className="muted">{t('pubHub.disc.sendTypeRow')}</span>
                   <Badge tone="info">
-                    {replyTargetId ? `回复 @${replyTargetName}` : '一级公开评论'}
+                    {replyTargetId ? t('pubHub.disc.replyToUser', { name: replyTargetName }) : t('pubHub.disc.topComment')}
                   </Badge>
                 </div>
                 <div
@@ -1048,13 +1065,13 @@ export default function XhsDiscoverTab(props: {
                     color: hasDraft ? 'var(--fg)' : 'var(--fg3)',
                   }}
                 >
-                  {hasDraft ? replyDraft : '（尚未填写评论正文，请返回第 3 步输入或使用 AI 生成）'}
+                  {hasDraft ? replyDraft : t('pubHub.disc.emptyDraftPreview')}
                 </div>
               </div>
 
               <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                 <Button size="sm" kind="ghost" onClick={() => setStep('draft')}>
-                  ← 返回第 3 步修改回复
+                  {t('pubHub.disc.backStep3Edit')}
                 </Button>
                 <Button
                   size="sm"
@@ -1063,7 +1080,7 @@ export default function XhsDiscoverTab(props: {
                   disabled={!canSend}
                   onClick={() => void handleSendComment()}
                 >
-                  🚀 协议发送评论
+                  {t('pubHub.disc.sendCommentBtn')}
                 </Button>
               </div>
 
@@ -1080,7 +1097,7 @@ export default function XhsDiscoverTab(props: {
                   }}
                 >
                   <div style={{ color: '#059669', fontSize: 13, fontWeight: 600 }}>
-                    ✓ 协议评论已发送成功
+                    {t('pubHub.disc.sentBanner')}
                   </div>
                   {lastSentSummary && (
                     <div style={{ fontSize: 12.5, color: 'var(--fg2)', lineHeight: 1.5 }}>
@@ -1089,10 +1106,10 @@ export default function XhsDiscoverTab(props: {
                   )}
                   <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                     <Button size="sm" kind="ghost" onClick={() => setStep('draft')}>
-                      返回第 3 步继续回复其他评论
+                      {t('pubHub.disc.backStep3More')}
                     </Button>
                     <Button size="sm" kind="ghost" onClick={() => setStep('pick')}>
-                      返回第 2 步切换目标爆文
+                      {t('pubHub.disc.backStep2Switch')}
                     </Button>
                   </div>
                 </div>
@@ -1113,7 +1130,7 @@ export default function XhsDiscoverTab(props: {
         finishAction={
           lastSentOk ? (
             <Button size="sm" kind="ghost" onClick={() => setStep('pick')}>
-              ↻ 挑选下一篇爆文
+              {t('pubHub.disc.pickNextBtn')}
             </Button>
           ) : undefined
         }

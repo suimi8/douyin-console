@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, api, useAction } from '../api'
-import { t } from '../i18n'
+import { t, useLang } from '../i18n'
 import {
   StepStageBanner,
   StepWizardBar,
@@ -84,13 +84,13 @@ const STATUS_TONE: Record<string, 'ok' | 'warn' | 'bad' | 'info' | 'neutral'> = 
   error: 'bad',
 }
 
-const STATUS_LABEL: Record<string, string> = {
-  starting: '启动中',
-  new: '等待扫码',
-  scanned: '已扫码, 请在手机上确认',
-  confirmed: '登录成功',
-  expired: '二维码已过期',
-  error: '失败',
+const STATUS_LABEL_KEY: Record<string, string> = {
+  starting: 'acctOps.qr.stStarting',
+  new: 'acctOps.qr.stNew',
+  scanned: 'acctOps.qr.stScanned',
+  confirmed: 'acctOps.qr.stConfirmed',
+  expired: 'acctOps.qr.stExpired',
+  error: 'acctOps.qr.stError',
 }
 
 /** 连续多少次轮询失败就判定"后端没有这个接口"并停掉 */
@@ -101,6 +101,7 @@ export default function QrLogin(props: {
   /** 撞 2046 (风控二次验证) 时, 引导用户切到交互式登录通道 */
   onNeedVerify?: () => void
 }) {
+  const lang = useLang()
   const [key, setKey] = useState('')
   const [snap, setSnap] = useState<QRSnapshot | null>(null)
   const [mode, setMode] = useState<'browser' | 'backend'>('browser')
@@ -165,9 +166,9 @@ export default function QrLogin(props: {
       const n = pollFails.current + 1
       pollFails.current = n
       setPollErr(
-        new ApiError(0, '后端 12 秒没返回扫码进度', [
-          '若连续多次出现: 关掉所有 console.desktop 窗口, 只留一个再重启',
-          '偶发一次通常是后端抽风 —— 轮询会继续, 一般下个周期就正常',
+        new ApiError(0, t('acctOps.qr.timeoutTitle'), [
+          t('acctOps.qr.timeoutHint1'),
+          t('acctOps.qr.timeoutHint2'),
         ]),
       )
       if (n >= POLL_FAIL_MAX) stopPoll()
@@ -311,69 +312,69 @@ export default function QrLogin(props: {
     () => [
       {
         id: 'channel',
-        title: '选择扫码通道与备注',
-        desc: mode === 'browser' ? '浏览器通道（推荐）' : '纯后端通道（易遇 4031）',
+        title: t('acctOps.qr.step1Title'),
+        desc: mode === 'browser' ? t('acctOps.qr.step1DescBrowser') : t('acctOps.qr.step1DescBackend'),
         done: Boolean(mode),
-        badge: mode === 'browser' ? '浏览器' : '后端',
+        badge: mode === 'browser' ? t('acctOps.qr.badgeBrowser') : t('acctOps.qr.badgeDirect'),
       },
       {
         id: 'qrcode',
-        title: '生成登录二维码',
-        desc: qrReady ? '二维码已生成，等待 APP 扫码' : '调用 /api/auth/qr/start 生成二维码',
+        title: t('acctOps.qr.step2Title'),
+        desc: qrReady ? t('acctOps.qr.step2DescReady') : t('acctOps.qr.step2DescIdle'),
         done: qrReady,
         badge: qrReady
-          ? (snap?.expire_at && !finished ? fmtCountdown(snap.expire_at) : '已生成')
+          ? (snap?.expire_at && !finished ? fmtCountdown(snap.expire_at) : t('acctOps.qr.badgeGenerated'))
           : start.busy
-            ? '生成中'
-            : '待生成',
+            ? t('acctOps.qr.badgeGenerating')
+            : t('acctOps.qr.badgePendingGen'),
       },
       {
         id: 'scan',
-        title: '抖音 APP 扫码确认',
-        desc: isConfirmed ? '手机端已确认登录' : '打开抖音 APP 扫一扫并点击确认',
+        title: t('acctOps.qr.step3Title'),
+        desc: isConfirmed ? t('acctOps.qr.step3DescDone') : t('acctOps.qr.step3DescIdle'),
         done: isConfirmed,
         unlocked: scanUnlocked,
-        lockReason: '请先在第 2 步生成登录二维码后再进行扫码确认',
+        lockReason: t('acctOps.qr.step3Lock'),
         badge: isConfirmed
-          ? '已确认'
+          ? t('acctOps.qr.badgeConfirmed')
           : snap?.status === 'scanned'
-            ? '待确认'
+            ? t('acctOps.qr.badgeConfirming')
             : snap?.error_code
-              ? `码 ${snap.error_code}`
+              ? t('acctOps.qr.badgeErrCode', { code: snap.error_code })
               : key
-                ? '等待扫码'
-                : '未开始',
+                ? t('acctOps.qr.stNew')
+                : t('acctOps.qr.badgeNotStarted'),
       },
       {
         id: 'done',
-        title: '入库核验完成',
-        desc: doneCompleted ? 'Cookie 已加密写入托管账号池' : '核验账号 UID 与入库结果',
+        title: t('acctOps.qr.step4Title'),
+        desc: doneCompleted ? t('acctOps.qr.step4DescDone') : t('acctOps.qr.step4DescIdle'),
         done: doneCompleted,
         unlocked: isConfirmed,
-        lockReason: '请先在抖音 APP 完成扫码并确认登录',
-        badge: doneCompleted ? `${snap?.cookie_count ?? 0} Cookie` : '待完成',
+        lockReason: t('acctOps.qr.step4Lock'),
+        badge: doneCompleted ? `${snap?.cookie_count ?? 0} Cookie` : t('acctOps.qr.badgePendingDone'),
       },
     ],
-    [mode, qrReady, snap, finished, start.busy, isConfirmed, scanUnlocked, key, doneCompleted],
+    [mode, qrReady, snap, finished, start.busy, isConfirmed, scanUnlocked, key, doneCompleted, lang],
   )
 
   const renderStatusStrip = () => (
     <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
       <Badge tone={STATUS_TONE[snap?.status ?? 'starting'] ?? 'neutral'}>
-        {STATUS_LABEL[snap?.status ?? 'starting'] ?? snap?.status}
+        {STATUS_LABEL_KEY[snap?.status ?? 'starting'] ? t(STATUS_LABEL_KEY[snap?.status ?? 'starting']) : snap?.status}
       </Badge>
       {snap?.message && <span className="muted hint">{snap.message}</span>}
       {snap?.expire_at && !finished && (
-        <Badge tone="neutral">剩余 {fmtCountdown(snap.expire_at)}</Badge>
+        <Badge tone="neutral">{t('acctOps.qr.remaining', { time: fmtCountdown(snap.expire_at) })}</Badge>
       )}
       {(snap?.risk_hits ?? 0) > 0 && !finished && (
-        <Badge tone="warn">风控重试 {snap?.risk_hits} 次</Badge>
+        <Badge tone="warn">{t('acctOps.qr.riskRetries', { n: snap?.risk_hits ?? 0 })}</Badge>
       )}
-      {snap?.scan_device && <Badge tone="warn">扫码设备: {snap.scan_device}</Badge>}
+      {snap?.scan_device && <Badge tone="warn">{t('acctOps.qr.scanDevice', { device: snap.scan_device })}</Badge>}
       {snap?.status === 'confirmed' && snap.cookie_count ? (
         <Badge tone="ok">
-          已导入账号 · {snap.cookie_count} 条 cookie
-          {snap.updated ? '（更新已有）' : ''}
+          {t('acctOps.qr.importedSummary', { n: snap.cookie_count ?? 0 })}
+          {snap.updated ? t('acctOps.qr.updatedExisting') : ''}
         </Badge>
       ) : null}
       {/* 「等你确认但一直不来」—— 这是最容易被误判成"没反应"的症状 */}
@@ -388,44 +389,38 @@ export default function QrLogin(props: {
       <div className="errbox" role="alert">
         <div className="errbox-hd">
           <strong>
-            轮询失败 (HTTP {pollErr.status}) —— 已停止等待
+            {t('acctOps.qr.pollFailedTitle')}
           </strong>
         </div>
         <div>{pollErr.message}</div>
         <div style={{ marginTop: 6 }}>
-          这个接口是本次新增的。**后端进程必须重启**才会加载它:
-          关闭正在跑的窗口/终端, 重新执行{' '}
-          <Mono>venv\Scripts\python -m console.desktop</Mono>。
-        </div>
-        <div className="muted hint" style={{ marginTop: 4 }}>
-          如果你是直接跑旧的服务没停 —— 旧进程里没有{' '}
-          <Mono>/api/auth/qr/*</Mono> 路由, 现象就是「点生成后一直转圈」。
+          {t('acctOps.qr.pollFailedDesc')}
         </div>
       </div>
     ) : null
 
   const pendingHint =
     step === 'channel'
-      ? '选择扫码通道与可选账号备注后进入下一步'
+      ? t('acctOps.qr.guideStep1')
       : step === 'qrcode'
-        ? (key ? '正在获取登录二维码，请稍候…' : '点击「生成登录二维码」获取扫码图像')
+        ? (key ? t('acctOps.qr.guideStep2Loading') : t('acctOps.qr.guideStep2Idle'))
         : step === 'scan'
-          ? (scanUnlocked ? '请使用抖音 APP 扫描二维码并在手机端点击确认登录' : '请先返回第 2 步生成登录二维码')
-          : '等待手机端扫码确认并自动入库'
+          ? (scanUnlocked ? t('acctOps.qr.guideStep3Ready') : t('acctOps.qr.guideStep3NeedQr'))
+          : t('acctOps.qr.guideStep4Wait')
 
   const readyHint =
     step === 'channel'
-      ? `已选「${mode === 'browser' ? t('qr.browser') : t('qr.backend')}」，可进入第 2 步生成二维码`
+      ? t('acctOps.qr.readyStep1', { channel: mode === 'browser' ? t('qr.browser') : t('qr.backend') })
       : step === 'qrcode'
-        ? '二维码已就绪，可前往第 3 步使用抖音 APP 扫码确认'
+        ? t('acctOps.qr.readyStep2')
         : step === 'scan'
-          ? '抖音 APP 已确认登录，可查看第 4 步入库核验结果'
-          : '账号凭据已安全入库，可点击完成或继续扫码新增'
+          ? t('acctOps.qr.readyStep3')
+          : t('acctOps.qr.readyStep4')
 
   return (
     <Card
       title={t('qr.title')}
-      subtitle="POST /api/auth/qr/start · 抖音 APP 扫二维码"
+      subtitle={t('acctOps.qr.cardSubtitle')}
       actions={
         key ? (
           <Button
@@ -433,7 +428,7 @@ export default function QrLogin(props: {
             kind="ghost"
             onClick={() => handleCloseSession('channel', false)}
           >
-            关闭
+            {t('acctOps.qr.closeBtn')}
           </Button>
         ) : null
       }
@@ -445,7 +440,7 @@ export default function QrLogin(props: {
 
         <StepWizardBar
           flowKey={FLOW_KEY}
-          title="抖音扫码登录 · 4 步向导"
+          title={t('acctOps.qr.wizardTitle')}
           compact
           steps={wizardSteps}
           activeId={step}
@@ -457,8 +452,8 @@ export default function QrLogin(props: {
           <div className="wiz-panel-stage">
             <StepStageBanner
               stepNumber={1}
-              title="选择扫码通道与备注"
-              subtitle="推荐默认「浏览器通道」（真实 TLS + 页面 jssdk 加签），并可预先填写托管账号备注名"
+              title={t('acctOps.qr.step1Title')}
+              subtitle={t('acctOps.qr.step1Sub')}
               actions={
                 key ? (
                   <Button
@@ -466,7 +461,7 @@ export default function QrLogin(props: {
                     kind="ghost"
                     onClick={() => setStep(isConfirmed ? 'done' : qr ? 'scan' : 'qrcode')}
                   >
-                    返回当前扫码会话 →
+                    {t('acctOps.qr.returnSession')}
                   </Button>
                 ) : undefined
               }
@@ -528,17 +523,10 @@ export default function QrLogin(props: {
                   <strong>{t('qr.backendWarnTitle')}</strong>
                 </div>
                 <div style={{ marginBottom: 8 }}>
-                  实测（2026-10-18）：<Mono>get_qrcode</Mono> 免签可通，二维码正常出；
-                  但 <Mono>check_qrconnect</Mono> 会返回{' '}
-                  <Mono>error_code=4031</Mono>「网站存在安全风险」。10 组对照
-                  （无签名 / 4 种 sign 算法 / p_no+p_ts / qs / 假 token）**全部被拦**
-                  —— 是 IP/环境风控，不是缺参数。
+                  {t('acctOps.qr.backendWarn1')}
                 </div>
                 <div className="muted hint" style={{ marginBottom: 8 }}>
-                  本通道现在<strong>会</strong>持续轮询（间歇性放行时也能过），
-                  但如果你在手机上确认后界面一直停在「等待扫码」，
-                  基本可以确定被风控了 —— 请切回「浏览器通道」，
-                  或用下面的「交互式登录」。
+                  {t('acctOps.qr.backendWarn2')}
                 </div>
                 <div className="row" style={{ gap: 8 }}>
                   <Button size="sm" kind="primary" onClick={() => setMode('browser')}>
@@ -565,7 +553,7 @@ export default function QrLogin(props: {
               </Button>
               {key && (
                 <span className="muted hint">
-                  当前已有进行中的扫码会话，修改通道或备注后需重新点击「{t('qr.gen')}」生效
+                  {t('acctOps.qr.activeSessionHint', { btn: t('qr.gen') })}
                 </span>
               )}
             </div>
@@ -577,11 +565,11 @@ export default function QrLogin(props: {
           <div className="wiz-panel-stage">
             <StepStageBanner
               stepNumber={2}
-              title="生成登录二维码"
-              subtitle={`当前通道：${mode === 'browser' ? t('qr.browser') : t('qr.backend')}${mode === 'browser' ? (headless ? ' · 无头模式' : ' · 可见窗口') : ''}${label.trim() ? ` · 备注「${label.trim()}」` : ''}`}
+              title={t('acctOps.qr.step2Title')}
+              subtitle={t('acctOps.qr.step2Sub', { channel: mode === 'browser' ? t('qr.browser') : t('qr.backend'), headless: mode === 'browser' ? (headless ? t('acctOps.qr.modeHeadless') : t('acctOps.qr.modeVisible')) : '', label: label.trim() ? t('acctOps.qr.labelSuffix', { label: label.trim() }) : '' })}
               actions={
                 <Button size="sm" kind="ghost" onClick={() => setStep('channel')}>
-                  调整通道/备注
+                  {t('acctOps.qr.adjustChannel')}
                 </Button>
               }
             />
@@ -594,15 +582,15 @@ export default function QrLogin(props: {
                 busy={start.busy}
                 onClick={() => handleStartQr()}
               >
-                {key ? `重新${t('qr.gen')}` : t('qr.gen')}
+                {key ? t('acctOps.qr.regenBtn', { btn: t('qr.gen') }) : t('qr.gen')}
               </Button>
               {qrReady && (
                 <Button size="sm" kind="default" onClick={() => setStep('scan')}>
-                  前往第 3 步：扫码确认 →
+                  {t('acctOps.qr.goStep3')}
                 </Button>
               )}
               {snap?.expire_at && !finished && (
-                <Badge tone="neutral">剩余 {fmtCountdown(snap.expire_at)}</Badge>
+                <Badge tone="neutral">{t('acctOps.qr.remaining', { time: fmtCountdown(snap.expire_at) })}</Badge>
               )}
             </div>
 
@@ -614,8 +602,8 @@ export default function QrLogin(props: {
                 <div className="simple-guide-text">
                   <span className="simple-guide-icon">📷</span>
                   <div>
-                    <strong className="simple-guide-title">准备生成抖音登录二维码</strong>
-                    <div>点击上方「{t('qr.gen')}」后，系统将向抖音申请临时二维码并自动跳转至扫码确认页。</div>
+                    <strong className="simple-guide-title">{t('acctOps.qr.readyToGenTitle')}</strong>
+                    <div>{t('acctOps.qr.readyToGenDesc', { btn: t('qr.gen') })}</div>
                   </div>
                 </div>
               </div>
@@ -638,14 +626,14 @@ export default function QrLogin(props: {
                 />
                 <div style={{ flex: 1, minWidth: 220, display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <div style={{ fontWeight: 600, fontSize: 13.5 }}>
-                    {snap?.expired ? '二维码已过期，请重新生成' : t('qr.scanWithApp')}
+                    {snap?.expired ? t('acctOps.qr.qrExpiredHint') : t('qr.scanWithApp')}
                   </div>
                   <div className="muted hint">
-                    系统正在每 2 秒自动轮询扫码状态；点击右侧按钮可进入第 3 步查看实时扫码头像与风控诊断。
+                    {t('acctOps.qr.pollingHint')}
                   </div>
                   <div className="row" style={{ gap: 8 }}>
                     <Button size="sm" kind="primary" onClick={() => setStep('scan')}>
-                      进入第 3 步：抖音 APP 扫码确认 →
+                      {t('acctOps.qr.enterStep3')}
                     </Button>
                   </div>
                 </div>
@@ -672,8 +660,8 @@ export default function QrLogin(props: {
           <div className="wiz-panel-stage">
             <StepStageBanner
               stepNumber={3}
-              title="抖音 APP 扫码确认"
-              subtitle="打开手机抖音 APP 扫一扫下方二维码，并在手机端点击「确认登录」"
+              title={t('acctOps.qr.step3Title')}
+              subtitle={t('acctOps.qr.step3Sub')}
               actions={
                 <Button size="sm" kind="ghost" busy={start.busy} onClick={() => handleStartQr()}>
                   {t('qr.rescan')}
@@ -687,14 +675,14 @@ export default function QrLogin(props: {
                   <span className="simple-guide-icon">⚠️</span>
                   <div>
                     <strong className="simple-guide-title">
-                      {flowMode === 'custom' ? '自定义模式前置提醒：尚未生成登录二维码' : '尚未生成登录二维码'}
+                      {flowMode === 'custom' ? t('acctOps.qr.customNoQr') : t('acctOps.qr.noQrYet')}
                     </strong>
-                    <div>请先在第 2 步生成有效二维码，或直接点击右侧按钮立即生成。</div>
+                    <div>{t('acctOps.qr.noQrDesc')}</div>
                   </div>
                 </div>
                 <div className="simple-guide-action">
                   <Button size="sm" kind="ghost" onClick={() => setStep('qrcode')}>
-                    ← 前往第 2 步
+                    {t('acctOps.qr.backToStep2')}
                   </Button>
                   <Button size="sm" kind="primary" busy={start.busy} onClick={() => handleStartQr()}>
                     {t('qr.gen')}
@@ -714,15 +702,11 @@ export default function QrLogin(props: {
                     <div className="muted hint">
                       {mode === 'backend' ? (
                         <>
-                          纯后端通道的 <Mono>check_qrconnect</Mono> 会被风控拦成{' '}
-                          <Mono>4031</Mono>，所以手机确认了界面也收不到 —— 这是预期行为，
-                          请切「浏览器通道」。
+                          {t('acctOps.qr.stallDirectHint')}
                         </>
                       ) : (
                         <>
-                          若手机端显示「请在 APP 内完成验证」，那是{' '}
-                          <Mono>2046</Mono> 风控二次验证，需要走「交互式登录」。
-                          若手机端正常但这里一直没变，试着重新{t('qr.gen')}。
+                          {t('acctOps.qr.stallBrowserHint', { btn: t('qr.gen') })}
                         </>
                       )}
                     </div>
@@ -861,7 +845,7 @@ export default function QrLogin(props: {
                       <div className="row" style={{ gap: 8, marginTop: 10 }}>
                         {isConfirmed ? (
                           <Button size="sm" kind="primary" onClick={() => setStep('done')}>
-                            查看入库核验结果 →
+                            {t('acctOps.qr.viewDoneBtn')}
                           </Button>
                         ) : (
                           <Button
@@ -899,8 +883,8 @@ export default function QrLogin(props: {
           <div className="wiz-panel-stage">
             <StepStageBanner
               stepNumber={4}
-              title="入库核验完成"
-              subtitle="确认扫码登录用户的 UID、Cookie 数量与账号库写入结果"
+              title={t('acctOps.qr.step4Title')}
+              subtitle={t('acctOps.qr.step4Sub')}
             />
 
             {!isConfirmed ? (
@@ -909,9 +893,9 @@ export default function QrLogin(props: {
                   <span className="simple-guide-icon">⏳</span>
                   <div>
                     <strong className="simple-guide-title">
-                      {flowMode === 'custom' ? '自定义模式前置提醒：尚未完成手机端扫码确认' : '等待扫码确认'}
+                      {flowMode === 'custom' ? t('acctOps.qr.customNoConfirm') : t('acctOps.qr.waitConfirmTitle')}
                     </strong>
-                    <div>请先完成二维码生成并在抖音 APP 中点击确认登录，入库核验结果将自动展示于此。</div>
+                    <div>{t('acctOps.qr.waitConfirmDesc')}</div>
                   </div>
                 </div>
                 <div className="simple-guide-action">
@@ -920,7 +904,7 @@ export default function QrLogin(props: {
                     kind="primary"
                     onClick={() => setStep(scanUnlocked ? 'scan' : 'qrcode')}
                   >
-                    {scanUnlocked ? '← 返回第 3 步扫码确认' : '← 前往第 2 步生成二维码'}
+                    {scanUnlocked ? t('acctOps.qr.backStep3') : t('acctOps.qr.backStep2Gen')}
                   </Button>
                 </div>
               </div>
@@ -1007,7 +991,7 @@ export default function QrLogin(props: {
                 size="sm"
                 kind="primary"
                 disabled={!isConfirmed}
-                title={!isConfirmed ? '请先在抖音 APP 扫码并确认登录' : undefined}
+                title={!isConfirmed ? t('acctOps.qr.needConfirmTitle') : undefined}
                 onClick={() => handleCloseSession('channel', true)}
               >
                 {t('common.done')}

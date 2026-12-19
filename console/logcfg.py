@@ -24,13 +24,17 @@ DEFAULT_LEVEL = "INFO"
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 LOG_DATEFMT = "%Y-%m-%d %H:%M:%S"
 ENV_LEVEL = "DY_CONSOLE_LOG_LEVEL"
+ENV_HTTPX_LEVEL = "DY_CONSOLE_HTTPX_LOG_LEVEL"
 MASK = "***"
 REDACTED_FMT = "<redacted len=%d>"
 
 _SENSITIVE_KEYS = (
     "cookie", "sessionid", "session_id", "ticket", "authorization",
     "secret", "password", "token", "api_key", "webhook_url", "验证码",
+    "mstoken", "a_bogus", "x_bogus", "x-bogus", "uifid",
+    "x-secsdk-web-signature",
 )
+_SCALAR_TYPES = (int, float, bool, type(None))
 # 验证码在请求体/query 里通常叫 code（单独成词，不误伤 status_code 等）
 _ALIAS_KEYS = ("code",)
 _KEY_PATTERN = "|".join(
@@ -45,8 +49,9 @@ _TEXT_RE = re.compile(
     re.I)
 # 表单/query 串（敏感值只保留长度）
 _FORM_RE = re.compile(r"(?P<key>[^&=]+?)(?P<sep>=)(?P<val>[^&]*)")
-# %-格式化占位符：%(name)s / %s / %r ...
+# %-格式化占位符：%(name)s / %s / %r ...（排除 URL 百分号编码如 %3D / %2F / %df）
 _POS_RE = re.compile(r"%(?:\((?P<map>[^)]+)\))?[sdfr]")
+_PLACEHOLDER_RE = re.compile(r"%(?:\([^)]+\)[sdfr]|[sr]|(?![0-9A-Fa-f]{2})[df])")
 # msg 尾部形如 "cookie=" / '"ticket": "' 时，后面的占位符对应敏感值
 _TAIL_RE = re.compile(
     _KEY_ALT +
@@ -64,10 +69,7 @@ def is_sensitive_key(key: Any) -> bool:
         return False
     if "验证码" in str(key) or name in _ALIAS_KEYS:
         return True
-    return any(k in name for k in (
-        "cookie", "sessionid", "session_id", "ticket", "authorization",
-        "secret", "password", "token", "api_key", "webhook_url",
-    ))
+    return any(k in name for k in _SENSITIVE_KEYS if k != "验证码")
 
 
 def redact_text(text: Any) -> str:
@@ -77,7 +79,7 @@ def redact_text(text: Any) -> str:
 
     def _mask(match: "re.Match[str]") -> str:
         # %-格式化占位符交由 args 侧脱敏，避免破坏 getMessage()
-        if "%" in match.group("val"):
+        if _PLACEHOLDER_RE.search(match.group("val")):
             return match.group(0)
         return match.group("key") + match.group("sep") + MASK
 
@@ -107,6 +109,14 @@ def _redact_value(value: Any) -> Any:
         return out
     if isinstance(value, (list, tuple)):
         return type(value)(_redact_value(v) for v in value)
+    if not isinstance(value, _SCALAR_TYPES):
+        try:
+            raw = str(value)
+            redacted = redact_text(raw)
+            if redacted != raw:
+                return redacted
+        except Exception:                                # noqa: BLE001
+            pass
     return value
 
 
@@ -168,7 +178,16 @@ def setup(level: Any = None) -> int:
             logging.basicConfig(level=resolved, format=LOG_FORMAT,
                                 datefmt=LOG_DATEFMT)
         root.setLevel(resolved)
-        for logger_name in ("", "uvicorn", "uvicorn.error", "uvicorn.access"):
+        httpx_raw = (os.environ.get(ENV_HTTPX_LEVEL) or "").strip()
+        httpx_level = resolve_level(httpx_raw) if httpx_raw else logging.WARNING
+        for dep_name in ("httpx", "httpcore"):
+            dep_lg = logging.getLogger(dep_name)
+            dep_lg.setLevel(httpx_level)
+            if not any(isinstance(f, RedactFilter) for f in dep_lg.filters):
+                dep_lg.addFilter(RedactFilter())
+        for logger_name in (
+            "", "uvicorn", "uvicorn.error", "uvicorn.access", "httpx", "httpcore",
+        ):
             lg = logging.getLogger(logger_name) if logger_name else root
             for handler in list(lg.handlers):
                 if not any(isinstance(f, RedactFilter) for f in handler.filters):

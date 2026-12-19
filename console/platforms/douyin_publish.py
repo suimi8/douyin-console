@@ -14,13 +14,17 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from .. import publish_handoff
 from . import xhs_studio
+
+PUBLISH_EVIDENCE_ROOT = Path(__file__).resolve().parents[2] / "data" / "publish_evidence"
 
 BJ_TZ = timezone(timedelta(hours=8))
 
@@ -525,6 +529,56 @@ def _cookies_to_playwright(cookies: Dict[str, str]) -> List[Dict[str, Any]]:
     return out
 
 
+async def _accept_dialog_safe(dialog: Any) -> None:
+    try:
+        await dialog.accept()
+    except Exception:
+        pass
+
+
+def _attach_dialog_guard(page: Any) -> None:
+    """自动接管 beforeunload / alert / confirm 弹窗，避免页面关闭或跳转被模态框永久卡死。"""
+
+    def _on_dialog(dialog: Any) -> None:
+        try:
+            asyncio.create_task(_accept_dialog_safe(dialog))
+        except Exception:
+            pass
+
+    try:
+        page.on("dialog", _on_dialog)
+    except Exception:
+        pass
+
+
+def _safe_path_token(raw: str, default: str = "default") -> str:
+    tok = re.sub(r"[^a-zA-Z0-9._-]+", "_", str(raw or "").strip()).strip("._-")
+    return tok[:64] if tok else default
+
+
+async def _capture_publish_evidence(
+    page: Any,
+    owner_id: str = "default",
+    account_id: str = "",
+    stage: str = "pre_publish",
+) -> str:
+    """在点击发布前或命中风控停步时截屏留证，存入租户目录 data/publish_evidence/<owner_id>/。"""
+    if page is None or not hasattr(page, "screenshot"):
+        return ""
+    try:
+        safe_owner = _safe_path_token(owner_id, "default")
+        safe_acct = _safe_path_token(account_id, "acct")
+        safe_stage = _safe_path_token(stage, "pre_publish")
+        out_dir = PUBLISH_EVIDENCE_ROOT / safe_owner
+        out_dir.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now(BJ_TZ).strftime("%Y%m%d_%H%M%S")
+        out_path = out_dir / f"douyin_{safe_acct}_{safe_stage}_{ts}_{secrets.token_hex(4)}.png"
+        await page.screenshot(path=str(out_path))
+        return str(out_path)
+    except Exception:
+        return ""
+
+
 async def _detect_login_or_verify(page: Any) -> Optional[str]:
     """检测是否跳转登录页或弹出人机/短信安全校验（严禁绕过，直接返回可读原因）。"""
     try:
@@ -541,6 +595,143 @@ async def _detect_login_or_verify(page: Any) -> Optional[str]:
     except Exception:
         pass
     return None
+
+
+_TOPIC_SUGGEST_SELECTORS = (
+    ".mention-suggest-item",
+    ".topic-item",
+    '[class*="mention"] [class*="item"]',
+    '[class*="hashtag"] li',
+    'div[role="option"]',
+)
+
+
+async def _fill_body_and_topics(
+    page: Any,
+    body_loc: Any,
+    body: str,
+    tags: List[str],
+) -> Dict[str, Any]:
+    """填入正文并逐个模拟键盘键入 #话题、触发下拉联想/回车确认，最后回读 [data-mention] 核验。"""
+    clean_body = (body or "").strip()
+    clean_tags = [re.sub(r"[\s#]+", "", str(t)).strip() for t in (tags or []) if str(t).strip()][:8]
+    warnings: List[str] = []
+
+    await body_loc.click()
+    if clean_body:
+        await body_loc.fill(clean_body)
+
+    keyboard = getattr(page, "keyboard", None)
+    fallback_tags: List[str] = []
+    for idx, tag in enumerate(clean_tags):
+        sep = "\n" if (idx == 0 and clean_body) else (" " if idx > 0 else "")
+        if sep and keyboard is not None:
+            try:
+                if sep == "\n" and hasattr(keyboard, "press"):
+                    await keyboard.press("Enter")
+                elif hasattr(keyboard, "type"):
+                    await keyboard.type(sep, delay=20)
+                elif hasattr(keyboard, "press"):
+                    await keyboard.press("Space")
+            except Exception:
+                pass
+
+        token = f"#{tag}"
+        typed = False
+        if keyboard is not None and hasattr(keyboard, "type"):
+            try:
+                await keyboard.type(token, delay=40)
+                typed = True
+            except Exception:
+                typed = False
+        if not typed and keyboard is not None and hasattr(keyboard, "insert_text"):
+            try:
+                await keyboard.insert_text(token)
+                typed = True
+            except Exception:
+                typed = False
+        if not typed and hasattr(body_loc, "type"):
+            try:
+                await body_loc.type(token)
+                typed = True
+            except Exception:
+                typed = False
+        if not typed:
+            fallback_tags.append(tag)
+            continue
+
+        if hasattr(page, "wait_for_timeout"):
+            await page.wait_for_timeout(400)
+
+        picked = False
+        for sel in _TOPIC_SUGGEST_SELECTORS:
+            try:
+                cand = page.locator(sel).first
+                if await cand.is_visible(timeout=600):
+                    await cand.click()
+                    picked = True
+                    break
+            except Exception:
+                continue
+
+        if not picked and keyboard is not None and hasattr(keyboard, "press"):
+            try:
+                await keyboard.press("Enter")
+                await keyboard.press("Space")
+            except Exception:
+                pass
+        if hasattr(page, "wait_for_timeout"):
+            await page.wait_for_timeout(150)
+
+    fallback_used = False
+    if fallback_tags:
+        tag_str = " ".join(f"#{t}" for t in clean_tags)
+        combined = f"{clean_body}\n{tag_str}".strip() if clean_body else tag_str
+        try:
+            await body_loc.fill(combined)
+            fallback_used = True
+        except Exception:
+            pass
+
+    recognized = 0
+    verified_topics: List[str] = []
+    if clean_tags:
+        mention_loc: Any = None
+        try:
+            mention_loc = body_loc.locator("[data-mention]") if hasattr(body_loc, "locator") else page.locator("[data-mention]")
+            recognized = int(await mention_loc.count())
+        except Exception:
+            try:
+                mention_loc = page.locator("[data-mention]")
+                recognized = int(await mention_loc.count())
+            except Exception:
+                recognized = 0
+        if recognized > 0:
+            if mention_loc is not None and hasattr(mention_loc, "all_inner_texts"):
+                try:
+                    raw_txts = await mention_loc.all_inner_texts()
+                    verified_topics = [
+                        re.sub(r"[\s#]+", "", str(t)).strip()
+                        for t in (raw_txts or [])
+                        if str(t).strip()
+                    ]
+                except Exception:
+                    verified_topics = []
+            if not verified_topics:
+                verified_topics = clean_tags[:recognized]
+        if recognized < len(clean_tags):
+            warnings.append(
+                f"话题标签识别不完整：预期 {len(clean_tags)} 个话题，页面仅识别 {recognized} 个 [data-mention] 节点，请核对话题高亮是否生效"
+            )
+
+    return {
+        "expected_topics": len(clean_tags),
+        "recognized_topics": recognized,
+        "verified_topics": verified_topics,
+        "verified_topics_count": recognized,
+        "fallback_used": fallback_used,
+        "warnings": warnings,
+    }
 
 
 async def publish_to_douyin_creator(
@@ -560,6 +751,12 @@ async def publish_to_douyin_creator(
     allow_comment: bool = True,
     allow_save: bool = True,
     proxy_url: Optional[str] = None,
+    safe_mode: bool = False,
+    conservative_mode: bool = False,
+    keep_session_on_verify: bool = False,
+    owner_id: str = "",
+    account_id: str = "",
+    handoff_ttl_s: float = publish_handoff.DEFAULT_HANDOFF_TTL_S,
 ) -> Dict[str, Any]:
     """通过 Playwright 驱动抖音创作者服务平台完成视频 / 图文 / 日常发布。"""
     ptype = (publish_type or "video").strip().lower()
@@ -606,21 +803,99 @@ async def publish_to_douyin_creator(
     clean_tags = [re.sub(r"[\s#]+", "", str(t)).strip() for t in (tags or []) if str(t).strip()]
     if (ptype == "daily" or is_daily) and "日常" not in clean_tags:
         clean_tags.insert(0, "日常")
-    full_caption = (content or "").strip()
-    if clean_tags:
-        tag_str = " ".join(f"#{t}" for t in clean_tags[:8])
-        full_caption = f"{full_caption}\n{tag_str}".strip() if full_caption else tag_str
+    clean_body = (content or "").strip()
 
     captured_aweme_id = ""
     warnings: List[str] = []
+    evidence_screenshot = ""
+    verified_topics: List[str] = []
+    verified_topics_count = 0
+    eff_owner_id = str(owner_id or "").strip() or "default"
+    effective_conservative = bool(safe_mode or conservative_mode)
+    keep_on_verify = bool(keep_session_on_verify or effective_conservative)
 
-    async with async_playwright() as pw:
+    pw_cm = async_playwright()
+    pw = await pw_cm.__aenter__()
+    keep_alive = False
+    session_closed = False
+    browser: Any = None
+    context: Any = None
+    page: Any = None
+
+    async def _close_session() -> None:
+        nonlocal session_closed
+        if session_closed:
+            return
+        session_closed = True
+        try:
+            if page is not None:
+                await publish_handoff.safe_close_page_cdp(page)
+        except Exception:
+            pass
+        for obj in (context, browser):
+            if obj is not None:
+                try:
+                    await obj.close()
+                except Exception:
+                    pass
+        try:
+            await pw_cm.__aexit__(None, None, None)
+        except Exception:
+            pass
+
+    async def _register_awaiting_user(
+        *,
+        ok: bool,
+        need_verify: bool,
+        reason: str,
+        detail: str,
+        stage: str,
+        shot_path: str = "",
+    ) -> Dict[str, Any]:
+        nonlocal keep_alive, evidence_screenshot
+        shot = shot_path or await _capture_publish_evidence(page, eff_owner_id, account_id, stage=stage)
+        if shot:
+            evidence_screenshot = shot
+        hoff = publish_handoff.register_handoff(
+            owner_id=eff_owner_id,
+            platform="douyin",
+            account_id=account_id,
+            reason=reason,
+            status="awaiting_user",
+            screenshot_path=evidence_screenshot,
+            detail=detail,
+            page_url=str(getattr(page, "url", "") or ""),
+            ttl_s=handoff_ttl_s,
+            close_cb=_close_session,
+            page=page,
+            metadata={"publish_type": ptype, "safe_mode": bool(effective_conservative), "conservative_mode": bool(effective_conservative)},
+        )
+        keep_alive = True
+        return {
+            "ok": ok,
+            "status": "awaiting_user",
+            "awaiting_user": True,
+            "safe_mode": bool(effective_conservative),
+            "conservative_mode": bool(effective_conservative),
+            "need_verify": need_verify,
+            "handoff_id": hoff["handoff_id"],
+            "evidence_screenshot": evidence_screenshot,
+            "verified_topics": list(verified_topics),
+            "verified_topics_count": verified_topics_count,
+            "aweme_id": "",
+            "share_link": "",
+            "scheduled_at": sched_norm,
+            "warnings": warnings,
+            "warn": "；".join(warnings),
+            "detail": detail,
+        }
+
+    try:
         launch_kw: Dict[str, Any] = {
             "headless": True,
             "args": ["--disable-blink-features=AutomationControlled", "--no-sandbox"],
         }
         browser = await pw.chromium.launch(**launch_kw)
-        context = None
         try:
             ctx_kw: Dict[str, Any] = {
                 "user_agent": _CREATOR_UA,
@@ -635,6 +910,7 @@ async def publish_to_douyin_creator(
                 await context.add_cookies(pw_cookies)
 
             page = await context.new_page()
+            _attach_dialog_guard(page)
 
             async def _on_response(resp: Any) -> None:
                 nonlocal captured_aweme_id
@@ -662,12 +938,21 @@ async def publish_to_douyin_creator(
 
             blocked_msg = await _detect_login_or_verify(page)
             if blocked_msg:
+                if keep_on_verify:
+                    return await _register_awaiting_user(
+                        ok=False,
+                        need_verify=True,
+                        reason="need_verify",
+                        detail=blocked_msg,
+                        stage="need_verify_init",
+                    )
                 return {
                     "ok": False,
                     "need_verify": True,
                     "aweme_id": "",
                     "share_link": "",
                     "detail": blocked_msg,
+                    "warnings": warnings,
                 }
 
             # 若为图文/日常图片模式，确认点击「发布图文」Tab
@@ -711,12 +996,21 @@ async def publish_to_douyin_creator(
 
             blocked_msg = await _detect_login_or_verify(page)
             if blocked_msg:
+                if keep_on_verify:
+                    return await _register_awaiting_user(
+                        ok=False,
+                        need_verify=True,
+                        reason="need_verify",
+                        detail=blocked_msg,
+                        stage="need_verify_upload",
+                    )
                 return {
                     "ok": False,
                     "need_verify": True,
                     "aweme_id": "",
                     "share_link": "",
                     "detail": blocked_msg,
+                    "warnings": warnings,
                 }
 
             # 填写标题
@@ -735,8 +1029,8 @@ async def publish_to_douyin_creator(
                     except Exception:
                         continue
 
-            # 填写正文 + #话题标签
-            if full_caption:
+            # 填写正文 + 模拟真实键入 #话题并核验 [data-mention]
+            if clean_body or clean_tags:
                 for sel in (
                     '.zone-container[contenteditable="true"]',
                     'div[contenteditable="true"]',
@@ -745,8 +1039,10 @@ async def publish_to_douyin_creator(
                     try:
                         loc = page.locator(sel).first
                         if await loc.is_visible(timeout=2000):
-                            await loc.click()
-                            await loc.fill(full_caption)
+                            topic_res = await _fill_body_and_topics(page, loc, clean_body, clean_tags[:8])
+                            verified_topics = list(topic_res.get("verified_topics") or [])
+                            verified_topics_count = int(topic_res.get("verified_topics_count") or 0)
+                            warnings.extend(topic_res.get("warnings") or [])
                             break
                     except Exception:
                         continue
@@ -873,7 +1169,32 @@ async def publish_to_douyin_creator(
                     except Exception:
                         continue
                 if not sched_ok:
-                    warnings.append(f"未能定位创作者端定时输入框（目标时间 {sched_norm}），请前往创作者中心核对发布时间")
+                    warnings.append(f"未能定位创作者端定时输入框（目标时间 {sched_norm}），已中止发布以防误发为即时作品")
+                    return {
+                        "ok": False,
+                        "need_verify": False,
+                        "aweme_id": "",
+                        "share_link": "",
+                        "detail": f"定时发布时间设置失败（目标时间 {sched_norm}），已自动中止发布以防误发为即时作品，请稍后重试或前往创作者中心手动确认",
+                        "warnings": warnings,
+                    }
+
+            # 发前截屏留证（safe_mode / conservative_mode 或正式点击发布前均保存）
+            evidence_screenshot = await _capture_publish_evidence(
+                page,
+                eff_owner_id,
+                account_id,
+                stage="safe_mode" if effective_conservative else "pre_publish",
+            )
+            if effective_conservative:
+                return await _register_awaiting_user(
+                    ok=True,
+                    need_verify=False,
+                    reason="conservative_mode" if (conservative_mode and not safe_mode) else "safe_mode",
+                    detail="已开启安全模式：素材与文案已填入并截屏留证，未点击发布按钮，请人工确认后完成发布",
+                    stage="safe_mode",
+                    shot_path=evidence_screenshot,
+                )
 
             # 点击发布按钮
             pub_clicked = False
@@ -893,20 +1214,40 @@ async def publish_to_douyin_creator(
             if not pub_clicked:
                 return {
                     "ok": False,
+                    "awaiting_user": False,
                     "need_verify": False,
                     "aweme_id": "",
                     "share_link": "",
+                    "evidence_screenshot": evidence_screenshot,
+                    "verified_topics": list(verified_topics),
+                    "verified_topics_count": verified_topics_count,
+                    "warnings": warnings,
+                    "warn": "；".join(warnings),
                     "detail": "素材与文案已填入，但未检测到可点击的「发布」按钮（可能视频仍在转码或页面结构变更）",
                 }
 
             await page.wait_for_timeout(4500)
             post_blocked = await _detect_login_or_verify(page)
             if post_blocked:
+                if keep_on_verify:
+                    return await _register_awaiting_user(
+                        ok=False,
+                        need_verify=True,
+                        reason="need_verify",
+                        detail=post_blocked,
+                        stage="need_verify_post",
+                    )
                 return {
                     "ok": False,
+                    "awaiting_user": False,
                     "need_verify": True,
                     "aweme_id": "",
                     "share_link": "",
+                    "evidence_screenshot": evidence_screenshot,
+                    "verified_topics": list(verified_topics),
+                    "verified_topics_count": verified_topics_count,
+                    "warnings": warnings,
+                    "warn": "；".join(warnings),
                     "detail": post_blocked,
                 }
 
@@ -920,20 +1261,21 @@ async def publish_to_douyin_creator(
                 detail = "已点击发布按钮，请前往抖音创作者中心「作品管理」确认最终审核状态" + (f"（{warn_str}）" if warn_str else "")
             return {
                 "ok": ok_flag,
+                "awaiting_user": False,
                 "need_verify": False,
                 "aweme_id": captured_aweme_id,
                 "share_link": share_link,
                 "scheduled_at": sched_norm,
+                "evidence_screenshot": evidence_screenshot,
+                "verified_topics": list(verified_topics),
+                "verified_topics_count": verified_topics_count,
+                "warnings": warnings,
                 "warn": warn_str,
                 "detail": detail,
             }
         finally:
-            try:
-                if context is not None:
-                    await context.close()
-            except Exception:
-                pass
-            try:
-                await browser.close()
-            except Exception:
-                pass
+            if not keep_alive:
+                await _close_session()
+    finally:
+        if not keep_alive:
+            await _close_session()

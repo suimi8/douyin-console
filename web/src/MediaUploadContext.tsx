@@ -17,16 +17,18 @@ import React, {
 } from 'react'
 import { api, getConsoleToken } from './api'
 import { useAuth } from './AuthContext'
+import { t } from './i18n'
 import { getDeviceFingerprint } from './lib/fingerprint'
 import { toast } from './components/Toast'
 
 export interface MediaAssetItem {
   id: string
   owner_id?: string
-  kind: 'image' | 'video' | string
+  kind: 'image' | 'video' | 'audio' | string
   title: string
   tags: string[]
   source: string
+  category?: 'ai' | 'recording' | 'manual' | string
   source_platform: string
   file_name?: string
   mime: string
@@ -38,6 +40,8 @@ export interface MediaAssetItem {
   sha256?: string
   deduplicated?: boolean
   url: string
+  signed_url?: string
+  poster_url?: string
   created_at: number
 }
 
@@ -54,7 +58,7 @@ export interface MediaUploadTask {
   id: string
   filename: string
   size: number
-  kind: 'image' | 'video'
+  kind: 'image' | 'video' | 'audio'
   fingerprint: string
   sha256?: string
   status: UploadTaskStatus
@@ -74,8 +78,8 @@ export interface EnqueueUploadOptions {
   source?: string
   sourcePlatform?: string
   tags?: string[]
-  /** 仅允许图片或仅允许视频时，提前拦截非法类型 */
-  restrictKind?: 'image' | 'video'
+  /** 仅允许图片、视频或音频时，提前拦截非法类型 */
+  restrictKind?: 'image' | 'video' | 'audio'
   /** 每个文件入库完成或命中去重秒传时触发（即使在后台运行也能实时回调） */
   onAssetReady?: (asset: MediaAssetItem, meta: { deduplicated: boolean; taskId: string }) => void
   /** 整批全部结束后触发 */
@@ -103,9 +107,25 @@ export const MEDIA_ASSETS_CHANGED_EVENT = 'media-assets:changed'
 
 const MAX_CONCURRENT = 2
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+const MAX_AUDIO_BYTES = 50 * 1024 * 1024
 const MAX_VIDEO_BYTES = 200 * 1024 * 1024
-/** 浏览器原生 crypto.subtle 一次读入上限（≤ 150MB 直接浏览器算 SHA-256 零流量秒传；更大文件走服务端流式算哈希去重） */
-const CLIENT_HASH_MAX_BYTES = 150 * 1024 * 1024
+/** 浏览器原生 crypto.subtle 一次读入上限（≤ 100MB 单并发算 SHA-256 零流量秒传；更大文件走服务端流式算哈希去重，避免大视频峰值内存飙升） */
+const CLIENT_HASH_MAX_BYTES = 100 * 1024 * 1024
+
+/** 串行化大文件哈希队列，确保同一时刻最多只有 1 个文件调用 file.arrayBuffer()，防止多任务并发 OOM */
+let hashQueueTail: Promise<void> = Promise.resolve()
+
+function runWithHashMutex<T>(fn: () => Promise<T>): Promise<T> {
+  let release!: () => void
+  const prev = hashQueueTail
+  hashQueueTail = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  return prev
+    .catch(() => {})
+    .then(fn)
+    .finally(() => release())
+}
 
 interface InternalTaskMeta {
   file: File
@@ -150,9 +170,10 @@ function buildUploadAuthHeaders(): Record<string, string> {
   return h
 }
 
-function detectFileKind(file: File): 'image' | 'video' | null {
+function detectFileKind(file: File): 'image' | 'video' | 'audio' | null {
   const t = (file.type || '').toLowerCase()
   if (t.startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv)$/i.test(file.name)) return 'video'
+  if (t.startsWith('audio/') || /\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(file.name)) return 'audio'
   if (t.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(file.name)) return 'image'
   return null
 }
@@ -161,21 +182,25 @@ function fileFingerprint(file: File): string {
   return `${file.name}|${file.size}|${file.lastModified}`
 }
 
-async function computeFileSha256(file: File): Promise<string | null> {
+async function computeFileSha256(file: File, isCanceled?: () => boolean): Promise<string | null> {
   if (file.size <= 0 || file.size > CLIENT_HASH_MAX_BYTES) return null
   if (typeof window === 'undefined' || !window.crypto || !window.crypto.subtle) return null
-  try {
-    const buf = await file.arrayBuffer()
-    const digest = await window.crypto.subtle.digest('SHA-256', buf)
-    const bytes = new Uint8Array(digest)
-    let hex = ''
-    for (let i = 0; i < bytes.length; i++) {
-      hex += bytes[i].toString(16).padStart(2, '0')
+  return runWithHashMutex(async () => {
+    if (isCanceled?.()) return null
+    try {
+      const buf = await file.arrayBuffer()
+      if (isCanceled?.()) return null
+      const digest = await window.crypto.subtle.digest('SHA-256', buf)
+      const bytes = new Uint8Array(digest)
+      let hex = ''
+      for (let i = 0; i < bytes.length; i++) {
+        hex += bytes[i].toString(16).padStart(2, '0')
+      }
+      return hex
+    } catch {
+      return null
     }
-    return hex
-  } catch {
-    return null
-  }
+  })
 }
 
 function notifyAssetsChanged(asset: MediaAssetItem, deduplicated: boolean) {
@@ -247,15 +272,17 @@ export const MediaUploadProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
         if (b.uploaded > 0 && b.deduplicated > 0) {
           toast.success(
-            `后台上传完成：新入库 ${b.uploaded} 个，自动去重复用 ${b.deduplicated} 个`,
-            { title: '素材库已更新' },
+            t('chrome.upload.batchMixed', { uploaded: b.uploaded, deduplicated: b.deduplicated }),
+            { title: t('chrome.upload.libraryUpdatedTitle') },
           )
         } else if (b.uploaded > 0) {
-          toast.success(`后台已入库 ${b.uploaded} 个媒体素材，全平台通用`, { title: '素材上传完成' })
+          toast.success(t('chrome.upload.batchUploaded', { count: b.uploaded }), {
+            title: t('chrome.upload.uploadDoneTitle'),
+          })
         } else if (b.deduplicated > 0 && b.failed === 0) {
           toast.info(
-            `${b.deduplicated} 个素材已存在于素材库，已自动去重并秒传复用（避免重复上传）`,
-            { title: '已避免重复上传' },
+            t('chrome.upload.batchDedupOnly', { count: b.deduplicated }),
+            { title: t('chrome.upload.dedupAvoidedTitle') },
           )
         }
       }
@@ -280,14 +307,18 @@ export const MediaUploadProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
       let ownedShaKey = ''
 
+      const isTaskCanceled = () => {
+        const cur = tasksRef.current.find((t) => t.id === taskId)
+        return !cur || cur.status === 'canceled'
+      }
+
       try {
         // 阶段 1：计算 SHA-256 并向后端秒传查重
         updateTask(taskId, { status: 'hashing', progress: 0, error: undefined })
-        const sha256 = await computeFileSha256(file)
+        const sha256 = await computeFileSha256(file, isTaskCanceled)
 
         // 检查是否已被用户取消
-        const afterHash = tasksRef.current.find((t) => t.id === taskId)
-        if (!afterHash || afterHash.status === 'canceled') {
+        if (isTaskCanceled()) {
           settleBatchItem(batchId, 'canceled')
           return
         }
@@ -299,6 +330,10 @@ export const MediaUploadProvider: React.FC<{ children: React.ReactNode }> = ({ c
           const inflight = activeShaPromisesRef.current.get(sha256)
           if (inflight) {
             const shared = await inflight
+            if (isTaskCanceled()) {
+              settleBatchItem(batchId, 'canceled')
+              return
+            }
             if (shared) {
               updateTask(taskId, {
                 status: 'deduplicated',
@@ -333,6 +368,12 @@ export const MediaUploadProvider: React.FC<{ children: React.ReactNode }> = ({ c
               existing?: Record<string, MediaAssetItem>
             }>('/api/media_assets/check_hash', { sha256 }, undefined, 15000)
             const hit = chk?.existing?.[sha256]
+            // check_hash 返回后先复核取消态，防止取消竞态误触发 deduplicated 与 onAssetReady
+            if (isTaskCanceled()) {
+              settleSha(hit && hit.id ? hit : null)
+              settleBatchItem(batchId, 'canceled')
+              return
+            }
             if (hit && hit.id) {
               updateTask(taskId, {
                 status: 'deduplicated',
@@ -358,8 +399,7 @@ export const MediaUploadProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
 
         // 再次确认未被取消
-        const beforeUpload = tasksRef.current.find((t) => t.id === taskId)
-        if (!beforeUpload || beforeUpload.status === 'canceled') {
+        if (isTaskCanceled()) {
           settleSha(null)
           settleBatchItem(batchId, 'canceled')
           return
@@ -425,14 +465,14 @@ export const MediaUploadProvider: React.FC<{ children: React.ReactNode }> = ({ c
                 const detail =
                   typeof js.detail === 'string' && js.detail
                     ? js.detail
-                    : `上传 ${file.name} 失败 (HTTP ${xhr.status || 0})`
+                    : t('chrome.upload.httpFailed', { name: file.name, status: xhr.status || 0 })
                 reject(new Error(detail))
               }
             }
 
             xhr.onerror = () => {
               xhrRef.current.delete(taskId)
-              reject(new Error(`网络异常，上传「${file.name}」中断`))
+              reject(new Error(t('chrome.upload.networkAborted', { name: file.name })))
             }
 
             xhr.onabort = () => {
@@ -465,13 +505,13 @@ export const MediaUploadProvider: React.FC<{ children: React.ReactNode }> = ({ c
         settleBatchItem(batchId, deduplicated ? 'deduplicated' : 'uploaded', item)
       } catch (err) {
         settleSha(null)
-        const msg = err instanceof Error ? err.message : '上传失败'
+        const msg = err instanceof Error ? err.message : t('chrome.upload.genericFailed')
         if (msg === '__CANCELED__') {
           updateTask(taskId, { status: 'canceled', speedBps: 0 })
           settleBatchItem(batchId, 'canceled')
         } else {
           updateTask(taskId, { status: 'error', speedBps: 0, error: msg })
-          toast.warn(msg, { title: '素材上传失败' })
+          toast.warn(msg, { title: t('chrome.upload.failedTitle') })
           settleBatchItem(batchId, 'failed')
         }
       } finally {
@@ -512,14 +552,16 @@ export const MediaUploadProvider: React.FC<{ children: React.ReactNode }> = ({ c
     batchesRef.current.clear()
     runningIdsRef.current.clear()
     activeShaPromisesRef.current.clear()
+    tasksRef.current = []
     setTasks([])
     setTrayOpen(false)
+    setTrayMinimized(false)
   }, [isAuthenticated, user?.id])
 
   const enqueueUploads = useCallback(
     (files: File[], opts?: EnqueueUploadOptions): string[] => {
       if (!isAuthenticated) {
-        toast.warn('请先登录后再上传媒体素材')
+        toast.warn(t('chrome.upload.loginRequired'))
         return []
       }
       if (!files || files.length === 0) return []
@@ -545,23 +587,33 @@ export const MediaUploadProvider: React.FC<{ children: React.ReactNode }> = ({ c
       for (const f of files) {
         const kind = detectFileKind(f)
         if (!kind) {
-          errors.push(`「${f.name}」格式不支持（仅支持 PNG/JPG/WebP/GIF 图片或 MP4/MOV/WebM 视频）`)
+          errors.push(t('chrome.upload.unsupportedFormat', { name: f.name }))
           continue
         }
         if (restrictKind && kind !== restrictKind) {
-          errors.push(`「${f.name}」类型不匹配，当前仅支持上传${restrictKind === 'video' ? '视频' : '图片'}`)
+          const kindLabel =
+            restrictKind === 'video'
+              ? t('chrome.upload.kindVideo')
+              : restrictKind === 'audio'
+                ? t('chrome.upload.kindAudio')
+                : t('chrome.upload.kindImage')
+          errors.push(t('chrome.upload.kindMismatch', { name: f.name, kind: kindLabel }))
           continue
         }
         if (kind === 'video' && f.size > MAX_VIDEO_BYTES) {
-          errors.push(`视频「${f.name}」超过 200MB 上限`)
+          errors.push(t('chrome.upload.videoTooLarge', { name: f.name }))
+          continue
+        }
+        if (kind === 'audio' && f.size > MAX_AUDIO_BYTES) {
+          errors.push(t('chrome.upload.audioTooLarge', { name: f.name }))
           continue
         }
         if (kind === 'image' && f.size > MAX_IMAGE_BYTES) {
-          errors.push(`图片「${f.name}」超过 20MB 上限`)
+          errors.push(t('chrome.upload.imageTooLarge', { name: f.name }))
           continue
         }
         if (f.size <= 0) {
-          errors.push(`「${f.name}」为空文件，已跳过`)
+          errors.push(t('chrome.upload.emptyFile', { name: f.name }))
           continue
         }
 
@@ -596,11 +648,13 @@ export const MediaUploadProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
 
       if (errors.length > 0) {
-        toast.warn(errors.slice(0, 2).join('；'), { title: '部分文件未加入上传队列' })
+        toast.warn(errors.slice(0, 2).join(t('chrome.upload.errorJoiner')), {
+          title: t('chrome.upload.partialRejectedTitle'),
+        })
       }
       if (skippedDup > 0) {
-        toast.info(`已自动跳过 ${skippedDup} 个重复文件（已在后台上传队列中）`, {
-          title: '队列去重保护',
+        toast.info(t('chrome.upload.skippedDup', { count: skippedDup }), {
+          title: t('chrome.upload.queueDedupTitle'),
         })
       }
 
@@ -621,8 +675,8 @@ export const MediaUploadProvider: React.FC<{ children: React.ReactNode }> = ({ c
       setTrayOpen(true)
       setTrayMinimized(false)
       toast.info(
-        `已加入后台异步上传队列（${newTasks.length} 个文件），切换页面或关闭弹窗不会中断上传`,
-        { title: '后台上传已启动' },
+        t('chrome.upload.enqueuedMsg', { count: newTasks.length }),
+        { title: t('chrome.upload.enqueuedTitle') },
       )
       return newTasks.map((t) => t.id)
     },
@@ -652,7 +706,7 @@ export const MediaUploadProvider: React.FC<{ children: React.ReactNode }> = ({ c
     (taskId: string) => {
       const meta = metaRef.current.get(taskId)
       if (!meta) {
-        toast.warn('原始文件句柄已释放，请重新选择文件上传')
+        toast.warn(t('chrome.upload.retryHandleLost'))
         return
       }
       // 重试归入新单任务批次，避免影响旧批次统计

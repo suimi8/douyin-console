@@ -123,7 +123,7 @@ def _count_ds_web_credentials(reg: Any, uid: str, is_admin: bool) -> int:
     return sum(1 for c in creds if str(c.get("label") or "").startswith(prefix))
 
 
-async def _probe_deepseek_proxy(reg: Any, timeout: float = 0.8) -> Tuple[bool, List[str], str]:
+async def _probe_deepseek_proxy(reg: Any, timeout: float = 3.0) -> Tuple[bool, List[str], str]:
     """轻量检测本地 DeepSeek 反代集群是否在线并返回其模型 ID 列表（带 10s 短缓存防 Windows 回环连接阻塞）。"""
     global _DS_PROXY_PROBE_CACHE
     if reg is None:
@@ -334,7 +334,10 @@ async def unified_list_models(
         ds_proxy_ok, ds_proxy_models = False, []
 
     ds_ready = bool(ds_web_ready or ds_proxy_ok)
-    any_ready = bool(c_running or m_running or mu_running or ds_ready)
+    # 修复误报: 探测通道未就绪但可自动拉起时, 调用链路实际可用 (chat 路由会按需
+    # auto_start Sidecar), 因此聚合出口不能把这类模型报告为不可用。
+    any_ready = bool(c_running or m_running or mu_running or ds_ready
+                     or c_auto or m_auto or mu_auto)
     any_usable = bool(any_ready or c_auto or m_auto or mu_auto)
 
     items: List[Dict[str, Any]] = [
@@ -388,7 +391,7 @@ async def unified_list_models(
                     mid,
                     "claude",
                     description=meta["description"],
-                    ready=c_running,
+                    ready=bool(c_running or c_auto),
                     auto_startable=c_auto,
                     live=False,
                     accounts_count=c_accts,
@@ -434,7 +437,7 @@ async def unified_list_models(
                     mid,
                     "mistral",
                     description=meta["description"],
-                    ready=m_running,
+                    ready=bool(m_running or m_auto),
                     auto_startable=m_auto,
                     live=False,
                     accounts_count=m_accts,
@@ -521,7 +524,7 @@ async def unified_list_models(
                         mid,
                         "muse",
                         description=meta["description"],
-                        ready=mu_running,
+                        ready=bool(mu_running or mu_auto),
                         auto_startable=mu_auto,
                         live=False,
                         accounts_count=mu_accts,

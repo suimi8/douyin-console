@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { t, useLang } from '../i18n'
 import {
   effectiveTheme,
   getThemeMode,
@@ -6,14 +7,15 @@ import {
   type ThemeMode,
 } from '../theme'
 
-const OPTIONS: { key: ThemeMode; label: string; icon: string }[] = [
-  { key: 'dark', label: '夜间', icon: '🌙' },
-  { key: 'light', label: '白天', icon: '☀️' },
-  { key: 'auto', label: '自适应', icon: '💻' },
+const OPTIONS: { key: ThemeMode; i18nKey: string; icon: string }[] = [
+  { key: 'dark', i18nKey: 'theme.dark', icon: '🌙' },
+  { key: 'light', i18nKey: 'theme.light', icon: '☀️' },
+  { key: 'auto', i18nKey: 'theme.auto', icon: '💻' },
 ]
 
 /** 夜间 / 白天 / 自适应 三段切换。 */
 export default function ThemeSwitch(props: { compact?: boolean }) {
+  useLang()
   const [mode, setMode] = useState<ThemeMode>(getThemeMode())
   const [eff, setEff] = useState<'dark' | 'light'>(effectiveTheme())
 
@@ -30,23 +32,32 @@ export default function ThemeSwitch(props: { compact?: boolean }) {
       className="theme-seg"
       title={
         mode === 'auto'
-          ? `自适应 · 当前跟随系统为${eff === 'light' ? '白天' : '夜间'}`
+          ? t('chrome.theme.autoFollowing', {
+              current: t(eff === 'light' ? 'theme.light' : 'theme.dark'),
+            })
           : undefined
       }
     >
-      {OPTIONS.map((o) => (
-        <button
-          key={o.key}
-          className={mode === o.key ? 'on' : undefined}
-          onClick={() => {
-            setMode(o.key)
-            setThemeMode(o.key)
-          }}
-        >
-          <span aria-hidden>{o.icon}</span>
-          {!props.compact && <span>{o.label}</span>}
-        </button>
-      ))}
+      {OPTIONS.map((o) => {
+        const label = t(o.i18nKey)
+        return (
+          <button
+            key={o.key}
+            type="button"
+            aria-label={label}
+            aria-pressed={mode === o.key}
+            title={label}
+            className={mode === o.key ? 'on' : undefined}
+            onClick={() => {
+              setMode(o.key)
+              setThemeMode(o.key)
+            }}
+          >
+            <span aria-hidden>{o.icon}</span>
+            {!props.compact && <span>{label}</span>}
+          </button>
+        )
+      })}
     </div>
   )
 }

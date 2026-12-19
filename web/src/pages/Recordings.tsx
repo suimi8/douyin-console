@@ -4,7 +4,9 @@ import { useNavigate } from 'react-router-dom'
 import { api, getConsoleToken } from '../api'
 import { useAccount } from '../AccountContext'
 import { useAuth } from '../AuthContext'
-import { useViewMode, SimpleGuideBox } from '../hooks/useViewMode'
+import { usePageActive } from '../app/PageActivityContext'
+import { useViewMode } from '../hooks/useViewMode'
+import { HelpTipPopover } from '../components/HelpTip'
 import VIPCompareModal from '../components/VIPCompareModal'
 import { t, useLang } from '../i18n'
 import {
@@ -20,7 +22,6 @@ import {
 } from '../components/ui'
 import PageSettings from '../components/settings/PageSettings'
 import {
-  StepStageBanner,
   StepWizardBar,
   StepWizardFooter,
   type WizardStepDef,
@@ -147,7 +148,8 @@ function fmtUptime(s?: number): string {
 }
 
 export default function Recordings() {
-  useLang()
+  const [lang] = useLang()
+  const pageActive = usePageActive()
   const { user } = useAuth()
   const { showDetails } = useViewMode()
   const isAdmin = user?.role === 'admin'
@@ -263,25 +265,29 @@ export default function Recordings() {
   }
 
   useEffect(() => {
+    if (!pageActive) return
     let alive = true
     const tick = (): void => {
-      if (alive) {
-        void loadStatus()
-        void loadLibrary()
-      }
+      if (!alive || document.hidden) return
+      void loadStatus()
+      void loadLibrary()
     }
     tick()
     void loadFiles()
     void loadFollows()
     void loadSessions()
     void loadHistory()
-    void loadLibrary()
     const timer = window.setInterval(tick, 5000)
+    const onVis = () => {
+      if (alive && !document.hidden) tick()
+    }
+    document.addEventListener('visibilitychange', onVis)
     return () => {
       alive = false
       window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVis)
     }
-  }, [accountId])
+  }, [accountId, pageActive])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -294,7 +300,7 @@ export default function Recordings() {
   const groups = useMemo(() => {
     const map = new Map<string, RecFile[]>()
     for (const f of filtered) {
-      const key = f.anchor || '未命名主播'
+      const key = f.anchor || t('liveStd.k1150')
       const arr = map.get(key) ?? []
       arr.push(f)
       map.set(key, arr)
@@ -305,7 +311,7 @@ export default function Recordings() {
         items: [...items].sort((a, b) => b.mtime - a.mtime),
       }))
       .sort((a, b) => (b.items[0]?.mtime ?? 0) - (a.items[0]?.mtime ?? 0))
-  }, [filtered])
+  }, [filtered, lang])
 
   const pageOf = (anchor: string, count: number): number => {
     const maxPage = Math.max(1, Math.ceil(count / PER_PAGE))
@@ -359,11 +365,11 @@ export default function Recordings() {
       const failed = (r.results ?? []).filter((x) => !x.ok)
       if (anchorId || anchorIds?.length) {
         setMsg(failed.length
-          ? (failed[0].error || '未开始录制')
-          : `已开始录制${anchorIds?.length ? ` ${anchorIds.length} 个` : ''}`)
+          ? (failed[0].error || t('liveStd.k1149'))
+          : t('liveStd.k1147', { v0: anchorIds?.length ? t('liveStd.k1148', { v0: anchorIds.length }) : '' }))
       } else {
-        setMsg(r.ok ? '已开始录制（录像库在播主播）'
-          : (r.message || failed[0]?.error || '录像库中没有正在直播的房间'))
+        setMsg(r.ok ? t('liveStd.k1146')
+          : (r.message || failed[0]?.error || t('liveStd.k1145')))
       }
       await loadLibrary()
     })
@@ -378,7 +384,7 @@ export default function Recordings() {
         stop: true,
         ...(accountId ? { account_id: accountId } : {}),
       }, undefined, 120000)
-      setMsg(`已停止 ${r.stopped ?? 0} 路录制`)
+      setMsg(t('liveStd.k1144', { v0: r.stopped ?? 0 }))
       await loadLibrary()
     })
   }
@@ -392,7 +398,7 @@ export default function Recordings() {
       const r = await api.post<{ deleted?: number; blocked?: { path: string; error: string }[] }>(
         '/api/live/record/delete', { paths: [delTarget.path] })
       if (r.blocked?.length) {
-        throw new Error(r.blocked[0].error || '删除失败')
+        throw new Error(r.blocked[0].error || t('liveStd.k1143'))
       }
       if (playing?.path === delTarget.path) setPlaying(null)
       setSel((prev) => {
@@ -420,8 +426,8 @@ export default function Recordings() {
       const r = await api.post<{ deleted?: number; freed_bytes?: number; blocked?: { path: string; error: string }[] }>(
         '/api/live/record/cleanup', { paths: Array.from(sel) })
       setSel(new Set())
-      setMsg(`已删除 ${r.deleted ?? 0} 个文件，释放 ${fmtBytes(r.freed_bytes ?? 0)}` +
-        (r.blocked?.length ? `（${r.blocked.length} 个被跳过）` : ''))
+      setMsg(t('liveStd.k1142', { v0: r.deleted ?? 0, v1: fmtBytes(r.freed_bytes ?? 0) }) +
+        (r.blocked?.length ? t('liveStd.k1141', { v0: r.blocked.length }) : ''))
     })
   }
 
@@ -435,7 +441,7 @@ export default function Recordings() {
           anchor,
           ...(accountId ? { account_id: accountId } : {}),
         })
-      setMsg(`已清空「${anchor}」：${r.deleted ?? 0} 个文件，释放 ${fmtBytes(r.freed_bytes ?? 0)}`)
+      setMsg(t('liveStd.k1140', { v0: anchor, v1: r.deleted ?? 0, v2: fmtBytes(r.freed_bytes ?? 0) }))
     })
     setClearAnchor(null)
   }
@@ -444,7 +450,7 @@ export default function Recordings() {
     const after = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() / 1000 : undefined
     const before = dateTo ? new Date(`${dateTo}T23:59:59`).getTime() / 1000 : undefined
     if (after === undefined && before === undefined) {
-      setErr('请至少选择一个日期')
+      setErr(t('liveStd.k1139'))
       return
     }
     void actions(async () => {
@@ -456,13 +462,13 @@ export default function Recordings() {
           ...(accountId ? { account_id: accountId } : {}),
         })
       setRangeOpen(false)
-      setMsg(`区间清理完成：${r.deleted ?? 0} 个文件，释放 ${fmtBytes(r.freed_bytes ?? 0)}`)
+      setMsg(t('liveStd.k1138', { v0: r.deleted ?? 0, v1: fmtBytes(r.freed_bytes ?? 0) }))
     })
   }
 
   const mergeAll = (anchor?: string): void => {
     void actions(async () => {
-      setMsg(anchor ? `正在合成「${anchor}」…` : '正在合成全部场次…')
+      setMsg(anchor ? t('liveStd.k1137', { v0: anchor }) : t('liveStd.k1136'))
       const r = await api.post<{ merged?: number; results?: { ok?: boolean; anchor?: string; error?: string }[] }>(
         '/api/live/record/merge', {
           ...(anchor ? { anchor } : {}),
@@ -470,8 +476,8 @@ export default function Recordings() {
           all: true,
         })
       const failed = (r.results ?? []).filter((x) => !x.ok)
-      setMsg(`成片完成：${r.merged ?? 0} 个场次` +
-        (failed.length ? `，失败 ${failed.length} 个：${failed[0].error || ''}` : ''))
+      setMsg(t('liveStd.k1135', { v0: r.merged ?? 0 }) +
+        (failed.length ? t('liveStd.k1134', { v0: failed.length, v1: failed[0].error || '' }) : ''))
     })
   }
 
@@ -489,7 +495,7 @@ export default function Recordings() {
         ...(accountId ? { account_id: accountId } : {}),
       }, undefined, 120000)
       setLibInput('')
-      setLibMsg(`已加入录像库${r.item?.nickname ? `：${r.item.nickname}` : ''}；点「开始录制」才会录`)
+      setLibMsg(t('liveStd.k1133', { v0: r.item?.nickname ? `：${r.item.nickname}` : '' }))
       await loadLibrary()
       await loadFiles()
       await loadStatus()
@@ -513,7 +519,7 @@ export default function Recordings() {
         web_rid: f.web_rid || '',
         ...(accountId ? { account_id: accountId } : {}),
       }, undefined, 120000)
-      setLibMsg(`已加入录像库：${r.item?.nickname || f.nickname || f.anchor_id}；点「开始录制」才会录`)
+      setLibMsg(t('liveStd.k1132', { v0: r.item?.nickname || f.nickname || f.anchor_id }))
       await loadLibrary()
       await loadFollows()
     } catch (e) {
@@ -534,7 +540,7 @@ export default function Recordings() {
           limit: Math.max(1, Math.min(200, Number(libImportLimit) || 50)),
           ...(accountId ? { account_id: accountId } : {}),
         }, undefined, 120000)
-      setLibMsg(`已导入录像库：新增 ${r.imported ?? 0} 个，跳过 ${r.skipped ?? 0} 个`)
+      setLibMsg(t('liveStd.k1131', { v0: r.imported ?? 0, v1: r.skipped ?? 0 }))
       await loadLibrary()
       await loadFollows()
     } catch (e) {
@@ -596,7 +602,7 @@ export default function Recordings() {
         auto_record: true,
         ...(accountId ? { account_id: accountId } : {}),
       })
-      setFollowMsg(`导入完成：新增 ${r.imported ?? 0} 个，跳过 ${r.skipped ?? 0} 个` +
+      setFollowMsg(t('liveStd.k1130', { v0: r.imported ?? 0, v1: r.skipped ?? 0 }) +
         (r.errors?.length ? `（${r.errors[0]}）` : ''))
       await loadFollows()
     } catch (e) {
@@ -627,8 +633,8 @@ export default function Recordings() {
       setFollowInput('')
       setFollowMsg(
         r.check?.live
-          ? `已关注，正在直播（房间 ${r.check.room_id || '—'}）；要录像请加入录像库`
-          : '已关注；开播后会检测到，要录像请在「录像库」添加',
+          ? t('liveStd.k1129', { v0: r.check.room_id || '—' })
+          : t('liveStd.k1128'),
       )
       await loadFollows()
       await loadLibrary()
@@ -699,47 +705,47 @@ export default function Recordings() {
     () => [
       {
         id: 'env',
-        title: '检查环境与录制配置',
-        desc: '核验 FFmpeg 可用性、磁盘剩余空间、画质分段与自动录制参数',
+        title: t('liveStd.k1127'),
+        desc: t('liveStd.k1126'),
         done: Boolean(status?.ffmpeg_ok),
-        badge: status?.ffmpeg_ok ? 'FFmpeg 就绪' : '需检查',
+        badge: status?.ffmpeg_ok ? t('liveStd.k1125') : t('liveStd.k1124'),
       },
       {
         id: 'anchors',
-        title: '添加待录主播 / 关注列表',
-        desc: '将待录主播加入录像库白名单，或关注主播实现开播检测',
+        title: t('liveStd.k1123'),
+        desc: t('liveStd.k1122'),
         done: library.length > 0 || follows.length > 0,
-        lockReason: '请先在第 1 步确认本机录制环境（FFmpeg / 磁盘）就绪',
+        lockReason: t('liveStd.k1121'),
         badge:
           library.length + follows.length > 0
-            ? `库 ${library.length} / 关注 ${follows.length}`
-            : '待添加',
+            ? t('liveStd.k1120', { v0: library.length, v1: follows.length })
+            : t('liveStd.k0231'),
       },
       {
         id: 'active',
-        title: '正在录制与任务调度',
-        desc: '启动或停止在播主播的录制任务，实时监控进程与录制时长',
+        title: t('liveStd.k1119'),
+        desc: t('liveStd.k1118'),
         unlocked:
           Boolean(status?.ffmpeg_ok) &&
           (library.length > 0 || follows.length > 0 || (status?.running ?? 0) > 0),
         done: (status?.running ?? 0) > 0 || history.length > 0,
-        lockReason: '请先在第 2 步添加至少 1 位需要录制的主播',
-        badge: (status?.running ?? 0) > 0 ? `录制中 ${status?.running}` : '待启动',
+        lockReason: t('liveStd.k1117'),
+        badge: (status?.running ?? 0) > 0 ? t('liveStd.k1116', { v0: status?.running }) : t('liveStd.k0225'),
       },
       {
         id: 'files',
-        title: '已录视频回看与合片下载',
-        desc: '按主播分组回看录像、一键成片、下载/清理及查看开播历史',
+        title: t('liveStd.k1115'),
+        desc: t('liveStd.k1114'),
         unlocked:
           files.length > 0 || history.length > 0 || (status?.library_count ?? 0) > 0,
         done: files.length > 0,
-        lockReason: '暂无已录视频，请先在前序步骤完成主播添加并开始录制',
+        lockReason: t('liveStd.k1113'),
         badge:
           files.length > 0
-            ? `${total} 文件`
+            ? t('liveStd.k1112', { v0: total })
             : history.length > 0
-              ? `${history.length} 历史`
-              : '暂无文件',
+              ? t('liveStd.k1111', { v0: history.length })
+              : t('liveStd.k1110'),
       },
     ],
     [
@@ -751,7 +757,7 @@ export default function Recordings() {
       history.length,
       files.length,
       total,
-    ],
+     lang],
   )
 
   const diskLow =
@@ -761,8 +767,20 @@ export default function Recordings() {
 
   return (
     <Page
-      title="直播录像"
-      desc={showDetails ? '原画 + 声音，10 分钟分段；按步骤完成环境检查、主播配置、任务调度与回看合片' : '按步骤添加想录制的主播，一键开始录屏并随时回看或下载'}
+      title={
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span>{t('liveStd.k1109')}</span>
+          <HelpTipPopover
+            size="sm"
+            title={t('liveStd.k1108')}
+            items={[
+              t('liveStd.k1107'),
+              t('liveStd.k1106'),
+              t('liveStd.k1105'),
+            ]}
+          />
+        </span>
+      }
       actions={
         <div className="hstack">
           {showDetails && <PageSettings prefixes={['record.']} />}
@@ -799,7 +817,7 @@ export default function Recordings() {
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{ fontSize: 16 }}>📹</span>
               <span style={{ fontSize: 13, color: '#c2410c', fontWeight: 600 }}>
-                【VIP2 机构专属特权】直播流长时间录像与回放保存为 VIP2 专业机构工作室（及企业旗舰版）专属特权。
+                {t('liveStd.k1104')}
               </span>
             </div>
             <button
@@ -815,7 +833,7 @@ export default function Recordings() {
                 cursor: 'pointer',
               }}
             >
-              升级会员解锁
+              {t('liveStd.k0208')}
             </button>
           </div>
         )}
@@ -828,56 +846,42 @@ export default function Recordings() {
           steps={wizardSteps}
           activeId={step}
           onChange={setStep}
-          title="直播自动录制操作向导"
+          title={t('liveStd.k1103')}
         />
 
         {step === 'env' && (
           <div className="wiz-panel-stage">
-            <SimpleGuideBox
-              step={1}
-              title="确认录屏功能可用"
-              summary="看到下方显示「录屏就绪」后，点「下一步」去添加你要录制的主播即可。"
-            />
-            {showDetails && (
-              <StepStageBanner
-                stepNumber={1}
-                title="检查环境与录制配置"
-                subtitle="确认本机 FFmpeg 就绪、磁盘剩余空间充足，并核对画质、分段时长与自动录制策略"
-                actions={
-                  <>
-                    <PageSettings prefixes={['record.']} />
-                    <Button
-                      size="sm"
-                      kind="ghost"
-                      busy={busy}
-                      onClick={() => void actions(async () => { await loadStatus() })}
-                    >
-                      重新检测环境
-                    </Button>
-                  </>
-                }
-              />
-            )}
-
             <Card
-              title={showDetails ? '本机录制环境与策略总览' : '录屏状态概览'}
-              subtitle={showDetails ? '画质、分段时长、保留天数与自动录制开关可在右上角「参数设置」中调整' : undefined}
+              title={showDetails ? t('liveStd.k1102') : t('liveStd.k1101')}
+              subtitle={showDetails ? t('liveStd.k1100') : undefined}
+              actions={
+                showDetails ? (
+                  <Button
+                    size="sm"
+                    kind="ghost"
+                    busy={busy}
+                    onClick={() => void actions(async () => { await loadStatus() })}
+                  >
+                    {t('liveStd.k1099')}
+                  </Button>
+                ) : undefined
+              }
             >
               <div className="hstack" style={{ flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
                 <Badge tone={status?.ffmpeg_ok === false ? 'bad' : status?.ffmpeg_ok ? 'ok' : 'warn'}>
                   {showDetails
-                    ? `FFmpeg ${status?.ffmpeg_ok === false ? '缺失（无法录制）' : status?.ffmpeg_ok ? '已就绪' : '检测中'}`
-                    : (status?.ffmpeg_ok === false ? '录屏组件未就绪' : status?.ffmpeg_ok ? '🟢 录屏服务已就绪' : '检测中')}
+                    ? `FFmpeg ${status?.ffmpeg_ok === false ? t('liveStd.k1098') : status?.ffmpeg_ok ? t('liveStd.k0289') : t('liveStd.k1095')}`
+                    : (status?.ffmpeg_ok === false ? t('liveStd.k1097') : status?.ffmpeg_ok ? t('liveStd.k1096') : t('liveStd.k1095'))}
                 </Badge>
                 <Badge tone={diskLow ? 'bad' : 'ok'}>
-                  剩余空间 {status?.disk_free_gb ?? '—'} GB
-                  {showDetails && status?.disk_warn_gb ? `（告警阈值 ${status.disk_warn_gb} GB）` : ''}
+                  {t('liveStd.k1094')} {status?.disk_free_gb ?? '—'} GB
+                  {showDetails && status?.disk_warn_gb ? t('liveStd.k1093', { v0: status.disk_warn_gb }) : ''}
                 </Badge>
                 <Badge tone={status?.running ? 'ok' : 'neutral'}>
-                  正在录制 {status?.running ?? 0} 路
+                  {t('liveStd.k1031')} {status?.running ?? 0} {t('liveStd.k0628')}
                 </Badge>
                 <Badge tone={(status?.library_count ?? library.length) > 0 ? 'ok' : 'warn'}>
-                  已加主播 {status?.library_count ?? library.length} 位
+                  {t('liveStd.k1092')} {status?.library_count ?? library.length} {t('liveStd.k1091')}
                 </Badge>
               </div>
 
@@ -892,35 +896,35 @@ export default function Recordings() {
                     }}
                   >
                     <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg)' }}>
-                      <div className="muted hint">目标画质与分段</div>
+                      <div className="muted hint">{t('liveStd.k1090')}</div>
                       <div style={{ fontWeight: 600, marginTop: 4 }}>
-                        原画 {status?.resolution ?? 'FULL_HD1'} · 每 {Math.round((status?.segment_s ?? 600) / 60)} 分钟分段
+                        {t('liveStd.k1034')} {status?.resolution ?? 'FULL_HD1'} {t('liveStd.k1089')} {Math.round((status?.segment_s ?? 600) / 60)} {t('liveStd.k1088')}
                       </div>
                     </div>
                     <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg)' }}>
-                      <div className="muted hint">保留周期与单主播配额</div>
+                      <div className="muted hint">{t('liveStd.k1087')}</div>
                       <div style={{ fontWeight: 600, marginTop: 4 }}>
-                        {status?.retention_days ? `保留 ${status.retention_days} 天` : '永久保留'}
-                        {status?.anchor_quota_gb ? ` · 上限 ${status.anchor_quota_gb} GB/主播` : ''}
+                        {status?.retention_days ? t('liveStd.k1086', { v0: status.retention_days }) : t('liveStd.k1085')}
+                        {status?.anchor_quota_gb ? t('liveStd.k1084', { v0: status.anchor_quota_gb }) : ''}
                       </div>
                     </div>
                     <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg)' }}>
-                      <div className="muted hint">自动录制策略</div>
+                      <div className="muted hint">{t('liveStd.k1083')}</div>
                       <div style={{ marginTop: 6 }}>
                         <Toggle
                           checked={Boolean(status?.auto)}
                           disabled
                           onChange={() => {}}
-                          label={status?.auto ? '已开启自动录制' : '手动 / 录像库白名单触发'}
-                          hint="通过上方「设置 (record.*)」调整"
+                          label={status?.auto ? t('liveStd.k1082') : t('liveStd.k1081')}
+                          hint={t('liveStd.k1080')}
                         />
                       </div>
                     </div>
                   </div>
 
                   <div className="muted hint" style={{ wordBreak: 'break-all' }}>
-                    {status?.dir ? `保存目录：${status.dir}` : '保存目录：默认本地录像目录'}
-                    {status?.last_error ? ` · 最近错误：${status.last_error}` : ''}
+                    {status?.dir ? t('liveStd.k1079', { v0: status.dir }) : t('liveStd.k1078')}
+                    {status?.last_error ? t('liveStd.k1077', { v0: status.last_error }) : ''}
                   </div>
                 </>
               )}
@@ -930,49 +934,37 @@ export default function Recordings() {
               steps={wizardSteps}
               activeId={step}
               onChange={setStep}
-              pendingHint="请先确保本机 FFmpeg 可用后再进入下一步"
-              readyHint="FFmpeg 与磁盘环境已就绪，可进入第 2 步添加待录主播"
+              pendingHint={t('liveStd.k1076')}
+              readyHint={t('liveStd.k1075')}
             />
           </div>
         )}
 
         {step === 'anchors' && (
           <div className="wiz-panel-stage">
-            <SimpleGuideBox
-              step={2}
-              title="添加你要录制的主播"
-              summary="粘贴主播的直播间链接加入录像库，或从关注/人气榜一键导入；加完后点下一步即可开始录制。"
-            />
-            <StepStageBanner
-              stepNumber={2}
-              title="添加待录主播 / 关注列表"
-              subtitle="把需要录制的主播加入「录像库白名单」，或维护「关注主播」实现开播检测与自动加监控"
-              actions={
-                <div className="subnav" role="tablist" style={{ marginBottom: 0 }}>
-                  {(
-                    [
-                      ['library', `录像库白名单${library.length ? ` (${library.length})` : ''}`],
-                      ['follow', `关注主播${follows.length ? ` (${follows.length})` : ''}`],
-                    ] as const
-                  ).map(([k, label]) => (
-                    <button
-                      key={k}
-                      role="tab"
-                      aria-selected={anchorTab === k}
-                      className={anchorTab === k ? 'on' : ''}
-                      onClick={() => setAnchorTab(k)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              }
-            />
+            <div className="subnav" role="tablist" style={{ marginBottom: 4 }}>
+              {(
+                [
+                  ['library', t('liveStd.k1074', { v0: library.length ? ` (${library.length})` : '' })],
+                  ['follow', t('liveStd.k1073', { v0: follows.length ? ` (${follows.length})` : '' })],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  role="tab"
+                  aria-selected={anchorTab === k}
+                  className={anchorTab === k ? 'on' : ''}
+                  onClick={() => setAnchorTab(k)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
 
             {anchorTab === 'library' ? (
               <Card
-                title="录像库（录制白名单）"
-                subtitle="只有手动加入这里的直播间才会录像；关注/监控只负责开播检测与采集"
+                title={t('liveStd.k1072')}
+                subtitle={t('liveStd.k1071')}
               >
                 <div className="hstack" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
                   <div style={{ width: 150 }}>
@@ -980,8 +972,8 @@ export default function Recordings() {
                       value={libType}
                       onChange={(v) => setLibType(v as 'url' | 'uid')}
                       options={[
-                        { value: 'url', label: '链接 / room_id' },
-                        { value: 'uid', label: '主播 UID' },
+                        { value: 'url', label: t('liveStd.k1070') },
+                        { value: 'uid', label: t('liveStd.k1052') },
                       ]}
                     />
                   </div>
@@ -990,34 +982,34 @@ export default function Recordings() {
                       value={libInput}
                       onChange={setLibInput}
                       placeholder={libType === 'uid'
-                        ? '主播 UID，例如 3892686238517535'
-                        : '直播间链接或 room_id'}
+                        ? t('liveStd.k1069')
+                        : t('liveStd.k1068')}
                     />
                   </div>
                   <Button size="sm" kind="primary" busy={libBusy}
                     disabled={!libInput.trim()} onClick={() => void addLibrary()}>
-                    加入录像库
+                    {t('liveStd.k1038')}
                   </Button>
                 </div>
                 <div className="hstack" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
-                  <span className="muted hint">批量导入：</span>
+                  <span className="muted hint">{t('liveStd.k1067')}</span>
                   <div style={{ width: 170 }}>
                     <Select
                       value={libImportSource}
                       onChange={(v) => setLibImportSource(v as 'followed' | 'rank' | 'monitored')}
                       options={[
-                        { value: 'followed', label: '从关注主播导入' },
-                        { value: 'rank', label: '从人气榜导入' },
-                        { value: 'monitored', label: '从监控房间导入' },
+                        { value: 'followed', label: t('liveStd.k1066') },
+                        { value: 'rank', label: t('liveStd.k1048') },
+                        { value: 'monitored', label: t('liveStd.k1049') },
                       ]}
                     />
                   </div>
                   <div style={{ width: 90 }}>
-                    <Input value={libImportLimit} onChange={setLibImportLimit} placeholder="数量" />
+                    <Input value={libImportLimit} onChange={setLibImportLimit} placeholder={t('liveStd.k1065')} />
                   </div>
                   <Button size="sm" kind="default" busy={libBusy}
                     onClick={() => void importLibrary()}>
-                    导入到录像库
+                    {t('liveStd.k1064')}
                   </Button>
                 </div>
                 {libErr ? (
@@ -1028,8 +1020,8 @@ export default function Recordings() {
                 ) : null}
                 {library.length === 0 ? (
                   <Empty
-                    label="录像库为空"
-                    hint="先加入要录的主播；加入后点「开始录制」才会录像"
+                    label={t('liveStd.k1063')}
+                    hint={t('liveStd.k1062')}
                   />
                 ) : (
                   <>
@@ -1037,32 +1029,32 @@ export default function Recordings() {
                       <Button size="sm" kind="primary" busy={libBusy}
                         disabled={libSel.size === 0}
                         onClick={() => startLibrary(undefined, Array.from(libSel))}>
-                        ▶ 开始录制已选 ({libSel.size})
+                        {t('liveStd.k1061')}{libSel.size})
                       </Button>
                       <Button size="sm" kind="danger" busy={libBusy}
                         disabled={libSel.size === 0}
                         onClick={() => stopLibrary(undefined, Array.from(libSel))}>
-                        ■ 停止已选 ({libSel.size})
+                        {t('liveStd.k1060')}{libSel.size})
                       </Button>
                       <Button size="sm" kind="ghost"
                         onClick={() => setLibSel(new Set(library.map((x) => x.anchor_id)))}>
-                        全选
+                        {t('liveStd.k1059')}
                       </Button>
                       <Button size="sm" kind="ghost"
                         onClick={() => setLibSel(new Set())}>
-                        清空选择
+                        {t('liveStd.k0108')}
                       </Button>
                     </div>
-                    <div className="scroll" style={{ maxHeight: 460, overflowY: 'auto' }}>
-                      <table className="table" style={{ width: '100%' }}>
+                    <div className="tablewrap scroll" style={{ maxHeight: 460, overflowY: 'auto', overflowX: 'auto' }}>
+                      <table className="tbl">
                         <thead>
                           <tr>
                             <th style={{ width: 28 }} />
-                            <th>主播</th>
+                            <th>{t('liveStd.k0978')}</th>
                             <th>UID</th>
-                            <th>直播状态</th>
-                            <th>录像状态</th>
-                            <th style={{ width: 260 }} />
+                            <th>{t('liveStd.k1017')}</th>
+                            <th>{t('liveStd.k1016')}</th>
+                            <th className="shrink" />
                           </tr>
                         </thead>
                         <tbody>
@@ -1075,41 +1067,41 @@ export default function Recordings() {
                               </td>
                               <td>
                                 {it.nickname || '—'}{' '}
-                                {it.followed ? <Badge tone="ok">已关注</Badge> : null}
+                                {it.followed ? <Badge tone="ok">{t('liveStd.k1058')}</Badge> : null}
                               </td>
                               <td><code>{it.anchor_id}</code></td>
                               <td>
                                 <Badge tone={it.live ? 'ok' : 'neutral'}>
-                                  {it.live === true ? '直播中' : it.live === false ? '未开播' : '未知'}
+                                  {it.live === true ? t('liveStd.k0974') : it.live === false ? t('liveStd.k1015') : t('liveStd.k0042')}
                                 </Badge>
                               </td>
                               <td>
                                 {it.recording ? (
-                                  <Badge tone="ok">录像中</Badge>
+                                  <Badge tone="ok">{t('liveStd.k1014')}</Badge>
                                 ) : (
-                                  <span className="muted hint">未录制</span>
+                                  <span className="muted hint">{t('liveStd.k1013')}</span>
                                 )}
                               </td>
                               <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                                 {it.recording ? (
                                   <Button size="sm" kind="danger" busy={libBusy}
                                     onClick={() => stopLibrary(it.anchor_id)}>
-                                    ■ 停止
+                                    {t('liveStd.k1012')}
                                   </Button>
                                 ) : (
                                   <Button size="sm" kind="primary" busy={libBusy}
                                     disabled={it.live === false}
                                     onClick={() => startLibrary(it.anchor_id)}>
-                                    ▶ 开始录制
+                                    {t('liveStd.k1011')}
                                   </Button>
                                 )}{' '}
                                 <Button size="sm" kind="ghost" disabled={!it.room_id}
                                   onClick={() => openRoom(it.room_id)}>
-                                  直播间
+                                  {t('liveStd.k1010')}
                                 </Button>{' '}
                                 <Button size="sm" kind="ghost" busy={libBusy}
                                   onClick={() => void removeLibrary(it)}>
-                                  移出录像库
+                                  {t('liveStd.k1057')}
                                 </Button>
                               </td>
                             </tr>
@@ -1122,12 +1114,12 @@ export default function Recordings() {
               </Card>
             ) : (
               <Card
-                title="关注主播（开播检测 + 加入监控）"
-                subtitle="关注只负责开播检测，不会录像；要录像请先把主播加入「录像库」"
+                title={t('liveStd.k1056')}
+                subtitle={t('liveStd.k1055')}
                 actions={
                   <Button size="sm" kind="ghost" busy={followBusy}
                     onClick={() => void checkFollows()}>
-                    立即检查
+                    {t('liveStd.k1054')}
                   </Button>
                 }
               >
@@ -1137,8 +1129,8 @@ export default function Recordings() {
                       value={followType}
                       onChange={(v) => setFollowType(v as 'url' | 'uid')}
                       options={[
-                        { value: 'url', label: '直播间链接/room_id' },
-                        { value: 'uid', label: '主播 UID' },
+                        { value: 'url', label: t('liveStd.k1053') },
+                        { value: 'uid', label: t('liveStd.k1052') },
                       ]}
                     />
                   </div>
@@ -1147,13 +1139,13 @@ export default function Recordings() {
                       value={followInput}
                       onChange={setFollowInput}
                       placeholder={followType === 'uid'
-                        ? '主播 UID，例如 4182955792017351'
-                        : 'https://live.douyin.com/xxxx 或 19 位 room_id'}
+                        ? t('liveStd.k1051')
+                        : t('liveStd.k1050')}
                     />
                   </div>
                   <Button size="sm" kind="primary" busy={followBusy}
                     disabled={!followInput.trim()} onClick={() => void addFollow()}>
-                    关注
+                    {t('liveStd.k1023')}
                   </Button>
                 </div>
                 <div className="hstack" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
@@ -1162,20 +1154,20 @@ export default function Recordings() {
                       value={importSource}
                       onChange={(v) => setImportSource(v as 'monitored' | 'rank' | 'follow_feed')}
                       options={[
-                        { value: 'monitored', label: '从监控房间导入' },
-                        { value: 'rank', label: '从人气榜导入' },
-                        { value: 'follow_feed', label: '从抖音关注导入' },
+                        { value: 'monitored', label: t('liveStd.k1049') },
+                        { value: 'rank', label: t('liveStd.k1048') },
+                        { value: 'follow_feed', label: t('liveStd.k1047') },
                       ]}
                     />
                   </div>
                   <div style={{ width: 100 }}>
-                    <Input value={importLimit} onChange={setImportLimit} placeholder="最多导入数" />
+                    <Input value={importLimit} onChange={setImportLimit} placeholder={t('liveStd.k1046')} />
                   </div>
                   <Button size="sm" kind="default" busy={followBusy}
                     onClick={() => void importFollows()}>
-                    批量导入关注
+                    {t('liveStd.k1045')}
                   </Button>
-                  <span className="muted hint">（自动跳过已关注；导入后开播即自动录制）</span>
+                  <span className="muted hint">{t('liveStd.k1044')}</span>
                 </div>
                 {followErr ? (
                   <div className="muted hint" style={{ color: 'var(--bad)' }}>{followErr}</div>
@@ -1185,18 +1177,18 @@ export default function Recordings() {
                 ) : null}
 
                 {follows.length === 0 ? (
-                  <Empty label="还没有关注主播" hint="填入直播间链接或主播 UID，开播后会自动录制" />
+                  <Empty label={t('liveStd.k1043')} hint={t('liveStd.k1042')} />
                 ) : (
-                  <div className="scroll" style={{ maxHeight: 460, overflowY: 'auto' }}>
-                    <table className="table" style={{ width: '100%' }}>
+                  <div className="tablewrap scroll" style={{ maxHeight: 460, overflowY: 'auto', overflowX: 'auto' }}>
+                    <table className="tbl">
                       <thead>
                         <tr>
-                          <th>主播</th>
+                          <th>{t('liveStd.k0978')}</th>
                           <th>UID</th>
-                          <th>状态</th>
-                          <th>最近检查</th>
-                          <th>开播加监控</th>
-                          <th>启用</th>
+                          <th>{t('liveStd.k0029')}</th>
+                          <th>{t('liveStd.k1041')}</th>
+                          <th>{t('liveStd.k1040')}</th>
+                          <th>{t('liveStd.k0449')}</th>
                           <th />
                         </tr>
                       </thead>
@@ -1207,7 +1199,7 @@ export default function Recordings() {
                             <td><code>{f.anchor_id}</code></td>
                             <td>
                               <Badge tone={f.live_status === 1 ? 'ok' : 'neutral'}>
-                                {f.live_status === 1 ? '直播中' : '未开播'}
+                                {f.live_status === 1 ? t('liveStd.k0974') : t('liveStd.k1015')}
                               </Badge>
                               {f.last_error ? (
                                 <span className="muted hint" title={f.last_error}> ⚠</span>
@@ -1231,19 +1223,19 @@ export default function Recordings() {
                             <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                               <Button size="sm" kind="ghost" disabled={!f.room_id}
                                 onClick={() => openRoom(f.room_id)}>
-                                直播间
+                                {t('liveStd.k1010')}
                               </Button>{' '}
                               {library.some((l) => l.anchor_id === f.anchor_id) ? (
-                                <Badge tone="ok">已入录像库</Badge>
+                                <Badge tone="ok">{t('liveStd.k1039')}</Badge>
                               ) : (
                                 <Button size="sm" kind="default" busy={libBusy}
                                   onClick={() => void addFromFollow(f)}>
-                                  加入录像库
+                                  {t('liveStd.k1038')}
                                 </Button>
                               )}{' '}
                               <Button size="sm" kind="danger" busy={followBusy}
                                 onClick={() => void removeFollow(f)}>
-                                取消关注
+                                {t('liveStd.k1037')}
                               </Button>
                             </td>
                           </tr>
@@ -1259,45 +1251,24 @@ export default function Recordings() {
               steps={wizardSteps}
               activeId={step}
               onChange={setStep}
-              pendingHint="请先添加至少 1 位待录主播到录像库或关注列表"
-              readyHint={`已添加 ${library.length} 位录像库主播、${follows.length} 位关注主播，可进入第 3 步开始录制`}
+              pendingHint={t('liveStd.k1036')}
+              readyHint={t('liveStd.k1035', { v0: library.length, v1: follows.length })}
             />
           </div>
         )}
 
         {step === 'active' && (
           <div className="wiz-panel-stage">
-            <SimpleGuideBox
-              step={3}
-              title="一键开始或停止录制"
-              summary="点击「▶ 开始录制」即可录下在播主播的原画视频，录制满 10 分钟会自动保存一段，随时可停止。"
-            />
-            <StepStageBanner
-              stepNumber={3}
-              title="正在录制与任务调度"
-              subtitle={showDetails ? '一键启停录像库在播主播，实时监控 FFmpeg 进程状态、来源与录制时长' : '一键启停主播录制，实时查看录制状态'}
-              actions={
-                <>
-                  <Button size="sm" kind="primary" busy={busy} onClick={() => void startAll()}>
-                    ▶ 开始录制
-                  </Button>
-                  <Button size="sm" kind="danger" busy={busy} onClick={() => void stopAll()}>
-                    ■ 停止全部
-                  </Button>
-                </>
-              }
-            />
-
             {showDetails && (
               <div className="hstack" style={{ flexWrap: 'wrap', gap: 8 }}>
                 <Badge tone={status?.running ? 'ok' : 'neutral'}>
-                  录制中 {status?.running ?? 0}/{status?.max_concurrent ?? '—'}
+                  {t('liveStd.k1021')} {status?.running ?? 0}/{status?.max_concurrent ?? '—'}
                 </Badge>
                 <Badge tone={(status?.library_count ?? library.length) > 0 ? 'ok' : 'warn'}>
-                  录像库 {status?.library_count ?? library.length}
+                  {t('liveStd.k1025')} {status?.library_count ?? library.length}
                 </Badge>
                 <span className="muted hint">
-                  原画 {status?.resolution ?? 'FULL_HD1'} · 分段 {Math.round((status?.segment_s ?? 600) / 60)} 分钟 · 磁盘剩余 {status?.disk_free_gb ?? '—'} GB
+                  {t('liveStd.k1034')} {status?.resolution ?? 'FULL_HD1'} {t('liveStd.k1033')} {Math.round((status?.segment_s ?? 600) / 60)} {t('liveStd.k1032')} {status?.disk_free_gb ?? '—'} GB
                 </span>
                 {msg ? (
                   <span className="muted hint" style={{ color: 'var(--ok, #390)' }}>{msg}</span>
@@ -1308,22 +1279,35 @@ export default function Recordings() {
               <div className="muted hint" style={{ color: 'var(--ok, #390)' }}>{msg}</div>
             ) : null}
 
-            <Card title="正在录制" subtitle={`${status?.running ?? 0} 路`}>
+            <Card
+              title={t('liveStd.k1031')}
+              subtitle={t('liveStd.k1030', { v0: status?.running ?? 0 })}
+              actions={
+                <div className="hstack" style={{ gap: 6 }}>
+                  <Button size="sm" kind="primary" busy={busy} onClick={() => void startAll()}>
+                    {t('liveStd.k1011')}
+                  </Button>
+                  <Button size="sm" kind="danger" busy={busy} onClick={() => void stopAll()}>
+                    {t('liveStd.k1029')}
+                  </Button>
+                </div>
+              }
+            >
               {(status?.sessions?.length ?? 0) === 0 ? (
                 <Empty
-                  label="当前没有录像任务"
-                  hint="点击上方「▶ 开始录制」启动录像库中正在直播的主播"
+                  label={t('liveStd.k1028')}
+                  hint={t('liveStd.k1027')}
                 />
               ) : (
-                <div className="scroll" style={{ maxHeight: 280, overflowY: 'auto' }}>
-                  <table className="table" style={{ width: '100%' }}>
+                <div className="tablewrap scroll" style={{ maxHeight: 280, overflowY: 'auto', overflowX: 'auto' }}>
+                  <table className="tbl">
                     <thead>
                       <tr>
-                        {showDetails && <th>房间</th>}
-                        <th>主播</th>
-                        {showDetails && <th>来源</th>}
-                        <th>状态</th>
-                        <th>时长</th>
+                        {showDetails && <th>{t('liveStd.k0977')}</th>}
+                        <th>{t('liveStd.k0978')}</th>
+                        {showDetails && <th>{t('liveStd.k1026')}</th>}
+                        <th>{t('liveStd.k0029')}</th>
+                        <th>{t('liveStd.k0594')}</th>
                         {showDetails && <th>PID</th>}
                         <th />
                       </tr>
@@ -1333,10 +1317,10 @@ export default function Recordings() {
                         <tr key={s.key || `${s.room_id}`}>
                           {showDetails && <td><code>{s.room_id}</code></td>}
                           <td>{s.anchor_name || '—'}</td>
-                          {showDetails && <td>{s.source === 'library' ? '录像库' : s.source === 'auto' ? '自动' : s.source === 'follow' ? '关注' : '手动'}</td>}
+                          {showDetails && <td>{s.source === 'library' ? t('liveStd.k1025') : s.source === 'auto' ? t('liveStd.k1024') : s.source === 'follow' ? t('liveStd.k1023') : t('liveStd.k1022')}</td>}
                           <td>
                             <Badge tone={s.status === 'recording' ? 'ok' : 'warn'}>
-                              {s.status === 'recording' ? '录制中' : s.status}
+                              {s.status === 'recording' ? t('liveStd.k1021') : s.status}
                             </Badge>
                           </td>
                           <td>{fmtUptime(s.uptime_s)}</td>
@@ -1344,7 +1328,7 @@ export default function Recordings() {
                           <td style={{ textAlign: 'right' }}>
                             <Button size="sm" kind="danger" busy={busy}
                               onClick={() => stopOne(s.room_id)}>
-                              停止
+                              {t('liveStd.k0017')}
                             </Button>
                           </td>
                         </tr>
@@ -1357,22 +1341,22 @@ export default function Recordings() {
 
             {library.length > 0 && (
               <Card
-                title="录像库主播快捷调度"
-                subtitle={`共 ${library.length} 位白名单主播，可按单主播单独启停录制`}
+                title={t('liveStd.k1020')}
+                subtitle={t('liveStd.k1019', { v0: library.length })}
                 actions={
                   <Button size="sm" kind="ghost" onClick={() => setStep('anchors')}>
-                    管理主播名单
+                    {t('liveStd.k1018')}
                   </Button>
                 }
               >
-                <div className="scroll" style={{ maxHeight: 280, overflowY: 'auto' }}>
-                  <table className="table" style={{ width: '100%' }}>
+                <div className="tablewrap scroll" style={{ maxHeight: 280, overflowY: 'auto', overflowX: 'auto' }}>
+                  <table className="tbl">
                     <thead>
                       <tr>
-                        <th>主播</th>
-                        <th>直播状态</th>
-                        <th>录像状态</th>
-                        <th style={{ width: 200 }} />
+                        <th>{t('liveStd.k0978')}</th>
+                        <th>{t('liveStd.k1017')}</th>
+                        <th>{t('liveStd.k1016')}</th>
+                        <th className="shrink" />
                       </tr>
                     </thead>
                     <tbody>
@@ -1381,32 +1365,32 @@ export default function Recordings() {
                           <td>{it.nickname || it.anchor_id}</td>
                           <td>
                             <Badge tone={it.live ? 'ok' : 'neutral'}>
-                              {it.live === true ? '直播中' : it.live === false ? '未开播' : '未知'}
+                              {it.live === true ? t('liveStd.k0974') : it.live === false ? t('liveStd.k1015') : t('liveStd.k0042')}
                             </Badge>
                           </td>
                           <td>
                             {it.recording ? (
-                              <Badge tone="ok">录像中</Badge>
+                              <Badge tone="ok">{t('liveStd.k1014')}</Badge>
                             ) : (
-                              <span className="muted hint">未录制</span>
+                              <span className="muted hint">{t('liveStd.k1013')}</span>
                             )}
                           </td>
                           <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                             {it.recording ? (
                               <Button size="sm" kind="danger" busy={libBusy}
                                 onClick={() => stopLibrary(it.anchor_id)}>
-                                ■ 停止
+                                {t('liveStd.k1012')}
                               </Button>
                             ) : (
                               <Button size="sm" kind="primary" busy={libBusy}
                                 disabled={it.live === false}
                                 onClick={() => startLibrary(it.anchor_id)}>
-                                ▶ 开始录制
+                                {t('liveStd.k1011')}
                               </Button>
                             )}{' '}
                             <Button size="sm" kind="ghost" disabled={!it.room_id}
                               onClick={() => openRoom(it.room_id)}>
-                              直播间
+                              {t('liveStd.k1010')}
                             </Button>
                           </td>
                         </tr>
@@ -1421,55 +1405,43 @@ export default function Recordings() {
               steps={wizardSteps}
               activeId={step}
               onChange={setStep}
-              pendingHint="点击上方「▶ 开始录制」启动录像任务，录制产生分段文件后可在第 4 步回看"
-              readyHint={`录制调度已激活（当前 ${status?.running ?? 0} 路运行中），可前往第 4 步回看与合片下载`}
+              pendingHint={t('liveStd.k1009')}
+              readyHint={t('liveStd.k1008', { v0: status?.running ?? 0 })}
             />
           </div>
         )}
 
         {step === 'files' && (
           <div className="wiz-panel-stage">
-            <SimpleGuideBox
-              step={4}
-              title="在线回看、合成成片与下载"
-              summary="点「▶ 回看」可以直接在线播放，点「下载」保存到本机，点「成片」可把多段录像合并为整场视频。"
-            />
-            <StepStageBanner
-              stepNumber={4}
-              title="已录视频回看与合片下载"
-              subtitle="按主播分组回看分段视频、一键合成整场成片、批量下载/清理录像，以及查看开播时间线"
-              actions={
-                <>
-                  <div className="subnav" role="tablist" style={{ marginBottom: 0 }}>
-                    {(
-                      [
-                        ['files', `录像文件${total ? ` (${total})` : ''}`],
-                        ['history', `开播历史${history.length ? ` (${history.length})` : ''}`],
-                      ] as const
-                    ).map(([k, label]) => (
-                      <button
-                        key={k}
-                        role="tab"
-                        aria-selected={fileTab === k}
-                        className={fileTab === k ? 'on' : ''}
-                        onClick={() => setFileTab(k)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  <Button size="sm" kind="primary" busy={busy} onClick={() => mergeAll()}>
-                    ✂ 一键成片{sessions.length ? ` (${sessions.length})` : ''}
-                  </Button>
-                </>
-              }
-            />
+            <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <div className="subnav" role="tablist" style={{ marginBottom: 0 }}>
+                {(
+                  [
+                    ['files', t('liveStd.k1007', { v0: total ? ` (${total})` : '' })],
+                    ['history', t('liveStd.k1006', { v0: history.length ? ` (${history.length})` : '' })],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    role="tab"
+                    aria-selected={fileTab === k}
+                    className={fileTab === k ? 'on' : ''}
+                    onClick={() => setFileTab(k)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <Button size="sm" kind="primary" busy={busy} onClick={() => mergeAll()}>
+                {t('liveStd.k1005')}{sessions.length ? ` (${sessions.length})` : ''}
+              </Button>
+            </div>
 
             {fileTab === 'files' ? (
               <>
                 {playing ? (
                   <Card
-                    title={`回看 · ${playing.anchor || playing.name}`}
+                    title={t('liveStd.k1004', { v0: playing.anchor || playing.name })}
                     subtitle={`${playing.name} · ${fmtBytes(playing.size)}`}
                     actions={
                       <div className="hstack" style={{ gap: 6 }}>
@@ -1478,10 +1450,10 @@ export default function Recordings() {
                           href={playUrl}
                           download={playing.name}
                         >
-                          ⬇ 下载
+                          {t('liveStd.k1003')}
                         </a>
                         <Button size="sm" kind="ghost" onClick={() => setPlaying(null)}>
-                          关闭
+                          {t('liveStd.k0040')}
                         </Button>
                       </div>
                     }
@@ -1492,7 +1464,14 @@ export default function Recordings() {
                       controls
                       autoPlay
                       playsInline
-                      style={{ width: '100%', maxHeight: 520, background: '#000', borderRadius: 8 }}
+                      style={{
+                        width: '100%',
+                        maxHeight: 520,
+                        objectFit: 'contain',
+                        display: 'block',
+                        background: '#000',
+                        borderRadius: 8,
+                      }}
                     />
                     {showDetails && (
                       <div className="muted hint" style={{ marginTop: 6, wordBreak: 'break-all' }}>
@@ -1503,50 +1482,50 @@ export default function Recordings() {
                 ) : null}
 
                 <Card
-                  title="录像文件"
-                  subtitle={`共 ${total} 个 · 当前列表 ${fmtBytes(totalSize)} · 每个主播每页 ${PER_PAGE} 条`}
+                  title={t('liveStd.k1002')}
+                  subtitle={t('liveStd.k1001', { v0: total, v1: fmtBytes(totalSize), v2: PER_PAGE })}
                   actions={
                     <div style={{ width: 260 }}>
                       <Input
                         value={search}
                         onChange={setSearch}
-                        placeholder="搜索主播名 / 房间号 / 文件名"
+                        placeholder={t('liveStd.k1000')}
                       />
                     </div>
                   }
                 >
                   {groups.length === 0 ? (
-                    <Empty label="还没有录像文件" hint="录制开始 10 分钟后会出现第一个分段文件" />
+                    <Empty label={t('liveStd.k0999')} hint={t('liveStd.k0998')} />
                   ) : (
                     <>
                       <div className="hstack" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
                         <Button size="sm" kind="danger" busy={busy} disabled={sel.size === 0}
                           onClick={bulkDelete}>
-                          删除已选 ({sel.size})
+                          {t('liveStd.k0997')}{sel.size})
                         </Button>
                         <Button size="sm" kind="ghost" onClick={() => setRangeOpen((v) => !v)}>
-                          按日期区间清理
+                          {t('liveStd.k0996')}
                         </Button>
                         <Button size="sm" kind="default" busy={busy}
                           disabled={sessions.length === 0} onClick={() => mergeAll()}>
-                          ✂ 合并全部场次 ({sessions.length})
+                          {t('liveStd.k0995')}{sessions.length})
                         </Button>
                         {msg ? <span className="muted hint" style={{ color: 'var(--ok, #390)' }}>{msg}</span> : null}
                       </div>
                       {rangeOpen ? (
                         <div className="hstack" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
-                          <span className="muted hint">从</span>
+                          <span className="muted hint">{t('liveStd.k0994')}</span>
                           <div style={{ width: 150 }}>
                             <Input type="date" value={dateFrom} onChange={setDateFrom} />
                           </div>
-                          <span className="muted hint">到</span>
+                          <span className="muted hint">{t('liveStd.k0993')}</span>
                           <div style={{ width: 150 }}>
                             <Input type="date" value={dateTo} onChange={setDateTo} />
                           </div>
                           <Button size="sm" kind="danger" busy={busy} onClick={cleanupRange}>
-                            清理该区间
+                            {t('liveStd.k0992')}
                           </Button>
-                          <span className="muted hint">（含未结束的当前分段会跳过）</span>
+                          <span className="muted hint">{t('liveStd.k0991')}</span>
                         </div>
                       ) : null}
                       <div className="scroll" style={{ maxHeight: 560, overflowY: 'auto' }}>
@@ -1559,72 +1538,74 @@ export default function Recordings() {
                               <div className="hstack" style={{ gap: 8, alignItems: 'center', marginBottom: 6 }}>
                                 <strong style={{ fontSize: 13 }}>{g.anchor}</strong>
                                 <span className="muted hint">
-                                  {g.items.length} 个文件 · {fmtBytes(g.items.reduce((n, f) => n + (Number(f.size) || 0), 0))}
+                                  {g.items.length} {t('liveStd.k0990')} {fmtBytes(g.items.reduce((n, f) => n + (Number(f.size) || 0), 0))}
                                 </span>
                                 <span style={{ flex: '1 1 auto' }} />
                                 <Button size="sm" kind="default" busy={busy}
                                   onClick={() => mergeAll(g.anchor)}>
-                                  成片
+                                  {t('liveStd.k0989')}
                                 </Button>{' '}
                                 <Button size="sm" kind="danger"
                                   onClick={() => setClearAnchor(g.anchor)}>
-                                  清空
+                                  {t('liveStd.k0965')}
                                 </Button>{' '}
                                 <Button size="sm" kind="ghost" disabled={page <= 0}
                                   onClick={() => setPage(g.anchor, page - 1)}>
-                                  上一页
+                                  {t('liveStd.k0988')}
                                 </Button>
                                 <span className="muted hint">{page + 1}/{pagesTotal}</span>
                                 <Button size="sm" kind="ghost" disabled={page >= pagesTotal - 1}
                                   onClick={() => setPage(g.anchor, page + 1)}>
-                                  下一页
+                                  {t('liveStd.k0987')}
                                 </Button>
                               </div>
-                              <table className="table" style={{ width: '100%' }}>
-                                <thead>
-                                  <tr>
-                                    <th style={{ width: 28 }} />
-                                    <th>文件</th>
-                                    <th>房间</th>
-                                    <th>时间</th>
-                                    <th>大小</th>
-                                    <th style={{ width: 200 }} />
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {visible.map((f) => (
-                                    <tr key={f.path}>
-                                      <td>
-                                        <input type="checkbox" checked={sel.has(f.path)}
-                                          onChange={() => toggleSel(f.path)} />
-                                      </td>
-                                      <td className="muted" title={f.path}>
-                                        {f.name}
-                                        {f.merged ? <Badge tone="ok">完整</Badge> : null}
-                                        {f.account ? <div className="muted hint">{f.account}</div> : null}
-                                      </td>
-                                      <td><code>{f.room_id || '—'}</code></td>
-                                      <td className="muted">{fmtTime(f.mtime)}</td>
-                                      <td>{fmtBytes(f.size)}</td>
-                                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                                        <Button size="sm" kind="ghost" onClick={() => setPlaying(f)}>
-                                          ▶ 回看
-                                        </Button>{' '}
-                                        <a
-                                          className="btn btn-ghost btn-sm"
-                                          href={fileUrlOf(f.path)}
-                                          download={f.name}
-                                        >
-                                          下载
-                                        </a>{' '}
-                                        <Button size="sm" kind="danger" onClick={() => setDelTarget(f)}>
-                                          删除
-                                        </Button>
-                                      </td>
+                              <div className="tablewrap" style={{ overflowX: 'auto' }}>
+                                <table className="tbl">
+                                  <thead>
+                                    <tr>
+                                      <th style={{ width: 28 }} />
+                                      <th>{t('liveStd.k0986')}</th>
+                                      <th>{t('liveStd.k0977')}</th>
+                                      <th>{t('liveStd.k0985')}</th>
+                                      <th>{t('liveStd.k0962')}</th>
+                                      <th className="shrink" />
                                     </tr>
-                                  ))}
-                                </tbody>
-                              </table>
+                                  </thead>
+                                  <tbody>
+                                    {visible.map((f) => (
+                                      <tr key={f.path}>
+                                        <td>
+                                          <input type="checkbox" checked={sel.has(f.path)}
+                                            onChange={() => toggleSel(f.path)} />
+                                        </td>
+                                        <td className="muted" title={f.path}>
+                                          {f.name}
+                                          {f.merged ? <Badge tone="ok">{t('liveStd.k0984')}</Badge> : null}
+                                          {f.account ? <div className="muted hint">{f.account}</div> : null}
+                                        </td>
+                                        <td><code>{f.room_id || '—'}</code></td>
+                                        <td className="muted">{fmtTime(f.mtime)}</td>
+                                        <td>{fmtBytes(f.size)}</td>
+                                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                          <Button size="sm" kind="ghost" onClick={() => setPlaying(f)}>
+                                            {t('liveStd.k0983')}
+                                          </Button>{' '}
+                                          <a
+                                            className="btn btn-ghost btn-sm"
+                                            href={fileUrlOf(f.path)}
+                                            download={f.name}
+                                          >
+                                            {t('liveStd.k0887')}
+                                          </a>{' '}
+                                          <Button size="sm" kind="danger" onClick={() => setDelTarget(f)}>
+                                            {t('liveStd.k0503')}
+                                          </Button>
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
                             </div>
                           )
                         })}
@@ -1635,27 +1616,27 @@ export default function Recordings() {
               </>
             ) : (
               <Card
-                title="开播历史"
-                subtitle="关注主播每次开播/下播的时间线（最近 200 条）"
+                title={t('liveStd.k0982')}
+                subtitle={t('liveStd.k0981')}
                 actions={
                   <Button size="sm" kind="ghost" onClick={() => void loadHistory()}>
-                    刷新
+                    {t('liveStd.k0625')}
                   </Button>
                 }
               >
                 {history.length === 0 ? (
-                  <Empty label="还没有开播记录" hint="关注主播开播时自动记录；下播后补齐时长" />
+                  <Empty label={t('liveStd.k0980')} hint={t('liveStd.k0979')} />
                 ) : (
-                  <div className="scroll" style={{ maxHeight: 520, overflowY: 'auto' }}>
-                    <table className="table" style={{ width: '100%' }}>
+                  <div className="tablewrap scroll" style={{ maxHeight: 520, overflowY: 'auto', overflowX: 'auto' }}>
+                    <table className="tbl">
                       <thead>
                         <tr>
-                          <th>主播</th>
-                          <th>房间</th>
-                          <th>开播</th>
-                          <th>下播</th>
-                          <th>时长</th>
-                          <th>录制</th>
+                          <th>{t('liveStd.k0978')}</th>
+                          <th>{t('liveStd.k0977')}</th>
+                          <th>{t('liveStd.k0976')}</th>
+                          <th>{t('liveStd.k0975')}</th>
+                          <th>{t('liveStd.k0594')}</th>
+                          <th>{t('liveStd.k0016')}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1664,13 +1645,13 @@ export default function Recordings() {
                             <td>{h.nickname || h.anchor_id}</td>
                             <td><code>{h.room_id || '—'}</code></td>
                             <td className="muted">{fmtTime(h.started_at)}</td>
-                            <td className="muted">{h.ended_at ? fmtTime(h.ended_at) : '直播中'}</td>
+                            <td className="muted">{h.ended_at ? fmtTime(h.ended_at) : t('liveStd.k0974')}</td>
                             <td>{fmtUptime(h.duration_s ?? (h.ended_at
                               ? h.ended_at - h.started_at
                               : Date.now() / 1000 - h.started_at))}</td>
                             <td>
                               <Badge tone={h.recorded ? 'ok' : 'neutral'}>
-                                {h.recorded ? '已录' : '未录'}
+                                {h.recorded ? t('liveStd.k0973') : t('liveStd.k0972')}
                               </Badge>
                             </td>
                           </tr>
@@ -1686,11 +1667,11 @@ export default function Recordings() {
               steps={wizardSteps}
               activeId={step}
               onChange={setStep}
-              pendingHint="暂无分段成片文件，请确认第 3 步已有录像运行满一个分段周期"
-              readyHint={`共 ${total} 个已录文件（${fmtBytes(totalSize)}），可随时回看、合片或下载`}
+              pendingHint={t('liveStd.k0971')}
+              readyHint={t('liveStd.k0970', { v0: total, v1: fmtBytes(totalSize) })}
               finishAction={
                 <Button size="sm" kind="primary" onClick={() => setStep('active')}>
-                  返回录制任务调度
+                  {t('liveStd.k0969')}
                 </Button>
               }
             />
@@ -1700,35 +1681,35 @@ export default function Recordings() {
 
       <Confirm
         open={!!clearAnchor}
-        title={`清空「${clearAnchor ?? ''}」的录像`}
+        title={t('liveStd.k0968', { v0: clearAnchor ?? '' })}
         danger
         busy={busy}
         body={
           <div>
-            <p>将永久删除该主播的全部录像文件（不可恢复）。</p>
-            <p className="muted hint">正在写入的当前分段会自动跳过。</p>
+            <p>{t('liveStd.k0967')}</p>
+            <p className="muted hint">{t('liveStd.k0966')}</p>
           </div>
         }
-        confirmLabel="清空"
+        confirmLabel={t('liveStd.k0965')}
         onCancel={() => setClearAnchor(null)}
         onConfirm={clearAnchorNow}
       />
 
       <Confirm
         open={!!delTarget}
-        title="删除录像文件"
+        title={t('liveStd.k0964')}
         danger
         busy={busy}
         body={
           <div>
-            <p>将永久删除（不可恢复）：</p>
+            <p>{t('liveStd.k0963')}</p>
             <div className="muted" style={{ wordBreak: 'break-all' }}>
               {delTarget?.path}
             </div>
-            <p className="muted hint">大小 {fmtBytes(delTarget?.size ?? 0)}</p>
+            <p className="muted hint">{t('liveStd.k0962')} {fmtBytes(delTarget?.size ?? 0)}</p>
           </div>
         }
-        confirmLabel="永久删除"
+        confirmLabel={t('liveStd.k0961')}
         onCancel={() => setDelTarget(null)}
         onConfirm={() => void confirmDelete()}
       />

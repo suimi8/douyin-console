@@ -20,6 +20,7 @@ def _task_view(task: Task) -> dict:
         "object": "video",
         "status": task.status.value,
         "progress": task.progress,
+        "detail": task.detail,
         "created_at": int(task.created_at),
         "model": task.request.get("model"),
         "result": task.result,
@@ -61,3 +62,14 @@ async def get_video(task_id: str, request: Request,
         raise NotFound(f"video task '{task_id}' not found")
     request.state.model = task.request.get("model")
     return _task_view(task)
+
+
+@router.post("/v1/videos/{task_id}/cancel")
+async def cancel_video(task_id: str, request: Request,
+                       svc: Services = Depends(get_services)) -> dict:
+    task = svc.tasks.get(task_id)
+    if task is None or task.kind != "video":
+        raise NotFound(f"video task '{task_id}' not found")
+    request.state.model = task.request.get("model")
+    cancelled = await svc.tasks.cancel(task_id)
+    return {"cancelled": cancelled, **_task_view(task)}

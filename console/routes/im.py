@@ -7,15 +7,26 @@ import logging
 import re
 import time
 import uuid
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Awaitable, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, BeforeValidator, Field
 
 from ..boolq import bool_parser
+from ..store import StoreWriteError
 
 router = APIRouter()
 logger = logging.getLogger("console.api")
+
+
+async def _persist_im(write: Awaitable[int]) -> int:
+    """不能确认完整提交时停止后续清理和事件派发，不泄漏数据库错误细节。"""
+    try:
+        return await write
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=503, detail="IM 写入确认超时，提交结果未知") from None
+    except StoreWriteError:
+        raise HTTPException(status_code=503, detail="IM 写入未全部提交，请稍后重试") from None
 
 
 def _h():
@@ -291,8 +302,7 @@ async def im_sync_conversation(b: IMSyncConvIn) -> Dict[str, Any]:
     all_msgs = [m for m in all_msgs if not m.get("_fallback_from")]
     persisted = 0
     if b.persist and all_msgs:
-        persisted = await st.write_im_messages(aid, all_msgs)
-        await st.flush()
+        persisted = await _persist_im(st.write_im_messages(aid, all_msgs, strict=True))
     return {"ok": True, "account_id": aid,
             "conversation_id": b.conversation_id,
             "fetched": len(all_msgs), "persisted": persisted,
@@ -630,8 +640,8 @@ async def im_sync(b: IMSyncIn) -> Dict[str, Any]:
         out["has_more"] = conv["has_more"]
         out["conversation_pages"] = conv_pages
         if b.persist:
-            out["conversations_persisted"] = await st.write_im_conversations(
-                aid, conv["conversations"])
+            out["conversations_persisted"] = await _persist_im(
+                st.write_im_conversations(aid, conv["conversations"], strict=True))
         if b.messages:
             # 消息也分页：单页只有 ~190 条，不翻页会导致大量会话没有消息。
             # 分页上限配置化 (IMSyncIn.max_pages, 默认 6 保持旧行为)；
@@ -691,12 +701,9 @@ async def im_sync(b: IMSyncIn) -> Dict[str, Any]:
                     if len(pp) == 4 and pp[0] == "0" and pp[1] == "1":
                         a_, b_ = sorted((pp[2], pp[3]), key=lambda x: (len(x), x))
                         m["conversation_id"] = "0:1:%s:%s" % (a_, b_)
-                out["messages_persisted"] = await st.write_im_messages(
-                    aid, rows)
-                # 写操作是异步队列投递 (submit→_q)，必须先 flush 再回填/清理：
-                # 否则清理看到"会话已落库、消息还在队列里"，会把本轮刚写入
-                # 的会话整批删掉 (实测 conversations_cleaned=21 → 列表 total=0)。
-                await st.flush()
+                # 只在本轮会话、消息都确认提交后才允许回填和清理。
+                out["messages_persisted"] = await _persist_im(
+                    st.write_im_messages(aid, rows, strict=True))
                 out["conversation_ids_backfilled"] = st.im_backfill_conversation_ids(aid)
                 # 清理历史 sync 故障落下的碎片会话行 (形状 {..} 的 conv_id)
                 out["conversations_cleaned"] = _im_cleanup_conversations(st, aid)
@@ -719,7 +726,6 @@ async def im_sync(b: IMSyncIn) -> Dict[str, Any]:
                                      "create_time": m.get("create_time")},
                                     source="im", account_id=aid)
         out["client_stats"] = client.stats
-    await st.flush()
     # 自动补全会话昵称/头像：会话接口不下发昵称，但行里有 peer_sec_uid，
     # 用用户资料接口反查即可。每轮同步顺带补 15 条（带 0.4s 间隔，防风控），
     # 几轮同步后就能补完，不再需要手动点「补全昵称」。
@@ -1320,18 +1326,20 @@ async def im_stranger_create_probe(b: StrangerCreateProbeIn) -> Dict[str, Any]:
 
     st = _h()._store()
     pending: List[Dict[str, Any]] = []
+    aid: str = str(b.account_id or "")
 
     def _audit(detail: Dict[str, Any]) -> None:
         pending.append(detail)
 
     async def _flush() -> None:
-        if b.account_id:
-            aid = b.account_id
-        else:
+        if not pending:
+            return
+        resolved_aid = aid or str(b.account_id or "")
+        if not resolved_aid:
             # 租户隔离: 默认账号也必须限定在本租户内, 否则普通租户会
             # 借用全局默认账号(通常是管理员的)去发探测请求。
             a = _h()._account_or_409(None)
-            aid = a.account_id if a else ""
+            resolved_aid = a.account_id if a else ""
         for ev in pending:
             try:
                 await st.submit(
@@ -1339,7 +1347,7 @@ async def im_stranger_create_probe(b: StrangerCreateProbeIn) -> Dict[str, Any]:
                     " VALUES(__PH__)",
                     (time.time(), "im.create.probe",
                      json.dumps(ev, ensure_ascii=False, default=str)[:2000],
-                     "im", aid))
+                     "im", resolved_aid))
             except Exception:                               # noqa: BLE001
                 pass
         pending.clear()

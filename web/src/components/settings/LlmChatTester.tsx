@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { api, useAction } from '../../api'
-import { t } from '../../i18n'
+import { t, useLang } from '../../i18n'
 import { Badge, Button, Field, Row, Textarea } from '../ui'
 
 /** 裸对话测试：直接打 POST /api/llm/chat（多模型兜底），用于验证 key 链路。 */
 export default function LlmChatTester() {
-  const [text, setText] = useState('用一句话介绍你自己')
+  useLang()
+  const [text, setText] = useState(t('liveStd.k0001'))
   const [out, setOut] = useState<string | null>(null)
   const [meta, setMeta] = useState<{ model?: string; elapsed_ms?: number } | null>(null)
 

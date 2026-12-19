@@ -78,6 +78,8 @@ class IMMessageStore:
         self._reservation_ttl = max(
             0.0, float(os.environ.get("IM_RESERVATION_TTL_S", "600") or 600))
         self._conn = sqlite3.connect(path, timeout=5, check_same_thread=False)
+        self._conn.execute("PRAGMA journal_mode=WAL;")
+        self._conn.execute("PRAGMA synchronous=NORMAL;")
         self._conn.executescript(_SCHEMA)
         _migrate(self._conn)
         self._conn.commit()

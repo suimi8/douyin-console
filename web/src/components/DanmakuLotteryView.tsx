@@ -1,7 +1,10 @@
+import { t, useLang } from '../i18n'
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { api } from '../api'
 import { useAccount } from '../AccountContext'
+import { usePageActive } from '../app/PageActivityContext'
 import { Button, Card, Badge, Stack, Input, Select } from './ui'
+import { HelpTipPopover } from './HelpTip'
 import {
   StepStageBanner,
   StepWizardBar,
@@ -60,6 +63,8 @@ export interface WinnerItem {
 }
 
 export default function DanmakuLotteryView() {
+  const [lang] = useLang()
+  const pageActive = usePageActive()
   const { accounts, activeAccount } = useAccount()
 
   const [step, setStep] = useState<LotteryStepId>('room')
@@ -72,30 +77,24 @@ export default function DanmakuLotteryView() {
   // 1. 观众主动参与表单
   const [roomInput, setRoomInput] = useState('https://www.douyin.com/root/live/84864309638?anchor_id=4068657889033740')
   const [detectedRoom, setDetectedRoom] = useState<DetectRoomResult | null>(null)
-  const [keyword, setKeyword] = useState('我要中大奖')
-  const [prizeName, setPrizeName] = useState('主播宠粉大礼包')
+  const [keyword, setKeyword] = useState(t('liveStd.k1338'))
+  const [prizeName, setPrizeName] = useState(t('liveStd.k1339'))
   const [countdownMinutes, setCountdownMinutes] = useState('5')
   const [sendDanmaku, setSendDanmaku] = useState(true)
-  const [selectedAccount, setSelectedAccount] = useState<string>(activeAccount?.account_id || '')
+  const selectedAccount = activeAccount?.account_id || ''
 
   // 守护任务列表
   const [guardTasks, setGuardTasks] = useState<GuardTask[]>([])
 
   // 2. 主播开奖表单与状态
-  const [hostKeyword, setHostKeyword] = useState('我要中大奖')
-  const [hostPrize, setHostPrize] = useState('精选宠粉礼包')
+  const [hostKeyword, setHostKeyword] = useState(t('liveStd.k1338'))
+  const [hostPrize, setHostPrize] = useState(t('liveStd.k1337'))
   const [hostWinnerCount, setHostWinnerCount] = useState('3')
   const [hostCountdownSeconds, setHostCountdownSeconds] = useState('60')
   const [hostStatus, setHostStatus] = useState<string>('IDLE')
   const [hostRemainingSeconds, setHostRemainingSeconds] = useState(0)
   const [hostParticipantsCount, setHostParticipantsCount] = useState(0)
   const [winnerHistory, setWinnerHistory] = useState<WinnerItem[]>([])
-
-  useEffect(() => {
-    if (activeAccount?.account_id && !selectedAccount) {
-      setSelectedAccount(activeAccount.account_id)
-    }
-  }, [activeAccount, selectedAccount])
 
   // ------------------------------------------------ 刷新守护任务
   const loadGuardTasks = useCallback(async () => {
@@ -133,21 +132,30 @@ export default function DanmakuLotteryView() {
     }
   }, [])
 
-  // 定时每秒轮询一次守护任务与主播倒计时
+  // 定时轮询守护任务与主播倒计时（非激活页或标签页隐藏时自动暂停，避免后台持续请求）
   useEffect(() => {
-    loadGuardTasks()
-    loadHostState()
-    const timer = setInterval(() => {
-      loadGuardTasks()
-      loadHostState()
-    }, 2000)
-    return () => clearInterval(timer)
-  }, [loadGuardTasks, loadHostState])
+    if (!pageActive) return
+    const tick = () => {
+      if (document.hidden) return
+      void loadGuardTasks()
+      void loadHostState()
+    }
+    tick()
+    const timer = setInterval(tick, 2000)
+    const onVis = () => {
+      if (!document.hidden) tick()
+    }
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVis)
+    }
+  }, [loadGuardTasks, loadHostState, pageActive])
 
   // ------------------------------------------------ 动作：探测房间
   const handleDetectRoom = async () => {
     if (!roomInput.trim()) {
-      setErrMsg('请输入直播间链接或房间号')
+      setErrMsg(t('liveStd.k1334'))
       return
     }
     setBusy(true)
@@ -161,10 +169,10 @@ export default function DanmakuLotteryView() {
       if (res?.ok) {
         setDetectedRoom(res)
         if (res.title) {
-          setMsg(`成功识别直播间：【${res.title}】（主播：${res.anchor_name || '抖音主播'}）`)
+          setMsg(t('liveStd.k1336', { v0: res.title, v1: res.anchor_name || t('liveStd.k1179') }))
         }
       } else {
-        setErrMsg(res?.error || '无法识别该直播间')
+        setErrMsg(res?.error || t('liveStd.k1335'))
       }
     } catch (e: unknown) {
       setErrMsg((e as Error)?.message || String(e))
@@ -176,7 +184,7 @@ export default function DanmakuLotteryView() {
   // ------------------------------------------------ 动作：主动参加并开启守护
   const handleJoinLottery = async () => {
     if (!roomInput.trim()) {
-      setErrMsg('请输入直播间链接或房间号')
+      setErrMsg(t('liveStd.k1334'))
       return
     }
     setBusy(true)
@@ -196,11 +204,11 @@ export default function DanmakuLotteryView() {
         },
       )
       if (res?.ok) {
-        setMsg(res.message || '已成功参与抽奖并建立开奖守护任务！')
+        setMsg(res.message || t('liveStd.k1333'))
         await loadGuardTasks()
         if (step === 'run') setStep('result')
       } else {
-        setErrMsg(res?.error || '参与抽奖失败')
+        setErrMsg(res?.error || t('liveStd.k1332'))
       }
     } catch (e: unknown) {
       setErrMsg((e as Error)?.message || String(e))
@@ -247,7 +255,7 @@ export default function DanmakuLotteryView() {
         },
       )
       if (res?.ok) {
-        setMsg('主播抽奖已开启！正在实时捕获观众弹幕口令...')
+        setMsg(t('liveStd.k1331'))
         await loadHostState()
       }
     } catch (e: unknown) {
@@ -269,7 +277,7 @@ export default function DanmakuLotteryView() {
       )
       if (res?.ok && Array.isArray(res.winners)) {
         setWinnerHistory((prev) => [...(res.winners || []), ...prev])
-        setMsg(`开奖完成！已抽出 ${res.winners.length} 名中奖观众！`)
+        setMsg(t('liveStd.k1330', { v0: res.winners.length }))
         await loadHostState()
         if (step === 'run') setStep('result')
       }
@@ -301,76 +309,76 @@ export default function DanmakuLotteryView() {
     () => [
       {
         id: 'room',
-        title: '选择模式与识别直播间',
+        title: t('liveStd.k1329'),
         desc:
           mode === 'host'
-            ? '已选主播主持模式，无需探测外部直播间'
+            ? t('liveStd.k1328')
             : detectedRoom?.ok
-              ? `已识别：${detectedRoom.title || detectedRoom.room_id}`
-              : '切换观众/主播模式，输入链接识别直播间与福袋',
+              ? t('liveStd.k1327', { v0: detectedRoom.title || detectedRoom.room_id })
+              : t('liveStd.k1326'),
         done: step1Done,
         unlocked: true,
-        badge: mode === 'host' ? '主播模式' : detectedRoom?.ok ? '已识别' : '待识别',
+        badge: mode === 'host' ? t('liveStd.k1325') : detectedRoom?.ok ? t('liveStd.k1324') : t('liveStd.k1323'),
       },
       {
         id: 'config',
-        title: '配置口令、账号与倒计时',
+        title: t('liveStd.k1322'),
         desc:
           mode === 'audience'
             ? step2Done
-              ? `口令「${keyword.trim()}」· 倒计时 ${countdownMinutes} 分钟`
-              : '填写抽奖口令、奖品、倒计时与参与账号'
+              ? t('liveStd.k1321', { v0: keyword.trim(), v1: countdownMinutes })
+              : t('liveStd.k1320')
             : step2Done
-              ? `口令「${hostKeyword.trim()}」· ${hostPrize.trim()}`
-              : '配置主播抽奖口令、奖品名、中奖人数与倒计时',
+              ? t('liveStd.k1319', { v0: hostKeyword.trim(), v1: hostPrize.trim() })
+              : t('liveStd.k1318'),
         done: step2Done,
         unlocked: step1Done,
-        lockReason: '请先在第 1 步选择角色模式并识别目标直播间',
-        badge: step2Done ? '已配置' : '待完善',
+        lockReason: t('liveStd.k1317'),
+        badge: step2Done ? t('liveStd.k1316') : t('liveStd.k1315'),
       },
       {
         id: 'run',
-        title: '提交守护 / 启动主持监听',
+        title: t('liveStd.k1314'),
         desc:
           mode === 'audience'
             ? step3Done
-              ? `已建立 ${guardTasks.length} 个开奖守护任务`
-              : '核对前置参数后提交主动参与与开奖守护'
+              ? t('liveStd.k1313', { v0: guardTasks.length })
+              : t('liveStd.k1312')
             : step3Done
-              ? `监听运行中 · 已捕获 ${hostParticipantsCount} 人`
-              : '核对抽奖参数并启动弹幕口令实时监听',
+              ? t('liveStd.k1311', { v0: hostParticipantsCount })
+              : t('liveStd.k1310'),
         done: step3Done,
         unlocked: step1Done && step2Done,
         lockReason: !step1Done
-          ? '请先完成第 1 步：选择模式与识别直播间'
-          : '请先完成第 2 步：配置口令、账号与倒计时',
+          ? t('liveStd.k1309')
+          : t('liveStd.k1308'),
         badge:
           mode === 'audience'
             ? guardTasks.length > 0
-              ? `${guardTasks.length} 个守护`
-              : '待提交'
+              ? t('liveStd.k1307', { v0: guardTasks.length })
+              : t('liveStd.k1306')
             : hostStatus === 'RUNNING'
-              ? '监听中'
-              : '待启动',
+              ? t('liveStd.k1305')
+              : t('liveStd.k0225'),
       },
       {
         id: 'result',
-        title: '实时倒计时与中奖核验',
+        title: t('liveStd.k1304'),
         desc:
           mode === 'audience'
-            ? `守护队列 ${guardTasks.length} 条 · 实时倒计时与开奖结果核验`
-            : `历史中奖归档 ${winnerHistory.length} 条 · 实时开奖记录`,
+            ? t('liveStd.k1303', { v0: guardTasks.length })
+            : t('liveStd.k1302', { v0: winnerHistory.length }),
         done: step4Done,
         unlocked: step1Done && step2Done && step3Done,
         lockReason: !step1Done
-          ? '请先完成第 1 步直播间识别'
+          ? t('liveStd.k1301')
           : !step2Done
-            ? '请先完成第 2 步口令与参数配置'
-            : '请先在第 3 步提交守护任务或启动主持监听',
+            ? t('liveStd.k1300')
+            : t('liveStd.k1299'),
         badge:
           mode === 'audience'
-            ? `${guardTasks.length} 条队列`
-            : `${winnerHistory.length} 名中奖`,
+            ? t('liveStd.k1298', { v0: guardTasks.length })
+            : t('liveStd.k1297', { v0: winnerHistory.length }),
       },
     ],
     [
@@ -388,7 +396,7 @@ export default function DanmakuLotteryView() {
       hostParticipantsCount,
       hostStatus,
       winnerHistory.length,
-    ],
+     lang],
   )
 
   const handleModeSwitch = (nextMode: 'audience' | 'host') => {
@@ -404,49 +412,49 @@ export default function DanmakuLotteryView() {
   const stageSubtitles: Record<LotteryStepId, string> = {
     room:
       mode === 'audience'
-        ? '选择「观众主动参与」模式并输入直播间链接或房间号，完成直播间状态与福袋识别'
-        : '已切换为「主播主持弹幕抽奖」模式，可直接推进至第 2 步配置口令与奖品',
+        ? t('liveStd.k1296')
+        : t('liveStd.k1295'),
     config:
       mode === 'audience'
-        ? '设置参与口令、目标奖品名称、开奖倒计时、执行账号及是否主动发送口令弹幕'
-        : '设置直播间抽奖口令、奖品名称、中奖名额与本轮倒计时秒数',
+        ? t('liveStd.k1294')
+        : t('liveStd.k1293'),
     run:
       mode === 'audience'
-        ? '复核已识别直播间与口令配置后，一键提交参与抽奖并建立自动进房开奖守护'
-        : '复核主播开奖参数后启动弹幕监听，或对进行中的轮次执行摇号开奖',
+        ? t('liveStd.k1292')
+        : t('liveStd.k1291'),
     result:
       mode === 'audience'
-        ? '查看实时倒计时守护任务队列、执行提前手动结算测试或取消守护'
-        : '实时查看历史中奖观众归档，也可对进行中的监听轮次立即摇号开奖',
+        ? t('liveStd.k1290')
+        : t('liveStd.k1289'),
   }
 
   const pendingHint =
     step === 'room'
-      ? '请输入直播间链接并点击「智能识别房间并提取福袋」（或切换为主播主持模式）'
+      ? t('liveStd.k1288')
       : step === 'config'
         ? mode === 'audience'
-          ? '请填写抽奖口令并确认已绑定至少一个可用账号'
-          : '请填写完整的抽奖口令与奖品名称'
+          ? t('liveStd.k1287')
+          : t('liveStd.k1286')
         : step === 'run'
           ? mode === 'audience'
-            ? '请点击「主动参加并开启开奖守护」建立守护任务'
-            : '请点击「开启新一轮弹幕口令抽奖」启动主持监听'
+            ? t('liveStd.k1285')
+            : t('liveStd.k1284')
           : mode === 'audience'
-            ? '等待倒计时开奖或点击任务卡片「立即手动开奖」核验结果'
-            : '开奖完成后中奖观众将自动归档至此列表'
+            ? t('liveStd.k1283')
+            : t('liveStd.k1282')
 
   const readyHint =
     step === 'room'
       ? mode === 'host'
-        ? '已选定主播主持模式，可进入第 2 步配置开奖参数'
-        : '直播间已成功识别，可进入第 2 步配置口令与倒计时'
+        ? t('liveStd.k1281')
+        : t('liveStd.k1280')
       : step === 'config'
-        ? '抽奖口令与参数已配置就绪，可进入第 3 步提交执行'
+        ? t('liveStd.k1279')
         : step === 'run'
           ? mode === 'audience'
-            ? '开奖守护任务已建立，可前往第 4 步查看实时倒计时与中奖核验'
-            : '主持监听已启动，可前往第 4 步查看中奖核验与历史归档'
-          : '已有开奖/中奖记录，可继续管理守护队列或发起新一轮'
+            ? t('liveStd.k1278')
+            : t('liveStd.k1277')
+          : t('liveStd.k1276')
 
   const audienceCanJoin = Boolean(detectedRoom?.ok && keyword.trim())
   const hostCanStart = Boolean(hostKeyword.trim() && hostPrize.trim())
@@ -455,7 +463,7 @@ export default function DanmakuLotteryView() {
     : undefined
   const selectedAccountLabel: string = selectedAccount
     ? String(selectedAccountObj?.label || selectedAccountObj?.nickname || selectedAccount)
-    : '系统默认可用账号'
+    : t('liveStd.k1275')
 
   return (
     <Stack gap={16}>
@@ -463,13 +471,22 @@ export default function DanmakuLotteryView() {
       <div className="plugin-workbench-card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 14 }}>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 24 }}>🎁</span>
-              <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800, color: 'var(--fg)' }}>
-                直播间弹幕抽奖与互动守护 (真实开奖)
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 22 }}>🎁</span>
+              <h2 style={{ margin: 0, fontSize: 17, fontWeight: 800, color: 'var(--fg)' }}>
+                {t('liveStd.k1274')}
               </h2>
+              <HelpTipPopover
+                size="sm"
+                title={t('liveStd.k1273')}
+                items={[
+                  t('liveStd.k1272'),
+                  t('liveStd.k1271'),
+                  t('liveStd.k1270'),
+                ]}
+              />
               <span className="plugin-tag-pill">
-                官方插件 · danmaku.lottery
+                {t('liveStd.k1269')}
               </span>
               <span style={{
                 padding: '2px 10px',
@@ -480,23 +497,20 @@ export default function DanmakuLotteryView() {
                 color: '#059669',
                 border: '1px solid rgba(16, 185, 129, 0.3)',
               }}>
-                🟢 倒计时秒级守护运行中
+                {t('liveStd.k1268')}
               </span>
             </div>
-            <p style={{ margin: 0, fontSize: 13, color: 'var(--fg2)', lineHeight: 1.5 }}>
-              全自动秒级识别直播间弹幕抽奖与福袋 · 精确倒计时守护提前自动进房 · 抽奖口令自动发送与中奖实时核验
-            </p>
           </div>
 
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <Badge tone="info">
-              {mode === 'audience' ? '🎯 观众参与与守护' : '🎤 主播主持开奖'}
+              {mode === 'audience' ? t('liveStd.k1267') : t('liveStd.k1266')}
             </Badge>
             <Badge tone={guardTasks.length > 0 ? 'ok' : 'neutral'}>
-              守护队列 {guardTasks.length}
+              {t('liveStd.k1265')} {guardTasks.length}
             </Badge>
             {hostStatus === 'RUNNING' && (
-              <Badge tone="warn">监听中 · {formatSeconds(hostRemainingSeconds)}</Badge>
+              <Badge tone="warn">{t('liveStd.k1264')} {formatSeconds(hostRemainingSeconds)}</Badge>
             )}
           </div>
         </div>
@@ -515,7 +529,7 @@ export default function DanmakuLotteryView() {
 
       {/* 统一 4 步向导条（支持 🔒 顺序操作 / 🎛️ 自定义操作） */}
       <StepWizardBar
-        title="弹幕抽奖与开奖守护向导"
+        title={t('liveStd.k1263')}
         steps={wizardSteps}
         activeId={step}
         onChange={setStep}
@@ -534,7 +548,7 @@ export default function DanmakuLotteryView() {
           (guardTasks.length > 0 || winnerHistory.length > 0) &&
           (flowMode === 'custom' || (step1Done && step2Done && step3Done)) ? (
             <Button size="sm" kind="ghost" onClick={() => setStep('result')}>
-              📋 查看守护与开奖结果 ({mode === 'audience' ? guardTasks.length : winnerHistory.length})
+              {t('liveStd.k1262')}{mode === 'audience' ? guardTasks.length : winnerHistory.length})
             </Button>
           ) : null
         }
@@ -543,7 +557,7 @@ export default function DanmakuLotteryView() {
       {/* ======================================================== 第 1 步：选择模式与识别直播间 ======================================================== */}
       {step === 'room' && (
         <div className="wiz-panel-stage">
-          <Card title="1. 选择互动角色模式">
+          <Card title={t('liveStd.k1261')}>
             <Stack gap={12}>
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                 <Button
@@ -551,25 +565,20 @@ export default function DanmakuLotteryView() {
                   kind={mode === 'audience' ? 'primary' : 'ghost'}
                   onClick={() => handleModeSwitch('audience')}
                 >
-                  🎯 观众主动参与 & 开奖守护
+                  {t('liveStd.k1260')}
                 </Button>
                 <Button
                   size="sm"
                   kind={mode === 'host' ? 'primary' : 'ghost'}
                   onClick={() => handleModeSwitch('host')}
                 >
-                  🎤 主播主持弹幕抽奖
+                  {t('liveStd.k1259')}
                 </Button>
-              </div>
-              <div className="muted hint" style={{ fontSize: 12.5 }}>
-                {mode === 'audience'
-                  ? '观众模式：先识别目标直播间获取房间信息与福袋状态，再配置口令、账号与倒计时自动进房守护。'
-                  : '主播模式：直接面向当前直播间发起弹幕口令抽奖并实时捕获观众口令，无需先探测外部房间链接。'}
               </div>
             </Stack>
           </Card>
 
-          <Card title={mode === 'audience' ? '2. 识别目标直播间与福袋' : '2. 直播间探测（主播模式可选）'}>
+          <Card title={mode === 'audience' ? t('liveStd.k1258') : t('liveStd.k1257')}>
             <Stack gap={14}>
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', width: '100%', flexWrap: 'wrap' }}>
                 <input
@@ -580,7 +589,7 @@ export default function DanmakuLotteryView() {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') void handleDetectRoom()
                   }}
-                  placeholder="输入直播间完整链接或 84864309638 / 272138639768..."
+                  placeholder={t('liveStd.k1256')}
                   disabled={busy}
                 />
                 <button
@@ -589,17 +598,17 @@ export default function DanmakuLotteryView() {
                   disabled={busy || !roomInput.trim()}
                   onClick={handleDetectRoom}
                 >
-                  {busy ? '⏳ 正在识别房间...' : '🔍 智能识别房间并提取福袋'}
+                  {busy ? t('liveStd.k1255') : t('liveStd.k1254')}
                 </button>
               </div>
 
               {/* 快捷指定精选直播间芯片列表 */}
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
-                <span style={{ fontWeight: 700, color: 'var(--fg2)' }}>📌 快捷指定精选直播间:</span>
+                <span style={{ fontWeight: 700, color: 'var(--fg2)' }}>{t('liveStd.k1253')}</span>
                 <div
                   onClick={() => {
                     setRoomInput('https://www.douyin.com/root/live/84864309638?anchor_id=4068657889033740')
-                    setPrizeName('飞弟Agent笔记粉丝礼包')
+                    setPrizeName(t('liveStd.k1252'))
                   }}
                   style={{
                     display: 'inline-flex',
@@ -614,12 +623,12 @@ export default function DanmakuLotteryView() {
                     fontWeight: 600,
                   }}
                 >
-                  📺 飞弟Agent笔记 (日常直播) [84864309638]
+                  {t('liveStd.k1251')}
                 </div>
                 <div
                   onClick={() => {
                     setRoomInput('https://live.douyin.com/272138639768?anchor_id=1201081745671688')
-                    setPrizeName('雷鸟智能眼镜周边福袋')
+                    setPrizeName(t('liveStd.k1250'))
                   }}
                   style={{
                     display: 'inline-flex',
@@ -634,7 +643,7 @@ export default function DanmakuLotteryView() {
                     fontWeight: 600,
                   }}
                 >
-                  🛍️ 雷鸟智能眼镜官方旗舰店 (带货直播) [272138639768]
+                  {t('liveStd.k1249')}
                 </div>
               </div>
 
@@ -642,14 +651,14 @@ export default function DanmakuLotteryView() {
                 <div style={{ padding: '12px 14px', background: 'var(--bg-subtle, var(--bg2))', border: '1px solid var(--line)', borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                   <div>
                     <div style={{ fontWeight: 600, fontSize: 14 }}>
-                      📺 {detectedRoom.title || '精选直播间'}
+                      📺 {detectedRoom.title || t('liveStd.k1246')}
                     </div>
                     <div className="muted hint" style={{ marginTop: 4 }}>
-                      主播：<strong>{detectedRoom.anchor_name || '抖音主播'}</strong> · 房间号：<code>{detectedRoom.room_id}</code>
-                      {detectedRoom.user_count ? ` · 在线观众：${detectedRoom.user_count} 人` : ''}
+                      {t('liveStd.k1180')}<strong>{detectedRoom.anchor_name || t('liveStd.k1179')}</strong> {t('liveStd.k1245')}<code>{detectedRoom.room_id}</code>
+                      {detectedRoom.user_count ? t('liveStd.k1244', { v0: detectedRoom.user_count }) : ''}
                     </div>
                   </div>
-                  <Badge tone="ok">直播开播中</Badge>
+                  <Badge tone="ok">{t('liveStd.k1243')}</Badge>
                 </div>
               )}
             </Stack>
@@ -663,74 +672,84 @@ export default function DanmakuLotteryView() {
           {mode === 'audience' && !step1Done && (
             <div className="wiz-custom-banner">
               <span>
-                ⚠️ 尚未完成第 1 步直播间识别（当前未检测到有效直播间状态），建议先识别直播间再提交守护。
+                {t('liveStd.k1248')}
               </span>
               <Button size="sm" kind="ghost" onClick={() => setStep('room')}>
-                ← 前往第 1 步识别直播间
+                {t('liveStd.k1184')}
               </Button>
             </div>
           )}
 
           {mode === 'audience' ? (
-            <Card title="🎯 观众主动参与抽奖与参数设置">
+            <Card title={t('liveStd.k1247')}>
               <Stack gap={14}>
                 {detectedRoom && (
                   <div style={{ padding: '12px 14px', background: 'var(--bg-subtle, var(--bg2))', border: '1px solid var(--line)', borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                     <div>
                       <div style={{ fontWeight: 600, fontSize: 14 }}>
-                        📺 {detectedRoom.title || '精选直播间'}
+                        📺 {detectedRoom.title || t('liveStd.k1246')}
                       </div>
                       <div className="muted hint" style={{ marginTop: 4 }}>
-                        主播：<strong>{detectedRoom.anchor_name || '抖音主播'}</strong> · 房间号：<code>{detectedRoom.room_id}</code>
-                        {detectedRoom.user_count ? ` · 在线观众：${detectedRoom.user_count} 人` : ''}
+                        {t('liveStd.k1180')}<strong>{detectedRoom.anchor_name || t('liveStd.k1179')}</strong> {t('liveStd.k1245')}<code>{detectedRoom.room_id}</code>
+                        {detectedRoom.user_count ? t('liveStd.k1244', { v0: detectedRoom.user_count }) : ''}
                       </div>
                     </div>
-                    <Badge tone="ok">直播开播中</Badge>
+                    <Badge tone="ok">{t('liveStd.k1243')}</Badge>
                   </div>
                 )}
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
-                  <div className="form-item">
-                    <label className="label">参与抽奖口令 (弹幕内容)</label>
-                    <Input value={keyword} onChange={setKeyword} placeholder="例如：我要中大奖" />
+                  <div className="field">
+                    <span className="field-lb">{t('liveStd.k1242')}</span>
+                    <Input value={keyword} onChange={setKeyword} placeholder={t('liveStd.k1227')} />
                   </div>
-                  <div className="form-item">
-                    <label className="label">目标奖品名称</label>
-                    <Input value={prizeName} onChange={setPrizeName} placeholder="例如：精选宠粉礼包" />
+                  <div className="field">
+                    <span className="field-lb">{t('liveStd.k1241')}</span>
+                    <Input value={prizeName} onChange={setPrizeName} placeholder={t('liveStd.k1226')} />
                   </div>
-                  <div className="form-item">
-                    <label className="label">开奖倒计时 (分钟)</label>
+                  <div className="field">
+                    <span className="field-lb">{t('liveStd.k1240')}</span>
                     <Select
                       value={countdownMinutes}
                       onChange={setCountdownMinutes}
                       options={[
-                        { value: '0.5', label: '⚡ 30 秒 (极速测试)' },
-                        { value: '1', label: '⏱️ 1 分钟' },
-                        { value: '3', label: '⏱️ 3 分钟' },
-                        { value: '5', label: '⏱️ 5 分钟 (默认福袋时长)' },
-                        { value: '10', label: '⏱️ 10 分钟 (大额福袋)' },
+                        { value: '0.5', label: t('liveStd.k1239') },
+                        { value: '1', label: t('liveStd.k1238') },
+                        { value: '3', label: t('liveStd.k1237') },
+                        { value: '5', label: t('liveStd.k1236') },
+                        { value: '10', label: t('liveStd.k1235') },
                       ]}
                     />
                   </div>
-                  <div className="form-item">
-                    <label className="label">使用账号</label>
-                    <Select
-                      value={selectedAccount}
-                      onChange={setSelectedAccount}
-                      options={[
-                        { value: '', label: '系统默认可用账号' },
-                        ...(accounts || []).map((a) => ({
-                          value: a.account_id,
-                          label: `${a.label || a.nickname || a.account_id} (${a.account_id.slice(0, 8)})`,
-                        })),
-                      ]}
-                    />
+                  <div className="field">
+                    <span className="field-lb">{t('liveStd.k1234')}</span>
+                    <div
+                      style={{
+                        minHeight: 36,
+                        padding: '7px 11px',
+                        borderRadius: 8,
+                        border: '1px solid var(--line)',
+                        background: 'var(--bg2)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        fontSize: 13,
+                      }}
+                    >
+                      <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {selectedAccountLabel}
+                      </span>
+                      <Badge tone={selectedAccount ? 'ok' : 'warn'}>
+                        {selectedAccount ? t('liveStd.k1233') : t('liveStd.k1232')}
+                      </Badge>
+                    </div>
                   </div>
                 </div>
 
                 {!selectedAccount && accounts.length === 0 && (
                   <div className="muted hint" style={{ fontSize: 12 }}>
-                    提示：当前账号列表为空，请先绑定抖音账号后再按顺序推进（或切至自定义操作使用系统默认账号测试）。
+                    {t('liveStd.k1231')}
                   </div>
                 )}
 
@@ -741,30 +760,30 @@ export default function DanmakuLotteryView() {
                       checked={sendDanmaku}
                       onChange={(e) => setSendDanmaku(e.target.checked)}
                     />
-                    <span>主动向直播间发送抽奖口令弹幕 (确认参加资格)</span>
+                    <span>{t('liveStd.k1230')}</span>
                   </label>
                 </div>
               </Stack>
             </Card>
           ) : (
-            <Card title="🎤 主播自主发起弹幕口令抽奖参数">
+            <Card title={t('liveStd.k1229')}>
               <Stack gap={14}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
-                  <div className="form-item">
-                    <label className="label">抽奖口令 (观众发送的内容)</label>
-                    <Input value={hostKeyword} onChange={setHostKeyword} placeholder="例如：我要中大奖" />
+                  <div className="field">
+                    <span className="field-lb">{t('liveStd.k1228')}</span>
+                    <Input value={hostKeyword} onChange={setHostKeyword} placeholder={t('liveStd.k1227')} />
                   </div>
-                  <div className="form-item">
-                    <label className="label">奖品名称</label>
-                    <Input value={hostPrize} onChange={setHostPrize} placeholder="例如：精选宠粉礼包" />
+                  <div className="field">
+                    <span className="field-lb">{t('liveStd.k1197')}</span>
+                    <Input value={hostPrize} onChange={setHostPrize} placeholder={t('liveStd.k1226')} />
                   </div>
-                  <div className="form-item">
-                    <label className="label">中奖名额 (人)</label>
-                    <Input value={hostWinnerCount} onChange={setHostWinnerCount} placeholder="例如：3" />
+                  <div className="field">
+                    <span className="field-lb">{t('liveStd.k1225')}</span>
+                    <Input value={hostWinnerCount} onChange={setHostWinnerCount} placeholder={t('liveStd.k1224')} />
                   </div>
-                  <div className="form-item">
-                    <label className="label">倒计时 (秒)</label>
-                    <Input value={hostCountdownSeconds} onChange={setHostCountdownSeconds} placeholder="例如：60" />
+                  <div className="field">
+                    <span className="field-lb">{t('liveStd.k1223')}</span>
+                    <Input value={hostCountdownSeconds} onChange={setHostCountdownSeconds} placeholder={t('liveStd.k1222')} />
                   </div>
                 </div>
               </Stack>
@@ -780,27 +799,27 @@ export default function DanmakuLotteryView() {
           {(!step1Done || !step2Done) && (
             <div className="wiz-custom-banner">
               <span>
-                ⚠️ 存在未完成的前置步骤：
-                {!step1Done ? '【第 1 步 识别直播间】' : ''}
-                {!step2Done ? '【第 2 步 配置口令与参数】' : ''}
-                ，请补齐后再提交。
+                {t('liveStd.k1221')}
+                {!step1Done ? t('liveStd.k1220') : ''}
+                {!step2Done ? t('liveStd.k1219') : ''}
+                {t('liveStd.k1218')}
               </span>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 {!step1Done && (
                   <>
                     <Button size="sm" kind="ghost" onClick={() => setStep('room')}>
-                      ← 返回第 1 步
+                      {t('liveStd.k0405')}
                     </Button>
                     {mode === 'audience' && roomInput.trim() && (
                       <Button size="sm" kind="primary" busy={busy} onClick={() => void handleDetectRoom()}>
-                        🔍 立即识别当前链接
+                        {t('liveStd.k1217')}
                       </Button>
                     )}
                   </>
                 )}
                 {!step2Done && (
                   <Button size="sm" kind="ghost" onClick={() => setStep('config')}>
-                    ← 返回第 2 步配置
+                    {t('liveStd.k1216')}
                   </Button>
                 )}
               </div>
@@ -808,29 +827,29 @@ export default function DanmakuLotteryView() {
           )}
 
           {mode === 'audience' ? (
-            <Card title="🚀 核对前置参数并提交开奖守护">
+            <Card title={t('liveStd.k1215')}>
               <Stack gap={14}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10 }}>
                   <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg2)' }}>
-                    <div className="muted hint" style={{ fontSize: 12 }}>目标直播间</div>
+                    <div className="muted hint" style={{ fontSize: 12 }}>{t('liveStd.k1214')}</div>
                     <div style={{ fontWeight: 600, marginTop: 4 }}>
-                      {detectedRoom?.ok ? `${detectedRoom.title || '直播间'} (${detectedRoom.room_id})` : '未识别'}
+                      {detectedRoom?.ok ? `${detectedRoom.title || t('liveStd.k1010')} (${detectedRoom.room_id})` : t('liveStd.k1213')}
                     </div>
                   </div>
                   <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg2)' }}>
-                    <div className="muted hint" style={{ fontSize: 12 }}>口令与奖品</div>
+                    <div className="muted hint" style={{ fontSize: 12 }}>{t('liveStd.k1212')}</div>
                     <div style={{ fontWeight: 600, marginTop: 4 }}>
-                      {keyword.trim() || '未填写'} · {prizeName.trim() || '未填写'}
+                      {keyword.trim() || t('liveStd.k1196')} · {prizeName.trim() || t('liveStd.k1196')}
                     </div>
                   </div>
                   <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg2)' }}>
-                    <div className="muted hint" style={{ fontSize: 12 }}>倒计时与弹幕</div>
+                    <div className="muted hint" style={{ fontSize: 12 }}>{t('liveStd.k1211')}</div>
                     <div style={{ fontWeight: 600, marginTop: 4 }}>
-                      {countdownMinutes} 分钟 · {sendDanmaku ? '发送口令弹幕' : '仅静默守护'}
+                      {countdownMinutes} {t('liveStd.k1210')} {sendDanmaku ? t('liveStd.k1209') : t('liveStd.k1208')}
                     </div>
                   </div>
                   <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg2)' }}>
-                    <div className="muted hint" style={{ fontSize: 12 }}>执行账号</div>
+                    <div className="muted hint" style={{ fontSize: 12 }}>{t('liveStd.k1207')}</div>
                     <div style={{ fontWeight: 600, marginTop: 4 }}>{selectedAccountLabel}</div>
                   </div>
                 </div>
@@ -838,13 +857,13 @@ export default function DanmakuLotteryView() {
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, paddingTop: 8, borderTop: '1px solid var(--border, var(--line))' }}>
                   <div className="muted hint" style={{ fontSize: 12.5 }}>
                     {audienceCanJoin
-                      ? '全部必要前置条件已就绪，点击下方按钮即可参与并建立秒级倒计时守护。'
-                      : '需完成目标直播间识别且抽奖口令非空后方可提交守护。'}
+                      ? t('liveStd.k1206')
+                      : t('liveStd.k1205')}
                   </div>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                     {guardTasks.length > 0 && (
                       <Button size="sm" kind="ghost" onClick={() => setStep('result')}>
-                        查看已有 {guardTasks.length} 个守护任务 →
+                        {t('liveStd.k1204')} {guardTasks.length} {t('liveStd.k1203')}
                       </Button>
                     )}
                     <Button
@@ -852,34 +871,34 @@ export default function DanmakuLotteryView() {
                       kind="primary"
                       busy={busy}
                       disabled={!audienceCanJoin}
-                      title={!audienceCanJoin ? '请先在第 1 步识别直播间并在第 2 步填写口令' : '主动参加并开启开奖守护'}
+                      title={!audienceCanJoin ? t('liveStd.k1202') : t('liveStd.k1201')}
                       onClick={handleJoinLottery}
                     >
-                      🚀 主动参加并开启开奖守护
+                      {t('liveStd.k1200')}
                     </Button>
                   </div>
                 </div>
               </Stack>
             </Card>
           ) : (
-            <Card title="🎤 核对主持参数并启动弹幕抽奖">
+            <Card title={t('liveStd.k1199')}>
               <Stack gap={14}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
                   <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg2)' }}>
-                    <div className="muted hint" style={{ fontSize: 12 }}>抽奖口令</div>
-                    <div style={{ fontWeight: 600, marginTop: 4 }}>{hostKeyword.trim() || '未填写'}</div>
+                    <div className="muted hint" style={{ fontSize: 12 }}>{t('liveStd.k1198')}</div>
+                    <div style={{ fontWeight: 600, marginTop: 4 }}>{hostKeyword.trim() || t('liveStd.k1196')}</div>
                   </div>
                   <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg2)' }}>
-                    <div className="muted hint" style={{ fontSize: 12 }}>奖品名称</div>
-                    <div style={{ fontWeight: 600, marginTop: 4 }}>{hostPrize.trim() || '未填写'}</div>
+                    <div className="muted hint" style={{ fontSize: 12 }}>{t('liveStd.k1197')}</div>
+                    <div style={{ fontWeight: 600, marginTop: 4 }}>{hostPrize.trim() || t('liveStd.k1196')}</div>
                   </div>
                   <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg2)' }}>
-                    <div className="muted hint" style={{ fontSize: 12 }}>中奖名额</div>
-                    <div style={{ fontWeight: 600, marginTop: 4 }}>{hostWinnerCount || '3'} 人</div>
+                    <div className="muted hint" style={{ fontSize: 12 }}>{t('liveStd.k1195')}</div>
+                    <div style={{ fontWeight: 600, marginTop: 4 }}>{hostWinnerCount || '3'} {t('liveStd.k1194')}</div>
                   </div>
                   <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg2)' }}>
-                    <div className="muted hint" style={{ fontSize: 12 }}>倒计时长</div>
-                    <div style={{ fontWeight: 600, marginTop: 4 }}>{hostCountdownSeconds || '60'} 秒</div>
+                    <div className="muted hint" style={{ fontSize: 12 }}>{t('liveStd.k1193')}</div>
+                    <div style={{ fontWeight: 600, marginTop: 4 }}>{hostCountdownSeconds || '60'} {t('liveStd.k1192')}</div>
                   </div>
                 </div>
 
@@ -890,18 +909,18 @@ export default function DanmakuLotteryView() {
                       kind="primary"
                       busy={busy}
                       disabled={!hostCanStart}
-                      title={!hostCanStart ? '请先在第 2 步填写抽奖口令与奖品名称' : '开启新一轮弹幕口令抽奖'}
+                      title={!hostCanStart ? t('liveStd.k1191') : t('liveStd.k1190')}
                       onClick={handleHostTriggerLottery}
                     >
-                      ▶ 开启新一轮弹幕口令抽奖
+                      {t('liveStd.k1189')}
                     </Button>
                   ) : (
                     <>
                       <Button size="md" kind="danger" busy={busy} onClick={handleHostDrawWinners}>
-                        🎲 立即摇号开奖 (剩余 {formatSeconds(hostRemainingSeconds)})
+                        {t('liveStd.k1188')} {formatSeconds(hostRemainingSeconds)})
                       </Button>
                       <span style={{ fontSize: 14, color: 'var(--primary, #1890ff)' }}>
-                        正在监听直播间弹幕... 已捕获 <strong>{hostParticipantsCount}</strong> 名有效观众
+                        {t('liveStd.k1187')} <strong>{hostParticipantsCount}</strong> {t('liveStd.k1186')}
                       </span>
                     </>
                   )}
@@ -920,16 +939,16 @@ export default function DanmakuLotteryView() {
               {guardTasks.length === 0 && (
                 <div className="wiz-custom-banner">
                   <span>
-                    💡 当前守护队列为空。完成前置直播间识别与参数配置后，即可在第 3 步一键提交开奖守护。
+                    {t('liveStd.k1185')}
                   </span>
                   <div style={{ display: 'flex', gap: 8 }}>
                     {!step1Done ? (
                       <Button size="sm" kind="ghost" onClick={() => setStep('room')}>
-                        ← 前往第 1 步识别直播间
+                        {t('liveStd.k1184')}
                       </Button>
                     ) : (
                       <Button size="sm" kind="ghost" onClick={() => setStep('run')}>
-                        ← 前往第 3 步提交守护
+                        {t('liveStd.k1183')}
                       </Button>
                     )}
                   </div>
@@ -937,23 +956,23 @@ export default function DanmakuLotteryView() {
               )}
 
               {/* 守护任务卡片列表 */}
-              <Card title={`📋 开奖守护任务队列 (${guardTasks.length})`}>
+              <Card title={t('liveStd.k1182', { v0: guardTasks.length })}>
                 {guardTasks.length === 0 ? (
                   <div style={{ textAlign: 'center', padding: '30px 0', color: 'var(--text-muted, #999)' }}>
-                    暂无正在守护的开奖任务。完成第 1~3 步并点击【主动参加并开启开奖守护】即可建立！
+                    {t('liveStd.k1181')}
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    {guardTasks.map((t) => {
-                      const rem = t.remaining_seconds ?? 0
-                      const isWaiting = t.status === 'WAITING'
-                      const isEntering = t.status === 'ENTERING'
-                      const isWon = t.status === 'WON'
-                      const isDrawn = t.status === 'DRAWN'
+                    {guardTasks.map((task) => {
+                      const rem = task.remaining_seconds ?? 0
+                      const isWaiting = task.status === 'WAITING'
+                      const isEntering = task.status === 'ENTERING'
+                      const isWon = task.status === 'WON'
+                      const isDrawn = task.status === 'DRAWN'
 
                       return (
                         <div
-                          key={t.task_id}
+                          key={task.task_id}
                           style={{
                             padding: '14px 16px',
                             border: isWon ? '2px solid var(--ok, #52c41a)' : '1px solid var(--border, #e8e8e8)',
@@ -963,17 +982,17 @@ export default function DanmakuLotteryView() {
                         >
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
                             <div style={{ fontWeight: 600, fontSize: 15 }}>
-                              🎁 【{t.title}】
+                              🎁 【{task.title}】
                               <span style={{ fontWeight: 400, fontSize: 13, color: 'var(--text-muted, #666)', marginLeft: 8 }}>
-                                主播：{t.anchor_name || '抖音主播'}
+                                {t('liveStd.k1180')}{task.anchor_name || t('liveStd.k1179')}
                               </span>
                             </div>
                             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                              {isWaiting && <Badge tone="neutral">⏳ 倒计时中</Badge>}
-                              {isEntering && <Badge tone="warn">🚪 已提前进入房间</Badge>}
-                              {isWon && <Badge tone="ok">🎉 恭喜中奖！</Badge>}
-                              {isDrawn && <Badge tone="neutral">已开奖</Badge>}
-                              {t.status === 'CANCELLED' && <Badge tone="bad">已取消</Badge>}
+                              {isWaiting && <Badge tone="neutral">{t('liveStd.k1178')}</Badge>}
+                              {isEntering && <Badge tone="warn">{t('liveStd.k1177')}</Badge>}
+                              {isWon && <Badge tone="ok">{t('liveStd.k1176')}</Badge>}
+                              {isDrawn && <Badge tone="neutral">{t('liveStd.k1175')}</Badge>}
+                              {task.status === 'CANCELLED' && <Badge tone="bad">{t('liveStd.k0960')}</Badge>}
 
                               {(isWaiting || isEntering) && (
                                 <span style={{ fontSize: 16, fontWeight: 700, color: 'var(--primary, #1890ff)', fontFamily: 'monospace' }}>
@@ -984,22 +1003,22 @@ export default function DanmakuLotteryView() {
                           </div>
 
                           <div style={{ fontSize: 13, color: 'var(--text-muted, #666)', marginBottom: 8, display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-                            <span>口令：<strong>{t.keyword}</strong></span>
-                            <span>奖品：<strong>{t.prize_name}</strong></span>
-                            <span>使用账号：<code>{t.account_id}</code></span>
-                            <span>开奖时间：{t.draw_time_str || '计算中'}</span>
+                            <span>{t('liveStd.k1174')}<strong>{task.keyword}</strong></span>
+                            <span>{t('liveStd.k1173')}<strong>{task.prize_name}</strong></span>
+                            <span>{t('liveStd.k1172')}<code>{task.account_id}</code></span>
+                            <span>{t('liveStd.k1171')}{task.draw_time_str || t('liveStd.k1170')}</span>
                           </div>
 
                           <div style={{ padding: '8px 12px', background: 'rgba(0,0,0,0.03)', borderRadius: 6, fontSize: 12, color: 'var(--text-subtle, #555)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                            <span>💡 {t.result_msg || '开奖守护中...'}</span>
+                            <span>💡 {task.result_msg || t('liveStd.k1169')}</span>
                             <div style={{ display: 'flex', gap: 8 }}>
                               {(isWaiting || isEntering) && (
                                 <>
-                                  <Button size="sm" kind="ghost" onClick={() => handleTriggerTaskDraw(t.task_id)}>
-                                    立即手动开奖
+                                  <Button size="sm" kind="ghost" onClick={() => handleTriggerTaskDraw(task.task_id)}>
+                                    {t('liveStd.k1168')}
                                   </Button>
-                                  <Button size="sm" kind="danger" onClick={() => handleCancelTask(t.task_id)}>
-                                    取消守护
+                                  <Button size="sm" kind="danger" onClick={() => handleCancelTask(task.task_id)}>
+                                    {t('liveStd.k1167')}
                                   </Button>
                                 </>
                               )}
@@ -1017,54 +1036,56 @@ export default function DanmakuLotteryView() {
               {hostStatus === 'RUNNING' ? (
                 <div className="wiz-custom-banner">
                   <span>
-                    🟢 主播抽奖正在监听弹幕（剩余 <strong>{formatSeconds(hostRemainingSeconds)}</strong> · 已捕获 <strong>{hostParticipantsCount}</strong> 名有效观众）
+                    {t('liveStd.k1166')} <strong>{formatSeconds(hostRemainingSeconds)}</strong> {t('liveStd.k1165')} <strong>{hostParticipantsCount}</strong> {t('liveStd.k1164')}
                   </span>
                   <Button size="sm" kind="danger" busy={busy} onClick={handleHostDrawWinners}>
-                    🎲 立即摇号开奖
+                    {t('liveStd.k1163')}
                   </Button>
                 </div>
               ) : winnerHistory.length === 0 ? (
                 <div className="wiz-custom-banner">
-                  <span>💡 当前暂无历史开奖记录，可前往第 3 步开启新一轮弹幕口令抽奖。</span>
+                  <span>{t('liveStd.k1162')}</span>
                   <Button size="sm" kind="ghost" onClick={() => setStep('run')}>
-                    ← 前往第 3 步启动监听
+                    {t('liveStd.k1161')}
                   </Button>
                 </div>
               ) : null}
 
               {/* 历史中奖记录 */}
-              <Card title="🏆 中奖观众历史归档">
+              <Card title={t('liveStd.k1160')}>
                 {winnerHistory.length === 0 ? (
                   <div style={{ textAlign: 'center', padding: '24px 0', color: 'var(--text-muted, #999)' }}>
-                    暂无历史开奖记录
+                    {t('liveStd.k1159')}
                   </div>
                 ) : (
-                  <table className="table" style={{ width: '100%' }}>
-                    <thead>
-                      <tr>
-                        <th>名次</th>
-                        <th>中奖观众</th>
-                        <th>UID</th>
-                        <th>命中弹幕口令</th>
-                        <th>奖品</th>
-                        <th>中奖时间</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {winnerHistory.map((w, idx) => (
-                        <tr key={`${w.user_id}_${idx}`}>
-                          <td>
-                            <Badge tone={w.rank === 1 ? 'ok' : 'neutral'}>第 {w.rank} 名</Badge>
-                          </td>
-                          <td><strong>{w.nickname}</strong></td>
-                          <td><code>{w.user_id}</code></td>
-                          <td>{w.content}</td>
-                          <td>{w.prize}</td>
-                          <td style={{ color: 'var(--text-muted, #888)' }}>{w.drawn_at}</td>
+                  <div className="tablewrap" style={{ overflowX: 'auto' }}>
+                    <table className="tbl">
+                      <thead>
+                        <tr>
+                          <th>{t('liveStd.k1158')}</th>
+                          <th>{t('liveStd.k1157')}</th>
+                          <th>UID</th>
+                          <th>{t('liveStd.k1156')}</th>
+                          <th>{t('liveStd.k1155')}</th>
+                          <th>{t('liveStd.k1154')}</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {winnerHistory.map((w, idx) => (
+                          <tr key={`${w.user_id}_${idx}`}>
+                            <td>
+                              <Badge tone={w.rank === 1 ? 'ok' : 'neutral'}>{t('liveStd.k1153')} {w.rank} {t('liveStd.k1152')}</Badge>
+                            </td>
+                            <td><strong>{w.nickname}</strong></td>
+                            <td><code>{w.user_id}</code></td>
+                            <td>{w.content}</td>
+                            <td>{w.prize}</td>
+                            <td style={{ color: 'var(--text-muted, #888)' }}>{w.drawn_at}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 )}
               </Card>
             </>
@@ -1087,7 +1108,7 @@ export default function DanmakuLotteryView() {
             kind="primary"
             onClick={() => setStep(mode === 'audience' ? 'room' : 'config')}
           >
-            ➕ 发起新一轮抽奖 / 守护
+            {t('liveStd.k1151')}
           </Button>
         }
       />

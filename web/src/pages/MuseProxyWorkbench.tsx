@@ -5,11 +5,17 @@
 //   - 仅系统管理员：启停/重启服务、驱动与代理配置、Cookie 账号池导入/续期/额度探测、Chrome 扩展下载、客户端 Key 发行、一键同步底座与本机迁移。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { t, useLang } from '../i18n'
 import type { ChangeEvent, CSSProperties } from 'react'
 import { ApiError, api, getConsoleToken } from '../api'
+import { useKeepAlivePin } from '../app/keepAlivePin'
+import { useAuth } from '../AuthContext'
+import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
 import { getDeviceFingerprint } from '../lib/fingerprint'
+import { createRafBatcher } from '../lib/useProxyStream'
 import { usePermissions } from '../hooks/usePermissions'
 import { toast } from '../components/Toast'
+import { HelpTipPopover } from '../components/HelpTip'
 import MediaAssetLibrary from '../components/MediaAssetLibrary'
 import {
   StepStageBanner,
@@ -34,7 +40,6 @@ import {
   Stack,
   StatRow,
   StatTile,
-  Tabs,
   Textarea,
   Toggle,
   fmtNum,
@@ -151,19 +156,23 @@ interface MuseStatsResp {
   by_path?: Array<{ path: string; count: number; errors?: number }>
 }
 
-const IMAGE_SIZES = [
-  { value: '1:1', label: '1:1 方形' },
-  { value: '3:4', label: '3:4 小红书竖图' },
-  { value: '4:3', label: '4:3 横图' },
-  { value: '16:9', label: '16:9 宽屏' },
-  { value: '9:16', label: '9:16 竖屏封面' },
-]
+function getImageSizes() {
+  return [
+    { value: '1:1', label: t('aiProxy.s349') },
+    { value: '3:4', label: t('aiProxy.s350') },
+    { value: '4:3', label: t('aiProxy.s351') },
+    { value: '16:9', label: t('aiProxy.s352') },
+    { value: '9:16', label: t('aiProxy.s353') },
+  ]
+}
 
-const VIDEO_SIZES = [
-  { value: '16:9', label: '16:9 横屏视频' },
-  { value: '9:16', label: '9:16 竖屏短视频' },
-  { value: '1:1', label: '1:1 方形视频' },
-]
+function getVideoSizes() {
+  return [
+    { value: '16:9', label: t('aiProxy.s354') },
+    { value: '9:16', label: t('aiProxy.s355') },
+    { value: '1:1', label: t('aiProxy.s356') },
+  ]
+}
 
 function parseOptionalVideoDuration(raw: string): number | undefined {
   const s = (raw || '').trim()
@@ -171,6 +180,27 @@ function parseOptionalVideoDuration(raw: string): number | undefined {
   const n = Math.floor(Number(s))
   if (!Number.isFinite(n) || n < 1) return undefined
   return n
+}
+
+function summarizeMuseError(raw: string): string {
+  const src = String(raw || '').trim()
+  if (!src) return ''
+  const lower = src.toLowerCase()
+  if (lower.includes('chromium did not expose a devtools endpoint') || lower.includes('devtools endpoint')) {
+    return t('aiProxy.s357')
+  }
+  if (lower.includes('eaddrinuse') || lower.includes('address already in use') || lower.includes('winerror 10048')) {
+    return t('aiProxy.s358')
+  }
+  const lines = src
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !/^traceback\s*\(most recent call last\):?$/i.test(l) && !/^file\s+"[^"]+",\s*line\s+\d+/i.test(l) && !/^[~^]+$/.test(l))
+  const last = (lines[lines.length - 1] || src)
+    .replace(/[A-Za-z]:\\[^\s"'`<>|]+/g, '[local-path]')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return last.length > 100 ? `${last.slice(0, 99)}…` : last
 }
 
 function authHeaders(json = true): Record<string, string> {
@@ -196,7 +226,7 @@ function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '')
-    reader.onerror = () => reject(new Error(`读取文件失败：${file.name}`))
+    reader.onerror = () => reject(new Error(t('aiProxy.tpl.readFileFailed', { name: file.name })))
     reader.readAsDataURL(file)
   })
 }
@@ -208,6 +238,7 @@ function MuseAuthMedia(props: {
   alt?: string
   style?: CSSProperties
 }) {
+  useLang()
   const [blobUrl, setBlobUrl] = useState('')
   const [failed, setFailed] = useState(false)
 
@@ -260,7 +291,7 @@ function MuseAuthMedia(props: {
           minHeight: 120,
         }}
       >
-        媒体加载失败（可能已过期或服务未运行）
+        {t('aiProxy.s359')}
       </div>
     )
   }
@@ -278,7 +309,7 @@ function MuseAuthMedia(props: {
           minHeight: 120,
         }}
       >
-        加载中…
+        {t('aiProxy.s360')}
       </div>
     )
   }
@@ -288,15 +319,17 @@ function MuseAuthMedia(props: {
         src={blobUrl}
         controls
         playsInline
-        style={{ width: '100%', borderRadius: 10, background: '#000', ...props.style }}
+        style={{ width: '100%', objectFit: 'contain', display: 'block', borderRadius: 10, background: '#000', ...props.style }}
       />
     )
   }
-  return <img src={blobUrl} alt={props.alt || 'Muse 生成图'} style={props.style} />
+  return <img src={blobUrl} alt={props.alt || t('aiProxy.s361')} style={props.style} />
 }
 
 export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
   const { embedded = false } = props
+  const lang = useLang()
+  const { user } = useAuth()
   const { isAdmin } = usePermissions()
   const [flowMode] = useStepFlowMode(MUSE_FLOW_KEY)
 
@@ -316,15 +349,33 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
   const [webSearchMode, setWebSearchMode] = useState(false)
   const [keepThread, setKeepThread] = useState(true)
   const [sessionId] = useState(() => `sess_${Math.random().toString(36).slice(2, 8)}`)
-  const [systemPrompt, setSystemPrompt] = useState('')
+  const [systemPrompt, setSystemPrompt] = useState(() =>
+    readSessionDraft<{ chatInput: string; systemPrompt: string; imgPrompt: string; vidPrompt: string }>(
+      user?.id,
+      'proxy.muse.draft',
+      { chatInput: '', systemPrompt: '', imgPrompt: '', vidPrompt: '' },
+    ).systemPrompt,
+  )
   const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [chatInput, setChatInput] = useState('')
+  const [chatInput, setChatInput] = useState(() =>
+    readSessionDraft<{ chatInput: string; systemPrompt: string; imgPrompt: string; vidPrompt: string }>(
+      user?.id,
+      'proxy.muse.draft',
+      { chatInput: '', systemPrompt: '', imgPrompt: '', vidPrompt: '' },
+    ).chatInput,
+  )
   const [chatBusy, setChatBusy] = useState(false)
   const chatEndRef = useRef<HTMLDivElement | null>(null)
   const abortRef = useRef<AbortController | null>(null)
 
   // ---------------- 2. 文生图 & 文生视频 ----------------
-  const [imgPrompt, setImgPrompt] = useState('')
+  const [imgPrompt, setImgPrompt] = useState(() =>
+    readSessionDraft<{ chatInput: string; systemPrompt: string; imgPrompt: string; vidPrompt: string }>(
+      user?.id,
+      'proxy.muse.draft',
+      { chatInput: '', systemPrompt: '', imgPrompt: '', vidPrompt: '' },
+    ).imgPrompt,
+  )
   const [imgSize, setImgSize] = useState('3:4')
   const [imgCount, setImgCount] = useState('1')
   const [imgTransparent, setImgTransparent] = useState(false)
@@ -335,7 +386,30 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
   const [imgTask, setImgTask] = useState<MuseTaskRow | null>(null)
   const refImgInputRef = useRef<HTMLInputElement | null>(null)
 
-  const [vidPrompt, setVidPrompt] = useState('')
+  const [vidPrompt, setVidPrompt] = useState(() =>
+    readSessionDraft<{ chatInput: string; systemPrompt: string; imgPrompt: string; vidPrompt: string }>(
+      user?.id,
+      'proxy.muse.draft',
+      { chatInput: '', systemPrompt: '', imgPrompt: '', vidPrompt: '' },
+    ).vidPrompt,
+  )
+
+  useEffect(() => {
+    const saved = readSessionDraft<{
+      chatInput: string
+      systemPrompt: string
+      imgPrompt: string
+      vidPrompt: string
+    }>(user?.id, 'proxy.muse.draft', { chatInput: '', systemPrompt: '', imgPrompt: '', vidPrompt: '' })
+    setChatInput(saved.chatInput)
+    setSystemPrompt(saved.systemPrompt)
+    setImgPrompt(saved.imgPrompt)
+    setVidPrompt(saved.vidPrompt)
+  }, [user?.id])
+
+  useEffect(() => {
+    writeSessionDraft(user?.id, 'proxy.muse.draft', { chatInput, systemPrompt, imgPrompt, vidPrompt })
+  }, [user?.id, chatInput, systemPrompt, imgPrompt, vidPrompt])
   const [vidSize, setVidSize] = useState('16:9')
   const [vidDuration, setVidDuration] = useState('')
   const [vidBusy, setVidBusy] = useState(false)
@@ -400,7 +474,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
         setCfgKeepalive(Boolean(st.config.keepalive_enabled ?? true))
       }
     } catch (e) {
-      setErr(toErr(e, '获取 Muse 反代状态失败'))
+      setErr(toErr(e, t('aiProxy.s362')))
     } finally {
       setStatusLoading(false)
     }
@@ -491,7 +565,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
             b64_json: opts.b64_json || '',
             kind: opts.kind,
             prompt: opts.prompt || '',
-            tags: ['Muse', opts.kind === 'video' ? 'AI视频' : 'AI配图'],
+            tags: ['Muse', opts.kind === 'video' ? t('aiProxy.s363') : t('aiProxy.s364')],
           },
           undefined,
           60000,
@@ -499,16 +573,27 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
         setSavedAssetKeys((prev) => ({ ...prev, [key]: true }))
         setAssetsRefreshNonce((n) => n + 1)
         if (!opts.silent) {
-          toast.success(`已永久存入全平台素材库（小红书 / 抖音均可直接选用）`)
+          toast.success(t('aiProxy.s365'))
         }
       } catch (e) {
-        if (!opts.silent) setErr(toErr(e, '存入统一素材库失败'))
+        if (!opts.silent) setErr(toErr(e, t('aiProxy.s366')))
       } finally {
         setAssetSaveBusy((prev) => ({ ...prev, [key]: false }))
       }
     },
     [],
   )
+
+  const imgTaskRunning = Boolean(
+    imgTask?.id && !['completed', 'failed', 'cancelled', 'interrupted'].includes(imgTask.status),
+  )
+  const vidTaskRunning = Boolean(
+    vidTask?.id && !['completed', 'failed', 'cancelled', 'interrupted'].includes(vidTask.status),
+  )
+  // 进行中对话、文生图、文生视频任务期间钉选保活槽位，且轮询在隐藏态不暂停（规则 §6）
+  useKeepAlivePin(Boolean(chatBusy || imgBusy || vidBusy || imgTaskRunning || vidTaskRunning), {
+    key: 'muse-proxy-active',
+  })
 
   // 轮询异步图片任务
   useEffect(() => {
@@ -518,14 +603,14 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
     const timer = window.setInterval(() => {
       api
         .get<MuseTaskRow>(`/api/ai_proxies/muse/v1/images/generations/${encodeURIComponent(imgTask.id)}`)
-        .then((t) => {
-          setImgTask(t)
-          if (t.status === 'completed' && Array.isArray(t.result?.data)) {
-            setImgResults(t.result.data)
-            toast.success('异步文生图已完成')
+        .then((taskRow) => {
+          setImgTask(taskRow)
+          if (taskRow.status === 'completed' && Array.isArray(taskRow.result?.data)) {
+            setImgResults(taskRow.result.data)
+            toast.success(t('aiProxy.s367'))
             if (autoSaveAssets) {
-              t.result.data.forEach((im, idx) => {
-                const k = `async_img_${t.id}_${idx}`
+              taskRow.result.data.forEach((im, idx) => {
+                const k = `async_img_${taskRow.id}_${idx}`
                 if (autoSavedKeysRef.current.has(k)) return
                 autoSavedKeysRef.current.add(k)
                 void saveMuseMediaToVault(k, {
@@ -537,8 +622,8 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                 })
               })
             }
-          } else if (t.status === 'failed') {
-            toast.warn(typeof t.error === 'string' ? t.error : t.error?.message || '文生图任务失败')
+          } else if (taskRow.status === 'failed') {
+            toast.warn(typeof taskRow.error === 'string' ? taskRow.error : taskRow.error?.message || t('aiProxy.s368'))
           }
         })
         .catch(() => {})
@@ -554,24 +639,24 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
     const timer = window.setInterval(() => {
       api
         .get<MuseTaskRow>(`/api/ai_proxies/muse/v1/videos/${encodeURIComponent(vidTask.id)}`)
-        .then((t) => {
-          setVidTask(t)
-          if (t.status === 'completed') {
-            toast.success('Muse 文生视频渲染完成！')
-            if (autoSaveAssets && t.result?.url) {
-              const k = `vid_${t.id}`
+        .then((taskRow) => {
+          setVidTask(taskRow)
+          if (taskRow.status === 'completed') {
+            toast.success(t('aiProxy.s369'))
+            if (autoSaveAssets && taskRow.result?.url) {
+              const k = `vid_${taskRow.id}`
               if (!autoSavedKeysRef.current.has(k)) {
                 autoSavedKeysRef.current.add(k)
                 void saveMuseMediaToVault(k, {
-                  media_url: t.result.url,
+                  media_url: taskRow.result.url,
                   kind: 'video',
                   prompt: vidPrompt,
                   silent: true,
                 })
               }
             }
-          } else if (t.status === 'failed') {
-            toast.warn(typeof t.error === 'string' ? t.error : t.error?.message || '视频生成任务失败')
+          } else if (taskRow.status === 'failed') {
+            toast.warn(typeof taskRow.error === 'string' ? taskRow.error : taskRow.error?.message || t('aiProxy.s370'))
           }
         })
         .catch(() => {})
@@ -590,15 +675,15 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
       setStatus(r)
       toast.success(
         act === 'stop'
-          ? 'Muse 反代服务已停止'
-          : `Muse 反代服务已启动（:${r.port} · ${r.driver} 模式）`,
+          ? t('aiProxy.s371')
+          : t('aiProxy.tpl.museStarted', { port: r.port, driver: r.driver }),
       )
       if (act !== 'stop' && isAdmin) {
         void loadAccounts()
         void loadKeys()
       }
     } catch (e) {
-      setErr(toErr(e, `Muse 服务 ${act} 失败`))
+      setErr(toErr(e, t('aiProxy.tpl.museActFailed', { act })))
     } finally {
       setSvcBusy(false)
     }
@@ -614,9 +699,9 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
         undefined,
         45000,
       )
-      toast.success(`已同步至全站大模型底座 (${r.provider_id || 'muse_pool_proxy'})`)
+      toast.success(t('aiProxy.tpl.syncedMuseLlm', { providerId: r.provider_id || 'muse_pool_proxy' }))
     } catch (e) {
-      setErr(toErr(e, '同步至大模型底座失败'))
+      setErr(toErr(e, t('aiProxy.s372')))
     } finally {
       setSyncBusy(false)
     }
@@ -677,66 +762,75 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
         const txt = String(data?.choices?.[0]?.message?.content ?? '')
         setMessages((prev) => {
           const copy = [...prev]
-          copy[copy.length - 1] = { role: 'assistant', content: txt || '（未返回文本内容）' }
+          copy[copy.length - 1] = { role: 'assistant', content: txt || t('aiProxy.s373') }
           return copy
         })
         return
       }
 
       const reader = resp.body?.getReader()
-      if (!reader) throw new Error('浏览器未提供流式读取器')
+      if (!reader) throw new Error(t('aiProxy.s374'))
       const decoder = new TextDecoder('utf-8')
       let buf = ''
       let acc = ''
+      const batcher = createRafBatcher<string>((content) => {
+        setMessages((prev) => {
+          if (!prev.length) return prev
+          const copy = [...prev]
+          copy[copy.length - 1] = { role: 'assistant', content }
+          return copy
+        })
+      })
 
-      while (true) {
-        const { value, done } = await reader.read()
-        if (done) break
-        buf += decoder.decode(value, { stream: true })
-        const lines = buf.split(/\r?\n/)
-        buf = lines.pop() ?? ''
-        for (const rawLine of lines) {
-          const line = rawLine.trim()
-          if (!line.startsWith('data:')) continue
-          const payload = line.slice(5).trim()
-          if (!payload || payload === '[DONE]') continue
-          try {
-            const obj = JSON.parse(payload)
-            if (obj?.error) {
-              throw new Error(typeof obj.error === 'string' ? obj.error : obj.error?.message || '流式错误')
+      try {
+        while (true) {
+          const { value, done } = await reader.read()
+          if (done) break
+          buf += decoder.decode(value, { stream: true })
+          const lines = buf.split(/\r?\n/)
+          buf = lines.pop() ?? ''
+          for (const rawLine of lines) {
+            const line = rawLine.trim()
+            if (!line.startsWith('data:')) continue
+            const payload = line.slice(5).trim()
+            if (!payload || payload === '[DONE]') continue
+            try {
+              const obj = JSON.parse(payload)
+              if (obj?.error) {
+                throw new Error(typeof obj.error === 'string' ? obj.error : obj.error?.message || t('aiProxy.s375'))
+              }
+              const delta = obj?.choices?.[0]?.delta?.content
+              if (typeof delta === 'string' && delta) {
+                acc += delta
+                batcher.schedule(acc)
+              }
+            } catch (pe) {
+              if (pe instanceof Error && !pe.message.includes('JSON')) throw pe
             }
-            const delta = obj?.choices?.[0]?.delta?.content
-            if (typeof delta === 'string' && delta) {
-              acc += delta
-              setMessages((prev) => {
-                const copy = [...prev]
-                copy[copy.length - 1] = { role: 'assistant', content: acc }
-                return copy
-              })
-            }
-          } catch (pe) {
-            if (pe instanceof Error && !pe.message.includes('JSON')) throw pe
           }
         }
+        batcher.flushNow()
+      } finally {
+        batcher.cancel()
       }
       if (!acc) {
         setMessages((prev) => {
           const copy = [...prev]
-          copy[copy.length - 1] = { role: 'assistant', content: '（模型未返回内容，请检查 Muse 账号池或驱动模式）' }
+          copy[copy.length - 1] = { role: 'assistant', content: t('aiProxy.s376') }
           return copy
         })
       }
     } catch (e: unknown) {
       if ((e as { name?: string })?.name === 'AbortError') {
-        toast.info('已停止本次生成')
+        toast.info(t('aiProxy.s377'))
         return
       }
-      const ae = toErr(e, 'Muse 对话失败')
+      const ae = toErr(e, t('aiProxy.s378'))
       setErr(ae)
       setMessages((prev) => {
         const copy = [...prev]
         if (copy.length > 0 && copy[copy.length - 1].role === 'assistant' && !copy[copy.length - 1].content) {
-          copy[copy.length - 1] = { role: 'assistant', content: `⚠️ 调用失败：${ae.message}` }
+          copy[copy.length - 1] = { role: 'assistant', content: t('aiProxy.tpl.callFailedMsg', { msg: ae.message }) }
         }
         return copy
       })
@@ -753,18 +847,18 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
     e.target.value = ''
     if (!f) return
     if (f.size > 6 * 1024 * 1024) {
-      toast.warn('参考图不能超过 6MB')
+      toast.warn(t('aiProxy.s379'))
       return
     }
     const du = await readFileAsDataUrl(f)
     setImgRefDataUrl(du)
-    toast.success(`已载入参考图：${f.name}`)
+    toast.success(t('aiProxy.tpl.refImgLoaded', { name: f.name }))
   }
 
   const handleGenerateImage = async () => {
     const p = imgPrompt.trim()
     if (!p) {
-      toast.warn('请先输入图片提示词')
+      toast.warn(t('aiProxy.s380'))
       return
     }
     setImgBusy(true)
@@ -790,10 +884,10 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
       )
       if (imgAsync && r.id) {
         setImgTask(r)
-        toast.success(`已创建异步生图任务 ${r.id}，正在自动轮询…`)
+        toast.success(t('aiProxy.tpl.museImgTaskCreated', { id: r.id }))
       } else if (Array.isArray(r.data)) {
         setImgResults(r.data)
-        toast.success(`已生成 ${r.data.length} 张 Muse 图片${autoSaveAssets ? '，正在自动归档至素材库' : ''}`)
+        toast.success(t('aiProxy.tpl.museImgGenerated', { count: r.data.length, suffix: autoSaveAssets ? t('aiProxy.tpl.autoArchivingVault') : '' }))
         if (autoSaveAssets) {
           r.data.forEach((im, idx) => {
             const k = `img_${Date.now()}_${idx}`
@@ -808,7 +902,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
         }
       }
     } catch (e) {
-      setErr(toErr(e, 'Muse 文生图失败'))
+      setErr(toErr(e, t('aiProxy.s381')))
     } finally {
       setImgBusy(false)
     }
@@ -817,7 +911,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
   const handleGenerateVideo = async () => {
     const p = vidPrompt.trim()
     if (!p) {
-      toast.warn('请先输入视频提示词')
+      toast.warn(t('aiProxy.s382'))
       return
     }
     setVidBusy(true)
@@ -839,9 +933,9 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
         60000,
       )
       setVidTask(r)
-      toast.success(`已提交文生视频任务 ${r.id}，正在自动轮询渲染进度…`)
+      toast.success(t('aiProxy.tpl.museVidTaskCreated', { id: r.id }))
     } catch (e) {
-      setErr(toErr(e, '创建文生视频任务失败'))
+      setErr(toErr(e, t('aiProxy.s383')))
     } finally {
       setVidBusy(false)
     }
@@ -852,7 +946,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
   const handleAddAccount = async () => {
     const raw = newAcctCookieRaw.trim()
     if (!raw) {
-      toast.warn('请粘贴 muse.ai 的 Cookie（支持原始 Cookie 头 / EditThisCookie JSON / 字典）')
+      toast.warn(t('aiProxy.s384'))
       return
     }
     setAcctSaveBusy(true)
@@ -863,7 +957,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
         try {
           parsedCookies = JSON.parse(raw)
         } catch {
-          throw new Error('JSON 格式有误，请检查后重试（或直接粘贴浏览器原始 Cookie 请求头）')
+          throw new Error(t('aiProxy.s385'))
         }
       }
       const r = await api.post<{ account?: MuseAccountRow; missing_cookies?: string[] }>(
@@ -879,14 +973,14 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
       setNewAcctCookieRaw('')
       setAcctModalOpen(false)
       if (r.missing_cookies && r.missing_cookies.length > 0) {
-        toast.warn(`账号已导入，但缺少关键 Cookie：${r.missing_cookies.join(', ')}`, { title: '请补齐 Cookie' })
+        toast.warn(t('aiProxy.tpl.museMissingCookies', { cookies: r.missing_cookies.join(', ') }), { title: t('aiProxy.s386') })
       } else {
-        toast.success(`Muse 账号「${r.account?.label || newAcctLabel}」已导入账号池`)
+        toast.success(t('aiProxy.tpl.museAcctImported', { name: r.account?.label || newAcctLabel }))
       }
       await loadAccounts()
       void loadStatus()
     } catch (e) {
-      setErr(toErr(e, '导入 Muse 账号失败'))
+      setErr(toErr(e, t('aiProxy.s387')))
     } finally {
       setAcctSaveBusy(false)
     }
@@ -898,28 +992,28 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
     try {
       if (act === 'delete') {
         await api.del(`/api/ai_proxies/muse/admin/accounts/${encodeURIComponent(aid)}`)
-        toast.success('已移除账号')
+        toast.success(t('aiProxy.s388'))
       } else if (act === 'toggle') {
         await api.patch(`/api/ai_proxies/muse/admin/accounts/${encodeURIComponent(aid)}`, { enabled: !enabled })
-        toast.success(!enabled ? '已启用账号' : '已停用账号')
+        toast.success(!enabled ? t('aiProxy.s211') : t('aiProxy.s389'))
       } else if (act === 'reset') {
         await api.post(`/api/ai_proxies/muse/admin/accounts/${encodeURIComponent(aid)}/reset`, {})
-        toast.success('已重置账号状态与冷却')
+        toast.success(t('aiProxy.s390'))
       } else if (act === 'renew') {
         await api.post(`/api/ai_proxies/muse/admin/accounts/${encodeURIComponent(aid)}/renew`, {}, undefined, 60000)
-        toast.success('会话续期 & VM 唤醒已执行')
+        toast.success(t('aiProxy.s391'))
       } else if (act === 'quota') {
         const q = await api.get<{ quota?: { plan?: string; weekly_pct?: number } }>(
           `/api/ai_proxies/muse/admin/accounts/${encodeURIComponent(aid)}/quota`,
           { refresh: true },
           60000,
         )
-        toast.success(`额度快照已更新：${q.quota?.plan || '已查询'}${q.quota?.weekly_pct != null ? ` (${q.quota.weekly_pct}%)` : ''}`)
+        toast.success(t('aiProxy.tpl.museQuotaUpdated', { plan: q.quota?.plan || t('aiProxy.tpl.checkedWord'), pct: q.quota?.weekly_pct != null ? ` (${q.quota.weekly_pct}%)` : '' }))
       }
       await loadAccounts()
       void loadStatus()
     } catch (e) {
-      setErr(toErr(e, '账号操作失败'))
+      setErr(toErr(e, t('aiProxy.s392')))
     } finally {
       setAcctOpBusy((prev) => ({ ...prev, [aid]: false }))
     }
@@ -941,9 +1035,9 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
       a.download = 'muse2api-extension.zip'
       a.click()
       URL.revokeObjectURL(url)
-      toast.success('已下载 Muse Chrome Cookie 导入扩展压缩包')
+      toast.success(t('aiProxy.s393'))
     } catch (e) {
-      setErr(toErr(e, '下载扩展失败（请先启动 Muse 服务）'))
+      setErr(toErr(e, t('aiProxy.s394')))
     } finally {
       setExtDownloading(false)
     }
@@ -954,7 +1048,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
   const handleCreateKey = async () => {
     const nm = newKeyName.trim()
     if (!nm) {
-      toast.warn('请输入 Key 名称')
+      toast.warn(t('aiProxy.s395'))
       return
     }
     setKeyCreateBusy(true)
@@ -967,11 +1061,11 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
       setNewKeyName('')
       setNewKeyNote('')
       if (r.api_key) setJustCreatedKey(r.api_key)
-      toast.success('已签发新 Muse 客户端 API Key（仅展示一次，请妥善保存）')
+      toast.success(t('aiProxy.s396'))
       await loadKeys()
       void loadStatus()
     } catch (e) {
-      setErr(toErr(e, '创建 API Key 失败'))
+      setErr(toErr(e, t('aiProxy.s397')))
     } finally {
       setKeyCreateBusy(false)
     }
@@ -980,11 +1074,11 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
   const handleDeleteKey = async (kid: string) => {
     try {
       await api.del(`/api/ai_proxies/muse/admin/keys/${encodeURIComponent(kid)}`)
-      toast.success('已删除 API Key')
+      toast.success(t('aiProxy.s398'))
       await loadKeys()
       void loadStatus()
     } catch (e) {
-      setErr(toErr(e, '删除 API Key 失败'))
+      setErr(toErr(e, t('aiProxy.s399')))
     }
   }
 
@@ -1012,10 +1106,10 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
         undefined,
         45000,
       )
-      toast.success(r.restarted ? '配置已保存并自动重启 Muse 引擎' : '配置已保存（重启服务后生效）')
+      toast.success(r.restarted ? t('aiProxy.s400') : t('aiProxy.s401'))
       await loadStatus()
     } catch (e) {
-      setErr(toErr(e, '保存引擎配置失败'))
+      setErr(toErr(e, t('aiProxy.s402')))
     } finally {
       setCfgSaveBusy(false)
     }
@@ -1032,13 +1126,13 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
         45000,
       )
       const list = r.copied || []
-      if (list.length > 0) toast.success(`已从 ${r.source_dir} 迁移：${list.join(', ')}`)
-      else toast.warn(`目录 ${r.source_dir} 中未找到 accounts.json 或 keys.json`)
+      if (list.length > 0) toast.success(t('aiProxy.tpl.museMigratedFrom', { dir: r.source_dir, files: list.join(', ') }))
+      else toast.warn(t('aiProxy.tpl.museMigrateNotFound', { dir: r.source_dir }))
       await loadStatus()
       void loadAccounts()
       void loadKeys()
     } catch (e) {
-      setErr(toErr(e, '从本机目录迁移失败'))
+      setErr(toErr(e, t('aiProxy.s403')))
     } finally {
       setMigrateBusy(false)
     }
@@ -1061,7 +1155,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
     } else if (nextStep === 'create') {
       setTab((cur) => (cur === 'chat' || cur === 'media' ? cur : 'chat'))
     } else if (nextStep === 'integrate') {
-      setTab((cur) => (cur === 'assets' || cur === 'keys' || (cur === 'config' && isAdmin) ? cur : 'assets'))
+      setTab((cur) => (cur === 'assets' || cur === 'keys' || cur === 'history' || (cur === 'config' && isAdmin) ? cur : 'assets'))
     }
   }, [isAdmin])
 
@@ -1080,46 +1174,46 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
   const wizardSteps = useMemo<WizardStepDef<MuseStepId>[]>(() => [
     {
       id: 'accounts',
-      title: '绑定 Muse 账号',
+      title: t('aiProxy.s404'),
       desc: status?.driver === 'mock'
-        ? 'Mock 离线调试模式已就绪（免账号）'
+        ? t('aiProxy.s405')
         : isAdmin
-          ? '导入 muse.ai Cookie 或从本机目录一键迁移账号'
-          : '核验共享 Muse 号池的账号绑定与可用状态',
+          ? t('aiProxy.s406')
+          : t('aiProxy.s407'),
       done: acctReady,
-      badge: `${accountsCount} 账号`,
+      badge: t('aiProxy.tpl.acctsShort', { count: accountsCount }),
     },
     {
       id: 'service',
-      title: '启动 Muse 多模态网关',
+      title: t('aiProxy.s408'),
       desc: svcRunning
-        ? `已运行于 :${status?.port ?? cfgPort}（${status?.driver || cfgDriver} 模式）`
-        : '账号就绪后启动 muse2api Sidecar 网关',
+        ? t('aiProxy.tpl.museRunningDriver', { port: status?.port ?? cfgPort, driver: status?.driver || cfgDriver })
+        : t('aiProxy.s409'),
       done: svcRunning,
       unlocked: acctReady || svcRunning,
-      lockReason: '请先在第 1 步绑定至少 1 个 Muse 账号（或切换 Mock 驱动）后再启动网关',
-      badge: svcRunning ? '运行中' : '未启动',
+      lockReason: t('aiProxy.s410'),
+      badge: svcRunning ? t('aiProxy.s30') : t('aiProxy.s31'),
     },
     {
       id: 'create',
-      title: '在线对话与图/视频创作',
-      desc: '体验 muse-chat 流式对话、文生图 / 参考图重绘与文生视频',
+      title: t('aiProxy.s411'),
+      desc: t('aiProxy.s412'),
       done: createDone,
       unlocked: acctReady && svcRunning,
-      lockReason: '请先在第 2 步启动 Muse 多模态网关后再开始对话与创作',
+      lockReason: t('aiProxy.s413'),
       badge: createDone
-        ? (messages.length > 0 ? `${messages.length} 对话` : imgResults.length > 0 ? `${imgResults.length} 图` : '视频已成')
-        : '待创作',
+        ? (messages.length > 0 ? t('aiProxy.tpl.chatsShort', { count: messages.length }) : imgResults.length > 0 ? t('aiProxy.tpl.imgsShort', { count: imgResults.length }) : t('aiProxy.s414'))
+        : t('aiProxy.s415'),
     },
     {
       id: 'integrate',
-      title: '素材入库与 API Key 接入',
-      desc: '浏览共享素材库、复制 OpenAI 接入地址或管理客户端 Key',
+      title: t('aiProxy.s416'),
+      desc: t('aiProxy.s417'),
       done: integrateDone,
       optional: true,
       unlocked: acctReady && svcRunning && (createDone || integrateDone),
-      lockReason: '请先完成网关启动与对话/创作体验，或切换顶部「🎛️ 自定义操作」自由直达',
-      badge: savedAssetsCount > 0 ? `入库 ${savedAssetsCount}` : keysCount > 0 ? `${keysCount} Key` : '可选',
+      lockReason: t('aiProxy.s418'),
+      badge: savedAssetsCount > 0 ? t('aiProxy.tpl.savedShort', { count: savedAssetsCount }) : keysCount > 0 ? `${keysCount} Key` : t('aiProxy.s419'),
     },
   ], [
     status?.driver,
@@ -1136,71 +1230,68 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
     integrateDone,
     savedAssetsCount,
     keysCount,
+    lang,
   ])
 
   const footerHints = useMemo(() => {
     if (activeStep === 'accounts') {
       return {
         pending: isAdmin
-          ? '请先点击「+ 导入 Muse 账号」绑定至少 1 个 muse.ai Cookie（或前往引擎配置启用 Mock 驱动）'
-          : '当前共享号池尚未绑定 Muse 账号，请联系管理员完成导入后刷新状态',
+          ? t('aiProxy.s420')
+          : t('aiProxy.s421'),
         ready: status?.driver === 'mock'
-          ? 'Mock 离线调试驱动已就绪，可前往第 2 步启动 Muse 网关'
-          : `已绑定 ${accountsCount} 个 Muse 账号，可前往第 2 步启动 Muse 多模态网关`,
+          ? t('aiProxy.s422')
+          : t('aiProxy.tpl.museStep1Ready', { count: accountsCount }),
       }
     }
     if (activeStep === 'service') {
       return {
         pending: needsAccountBeforeStart
-          ? '零账号禁止启动空反代，请先返回第 1 步绑定 Muse 账号'
+          ? t('aiProxy.s423')
           : isAdmin
-            ? '点击上方「▶ 启动 Muse 网关」拉起多模态 Sidecar 服务'
-            : 'Muse 网关尚未启动，请等待管理员启动后点击刷新状态',
-        ready: `Muse 多模态网关已运行于 :${status?.port ?? cfgPort}，可前往第 3 步开始对话与图/视频创作`,
+            ? t('aiProxy.s424')
+            : t('aiProxy.s425'),
+        ready: t('aiProxy.tpl.museStep2Ready', { port: status?.port ?? cfgPort }),
       }
     }
     if (activeStep === 'create') {
       return {
         pending: svcRunning
-          ? '发送一句对话或生成一张图 / 一段视频即可标记本步完成（也可随时进入第 4 步查看素材库与接入指引）'
-          : '请先启动 Muse 多模态网关后再执行在线对话或图/视频创作',
-        ready: '已完成对话或图/视频创作验证，可前往第 4 步查看共享素材库或配置 API Key 接入',
+          ? t('aiProxy.s426')
+          : t('aiProxy.s427'),
+        ready: t('aiProxy.s428'),
       }
     }
     return {
-      pending: '本步为可选步骤：可浏览全平台共享素材库、复制 OpenAI Base URL 或签发独立客户端 Key',
-      ready: '素材入库与 API Key 接入均已就绪，可将 Muse 网关同步至全站大模型底座',
+      pending: t('aiProxy.s429'),
+      ready: t('aiProxy.s430'),
     }
-  }, [activeStep, isAdmin, status?.driver, status?.port, accountsCount, needsAccountBeforeStart, cfgPort, svcRunning])
-
-  const tabsList = [
-    { key: 'chat', label: '💬 在线对话' },
-    { key: 'media', label: '🎨 文生图 & 文生视频' },
-    { key: 'assets', label: '📦 素材库（全平台共享）' },
-    { key: 'history', label: '📜 历史任务与过程' },
-    ...(isAdmin ? [{ key: 'accounts', label: '👥 Muse 账号池', count: status?.accounts_count || undefined }] : []),
-    { key: 'keys', label: '🔑 Key & 接入指引' },
-    ...(isAdmin ? [{ key: 'config', label: '⚙️ 引擎配置 & 日志' }] : []),
-  ]
-
-  const activeTabForBar =
-    activeStep === 'service' || (activeStep === 'accounts' && !isAdmin) ? '' : tab
+  }, [activeStep, isAdmin, status?.driver, status?.port, accountsCount, needsAccountBeforeStart, cfgPort, svcRunning, lang])
 
   const body = (
-    <Stack gap={14}>
-      {/* 顶部 Hero 状态条 */}
-      <div className="aip-hero">
-        <div className="aip-hero-top">
-          <div className="aip-hero-title">
-            <span style={{ fontSize: 22 }}>🎨</span>
-            <h2>Muse 多模态反代网关 (muse2api)</h2>
+    <Stack gap={10}>
+      {/* 紧凑单行服务控制与端点工具栏 */}
+      <div className="aip-hero" style={{ padding: '10px 12px', gap: 6, minWidth: 0 }}>
+        <div className="aip-hero-top" style={{ gap: 8 }}>
+          <div className="aip-hero-title" style={{ gap: 7, minWidth: 0 }}>
+            <span style={{ fontSize: 19 }}>🎨</span>
+            <h2 style={{ fontSize: 15.5 }}>{t('aiProxy.s431')}</h2>
+            <HelpTipPopover
+              size="sm"
+              title={t('aiProxy.s63')}
+              items={[
+                t('aiProxy.s432'),
+                t('aiProxy.s433'),
+                t('aiProxy.s434'),
+              ]}
+            />
             <Badge tone={status?.running ? 'ok' : 'warn'}>
-              {status?.running ? `运行中 :${status.port}` : '未启动'}
+              {status?.running ? t('aiProxy.tpl.runningPort', { port: status.port }) : t('aiProxy.s31')}
             </Badge>
-            <Badge tone="info">驱动: {status?.driver || cfgDriver}</Badge>
-            <Badge tone="neutral">号池账号 {status?.accounts_count ?? 0} 个</Badge>
+            <Badge tone="info">{t('aiProxy.s435')} {status?.driver || cfgDriver}</Badge>
+            <Badge tone="neutral">{t('aiProxy.s139')} {status?.accounts_count ?? 0}</Badge>
           </div>
-          <div className="aip-hero-actions">
+          <div className="aip-hero-actions" style={{ gap: 6 }}>
             {isAdmin && (
               <>
                 {!status?.running ? (
@@ -1216,29 +1307,29 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                           setAcctModalOpen(true)
                         }}
                       >
-                        + 先绑定 Muse 账号
+                        {t('aiProxy.s436')}
                       </Button>
                       <Button
                         size="sm"
                         kind="ghost"
                         disabled
-                        title="未绑定任何账号，禁止启动空反代（或切换 Mock 驱动）"
+                        title={t('aiProxy.s437')}
                       >
-                        ▶ 启动 Muse 网关（需先绑号）
+                        {t('aiProxy.s140')}
                       </Button>
                     </>
                   ) : (
                     <Button size="sm" kind="primary" busy={svcBusy} onClick={() => void handleServiceAction('start')}>
-                      ▶ 启动 Muse 网关
+                      {svcBusy ? t('aiProxy.s438') : t('aiProxy.s439')}
                     </Button>
                   )
                 ) : (
                   <>
                     <Button size="sm" kind="ghost" busy={svcBusy} onClick={() => void handleServiceAction('restart')}>
-                      🔄 重启
+                      {svcBusy ? t('aiProxy.s141') : t('aiProxy.s142')}
                     </Button>
                     <Button size="sm" kind="danger" busy={svcBusy} onClick={() => void handleServiceAction('stop')}>
-                      ⏹ 停止
+                      {t('aiProxy.s143')}
                     </Button>
                   </>
                 )}
@@ -1247,35 +1338,79 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                   kind="ghost"
                   busy={syncBusy}
                   disabled={!status?.running && (status?.accounts_count ?? 0) === 0}
-                  title={!status?.running && (status?.accounts_count ?? 0) === 0 ? '请先绑定账号后再同步' : undefined}
+                  title={!status?.running && (status?.accounts_count ?? 0) === 0 ? t('aiProxy.s440') : undefined}
                   onClick={() => void handleSyncToLlm()}
                 >
-                  🔗 同步至大模型底座
+                  {syncBusy ? t('aiProxy.s441') : t('aiProxy.s146')}
                 </Button>
               </>
             )}
             <Button size="sm" kind="ghost" busy={statusLoading} onClick={() => void loadStatus()}>
-              刷新状态
+              {statusLoading ? t('aiProxy.s442') : t('aiProxy.s121')}
             </Button>
           </div>
         </div>
-        <div style={{ fontSize: 13, color: 'var(--fg2)', lineHeight: 1.55 }}>
-          将 <strong>muse.ai</strong> 的多轮对话（<Mono>muse-chat</Mono>）、文生图/参考图重绘（<Mono>muse-image</Mono>）与文生视频（<Mono>muse-video</Mono>）封装为标准 OpenAI 兼容网关，支持 Chromium CDP 真实号池与 Mock 离线调试双驱动。
+        <div className="aip-endpoints" style={{ gap: 6, minWidth: 0 }}>
+          <span className="aip-endpoint-chip" style={{ padding: '2px 8px', fontSize: 11.5, maxWidth: '100%', overflowWrap: 'anywhere' }}>
+            OpenAI: {status?.openai_base_url || `http://127.0.0.1:${status?.port ?? cfgPort}/v1`}
+            <CopyButton text={status?.openai_base_url || `http://127.0.0.1:${status?.port ?? cfgPort}/v1`} label={t('aiProxy.s128')} />
+          </span>
+          {isAdmin && status?.data_dir && (
+            <details style={{ fontSize: 11.5, color: 'var(--fg3)', display: 'inline-block' }}>
+              <summary style={{ cursor: 'pointer', userSelect: 'none' }}>{t('aiProxy.s148')}</summary>
+              <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--fg2)', wordBreak: 'break-all' }}>
+                PID: {status?.pid ?? '—'} {t('aiProxy.s149')}{status.data_dir}
+              </div>
+            </details>
+          )}
         </div>
       </div>
 
       {err && <ErrorBox error={err} onClose={() => setErr(null)} />}
 
+      {/* 单层紧凑向导 + 常用子面板直达胶囊（消除双 Tab 栏堆叠） */}
       <StepWizardBar
         compact
         flowKey={MUSE_FLOW_KEY}
-        title="Muse 多模态网关 · 4 步向导"
+        title={t('aiProxy.s443')}
         steps={wizardSteps}
         activeId={activeStep}
         onChange={handleStepChange}
+        extra={
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+            <Button
+              size="sm"
+              kind={activeStep === 'create' && tab === 'media' ? 'primary' : 'ghost'}
+              onClick={() => handleTabChange('media')}
+            >
+              {t('aiProxy.s444')}
+            </Button>
+            <Button
+              size="sm"
+              kind={activeStep === 'integrate' && tab === 'assets' ? 'primary' : 'ghost'}
+              onClick={() => handleTabChange('assets')}
+            >
+              {t('aiProxy.s445')}
+            </Button>
+            <Button
+              size="sm"
+              kind={tab === 'history' ? 'primary' : 'ghost'}
+              onClick={() => handleTabChange('history')}
+            >
+              {t('aiProxy.s446')}
+            </Button>
+            {isAdmin && (
+              <Button
+                size="sm"
+                kind={activeStep === 'integrate' && tab === 'config' ? 'primary' : 'ghost'}
+                onClick={() => handleTabChange('config')}
+              >
+                {t('aiProxy.s447')}
+              </Button>
+            )}
+          </div>
+        }
       />
-
-      <Tabs active={activeTabForBar} onChange={(k) => handleTabChange(k as MuseTab)} tabs={tabsList} />
 
       <div className="wiz-panel-stage">
         {/* ==================== STEP 1: 绑定 Muse 账号（非管理员号池状态） ==================== */}
@@ -1283,41 +1418,41 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
           <Stack gap={14}>
             <StepStageBanner
               stepNumber={1}
-              title="绑定 Muse 账号（共享号池状态）"
-              subtitle="当前为成员视图：Muse 账号池由系统管理员统一导入维护，就绪后即可直接使用"
+              title={t('aiProxy.s448')}
+              subtitle={t('aiProxy.s449')}
               actions={
                 <Button size="sm" kind="ghost" busy={statusLoading} onClick={() => void loadStatus()}>
-                  🔄 刷新号池状态
+                  {t('aiProxy.s450')}
                 </Button>
               }
             />
             <Card
-              title="👥 共享 Muse 号池就绪状态"
-              subtitle="系统管理员在账号池导入 muse.ai Cookie（或开启 Mock 驱动）后，全员免配可用"
+              title={t('aiProxy.s451')}
+              subtitle={t('aiProxy.s452')}
             >
               <Stack gap={12}>
                 <StatRow>
-                  <StatTile label="绑定账号数" value={`${accountsCount} 个`} />
-                  <StatTile label="上游驱动模式" value={status?.driver || cfgDriver} />
-                  <StatTile label="网关状态" value={svcRunning ? `运行中 :${status?.port ?? cfgPort}` : '未启动'} />
-                  <StatTile label="本步结论" value={acctReady ? '✅ 已就绪' : '⏳ 待管理员绑号'} />
+                  <StatTile label={t('aiProxy.s453')} value={t('aiProxy.tpl.countGe', { count: accountsCount })} />
+                  <StatTile label={t('aiProxy.s454')} value={status?.driver || cfgDriver} />
+                  <StatTile label={t('aiProxy.s455')} value={svcRunning ? t('aiProxy.tpl.runningPort', { port: status?.port ?? cfgPort }) : t('aiProxy.s31')} />
+                  <StatTile label={t('aiProxy.s456')} value={acctReady ? t('aiProxy.s457') : t('aiProxy.s458')} />
                 </StatRow>
                 {!acctReady ? (
                   <div className="aip-admin-banner">
                     <span>
-                      ⚠️ 当前共享号池暂未绑定 Muse 账号（0 账号），请联系管理员在账号池导入 muse.ai Cookie 或开启 Mock 体验模式。
+                      {t('aiProxy.s459')}
                     </span>
                     <Button size="sm" kind="ghost" busy={statusLoading} onClick={() => void loadStatus()}>
-                      重新检查
+                      {t('aiProxy.s98')}
                     </Button>
                   </div>
                 ) : (
                   <div className="aip-toast" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
                     <span>
-                      ✅ {status?.driver === 'mock' ? 'Mock 离线体验驱动已启用，可直接继续。' : `共享号池已就绪（共 ${accountsCount} 个 Muse 账号），可继续核验并进入创作。`}
+                      ✅ {status?.driver === 'mock' ? t('aiProxy.s460') : t('aiProxy.tpl.museSharedReady', { count: accountsCount })}
                     </span>
                     <Button size="sm" kind="primary" onClick={() => handleStepChange(svcRunning ? 'create' : 'service')}>
-                      {svcRunning ? '💬 直达第 3 步开始对话与创作 →' : '前往第 2 步查看网关状态 →'}
+                      {svcRunning ? t('aiProxy.s461') : t('aiProxy.s462')}
                     </Button>
                   </div>
                 )}
@@ -1331,17 +1466,21 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
           <Stack gap={14}>
             <StepStageBanner
               stepNumber={2}
-              title="启动 Muse 多模态网关"
-              subtitle="核验账号池与驱动配置后启动 muse2api Sidecar，监听标准 OpenAI 兼容端点"
+              title={t('aiProxy.s408')}
+              subtitle={
+                isAdmin
+                  ? t('aiProxy.s463')
+                  : t('aiProxy.s464')
+              }
               actions={
                 <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                   {isAdmin && (
                     <Button size="sm" kind="ghost" onClick={() => handleTabChange('config')}>
-                      ⚙️ 驱动与端口配置
+                      {t('aiProxy.s465')}
                     </Button>
                   )}
                   <Button size="sm" kind="ghost" busy={statusLoading} onClick={() => void loadStatus()}>
-                    🔄 刷新状态
+                    {t('aiProxy.s466')}
                   </Button>
                 </div>
               }
@@ -1350,7 +1489,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
             {needsAccountBeforeStart && (
               <div className="aip-admin-banner">
                 <span>
-                  ⚠️ {flowMode === 'custom' ? '自定义模式前置提醒：' : ''}当前 Muse 账号池为 0 个账号且非 Mock 模式，受零账号启动守卫保护，需先绑定账号后才能启动网关。
+                  ⚠️ {flowMode === 'custom' ? t('aiProxy.s467') : ''}{t('aiProxy.s468')}
                 </span>
                 <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                   <Button
@@ -1361,11 +1500,11 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                       if (isAdmin) setAcctModalOpen(true)
                     }}
                   >
-                    ← {isAdmin ? '前往第 1 步导入 Muse 账号' : '返回第 1 步查看号池状态'}
+                    ← {isAdmin ? t('aiProxy.s469') : t('aiProxy.s470')}
                   </Button>
                   {isAdmin && (
                     <Button size="sm" kind="ghost" onClick={() => handleTabChange('config')}>
-                      切换 Mock 离线驱动
+                      {t('aiProxy.s471')}
                     </Button>
                   )}
                 </div>
@@ -1373,33 +1512,40 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
             )}
 
             <Card
-              title="🚀 Muse 多模态网关服务控制台"
+              title={t('aiProxy.s472')}
               subtitle={
                 status?.chromium_detected
-                  ? `本机浏览器已就绪：${status.chromium_detected}`
-                  : '支持 Chromium CDP 真实号池驱动与 Mock 离线联调驱动'
+                  ? t('aiProxy.tpl.chromiumReady', { path: status.chromium_detected })
+                  : isAdmin
+                    ? t('aiProxy.s473')
+                    : t('aiProxy.s474')
               }
             >
               <Stack gap={12}>
                 <StatRow>
-                  <StatTile label="服务状态" value={svcRunning ? '🟢 运行中' : '⚪ 未启动'} />
-                  <StatTile label="驱动模式" value={status?.driver || cfgDriver} />
-                  <StatTile label="号池账号" value={`${accountsCount} 个`} />
-                  <StatTile label="监听端口 / CDP" value={`${status?.port ?? cfgPort} / ${status?.cdp_port ?? cfgCdpPort}`} />
+                  <StatTile label={t('aiProxy.s83')} value={svcRunning ? t('aiProxy.s475') : t('aiProxy.s476')} />
+                  <StatTile label={t('aiProxy.s477')} value={status?.driver || cfgDriver} />
+                  <StatTile label={t('aiProxy.s478')} value={t('aiProxy.tpl.countGe', { count: accountsCount })} />
+                  <StatTile
+                    label={isAdmin ? t('aiProxy.s479') : t('aiProxy.s480')}
+                    value={isAdmin ? `${status?.port ?? cfgPort} / ${status?.cdp_port ?? cfgCdpPort}` : `${status?.port ?? cfgPort}`}
+                  />
                 </StatRow>
 
                 <div className="hstack" style={{ gap: 8, flexWrap: 'wrap', fontSize: 13 }}>
-                  <span className="muted">OpenAI 兼容地址：</span>
+                  <span className="muted">{t('aiProxy.s481')}</span>
                   <Mono>{status?.openai_base_url || `http://127.0.0.1:${status?.port ?? cfgPort}/v1`}</Mono>
                   <CopyButton
                     text={status?.openai_base_url || `http://127.0.0.1:${status?.port ?? cfgPort}/v1`}
-                    label="复制地址"
+                    label={t('aiProxy.s113')}
                   />
                 </div>
 
                 {status?.last_error && (
                   <div style={{ padding: '8px 12px', borderRadius: 8, background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.3)', fontSize: 12.5, color: '#dc2626' }}>
-                    最近运行异常：{status.last_error}
+                    <div className="aip-err-clamp" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', wordBreak: 'break-word' }}>
+                      {t('aiProxy.s482')}{summarizeMuseError(status.last_error)}
+                    </div>
                   </div>
                 )}
 
@@ -1411,10 +1557,10 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                           kind="primary"
                           busy={svcBusy}
                           disabled={needsAccountBeforeStart}
-                          title={needsAccountBeforeStart ? '未绑定任何账号，禁止启动空反代（请先在第 1 步绑号或切换 Mock 驱动）' : '启动 Muse 多模态网关'}
+                          title={needsAccountBeforeStart ? t('aiProxy.s483') : t('aiProxy.s408')}
                           onClick={() => void handleServiceAction('start')}
                         >
-                          {needsAccountBeforeStart ? '▶ 启动 Muse 网关（需先绑号）' : '▶ 启动 Muse 网关'}
+                          {needsAccountBeforeStart ? t('aiProxy.s484') : t('aiProxy.s485')}
                         </Button>
                         {needsAccountBeforeStart && (
                           <Button
@@ -1424,33 +1570,33 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                               setAcctModalOpen(true)
                             }}
                           >
-                            + 前往第 1 步绑定 Muse 账号
+                            {t('aiProxy.s486')}
                           </Button>
                         )}
                       </>
                     ) : (
                       <>
                         <Button kind="primary" onClick={() => handleStepChange('create')}>
-                          💬 进入第 3 步：对话与图/视频创作 →
+                          {t('aiProxy.s487')}
                         </Button>
                         <Button kind="ghost" busy={svcBusy} onClick={() => void handleServiceAction('restart')}>
-                          🔄 重启网关
+                          {t('aiProxy.s488')}
                         </Button>
                         <Button kind="danger" busy={svcBusy} onClick={() => void handleServiceAction('stop')}>
-                          ⏹ 停止网关
+                          {t('aiProxy.s489')}
                         </Button>
                         <Button kind="ghost" busy={syncBusy} onClick={() => void handleSyncToLlm()}>
-                          🔗 同步至大模型底座
+                          {t('aiProxy.s490')}
                         </Button>
                       </>
                     )
                   ) : svcRunning ? (
                     <Button kind="primary" onClick={() => handleStepChange('create')}>
-                      💬 网关已运行，前往第 3 步开始对话与创作 →
+                      {t('aiProxy.s491')}
                     </Button>
                   ) : (
                     <span className="muted" style={{ fontSize: 12.5 }}>
-                      当前 Muse 多模态网关尚未启动，请联系系统管理员启动服务后点击右上角「🔄 刷新状态」。
+                      {t('aiProxy.s492')}
                     </span>
                   )}
                 </div>
@@ -1464,8 +1610,8 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
           <>
             <StepStageBanner
               stepNumber={3}
-              title="在线对话与图/视频创作"
-              subtitle="在 muse-chat 多轮流式对话与 muse-image / muse-video 多模态创作间自由切换"
+              title={t('aiProxy.s411')}
+              subtitle={t('aiProxy.s493')}
               actions={
                 <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
                   <Button
@@ -1473,14 +1619,14 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                     kind={tab !== 'media' ? 'primary' : 'ghost'}
                     onClick={() => handleTabChange('chat')}
                   >
-                    💬 在线对话
+                    {t('aiProxy.s494')}
                   </Button>
                   <Button
                     size="sm"
                     kind={tab === 'media' ? 'primary' : 'ghost'}
                     onClick={() => handleTabChange('media')}
                   >
-                    🎨 文生图 & 文生视频
+                    {t('aiProxy.s495')}
                   </Button>
                 </div>
               }
@@ -1488,17 +1634,17 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
             {!svcRunning && (
               <div className="aip-admin-banner">
                 <span>
-                  ⚠️ {flowMode === 'custom' ? '自定义模式前置提醒：' : ''}
+                  ⚠️ {flowMode === 'custom' ? t('aiProxy.s467') : ''}
                   {needsAccountBeforeStart
-                    ? '当前尚未绑定 Muse 账号且网关未启动，发送对话或生成图/视频前请先完成前序准备。'
-                    : 'Muse 多模态网关尚未启动，请先启动网关后再发送对话或文生图/视频请求。'}
+                    ? t('aiProxy.s496')
+                    : t('aiProxy.s497')}
                 </span>
                 <Button
                   size="sm"
                   kind="primary"
                   onClick={() => handleStepChange(needsAccountBeforeStart ? 'accounts' : 'service')}
                 >
-                  {needsAccountBeforeStart ? '← 前往第 1 步绑定账号' : '← 前往第 2 步启动网关'}
+                  {needsAccountBeforeStart ? t('aiProxy.s498') : t('aiProxy.s499')}
                 </Button>
               </div>
             )}
@@ -1510,8 +1656,8 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
           <>
             <StepStageBanner
               stepNumber={4}
-              title="素材入库与 API Key 接入（可选）"
-              subtitle="管理全平台共享素材库、复制 OpenAI 兼容接入地址；管理员可签发客户端 Key 与调整驱动配置"
+              title={t('aiProxy.s500')}
+              subtitle={t('aiProxy.s501')}
               actions={
                 <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
                   <Button
@@ -1519,14 +1665,21 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                     kind={tab === 'assets' ? 'primary' : 'ghost'}
                     onClick={() => handleTabChange('assets')}
                   >
-                    📦 共享素材库
+                    {t('aiProxy.s502')}
                   </Button>
                   <Button
                     size="sm"
                     kind={tab === 'keys' ? 'primary' : 'ghost'}
                     onClick={() => handleTabChange('keys')}
                   >
-                    🔑 Key & 接入指引
+                    {t('aiProxy.s503')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    kind={tab === 'history' ? 'primary' : 'ghost'}
+                    onClick={() => handleTabChange('history')}
+                  >
+                    {t('aiProxy.s446')}
                   </Button>
                   {isAdmin && (
                     <Button
@@ -1534,7 +1687,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                       kind={tab === 'config' ? 'primary' : 'ghost'}
                       onClick={() => handleTabChange('config')}
                     >
-                      ⚙️ 引擎配置 & 日志
+                      {t('aiProxy.s504')}
                     </Button>
                   )}
                 </div>
@@ -1543,17 +1696,17 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
             {!svcRunning && (
               <div className="aip-admin-banner">
                 <span>
-                  ⚠️ {flowMode === 'custom' ? '自定义模式前置提醒：' : ''}
+                  ⚠️ {flowMode === 'custom' ? t('aiProxy.s467') : ''}
                   {needsAccountBeforeStart
-                    ? 'Muse 号池暂未绑定账号且网关未运行（素材库可正常浏览，外部 API 与 Key 签发需先启动网关）。'
-                    : 'Muse 网关当前未启动（素材库可正常浏览，签发客户端 Key 与外部 OpenAI 接入需先启动网关）。'}
+                    ? t('aiProxy.s505')
+                    : t('aiProxy.s506')}
                 </span>
                 <Button
                   size="sm"
                   kind="primary"
                   onClick={() => handleStepChange(needsAccountBeforeStart ? 'accounts' : 'service')}
                 >
-                  {needsAccountBeforeStart ? '← 前往第 1 步绑定账号' : '← 前往第 2 步启动网关'}
+                  {needsAccountBeforeStart ? t('aiProxy.s498') : t('aiProxy.s499')}
                 </Button>
               </div>
             )}
@@ -1563,29 +1716,29 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
         {/* ==================== TAB 1: 💬 在线对话 ==================== */}
         {activeStep === 'create' && tab !== 'media' && (
         <Card
-          title="💬 Muse 在线对话测试台"
-          subtitle="支持流式 SSE、同会话上下文亲和与 DuckDuckGo 联网增强；无需手动填写 API Key"
+          title={t('aiProxy.s507')}
+          subtitle={t('aiProxy.s508')}
         >
           <Stack gap={12}>
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
               <div style={{ minWidth: 210 }}>
-                <Field label="对话模型">
+                <Field label={t('aiProxy.s509')}>
                   <Select
                     value={chatModel}
                     onChange={setChatModel}
                     options={[
-                      { value: 'muse-chat', label: 'muse-chat（默认 muse.ai 助手）' },
-                      { value: 'gpt-4o', label: 'gpt-4o（别名路由至 muse-chat）' },
+                      { value: 'muse-chat', label: t('aiProxy.s510') },
+                      { value: 'gpt-4o', label: t('aiProxy.s511') },
                     ]}
                   />
                 </Field>
               </div>
               <div style={{ flex: '1 1 260px' }}>
-                <Field label="System Prompt（可选）">
+                <Field label={t('aiProxy.s165')}>
                   <Input
                     value={systemPrompt}
                     onChange={setSystemPrompt}
-                    placeholder="如：请用简洁中文回答并分点列出建议..."
+                    placeholder={t('aiProxy.s512')}
                   />
                 </Field>
               </div>
@@ -1593,28 +1746,28 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
 
             <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
               <div className="hstack" style={{ gap: 16, flexWrap: 'wrap' }}>
-                <Toggle checked={streamMode} onChange={setStreamMode} label="流式 SSE 输出" />
-                <Toggle checked={keepThread} onChange={setKeepThread} label="保留同一对话线程（更快）" />
-                <Toggle checked={webSearchMode} onChange={setWebSearchMode} label="🌐 DuckDuckGo 联网" />
+                <Toggle checked={streamMode} onChange={setStreamMode} label={t('aiProxy.s513')} />
+                <Toggle checked={keepThread} onChange={setKeepThread} label={t('aiProxy.s514')} />
+                <Toggle checked={webSearchMode} onChange={setWebSearchMode} label={t('aiProxy.s515')} />
               </div>
               <Button size="sm" kind="ghost" disabled={chatBusy || messages.length === 0} onClick={() => setMessages([])}>
-                清空对话
+                {t('aiProxy.s102')}
               </Button>
             </div>
 
             <div className="aip-chat-box">
               {messages.length === 0 ? (
                 <Empty
-                  label="Muse 对话测试台已就绪"
-                  hint="在 browser 模式下导入 muse.ai Cookie 即可真实对话；或由管理员点「🧪 Mock 离线体验」立即测试全链路。"
+                  label={t('aiProxy.s516')}
+                  hint={t('aiProxy.s517')}
                 />
               ) : (
                 messages.map((m, i) => (
                   <div key={i} className={`aip-msg ${m.role === 'user' ? 'aip-msg-user' : 'aip-msg-assistant'}`}>
                     <div style={{ fontSize: 11.5, color: 'var(--fg2)', marginBottom: 4 }}>
-                      <strong>{m.role === 'user' ? '我' : `🎨 Muse (${chatModel})`}</strong>
+                      <strong>{m.role === 'user' ? t('aiProxy.s518') : `🎨 Muse (${chatModel})`}</strong>
                     </div>
-                    <div>{m.content || (chatBusy && i === messages.length - 1 ? '生成中…' : '')}</div>
+                    <div>{m.content || (chatBusy && i === messages.length - 1 ? t('aiProxy.s519') : '')}</div>
                   </div>
                 ))
               )}
@@ -1627,13 +1780,13 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                   rows={2}
                   value={chatInput}
                   onChange={setChatInput}
-                  placeholder="输入对话内容..."
+                  placeholder={t('aiProxy.s520')}
                 />
               </div>
               {chatBusy ? (
-                <Button kind="danger" onClick={stopChat}>⏹ 停止</Button>
+                <Button kind="danger" onClick={stopChat}>{t('aiProxy.s143')}</Button>
               ) : (
-                <Button kind="primary" disabled={!chatInput.trim()} onClick={() => void sendChat()}>发送</Button>
+                <Button kind="primary" disabled={!chatInput.trim()} onClick={() => void sendChat()}>{t('aiProxy.s109')}</Button>
               )}
             </div>
           </Stack>
@@ -1658,39 +1811,39 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
             <Toggle
               checked={autoSaveAssets}
               onChange={setAutoSaveAssets}
-              label="💾 自动将生成的图片与视频永久归档到全平台素材库（小红书 / 抖音发布可直接选用）"
+              label={t('aiProxy.s521')}
             />
             <Button size="sm" kind="ghost" onClick={() => handleTabChange('assets')}>
-              📦 打开素材库 →
+              {t('aiProxy.s522')}
             </Button>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 14 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: 14 }}>
             {/* 文生图 / 参考图重绘 */}
             <Card
-              title="🖼 Muse 文生图 / 参考图生图 (muse-image)"
-              subtitle="兼容 /v1/images/generations，支持参考图、透明抠图与异步任务轮询"
+              title={t('aiProxy.s523')}
+              subtitle={t('aiProxy.s524')}
             >
               <Stack gap={10}>
-                <Field label="画面提示词 *">
+                <Field label={t('aiProxy.s525')}>
                   <Textarea
                     rows={3}
                     value={imgPrompt}
                     onChange={setImgPrompt}
-                    placeholder="如：赛博朋克雨夜东京霓虹街头，电影感，高细节 8k..."
+                    placeholder={t('aiProxy.s526')}
                     disabled={imgBusy}
                   />
                 </Field>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 90px', gap: 8 }}>
-                  <Field label="画面比例">
-                    <Select value={imgSize} onChange={setImgSize} options={IMAGE_SIZES} disabled={imgBusy} />
+                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 90px', gap: 8 }}>
+                  <Field label={t('aiProxy.s527')}>
+                    <Select value={imgSize} onChange={setImgSize} options={getImageSizes()} disabled={imgBusy} />
                   </Field>
-                  <Field label="张数 (1~4)">
+                  <Field label={t('aiProxy.s528')}>
                     <Input value={imgCount} onChange={setImgCount} disabled={imgBusy} />
                   </Field>
                 </div>
                 <div className="hstack" style={{ gap: 14, flexWrap: 'wrap' }}>
-                  <Toggle checked={imgAsync} onChange={setImgAsync} label="异步任务模式（防超时）" />
-                  <Toggle checked={imgTransparent} onChange={setImgTransparent} label="透明背景抠图" />
+                  <Toggle checked={imgAsync} onChange={setImgAsync} label={t('aiProxy.s529')} />
+                  <Toggle checked={imgTransparent} onChange={setImgTransparent} label={t('aiProxy.s530')} />
                 </div>
                 <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                   <input
@@ -1701,24 +1854,24 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                     onChange={(e) => void handleSelectRefImg(e)}
                   />
                   <Button size="sm" kind="ghost" onClick={() => refImgInputRef.current?.click()}>
-                    📎 上传参考图（可选）
+                    {t('aiProxy.s531')}
                   </Button>
                   {imgRefDataUrl && (
                     <>
-                      <Badge tone="info">已载入参考图</Badge>
-                      <Button size="sm" kind="ghost" onClick={() => setImgRefDataUrl('')}>清除</Button>
+                      <Badge tone="info">{t('aiProxy.s532')}</Badge>
+                      <Button size="sm" kind="ghost" onClick={() => setImgRefDataUrl('')}>{t('aiProxy.s533')}</Button>
                     </>
                   )}
                 </div>
                 <Button kind="primary" busy={imgBusy} disabled={!imgPrompt.trim()} onClick={() => void handleGenerateImage()}>
-                  🎨 立即生成图片
+                  {t('aiProxy.s534')}
                 </Button>
 
                 {imgTask && (
                   <div style={{ padding: 10, borderRadius: 8, background: 'var(--bg2)', fontSize: 12.5 }}>
                     <div className="hstack" style={{ gap: 8 }}>
                       <Badge tone={imgTask.status === 'completed' ? 'ok' : imgTask.status === 'failed' ? 'bad' : 'info'}>
-                        任务 {imgTask.status}
+                        {t('aiProxy.s535')} {imgTask.status}
                       </Badge>
                       <Mono>{imgTask.id}</Mono>
                     </div>
@@ -1735,11 +1888,11 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                           <MuseAuthMedia
                             kind="image"
                             src={src}
-                            alt={im.revised_prompt || `图 ${idx + 1}`}
+                            alt={im.revised_prompt || t('aiProxy.tpl.imgIndex', { idx: idx + 1 })}
                             style={{ width: '100%', aspectRatio: '3 / 4', objectFit: 'cover', display: 'block' }}
                           />
                           <div style={{ padding: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
-                            <span className="muted" style={{ fontSize: 11 }}>图 {idx + 1}</span>
+                            <span className="muted" style={{ fontSize: 11 }}>{t('aiProxy.s536')} {idx + 1}</span>
                             <Button
                               size="sm"
                               kind={savedAssetKeys[saveKey] ? 'ghost' : 'primary'}
@@ -1753,7 +1906,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                                 })
                               }
                             >
-                              {savedAssetKeys[saveKey] ? '✓ 已入库' : '💾 存入素材库'}
+                              {savedAssetKeys[saveKey] ? t('aiProxy.s537') : t('aiProxy.s538')}
                             </Button>
                           </div>
                         </div>
@@ -1766,35 +1919,35 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
 
             {/* 文生视频 */}
             <Card
-              title="🎬 Muse 文生视频 (muse-video)"
-              subtitle="兼容 /v1/videos 异步渲染任务，提交后自动每 3.5 秒轮询进度并内嵌播放"
+              title={t('aiProxy.s539')}
+              subtitle={t('aiProxy.s540')}
             >
               <Stack gap={10}>
-                <Field label="视频分镜提示词 *">
+                <Field label={t('aiProxy.s541')}>
                   <Textarea
                     rows={3}
                     value={vidPrompt}
                     onChange={setVidPrompt}
-                    placeholder="如：秋日微风中飘落的红色枫叶，电影级浅景深慢镜头..."
+                    placeholder={t('aiProxy.s542')}
                     disabled={vidBusy}
                   />
                 </Field>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  <Field label="视频比例">
-                    <Select value={vidSize} onChange={setVidSize} options={VIDEO_SIZES} disabled={vidBusy} />
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+                  <Field label={t('aiProxy.s543')}>
+                    <Select value={vidSize} onChange={setVidSize} options={getVideoSizes()} disabled={vidBusy} />
                   </Field>
-                  <Field label="目标时长（可选，秒）">
+                  <Field label={t('aiProxy.s544')}>
                     <Input
                       type="number"
                       value={vidDuration}
                       onChange={setVidDuration}
-                      placeholder="留空：按内容自动决定长度"
+                      placeholder={t('aiProxy.s545')}
                       disabled={vidBusy}
                     />
                   </Field>
                 </div>
                 <Button kind="primary" busy={vidBusy} disabled={!vidPrompt.trim()} onClick={() => void handleGenerateVideo()}>
-                  🎬 提交文生视频任务
+                  {t('aiProxy.s546')}
                 </Button>
 
                 {vidTask && (
@@ -1836,7 +1989,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                               })
                             }
                           >
-                            {savedAssetKeys[`manual_vid_${vidTask.id}`] ? '✓ 已存入素材库' : '💾 永久存入素材库'}
+                            {savedAssetKeys[`manual_vid_${vidTask.id}`] ? t('aiProxy.s547') : t('aiProxy.s548')}
                           </Button>
                         </div>
                       </>
@@ -1854,13 +2007,13 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
 
           {isAdmin && adminTasks.length > 0 && (
             <Card
-              title={`📋 最近异步渲染任务（共 ${adminTasks.length} 条）`}
-              actions={<Button size="sm" kind="ghost" onClick={() => void loadAdminTasksAndStats()}>刷新</Button>}
+              title={t('aiProxy.tpl.museRecentTasks', { count: adminTasks.length })}
+              actions={<Button size="sm" kind="ghost" onClick={() => void loadAdminTasksAndStats()}>{t('aiProxy.s121')}</Button>}
             >
               <Stack gap={6}>
-                {adminTasks.slice(0, 12).map((t) => (
+                {adminTasks.slice(0, 12).map((taskItem) => (
                   <div
-                    key={t.id}
+                    key={taskItem.id}
                     className="hstack"
                     style={{
                       justifyContent: 'space-between',
@@ -1873,14 +2026,14 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                     }}
                   >
                     <div className="hstack" style={{ gap: 8 }}>
-                      <Badge tone={t.status === 'completed' ? 'ok' : t.status === 'failed' ? 'bad' : 'info'}>{t.status}</Badge>
-                      <Mono>{t.id}</Mono>
-                      <span className="muted">{t.model || t.kind || ''}</span>
+                      <Badge tone={taskItem.status === 'completed' ? 'ok' : taskItem.status === 'failed' ? 'bad' : 'info'}>{taskItem.status}</Badge>
+                      <Mono>{taskItem.id}</Mono>
+                      <span className="muted">{taskItem.model || taskItem.kind || ''}</span>
                       <span className="clamp-1" style={{ maxWidth: 320 }}>
-                        {String((t.request as Record<string, unknown> | undefined)?.prompt || '')}
+                        {String((taskItem.request as Record<string, unknown> | undefined)?.prompt || '')}
                       </span>
                     </div>
-                    {t.created_at && <span className="muted">{fmtTime(t.created_at)}</span>}
+                    {taskItem.created_at && <span className="muted">{fmtTime(taskItem.created_at)}</span>}
                   </div>
                 ))}
               </Stack>
@@ -1890,7 +2043,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
       )}
 
       {/* ==================== TAB 2.5: 📦 全平台统一素材库 ==================== */}
-      {activeStep === 'integrate' && tab !== 'keys' && !(tab === 'config' && isAdmin) && (
+      {activeStep === 'integrate' && tab === 'assets' && (
         <MediaAssetLibrary
           sourcePlatform="muse"
           uploadSource="manual"
@@ -1903,40 +2056,40 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
         <Stack gap={14}>
           <StepStageBanner
             stepNumber={1}
-            title="绑定 Muse 账号"
-            subtitle="导入 muse.ai Cookie（支持原始头 / EditThisCookie JSON / 字典）或前往引擎配置一键迁移本地账号"
+            title={t('aiProxy.s404')}
+            subtitle={t('aiProxy.s549')}
             actions={
               <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                 <Button size="sm" kind="ghost" onClick={() => handleTabChange('config')}>
-                  📥 本机迁移 / Mock 配置
+                  {t('aiProxy.s550')}
                 </Button>
                 <Button size="sm" kind="primary" onClick={() => setAcctModalOpen(true)}>
-                  + 导入 Muse 账号
+                  {t('aiProxy.s551')}
                 </Button>
               </div>
             }
           />
           <Card
-            title={`👥 Muse 账号池管理（共 ${accounts.length} 个账号）`}
-            subtitle="支持原始 Cookie 请求头、EditThisCookie JSON 与字典三种导入格式（必需 hatch_sess 与 hatch_native_auth_device）"
+            title={t('aiProxy.tpl.musePoolTitle', { count: accounts.length })}
+            subtitle={t('aiProxy.s552')}
             actions={
               <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                 <Button size="sm" kind="ghost" busy={extDownloading} onClick={() => void handleDownloadExtension()}>
-                  📦 下载 Chrome 导 Cookie 插件 (.zip)
+                  {t('aiProxy.s553')}
                 </Button>
                 <Button size="sm" kind="ghost" busy={acctsLoading} onClick={() => void loadAccounts()}>
-                  刷新
+                  {t('aiProxy.s121')}
                 </Button>
                 <Button size="sm" kind="primary" onClick={() => setAcctModalOpen(true)}>
-                  + 导入 Muse 账号
+                  {t('aiProxy.s551')}
                 </Button>
               </div>
             }
           >
             {accounts.length === 0 ? (
               <Empty
-                label="账号池为空（未绑定账号前禁止启动反代）"
-                hint="无需启动服务，直接点击右上角「+ 导入 Muse 账号」导入 Cookie，或在「⚙️ 引擎配置」从本机 muse2api-companion 目录一键迁移；绑号后即可启动反代。"
+                label={t('aiProxy.s554')}
+                hint={t('aiProxy.s555')}
               />
             ) : (
               <Stack gap={8}>
@@ -1961,37 +2114,37 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                           <strong>{a.label || a.id}</strong>
                           <Mono>{a.id}</Mono>
                           <Badge tone={a.status === 'active' && a.enabled ? 'ok' : a.status === 'invalid' ? 'bad' : 'warn'}>
-                            {!a.enabled ? '已停用' : a.status || 'active'}
+                            {!a.enabled ? t('aiProxy.s130') : a.status || 'active'}
                           </Badge>
-                          {q?.plan && <Badge tone="info">{q.plan}{q.weekly_pct != null ? ` · 已用 ${q.weekly_pct}%` : ''}</Badge>}
+                          {q?.plan && <Badge tone="info">{q.plan}{q.weekly_pct != null ? t('aiProxy.tpl.usedPct', { pct: q.weekly_pct }) : ''}</Badge>}
                           <span className="muted" style={{ fontSize: 12 }}>
-                            Cookie {a.cookie_names?.length ?? 0} 项
+                            Cookie {a.cookie_names?.length ?? 0} {t('aiProxy.s556')}
                           </span>
                         </div>
                         <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
                           {status?.running && (
                             <>
                               <Button size="sm" kind="ghost" busy={busy} onClick={() => void handleAccountAction(a.id, 'renew')}>
-                                ⚡ 续期/唤醒 VM
+                                {t('aiProxy.s557')}
                               </Button>
                               <Button size="sm" kind="ghost" busy={busy} onClick={() => void handleAccountAction(a.id, 'quota')}>
-                                📊 查额度
+                                {t('aiProxy.s558')}
                               </Button>
                               <Button size="sm" kind="ghost" busy={busy} onClick={() => void handleAccountAction(a.id, 'reset')}>
-                                重置冷却
+                                {t('aiProxy.s559')}
                               </Button>
                             </>
                           )}
                           <Button size="sm" kind="ghost" busy={busy} onClick={() => void handleAccountAction(a.id, 'toggle', a.enabled)}>
-                            {a.enabled ? '停用' : '启用'}
+                            {a.enabled ? t('aiProxy.s273') : t('aiProxy.s213')}
                           </Button>
                           <Button size="sm" kind="danger" busy={busy} onClick={() => void handleAccountAction(a.id, 'delete')}>
-                            删除
+                            {t('aiProxy.s223')}
                           </Button>
                         </div>
                       </div>
                       {a.last_error && (
-                        <div style={{ fontSize: 12, color: '#dc2626' }}>最近错误：{a.last_error}</div>
+                        <div style={{ fontSize: 12, color: '#dc2626' }}>{t('aiProxy.s560')}{a.last_error}</div>
                       )}
                     </div>
                   )
@@ -2006,60 +2159,60 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
       {activeStep === 'integrate' && tab === 'keys' && (
         <Stack gap={14}>
           <Card
-            title="🔌 OpenAI 兼容接入信息（AI Canvas / Cherry Studio / OpenAI SDK）"
-            subtitle="本机回环监听，支持标准 /v1/chat/completions、/v1/images/generations 与 /v1/videos"
+            title={t('aiProxy.s561')}
+            subtitle={t('aiProxy.s562')}
           >
             <Stack gap={10}>
               <div className="hstack" style={{ gap: 8, flexWrap: 'wrap', fontSize: 13 }}>
                 <span className="muted">Base URL：</span>
                 <Mono>{status?.openai_base_url || 'http://127.0.0.1:18610/v1'}</Mono>
-                <CopyButton text={status?.openai_base_url || 'http://127.0.0.1:18610/v1'} label="复制地址" />
+                <CopyButton text={status?.openai_base_url || 'http://127.0.0.1:18610/v1'} label={t('aiProxy.s113')} />
               </div>
               <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.7 }}>
-                · 对话模型：<Mono>muse-chat</Mono>（或兼容别名 <Mono>gpt-4o</Mono>）<br />
-                · 文生图模型：<Mono>muse-image</Mono>（或兼容别名 <Mono>dall-e-3</Mono> / <Mono>gpt-image-1</Mono>）<br />
-                · 文生视频模型：<Mono>muse-video</Mono>（或兼容别名 <Mono>sora</Mono>）
+                {t('aiProxy.s563')}<Mono>muse-chat</Mono>{t('aiProxy.s564')} <Mono>gpt-4o</Mono>）<br />
+                {t('aiProxy.s565')}<Mono>muse-image</Mono>{t('aiProxy.s564')} <Mono>dall-e-3</Mono> / <Mono>gpt-image-1</Mono>）<br />
+                {t('aiProxy.s566')}<Mono>muse-video</Mono>{t('aiProxy.s564')} <Mono>sora</Mono>）
               </div>
             </Stack>
           </Card>
 
           {isAdmin && (
             <Card
-              title={`🔑 Muse 客户端 API Key 管理（共 ${keys.length} 把）`}
-              subtitle="可为 AI Canvas、Cherry Studio 等外部工具签发独立可吊销 Key"
-              actions={<Button size="sm" kind="ghost" busy={keysLoading} onClick={() => void loadKeys()}>刷新</Button>}
+              title={t('aiProxy.tpl.museKeysTitle', { count: keys.length })}
+              subtitle={t('aiProxy.s567')}
+              actions={<Button size="sm" kind="ghost" busy={keysLoading} onClick={() => void loadKeys()}>{t('aiProxy.s121')}</Button>}
             >
               <Stack gap={10}>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
                   <div style={{ flex: '1 1 180px' }}>
-                    <Field label="Key 名称">
-                      <Input value={newKeyName} onChange={setNewKeyName} placeholder="如：AI-Canvas-本机" />
+                    <Field label={t('aiProxy.s568')}>
+                      <Input value={newKeyName} onChange={setNewKeyName} placeholder={t('aiProxy.s569')} />
                     </Field>
                   </div>
                   <div style={{ flex: '1 1 200px' }}>
-                    <Field label="备注（可选）">
-                      <Input value={newKeyNote} onChange={setNewKeyNote} placeholder="用途说明" />
+                    <Field label={t('aiProxy.s570')}>
+                      <Input value={newKeyNote} onChange={setNewKeyNote} placeholder={t('aiProxy.s571')} />
                     </Field>
                   </div>
                   <Button size="sm" kind="primary" busy={keyCreateBusy} onClick={() => void handleCreateKey()}>
-                    + 签发新 Key
+                    {t('aiProxy.s572')}
                   </Button>
                 </div>
 
                 {justCreatedKey && (
                   <div style={{ padding: 10, borderRadius: 8, background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.35)' }}>
                     <div className="hstack" style={{ justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                      <strong style={{ fontSize: 12.5 }}>新 Key（仅显示一次，请立即复制）：</strong>
+                      <strong style={{ fontSize: 12.5 }}>{t('aiProxy.s573')}</strong>
                       <div className="hstack" style={{ gap: 6 }}>
                         <Mono>{justCreatedKey}</Mono>
-                        <CopyButton text={justCreatedKey} label="复制 Key" />
+                        <CopyButton text={justCreatedKey} label={t('aiProxy.s574')} />
                       </div>
                     </div>
                   </div>
                 )}
 
                 {keys.length === 0 ? (
-                  <Empty label="尚未签发独立客户端 Key" hint="外部客户端连接时可在此签发专用 Key，随时单独统计或吊销。" />
+                  <Empty label={t('aiProxy.s575')} hint={t('aiProxy.s576')} />
                 ) : (
                   <Stack gap={6}>
                     {keys.map((k) => (
@@ -2079,10 +2232,10 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                         <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                           <strong>{k.name || k.id}</strong>
                           {k.prefix && <Mono>{k.prefix}…</Mono>}
-                          <Badge tone={k.revoked ? 'bad' : 'ok'}>{k.revoked ? '已吊销' : '生效中'}</Badge>
-                          <span className="muted">24h 请求 {k.usage?.requests_24h ?? 0}</span>
+                          <Badge tone={k.revoked ? 'bad' : 'ok'}>{k.revoked ? t('aiProxy.s577') : t('aiProxy.s578')}</Badge>
+                          <span className="muted">{t('aiProxy.s579')} {k.usage?.requests_24h ?? 0}</span>
                         </div>
-                        <Button size="sm" kind="danger" onClick={() => void handleDeleteKey(k.id)}>删除</Button>
+                        <Button size="sm" kind="danger" onClick={() => void handleDeleteKey(k.id)}>{t('aiProxy.s223')}</Button>
                       </div>
                     ))}
                   </Stack>
@@ -2098,102 +2251,102 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
         <Stack gap={14}>
           {stats && (
             <StatRow>
-              <StatTile label="24h 总请求" value={fmtNum(stats.total ?? 0)} />
-              <StatTile label="24h 异常数" value={fmtNum(stats.errors ?? 0)} />
-              <StatTile label="平均耗时" value={`${Math.round(stats.avg_duration_ms ?? 0)} ms`} />
-              <StatTile label="端口 / CDP" value={`${status?.port ?? cfgPort} / ${status?.cdp_port ?? cfgCdpPort}`} />
+              <StatTile label={t('aiProxy.s580')} value={fmtNum(stats.total ?? 0)} />
+              <StatTile label={t('aiProxy.s581')} value={fmtNum(stats.errors ?? 0)} />
+              <StatTile label={t('aiProxy.s582')} value={`${Math.round(stats.avg_duration_ms ?? 0)} ms`} />
+              <StatTile label={t('aiProxy.s583')} value={`${status?.port ?? cfgPort} / ${status?.cdp_port ?? cfgCdpPort}`} />
             </StatRow>
           )}
 
           <Card
-            title="⚙️ Muse 引擎驱动与网络配置"
+            title={t('aiProxy.s584')}
             subtitle={
               status?.chromium_detected
-                ? `已自动探测到本机浏览器：${status.chromium_detected}`
-                : '未自动探测到 Chrome/Chromium，请手工填写路径或切换 mock 离线模式'
+                ? t('aiProxy.tpl.chromiumDetected', { path: status.chromium_detected })
+                : t('aiProxy.s585')
             }
           >
             <Stack gap={10}>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
-                <Field label="上游驱动模式">
+                <Field label={t('aiProxy.s454')}>
                   <Select
                     value={cfgDriver}
                     onChange={setCfgDriver}
                     options={[
-                      { value: 'browser', label: 'browser（Chromium CDP 真实 muse.ai）' },
-                      { value: 'mock', label: 'mock（免账号离线联调模式）' },
+                      { value: 'browser', label: t('aiProxy.s586') },
+                      { value: 'mock', label: t('aiProxy.s587') },
                     ]}
                   />
                 </Field>
-                <Field label="账号池调度策略">
+                <Field label={t('aiProxy.s588')}>
                   <Select
                     value={cfgPoolStrategy}
                     onChange={setCfgPoolStrategy}
                     options={[
-                      { value: 'affinity', label: 'affinity（同会话亲和 · 推荐）' },
-                      { value: 'lru', label: 'lru（最少最近使用）' },
-                      { value: 'round_robin', label: 'round_robin（轮询）' },
+                      { value: 'affinity', label: t('aiProxy.s589') },
+                      { value: 'lru', label: t('aiProxy.s590') },
+                      { value: 'round_robin', label: t('aiProxy.s591') },
                     ]}
                   />
                 </Field>
-                <Field label="反代端口">
+                <Field label={t('aiProxy.s592')}>
                   <Input value={cfgPort} onChange={setCfgPort} placeholder="18610" />
                 </Field>
-                <Field label="Chromium CDP 端口">
+                <Field label={t('aiProxy.s593')}>
                   <Input value={cfgCdpPort} onChange={setCfgCdpPort} placeholder="19210" />
                 </Field>
-                <Field label="单账号并发标签 (1~16)">
+                <Field label={t('aiProxy.s594')}>
                   <Input value={cfgConcurrency} onChange={setCfgConcurrency} placeholder="2" />
                 </Field>
-                <Field label="预热线程数 (0=关闭省额度)">
+                <Field label={t('aiProxy.s595')}>
                   <Input value={cfgWarmThreads} onChange={setCfgWarmThreads} placeholder="0" />
                 </Field>
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
-                <Field label="Chromium / Chrome 路径（留空自动探测）">
-                  <Input value={cfgChromium} onChange={setCfgChromium} placeholder="留空自动探测本机 Chrome / Edge / Playwright" />
+                <Field label={t('aiProxy.s596')}>
+                  <Input value={cfgChromium} onChange={setCfgChromium} placeholder={t('aiProxy.s597')} />
                 </Field>
-                <Field label="浏览器专用代理（可选，如 http://127.0.0.1:7897）">
-                  <Input value={cfgProxy} onChange={setCfgProxy} placeholder="http://127.0.0.1:7897 或 socks5://127.0.0.1:10808" />
+                <Field label={t('aiProxy.s598')}>
+                  <Input value={cfgProxy} onChange={setCfgProxy} placeholder={t('aiProxy.s599')} />
                 </Field>
               </div>
 
               <div className="hstack" style={{ gap: 20, flexWrap: 'wrap' }}>
-                <Toggle checked={cfgHeadless} onChange={setCfgHeadless} label="无头模式（排查登录问题时可关闭以显示窗口）" />
-                <Toggle checked={cfgKeepalive} onChange={setCfgKeepalive} label="后台自动保活与 VM 唤醒（每 10 分钟）" />
+                <Toggle checked={cfgHeadless} onChange={setCfgHeadless} label={t('aiProxy.s600')} />
+                <Toggle checked={cfgKeepalive} onChange={setCfgKeepalive} label={t('aiProxy.s601')} />
               </div>
 
               <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                 <Button size="sm" kind="primary" busy={cfgSaveBusy} onClick={() => void handleSaveConfig(true)}>
-                  💾 保存配置并重启生效
+                  {t('aiProxy.s602')}
                 </Button>
                 <Button size="sm" kind="ghost" busy={cfgSaveBusy} onClick={() => void handleSaveConfig(false)}>
-                  仅保存配置
+                  {t('aiProxy.s603')}
                 </Button>
               </div>
             </Stack>
           </Card>
 
           <Card
-            title="📥 从原 muse2api-companion 一键迁移账号数据"
-            subtitle="留空将默认读取 %LOCALAPPDATA%\\muse2api-companion\\data 中的 accounts.json 与 keys.json（自动备份并加固权限）"
+            title={t('aiProxy.s604')}
+            subtitle={t('aiProxy.s605')}
           >
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <div style={{ flex: '1 1 280px' }}>
                 <Input
                   value={migrateDir}
                   onChange={setMigrateDir}
-                  placeholder="留空自动读取 %LOCALAPPDATA%\\muse2api-companion\\data"
+                  placeholder={t('aiProxy.s606')}
                 />
               </div>
               <Button size="sm" kind="primary" busy={migrateBusy} onClick={() => void handleMigrateCompanion()}>
-                一键迁移数据
+                {t('aiProxy.s607')}
               </Button>
             </div>
           </Card>
 
-          <Card title="📜 Sidecar 实时运行日志（最近 50 行）">
+          <Card title={t('aiProxy.s608')}>
             <pre
               style={{
                 margin: 0,
@@ -2209,7 +2362,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
             >
               {(status?.logs_tail && status.logs_tail.length > 0)
                 ? status.logs_tail.join('\n')
-                : '（暂无日志输出，启动服务后将实时记录）'}
+                : t('aiProxy.s609')}
             </pre>
           </Card>
         </Stack>
@@ -2218,8 +2371,8 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
         {tab === 'history' && (
           <ProxyTaskHistoryPanel
             provider="muse"
-            title="📜 Muse 多模态反代 · 历史任务与详细过程"
-            subtitle="记录所有 Muse 对话、文生图、文生视频以及抖音/小红书一键生成任务的逐阶段过程、轮询进度与上游报错明细"
+            title={t('aiProxy.s610')}
+            subtitle={t('aiProxy.s611')}
           />
         )}
 
@@ -2237,14 +2390,14 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                 kind="primary"
                 busy={syncBusy}
                 disabled={!svcRunning && accountsCount === 0}
-                title={!svcRunning && accountsCount === 0 ? '请先绑定账号并启动网关后再同步' : undefined}
+                title={!svcRunning && accountsCount === 0 ? t('aiProxy.s612') : undefined}
                 onClick={() => void handleSyncToLlm()}
               >
-                🔗 同步至全站大模型底座
+                {t('aiProxy.s613')}
               </Button>
             ) : (
               <Button size="sm" kind="primary" onClick={() => handleStepChange('create')}>
-                💬 返回对话与图/视频创作
+                {t('aiProxy.s614')}
               </Button>
             )
           }
@@ -2252,26 +2405,26 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
       </div>
 
       {isAdmin && (
-        <Modal open={acctModalOpen} title="导入 Muse 账号 Cookie" onClose={() => setAcctModalOpen(false)}>
+        <Modal open={acctModalOpen} title={t('aiProxy.s615')} onClose={() => setAcctModalOpen(false)}>
           <Stack gap={10}>
-            <Field label="账号标签">
-              <Input value={newAcctLabel} onChange={setNewAcctLabel} placeholder="如：muse-主号" />
+            <Field label={t('aiProxy.s616')}>
+              <Input value={newAcctLabel} onChange={setNewAcctLabel} placeholder={t('aiProxy.s617')} />
             </Field>
             <Field
-              label="Cookie 内容 *"
-              hint="在浏览器登录 https://muse.ai 后，F12 复制请求头 Cookie 整行，或粘贴 EditThisCookie 导出的 JSON 数组（需含 hatch_sess 与 hatch_native_auth_device）"
+              label={t('aiProxy.s618')}
+              hint={t('aiProxy.s619')}
             >
               <Textarea
                 rows={6}
                 value={newAcctCookieRaw}
                 onChange={setNewAcctCookieRaw}
-                placeholder="hatch_sess=...; hatch_native_auth_device=...  或  [{&quot;name&quot;:&quot;hatch_sess&quot;,...}]"
+                placeholder={t('aiProxy.s620')}
               />
             </Field>
             <div className="hstack" style={{ justifyContent: 'flex-end', gap: 8 }}>
-              <Button size="sm" kind="ghost" onClick={() => setAcctModalOpen(false)}>取消</Button>
+              <Button size="sm" kind="ghost" onClick={() => setAcctModalOpen(false)}>{t('aiProxy.s322')}</Button>
               <Button size="sm" kind="primary" busy={acctSaveBusy} onClick={() => void handleAddAccount()}>
-                确认导入
+                {t('aiProxy.s621')}
               </Button>
             </div>
           </Stack>
@@ -2282,7 +2435,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
 
   if (embedded) return body
   return (
-    <Page fullWidth title="🎨 Muse 多模态反代网关 (muse2api)" desc="muse.ai 对话 / 文生图 / 文生视频统一 OpenAI 反代工作台">
+    <Page fullWidth title={t('aiProxy.s622')} desc={t('aiProxy.s623')}>
       {body}
     </Page>
   )

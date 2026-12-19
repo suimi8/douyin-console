@@ -70,7 +70,7 @@ export function RuntimeSection() {
   return (
     <Card
       title={t('rtm.title')}
-      subtitle="GET /api/runtime/status · /queue · /limiters · /http (8s 轮询)"
+      subtitle={t('liveStd.k0030')}
       actions={
         <Button size="sm" kind="ghost" busy={q.loading} onClick={q.reload}>
           {t('common.refresh')}
@@ -190,7 +190,7 @@ export function RuntimeSection() {
                     { key: 'name', label: t('rtm.task'), render: (r) => <Mono>{String(r.name)}</Mono> },
                     {
                       key: 'state',
-                      label: '状态',
+                      label: t('liveStd.k0029'),
                       width: 110,
                       render: (r) => {
                         const s = String(r.state)
@@ -201,28 +201,28 @@ export function RuntimeSection() {
                         )
                       },
                     },
-                    { key: 'restarts', label: '重启', width: 70, render: (r) => String(r.restarts ?? 0) },
+                    { key: 'restarts', label: t('liveStd.k0028'), width: 70, render: (r) => String(r.restarts ?? 0) },
                     {
                       key: 'uptime',
-                      label: '运行时长',
+                      label: t('liveStd.k0027'),
                       width: 100,
                       render: (r) => `${String(r.uptime_s ?? '—')} s`,
                     },
                     {
                       key: 'err',
-                      label: '最近错误',
+                      label: t('liveStd.k0026'),
                       render: (r) => <span className="muted">{String(r.last_error ?? '')}</span>,
                     },
                   ]}
                 />
                 <div className="muted hint" style={{ marginTop: 8 }}>
-                  存储: <Mono>{q.data.status.data?.store?.path ?? '—'}</Mono> ·{' '}
-                  {fmtNum(q.data.status.data?.store?.disk_bytes ?? 0)} 字节 ·{' '}
+                  {t('liveStd.k0025')} <Mono>{q.data.status.data?.store?.path ?? '—'}</Mono> ·{' '}
+                  {fmtNum(q.data.status.data?.store?.disk_bytes ?? 0)} {t('liveStd.k0024')}{' '}
                   {Object.entries(q.data.status.data?.store?.counts ?? {})
                     .map(([k, v]) => `${k}=${String(v)}`)
                     .join(' ')}
                   {q.data.status.data?.store?.last_error
-                    ? ` · 最近错误: ${q.data.status.data.store.last_error}`
+                    ? t('liveStd.k0023', { v0: q.data.status.data.store.last_error })
                     : ''}
                 </div>
               </>

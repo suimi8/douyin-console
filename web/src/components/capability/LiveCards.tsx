@@ -2,7 +2,7 @@
 // 数据全部实时来自后端；msToken 只显示长度/来源/保质期，后端已保证不下发明文。
 import { useState } from 'react'
 import { api, useQuery } from '../../api'
-import { getLang, t, useLang } from '../../i18n'
+import { t, useLang } from '../../i18n'
 import { toast } from '../Toast'
 import { Badge, Button, Card, ErrorBox, Grid, Stack, StatTile } from '../ui'
 
@@ -41,7 +41,6 @@ interface WsClient {
 
 export default function LiveCards(props: { onChanged?: () => void }) {
   useLang()
-  const en = getLang() === 'en'
 
   const diagQ = useQuery<MstStatus>(() => api.get<MstStatus>('/api/mstoken/status'), [])
   const wsQ = useQuery<{ clients: WsClient[] }>(
@@ -73,18 +72,14 @@ export default function LiveCards(props: { onChanged?: () => void }) {
       diagQ.reload()
       props.onChanged?.()
       if (r.ok) {
-        toast.success(
-          en
-            ? `msToken refreshed (${r.source || 'auto'} · ${r.token_len ?? 0} chars)`
-            : `msToken 刷新成功（${r.source || '自动'} · ${r.token_len ?? 0} 字符）`,
-        )
+        toast.success(t('opsEx.liveCard.mstOk', { src: r.source || t('opsEx.liveCard.mstAuto'), len: r.token_len ?? 0 }))
       } else {
         toast.error(r.error || t('cap.mst.refresh_fail'))
       }
     } catch (e) {
       const msg = String((e as Error).message || e)
       setRefreshErr(msg)
-      toast.error(en ? `msToken refresh failed: ${msg}` : `msToken 刷新失败：${msg}`)
+      toast.error(t('opsEx.liveCard.mstFail', { msg }))
     } finally {
       setRefreshing(false)
     }
@@ -95,19 +90,13 @@ export default function LiveCards(props: { onChanged?: () => void }) {
     setWsErr(null)
     try {
       await api.post('/api/im/ws/start', {})
-      toast.success(
-        en
-          ? 'Default account IM WS receiver started'
-          : '已启动默认账号 IM WS 实时收信',
-      )
+      toast.success(t('opsEx.liveCard.wsDefaultOk'))
       wsQ.reload()
       props.onChanged?.()
     } catch (e) {
       const msg = String((e as Error).message || e)
       setWsErr(msg)
-      toast.error(
-        en ? `Failed to start IM WS: ${msg}` : `启动默认账号 WS 收信失败：${msg}`,
-      )
+      toast.error(t('opsEx.liveCard.wsDefaultFail', { msg }))
     } finally {
       setWsStartingDefault(false)
     }
@@ -120,27 +109,17 @@ export default function LiveCards(props: { onChanged?: () => void }) {
     try {
       if (isStart) {
         await api.post('/api/im/ws/start', { account_id: client.account_id || undefined })
-        toast.success(
-          en
-            ? `IM WS started (${client.account_id || 'default'})`
-            : `已启动 IM WS 收信（${client.account_id || '默认账号'}）`,
-        )
+        toast.success(t('opsEx.liveCard.wsStarted', { acc: client.account_id || t('opsEx.liveCard.defaultAcc') }))
       } else {
         await api.post('/api/im/ws/stop', null, { account_id: client.account_id || undefined })
-        toast.success(
-          en
-            ? `IM WS stopped (${client.account_id || 'default'})`
-            : `已停止 IM WS 收信（${client.account_id || '默认账号'}）`,
-        )
+        toast.success(t('opsEx.liveCard.wsStopped', { acc: client.account_id || t('opsEx.liveCard.defaultAcc') }))
       }
       wsQ.reload()
       props.onChanged?.()
     } catch (e) {
       const msg = String((e as Error).message || e)
       setWsErr(msg)
-      toast.error(
-        en ? `WS action failed: ${msg}` : `WS 操作失败：${msg}`,
-      )
+      toast.error(t('opsEx.liveCard.wsFail', { msg }))
     } finally {
       setWsBusy(null)
     }
@@ -236,14 +215,10 @@ export default function LiveCards(props: { onChanged?: () => void }) {
             <div className="ops-ws-empty">
               <div className="ops-ws-empty-text">
                 <strong style={{ fontSize: 13 }}>
-                  {en
-                    ? 'No IM WebSocket client running yet'
-                    : '当前尚未启动 IM WS 实时收信实例'}
+                  {t('opsEx.liveCard.wsEmptyTitle')}
                 </strong>
                 <span className="muted hint">
-                  {en
-                    ? 'Starts on-demand to avoid competing with browser tabs. Click to connect default account to frontier-im push.'
-                    : '默认按需启动以避免与浏览器标签互踢；点击右侧按钮即可为默认账号建立 frontier-im 实时推送收信。'}
+                  {t('opsEx.liveCard.wsEmptyDesc')}
                 </span>
               </div>
               <Button
@@ -252,7 +227,7 @@ export default function LiveCards(props: { onChanged?: () => void }) {
                 busy={wsStartingDefault}
                 onClick={() => void startDefaultWs()}
               >
-                {en ? '▶ Start Default Account WS Receiver' : '▶ 启动默认账号 WS 实时收信'}
+                {t('opsEx.liveCard.wsStartDefault')}
               </Button>
             </div>
           ) : (

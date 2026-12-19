@@ -11,6 +11,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ApiError, api, useQuery } from '../api'
 import { useAccount } from '../AccountContext'
+import { usePageActive } from '../app/PageActivityContext'
 import { usePlatform } from '../PlatformContext'
 import { t, useLang } from '../i18n'
 import AccountCard, { parseCookieInput } from '../components/AccountCard'
@@ -44,32 +45,42 @@ import {
 
 type CookieImportStep = 'platform' | 'cookie' | 'meta' | 'commit'
 
-const ROLE_LABELS: Record<string, string> = {
-  monitor: '📡 监控采集号 (参与均摊调度)',
-  master: '👑 主号 / 达人号',
-  commenter: '💬 互动评论号',
-  service: '🎧 私信客服号',
+const ROLE_LABEL_KEYS: Record<string, string> = {
+  monitor: 'acctOps.accts.roleMonitor',
+  master: 'acctOps.accts.roleMaster',
+  commenter: 'acctOps.accts.roleCommenter',
+  service: 'acctOps.accts.roleService',
 }
 
 export default function Accounts(props?: { embedded?: boolean }) {
-  useLang()
+  const lang = useLang()
   const embedded = Boolean(props?.embedded)
   const { reload: reloadAccounts } = useAccount()
   const { platforms, getPlatformMeta } = usePlatform()
   const loc = useLocation()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
+  const pageActive = usePageActive()
   const q = useQuery<AccountsResp>(() => api.get<AccountsResp>('/api/accounts'), [])
 
   // 视图切换：账号卡片 | 同步任务（仅抖音/全部平台显示同步任务）
   const [view, setView] = useState<'cards' | 'tasks'>('cards')
 
-  // 从左侧子 Tab 路由 /user/accounts/<platform_id> 提取当前所属平台（兼容旧 ?platform= 参数）
-  const pathPlat = loc.pathname.startsWith('/user/accounts/')
-    ? decodeURIComponent(loc.pathname.slice('/user/accounts/'.length).split('/')[0] || '').trim().toLowerCase()
-    : ''
-  const queryPlat = (searchParams.get('platform') || '').trim().toLowerCase()
-  const platformFilter = pathPlat || queryPlat || 'all'
+  // 从左侧子 Tab 路由 /user/accounts/<platform_id> 提取当前所属平台（兼容旧 ?platform= 参数）；
+  // 页面不可见时保留上次激活的 platformFilter，防止切到其它带 ?platform= 路由时污染保活状态。
+  const derivedPlatformFilter = useMemo(() => {
+    const pathPlat = loc.pathname.startsWith('/user/accounts/')
+      ? decodeURIComponent(loc.pathname.slice('/user/accounts/'.length).split('/')[0] || '').trim().toLowerCase()
+      : ''
+    const queryPlat = (searchParams.get('platform') || '').trim().toLowerCase()
+    return pathPlat || queryPlat || 'all'
+  }, [loc.pathname, searchParams])
+
+  const [platformFilter, setPlatformFilter] = useState<string>(derivedPlatformFilter)
+  useEffect(() => {
+    if (!pageActive) return
+    setPlatformFilter(derivedPlatformFilter)
+  }, [pageActive, derivedPlatformFilter])
 
   // 登录/导入抽屉：'closed' | 'cookie' | 'qr' | 'xhs_qr'
   const [drawer, setDrawer] = useState<'closed' | 'cookie' | 'qr' | 'xhs_qr'>('closed')
@@ -97,6 +108,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
 
   // 左侧子 Tab 切换平台时同步重置抽屉与导入目标平台
   useEffect(() => {
+    if (!pageActive) return
     setErr(null)
     setOkMsg(null)
     setLastImported(null)
@@ -109,7 +121,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
     } else {
       setDrawer('closed')
     }
-  }, [platformFilter])
+  }, [pageActive, platformFilter])
 
   const selectPlatformTab = (pid: string) => {
     if (pid === 'all') navigate('/user/accounts')
@@ -128,14 +140,15 @@ export default function Accounts(props?: { embedded?: boolean }) {
   const activePlatMeta = platformFilter !== 'all' ? getPlatformMeta(platformFilter) : null
   const importPlatMeta = getPlatformMeta(importPlatform)
 
-  // 自动补齐历史已绑定但尚未抓取个人资料（头像/昵称）的账号，每个账号本会话仅静默触发一次
+  // 自动补齐历史已绑定但缺少昵称/个人简介/头像的账号，每个账号本会话仅静默触发一次
   const autoProfileTriedRef = useRef<Set<string>>(new Set())
   useEffect(() => {
+    if (!pageActive) return
     const missingProfile = allAccounts.filter(
       (a) =>
         a.enabled !== false &&
         a.material?.usable === true &&
-        !(a.profile && a.profile.nickname) &&
+        !(a.profile?.nickname && a.profile?.signature && a.profile?.avatar_url) &&
         !autoProfileTriedRef.current.has(a.account_id),
     )
     if (missingProfile.length === 0) return
@@ -161,7 +174,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
     return () => {
       cancelled = true
     }
-  }, [allAccounts])
+  }, [pageActive, allAccounts])
 
   const isDouyinTab = platformFilter === 'douyin'
   const isXhsTab = platformFilter === 'xiaohongshu'
@@ -219,47 +232,47 @@ export default function Accounts(props?: { embedded?: boolean }) {
     () => [
       {
         id: 'platform',
-        title: '确认平台与账号配额',
-        desc: `${importPlatMeta?.name || importPlatform} · ${isAdmin ? '无限制配额' : `已用 ${allAccounts.length}/${maxAccounts}`}`,
+        title: t('acctOps.accts.step1Title'),
+        desc: `${importPlatMeta?.name || importPlatform} · ${isAdmin ? t('acctOps.accts.unlimitedQuota') : t('acctOps.accts.usedQuota', { used: allAccounts.length, max: maxAccounts })}`,
         done: Boolean(importPlatform) && canAdd,
-        badge: isAdmin ? '无限制' : `${allAccounts.length}/${maxAccounts}`,
+        badge: isAdmin ? t('acctOps.pc.unlimited') : `${allAccounts.length}/${maxAccounts}`,
       },
       {
         id: 'cookie',
-        title: '粘贴并校验凭据 Cookie',
+        title: t('acctOps.accts.step2Title'),
         desc:
           importPlatform === 'douyin'
-            ? '需包含 sessionid 与 UIFID'
+            ? t('acctOps.accts.needDyKeys')
             : importPlatMeta?.required_cookies?.length
-              ? `需包含 ${importPlatMeta.required_cookies.join(', ')}`
-              : '粘贴浏览器完整 Cookie 串',
+              ? t('acctOps.accts.needPlatKeys', { keys: importPlatMeta.required_cookies.join(', ') })
+              : t('acctOps.accts.pasteFullCookie'),
         done: cookieStepDone,
         badge: detectedKeys?.ok
           ? cookieStepDone
-            ? `${detectedKeys.count} 项 ✓`
-            : '缺必填键'
+            ? t('acctOps.accts.keysCountOk', { n: detectedKeys.count })
+            : t('acctOps.accts.missingReqKey')
           : detectedKeys
-            ? '解析失败'
-            : '待粘贴',
+            ? t('acctOps.accts.parseFail')
+            : t('acctOps.accts.waitPaste'),
       },
       {
         id: 'meta',
-        title: '配置备注、角色与代理',
-        desc: '备注名、矩阵分组、角色定位、代理与说明（可选）',
+        title: t('acctOps.accts.step3Title'),
+        desc: t('acctOps.accts.step3Desc'),
         optional: true,
         done: Boolean(label.trim() || groupName.trim() || roleTag),
-        badge: label.trim() ? label.trim() : '可选',
+        badge: label.trim() ? label.trim() : t('acctOps.xhs.badgeOptional'),
       },
       {
         id: 'commit',
-        title: '确认入库与登录态体检',
-        desc: '核对摘要后写入账号池并可选立即检测登录态',
+        title: t('acctOps.accts.step4Title'),
+        desc: t('acctOps.accts.step4Desc'),
         done: Boolean(okMsg),
         unlocked: Boolean(importPlatform) && canAdd && cookieStepDone,
         lockReason: !canAdd
-          ? `账号配额已满 (${allAccounts.length}/${maxAccounts})，请先清理或升级会员`
-          : '请先在第 2 步粘贴并校验通过必填 Cookie',
-        badge: okMsg ? '已入库 ✓' : detectedKeys?.ok ? '可入库' : '待校验',
+          ? t('acctOps.accts.quotaFullLock', { used: allAccounts.length, max: maxAccounts })
+          : t('acctOps.accts.needStep2Lock'),
+        badge: okMsg ? t('acctOps.accts.badgeSavedOk') : detectedKeys?.ok ? t('acctOps.xhs.badgeReadySave') : t('acctOps.accts.badgeWaitCheck'),
       },
     ],
     [
@@ -275,6 +288,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
       groupName,
       roleTag,
       okMsg,
+      lang,
     ],
   )
 
@@ -292,8 +306,8 @@ export default function Accounts(props?: { embedded?: boolean }) {
         label: label.trim() || `${importPlatMeta?.name || targetPlat}_${Date.now().toString().slice(-4)}`,
         cookies,
         platform: targetPlat,
-        note: note.trim() || 'Cookie 导入',
-        group_name: groupName.trim() || '默认矩阵分组',
+        note: note.trim() || t('acctOps.accts.defaultNote'),
+        group_name: groupName.trim() || t('acctOps.acard.defaultGroup'),
         proxy_url: proxyUrl.trim() ? proxyUrl.trim() : null,
         role_tags: [roleTag],
       })
@@ -301,7 +315,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
       const msg = t('acc.added', { id: createdId })
       setOkMsg(msg)
       setLastImported(createdId ? { accountId: createdId, platform: targetPlat } : null)
-      toast.success(msg, { title: `${importPlatMeta?.name || targetPlat}账号导入成功` })
+      toast.success(msg, { title: t('acctOps.accts.importOkTitle', { platform: importPlatMeta?.name || targetPlat }) })
       setCookieText('')
       setLabel('')
       setNote('')
@@ -331,11 +345,11 @@ export default function Accounts(props?: { embedded?: boolean }) {
         }>(`/api/accounts/${encodeURIComponent(lastImported.accountId)}/login_check`)
         const ok = Boolean(r.ok)
         const msg = ok
-          ? `登录有效${r.nickname ? ` · ${r.nickname}` : ''}${r.uid ? ` · uid=${r.uid}` : ''}`
-          : (r.hint || r.error || `登录态未通过 (status=${r.status_code ?? '?'})`)
+          ? t('acctOps.accts.loginValid', { nick: r.nickname ? ` · ${r.nickname}` : '', uid: r.uid ? ` · uid=${r.uid}` : '' })
+          : (r.hint || r.error || t('acctOps.accts.loginFailedCode', { code: String(r.status_code ?? '?') }))
         setPostCheckRes({ ok, msg })
-        if (ok) toast.success(msg, { title: '登录态体检通过' })
-        else toast.warn(msg, { title: '登录态需核查' })
+        if (ok) toast.success(msg, { title: t('acctOps.accts.loginOkTitle') })
+        else toast.warn(msg, { title: t('acctOps.accts.loginWarnTitle') })
       } else {
         const r = await api.post<{
           ok?: boolean
@@ -355,17 +369,17 @@ export default function Accounts(props?: { embedded?: boolean }) {
         const ok = typeof r.logged_in === 'boolean' ? r.logged_in : Boolean(r.ok)
         const nick = r.nickname || r.uname || r.username || ''
         const msg = ok
-          ? `登录有效${nick ? ` · ${nick}` : ''}`
-          : (r.message || r.hint || r.error || '登录态未通过或已过期')
+          ? t('acctOps.accts.loginValid', { nick: nick ? ` · ${nick}` : '', uid: '' })
+          : (r.message || r.hint || r.error || t('acctOps.accts.loginExpired'))
         setPostCheckRes({ ok, msg })
-        if (ok) toast.success(msg, { title: '登录态体检通过' })
-        else toast.warn(msg, { title: '登录态需核查' })
+        if (ok) toast.success(msg, { title: t('acctOps.accts.loginOkTitle') })
+        else toast.warn(msg, { title: t('acctOps.accts.loginWarnTitle') })
       }
       refresh()
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e)
       setPostCheckRes({ ok: false, msg })
-      toast.warn(msg, { title: '体检请求失败' })
+      toast.warn(msg, { title: t('acctOps.accts.checkReqFail') })
     } finally {
       setPostCheckBusy(false)
     }
@@ -389,10 +403,10 @@ export default function Accounts(props?: { embedded?: boolean }) {
         } catch {}
       }
       if (okCnt === accounts.length) {
-        toast.success(`${activePlatMeta.name} 全部 ${accounts.length} 个账号登录态有效`, { title: '批量体检通过' })
+        toast.success(t('acctOps.accts.batchAllOk', { platform: activePlatMeta.name, n: accounts.length }), { title: t('acctOps.accts.batchOkTitle') })
       } else {
-        toast.warn(`${activePlatMeta.name}：${okCnt}/${accounts.length} 个账号登录有效，其余需更新 Cookie`, {
-          title: '批量体检完成',
+        toast.warn(t('acctOps.accts.batchPartial', { platform: activePlatMeta.name, ok: okCnt, total: accounts.length }), {
+          title: t('acctOps.accts.batchDoneTitle'),
         })
       }
       refresh()
@@ -403,8 +417,8 @@ export default function Accounts(props?: { embedded?: boolean }) {
 
   const toggleDrawer = (target: 'qr' | 'xhs_qr' | 'cookie') => {
     if (!canAdd && target !== 'xhs_qr') {
-      toast.warn(`当前托管账号已达上限 (${allAccounts.length} / ${maxAccounts} 个)，请升级会员或清理闲置账号。`, {
-        title: '配额已满',
+      toast.warn(t('acctOps.accts.quotaFullToast', { used: allAccounts.length, max: maxAccounts }), {
+        title: t('acctOps.accts.quotaFullTitle'),
       })
       return
     }
@@ -427,8 +441,8 @@ export default function Accounts(props?: { embedded?: boolean }) {
 
   const currentTitle =
     platformFilter === 'all'
-      ? '全平台托管账号'
-      : `${activePlatMeta?.icon || ''} ${activePlatMeta?.name || platformFilter} 托管账号`
+      ? t('acctOps.accts.allPlatTitle')
+      : t('acctOps.accts.platManagedTitle', { icon: activePlatMeta?.icon || '', name: activePlatMeta?.name || platformFilter })
 
   const body = (
     <Stack gap={16}>
@@ -446,7 +460,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
             border: '1px solid var(--line)',
           }}
         >
-          <span className="muted" style={{ fontSize: 12, marginRight: 4 }}>快速进入对应平台登录：</span>
+          <span className="muted" style={{ fontSize: 12, marginRight: 4 }}>{t('acctOps.accts.quickPlatformLabel')}</span>
           {platforms.map((pl) => {
             const cnt = allAccounts.filter(
               (a) => (String((a as { platform?: string }).platform || 'douyin').toLowerCase()) === pl.platform_id,
@@ -469,18 +483,18 @@ export default function Accounts(props?: { embedded?: boolean }) {
       <div className="acct-toolbar">
         <div className="acct-toolbar-left">
           <div className="acct-toolbar-title">
-            {currentTitle} · 共 <strong>{accounts.length}</strong> 个账号
+            {t('acctOps.accts.titleWithCount', { title: currentTitle, n: accounts.length })}
           </div>
           <div className="acct-summary-strip">
-            <span className="acct-summary-pill is-ok">有效 {usableCount}</span>
+            <span className="acct-summary-pill is-ok">{t('acctOps.accts.pillValid', { n: usableCount })}</span>
             {needRenewCount > 0 && (
-              <span className="acct-summary-pill is-warn">需续期 {needRenewCount}</span>
+              <span className="acct-summary-pill is-warn">{t('acctOps.accts.pillRenew', { n: needRenewCount })}</span>
             )}
             {disabledCount > 0 && (
-              <span className="acct-summary-pill is-muted">停用 {disabledCount}</span>
+              <span className="acct-summary-pill is-muted">{t('acctOps.accts.pillDisabled', { n: disabledCount })}</span>
             )}
             <span className="acct-summary-pill">
-              总配额 {isAdmin ? '无限制' : `${allAccounts.length} / ${maxAccounts}`}
+              {t('acctOps.accts.totalQuota', { val: isAdmin ? t('acctOps.pc.unlimited') : `${allAccounts.length} / ${maxAccounts}` })}
             </span>
           </div>
         </div>
@@ -492,10 +506,10 @@ export default function Accounts(props?: { embedded?: boolean }) {
               size="sm"
               kind={showDouyinQrDrawer ? 'primary' : 'default'}
               disabled={!canAdd}
-              title={canAdd ? '抖音 APP 扫码新增抖音托管账号' : '已达账号托管配额上限'}
+              title={canAdd ? t('acctOps.accts.dyQrAddTitle') : t('acctOps.accts.quotaLimitTitle')}
               onClick={() => toggleDrawer('qr')}
             >
-              📱 抖音扫码新增
+              {t('acctOps.accts.dyQrAddBtn')}
             </Button>
           )}
 
@@ -506,7 +520,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
               kind={showXhsLoginPanel ? 'primary' : 'default'}
               onClick={() => toggleDrawer('xhs_qr')}
             >
-              🔐 {showXhsLoginPanel ? '收起协议扫码与体检' : '小红书协议扫码 / 体检'}
+              🔐 {showXhsLoginPanel ? t('acctOps.accts.xhsCollapseBtn') : t('acctOps.accts.xhsOpenBtn')}
             </Button>
           )}
 
@@ -518,7 +532,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
               busy={batchCheckBusy}
               onClick={() => void handleBatchCheckPlatform()}
             >
-              🩺 批量检测登录态
+              {t('acctOps.accts.batchCheckBtn')}
             </Button>
           )}
 
@@ -526,10 +540,10 @@ export default function Accounts(props?: { embedded?: boolean }) {
             size="sm"
             kind={showCookieDrawer ? 'primary' : 'default'}
             disabled={!canAdd}
-            title={canAdd ? '粘贴浏览器 Cookie 快速导入账号' : '已达账号托管配额上限'}
+            title={canAdd ? t('acctOps.accts.importCookieTitle') : t('acctOps.accts.quotaLimitTitle')}
             onClick={() => toggleDrawer('cookie')}
           >
-            📋 导入{activePlatMeta ? ` ${activePlatMeta.name} ` : ' '}Cookie
+            {t('acctOps.accts.importCookieBtn', { plat: activePlatMeta ? ` ${activePlatMeta.name} ` : ' ' })}
           </Button>
 
           <Button size="sm" kind="ghost" busy={q.loading} onClick={refresh}>
@@ -538,7 +552,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
 
           {/* 同步任务仅与抖音后台采集相关 */}
           {(platformFilter === 'all' || isDouyinTab) && (
-            <div className="acct-view-toggle" role="tablist" aria-label="视图切换">
+            <div className="acct-view-toggle" role="tablist" aria-label={t('acctOps.accts.viewSwitchAria')}>
               <button
                 type="button"
                 role="tab"
@@ -546,7 +560,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                 className={'acct-view-btn' + (view === 'cards' ? ' on' : '')}
                 onClick={() => setView('cards')}
               >
-                账号卡片
+                {t('acctOps.accts.viewCards')}
               </button>
               <button
                 type="button"
@@ -555,7 +569,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                 className={'acct-view-btn' + (view === 'tasks' ? ' on' : '')}
                 onClick={() => setView('tasks')}
               >
-                同步任务
+                {t('acctOps.accts.viewTasks')}
               </button>
             </div>
           )}
@@ -564,22 +578,22 @@ export default function Accounts(props?: { embedded?: boolean }) {
 
       {/* 平台子页紧凑 3 阶段引导状态条（① 选择登录方式 → ② 绑定有效账号 → ③ 登录态体检通过） */}
       {platformFilter !== 'all' && (
-        <div className="simple-kpi-strip" role="status" aria-label="账号绑定阶段进度">
+        <div className="simple-kpi-strip" role="status" aria-label={t('acctOps.accts.bindProgressAria')}>
           <div className="simple-kpi-items" style={{ gap: 10 }}>
             <Badge tone={drawer !== 'closed' || accounts.length > 0 ? 'ok' : 'info'}>
-              {drawer !== 'closed' || accounts.length > 0 ? '✓ ① 选择登录方式' : '① 选择登录方式'}
+              {drawer !== 'closed' || accounts.length > 0 ? t('acctOps.accts.kpiStep1Done') : t('acctOps.accts.kpiStep1')}
             </Badge>
             <span className="muted" aria-hidden="true">→</span>
             <Badge tone={accounts.length > 0 ? 'ok' : 'neutral'}>
-              {accounts.length > 0 ? `✓ ② 已绑定 ${accounts.length} 个账号` : '② 绑定有效账号'}
+              {accounts.length > 0 ? t('acctOps.accts.kpiStep2Done', { n: accounts.length }) : t('acctOps.accts.kpiStep2')}
             </Badge>
             <span className="muted" aria-hidden="true">→</span>
             <Badge tone={usableCount > 0 && needRenewCount === 0 ? 'ok' : usableCount > 0 ? 'warn' : 'neutral'}>
               {usableCount > 0 && needRenewCount === 0
-                ? '✓ ③ 登录态体检通过'
+                ? t('acctOps.accts.kpiStep3Done')
                 : usableCount > 0
-                  ? `③ 登录态有效 ${usableCount}/${accounts.length}`
-                  : '③ 登录态体检通过'}
+                  ? t('acctOps.accts.kpiStep3Partial', { ok: usableCount, total: accounts.length })
+                  : t('acctOps.accts.kpiStep3')}
             </Badge>
           </div>
           <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
@@ -590,14 +604,14 @@ export default function Accounts(props?: { embedded?: boolean }) {
                 disabled={!canAdd && !isXhsTab}
                 onClick={() => toggleDrawer(isDouyinTab ? 'qr' : isXhsTab ? 'xhs_qr' : 'cookie')}
               >
-                {isDouyinTab ? '立即扫码绑定 →' : isXhsTab ? '打开协议扫码 →' : '立即导入 Cookie →'}
+                {isDouyinTab ? t('acctOps.accts.ctaQrBind') : isXhsTab ? t('acctOps.accts.ctaXhsQr') : t('acctOps.accts.ctaImportCookie')}
               </Button>
             ) : isOtherPlatTab && activePlatMeta?.status !== 'planned' ? (
               <Button size="sm" kind="ghost" busy={batchCheckBusy} onClick={() => void handleBatchCheckPlatform()}>
-                🩺 复检登录态
+                {t('acctOps.accts.recheckSessionBtn')}
               </Button>
             ) : usableCount > 0 && needRenewCount === 0 ? (
-              <span className="muted" style={{ fontSize: 12 }}>当前平台账号已就绪</span>
+              <span className="muted" style={{ fontSize: 12 }}>{t('acctOps.accts.platReadyNote')}</span>
             ) : null}
           </div>
         </div>
@@ -605,30 +619,30 @@ export default function Accounts(props?: { embedded?: boolean }) {
 
       {q.data?.store_error && (
         <div className="errbox" role="alert">
-          <div className="errbox-hd"><strong>账号库不可写</strong></div>
+          <div className="errbox-hd"><strong>{t('acctOps.accts.storeNotWritable')}</strong></div>
           <div className="muted hint">
-            账号文件无法解密或无法读取：{q.data.store_error}
+            {t('acctOps.accts.storeReadErr', { err: q.data.store_error })}
           </div>
         </div>
       )}
 
       {/* 账号托管配额已达上限提示 */}
       {!canAdd && (
-        <Card title="账号托管配额已达上限">
+        <Card title={t('acctOps.accts.quotaCardTitle')}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 2px', flexWrap: 'wrap', gap: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
               <span style={{ fontSize: 22 }}>🔒</span>
               <div>
                 <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--fg)' }}>
-                  当前多平台托管已达上限 ({allAccounts.length} / {maxAccounts} 个)
+                  {t('acctOps.accts.quotaCardHead', { used: allAccounts.length, max: maxAccounts })}
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--fg2)', marginTop: 4 }}>
-                  当前会员等级最多允许托管 {maxAccounts} 个账号。如需托管更多矩阵账号，请升级会员等级或删除闲置账号。
+                  {t('acctOps.accts.quotaCardDesc', { max: maxAccounts })}
                 </div>
               </div>
             </div>
             <Link to="/user/vip" className="btn btn-secondary" style={{ fontSize: 13, textDecoration: 'none', whiteSpace: 'nowrap' }}>
-              查看会员特权
+              {t('acctOps.accts.viewVipPerks')}
             </Link>
           </div>
         </Card>
@@ -640,14 +654,14 @@ export default function Accounts(props?: { embedded?: boolean }) {
       {showDouyinQrDrawer && (
         <div className="acct-drawer">
           <div className="acct-drawer-hd">
-            <span>📱 抖音 APP 扫码新增托管账号</span>
+            <span>{t('acctOps.accts.dyQrDrawerTitle')}</span>
             <Button size="sm" kind="ghost" onClick={() => setDrawer('closed')}>
-              收起 ✕
+              {t('acctOps.accts.collapseBtn')}
             </Button>
           </div>
           <QrLogin
             onImported={() => {
-              toast.success('抖音扫码登录成功，已自动加入「托管账号 → 抖音」！', { title: '扫码成功' })
+              toast.success(t('acctOps.accts.dyQrSuccessToast'), { title: t('acctOps.accts.dyQrSuccessTitle') })
               refresh()
             }}
           />
@@ -689,20 +703,20 @@ export default function Accounts(props?: { embedded?: boolean }) {
           }}
         >
           <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <strong>{activePlatMeta.icon} {activePlatMeta.name} 登录凭据规范：</strong>
+            <strong>{t('acctOps.accts.credSpecHead', { icon: activePlatMeta.icon, name: activePlatMeta.name })}</strong>
             {activePlatMeta.required_cookies && activePlatMeta.required_cookies.length > 0 ? (
               <>
-                <span className="muted">必填键</span>
+                <span className="muted">{t('acctOps.accts.requiredKeysLabel')}</span>
                 {activePlatMeta.required_cookies.map((ck) => (
                   <Mono key={ck}>{ck}</Mono>
                 ))}
               </>
             ) : (
-              <span className="muted">粘贴浏览器完整 Cookie 串即可完成加密托管</span>
+              <span className="muted">{t('acctOps.accts.pasteEncryptHint')}</span>
             )}
           </div>
           {activePlatMeta.status === 'planned' && (
-            <Badge tone="neutral">扩展槽已就绪 · 支持提前托管 Cookie</Badge>
+            <Badge tone="neutral">{t('acctOps.accts.extSlotReady')}</Badge>
           )}
         </div>
       )}
@@ -710,18 +724,18 @@ export default function Accounts(props?: { embedded?: boolean }) {
       {/* 3d. 通用多平台 Cookie 导入抽屉（4 步向导：顺序操作 + 自定义操作双模） */}
       {showCookieDrawer && (
         <Card
-          title={`导入${importPlatMeta ? ` ${importPlatMeta.name} ` : ''}账号 Cookie (按平台与租户严格隔离)`}
-          subtitle="粘贴浏览器导出的 Cookie 请求头 / cURL / JSON 字符串，系统自动识别关键物料并加密建号。"
+          title={t('acctOps.accts.importCardTitle', { plat: importPlatMeta ? ` ${importPlatMeta.name} ` : ' ' })}
+          subtitle={t('acctOps.accts.importCardSub')}
           actions={
             <Button size="sm" kind="ghost" onClick={() => setDrawer('closed')}>
-              收起 ✕
+              {t('acctOps.accts.collapseBtn')}
             </Button>
           }
         >
           <div className="wiz-shell">
             <StepWizardBar
               flowKey={cookieFlowKey}
-              title={`${importPlatMeta?.name || importPlatform} Cookie 导入 · 4 步向导`}
+              title={t('acctOps.accts.cookieWizardTitle', { plat: importPlatMeta?.name || importPlatform })}
               compact
               steps={cookieWizardSteps}
               activeId={cookieStep}
@@ -735,16 +749,16 @@ export default function Accounts(props?: { embedded?: boolean }) {
               <div className="wiz-panel-stage">
                 <StepStageBanner
                   stepNumber={1}
-                  title="确认平台与账号配额"
-                  subtitle="核对目标托管平台、当前租户剩余账号配额以及该平台所需的核心 Cookie 键名"
+                  title={t('acctOps.accts.step1Title')}
+                  subtitle={t('acctOps.accts.step1BannerSub')}
                   actions={
                     <Badge tone={canAdd ? 'ok' : 'bad'}>
-                      配额 {isAdmin ? '无限制' : `${allAccounts.length}/${maxAccounts}`}
+                      {t('acctOps.accts.quotaBadge', { val: isAdmin ? t('acctOps.pc.unlimited') : `${allAccounts.length}/${maxAccounts}` })}
                     </Badge>
                   }
                 />
 
-                <Field label="所属平台" hint="账号严格按所属平台与当前租户双重隔离，跨平台绝不串用凭据">
+                <Field label={t('acctOps.acard.fieldPlatform')} hint={t('acctOps.accts.platFieldHint')}>
                   <select
                     className="input"
                     value={importPlatform}
@@ -759,7 +773,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                     {platforms.map((pl) => (
                       <option key={pl.platform_id} value={pl.platform_id}>
                         {pl.icon} {pl.name} ({pl.platform_id})
-                        {pl.status === 'planned' ? ' · 扩展槽' : ''}
+                        {pl.status === 'planned' ? t('acctOps.accts.extSlotSuffix') : ''}
                       </option>
                     ))}
                   </select>
@@ -778,30 +792,30 @@ export default function Accounts(props?: { embedded?: boolean }) {
                   }}
                 >
                   <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
-                    <strong>{importPlatMeta?.icon || '🌐'} {importPlatMeta?.name || importPlatform} 关键 Cookie 规范：</strong>
+                    <strong>{t('acctOps.accts.keyCookieSpec', { icon: importPlatMeta?.icon || '🌐', name: importPlatMeta?.name || importPlatform })}</strong>
                     {importPlatform === 'douyin' ? (
                       <>
                         <Mono>sessionid</Mono>
                         <Mono>UIFID</Mono>
-                        <span className="muted">（必填）；</span>
+                        <span className="muted">{t('acctOps.accts.reqSuffix')}</span>
                         <Mono>webid</Mono>
                         <Mono>msToken</Mono>
-                        <span className="muted">（可选/自动补齐）</span>
+                        <span className="muted">{t('acctOps.accts.optSuffix')}</span>
                       </>
                     ) : importPlatMeta?.required_cookies && importPlatMeta.required_cookies.length > 0 ? (
                       importPlatMeta.required_cookies.map((ck) => <Mono key={ck}>{ck}</Mono>)
                     ) : (
-                      <span className="muted">支持粘贴浏览器完整 Cookie 请求头、k=v; 串或 JSON</span>
+                      <span className="muted">{t('acctOps.accts.cookieFormatsHint')}</span>
                     )}
                   </div>
                   <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                     <Badge tone={canAdd ? 'ok' : 'bad'}>
-                      {canAdd ? '✓ 当前账号配额可用' : '✗ 已达托管账号上限'}
+                      {canAdd ? t('acctOps.accts.quotaAvail') : t('acctOps.accts.quotaExceeded')}
                     </Badge>
                     <span className="muted">
                       {isAdmin
-                        ? '管理员账号不限托管数量'
-                        : `当前已托管 ${allAccounts.length} / ${maxAccounts} 个账号`}
+                        ? t('acctOps.accts.adminUnlimitedNote')
+                        : t('acctOps.accts.currUsedNote', { used: allAccounts.length, max: maxAccounts })}
                     </span>
                   </div>
                 </div>
@@ -813,27 +827,27 @@ export default function Accounts(props?: { embedded?: boolean }) {
               <div className="wiz-panel-stage">
                 <StepStageBanner
                   stepNumber={2}
-                  title="粘贴并校验凭据 Cookie"
-                  subtitle="系统在本地实时解析提取关键字段，校验必填键齐全后即可进入备注配置或直接入库"
+                  title={t('acctOps.accts.step2Title')}
+                  subtitle={t('acctOps.accts.step2BannerSub')}
                   actions={
                     <Badge tone={cookieStepDone ? 'ok' : detectedKeys ? 'warn' : 'neutral'}>
                       {cookieStepDone
-                        ? `已通过 (${detectedKeys?.ok ? detectedKeys.count : 0} 项)`
+                        ? t('acctOps.accts.badgePassed', { n: detectedKeys?.ok ? detectedKeys.count : 0 })
                         : detectedKeys?.ok
-                          ? '存在缺失必填键'
+                          ? t('acctOps.accts.badgeMissingReq')
                           : detectedKeys
-                            ? '格式解析失败'
-                            : '等待粘贴'}
+                            ? t('acctOps.accts.badgeParseFail')
+                            : t('acctOps.accts.badgeWaitPaste')}
                     </Badge>
                   }
                 />
 
                 <Field
-                  label="Cookie 文本"
+                  label={t('acctOps.accts.cookieTextLabel')}
                   hint={
                     importPlatMeta?.required_cookies?.length
-                      ? `该平台关键 Cookie: ${importPlatMeta.required_cookies.join(', ')}（支持 Cookie: 请求头、k=v; 串或 JSON）`
-                      : '支持完整的 Cookie: 开头字符串、k=v; 分隔串或 JSON'
+                      ? t('acctOps.accts.cookieFieldHintPlat', { keys: importPlatMeta.required_cookies.join(', ') })
+                      : t('acctOps.accts.cookieFieldHintGen')
                   }
                 >
                   <Textarea
@@ -841,10 +855,10 @@ export default function Accounts(props?: { embedded?: boolean }) {
                     onChange={setCookieText}
                     placeholder={
                       importPlatform === 'douyin'
-                        ? '粘贴包含 sessionid, UIFID, webid 的完整抖音 Cookie 串...'
+                        ? t('acctOps.accts.phDouyin')
                         : importPlatform === 'xiaohongshu'
-                          ? '粘贴包含 web_session, a1 的完整小红书 Cookie 串...'
-                          : `粘贴 ${importPlatMeta?.name || importPlatform} 浏览器导出的 Cookie 串...`
+                          ? t('acctOps.accts.phXhs')
+                          : t('acctOps.accts.phOther', { plat: importPlatMeta?.name || importPlatform })
                     }
                     rows={5}
                     disabled={busy}
@@ -853,26 +867,26 @@ export default function Accounts(props?: { embedded?: boolean }) {
 
                 {detectedKeys && !detectedKeys.ok && (
                   <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
-                    <Badge tone="bad">✗ 解析失败：{detectedKeys.error}</Badge>
+                    <Badge tone="bad">{t('acctOps.accts.parseFailBadge', { err: detectedKeys.error })}</Badge>
                   </div>
                 )}
 
                 {detectedKeys && detectedKeys.ok && (
                   <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                    <span className="muted hint">已识别 {detectedKeys.count} 项 Cookie:</span>
+                    <span className="muted hint">{t('acctOps.accts.detectedSummary', { n: detectedKeys.count })}</span>
                     {importPlatform === 'douyin' ? (
                       <>
                         <Badge tone={detectedKeys.hasSessionid ? 'ok' : 'bad'}>
-                          sessionid: {detectedKeys.hasSessionid ? '✓ 存在' : '✗ 缺失'}
+                          sessionid: {detectedKeys.hasSessionid ? t('acctOps.accts.keyPresent') : t('acctOps.accts.keyMissing')}
                         </Badge>
                         <Badge tone={detectedKeys.hasUifid ? 'ok' : 'bad'}>
-                          UIFID: {detectedKeys.hasUifid ? '✓ 存在' : '✗ 缺失'}
+                          UIFID: {detectedKeys.hasUifid ? t('acctOps.accts.keyPresent') : t('acctOps.accts.keyMissing')}
                         </Badge>
                         <Badge tone={detectedKeys.hasWebid ? 'ok' : 'warn'}>
-                          webid: {detectedKeys.hasWebid ? '✓ 存在' : '自动生成'}
+                          webid: {detectedKeys.hasWebid ? t('acctOps.accts.keyPresent') : t('acctOps.accts.autoGen')}
                         </Badge>
                         <Badge tone={detectedKeys.hasMsToken ? 'ok' : 'neutral'}>
-                          msToken: {detectedKeys.hasMsToken ? '✓ 存在' : '全局缓存'}
+                          msToken: {detectedKeys.hasMsToken ? t('acctOps.accts.keyPresent') : t('acctOps.acard.valGlobalCache')}
                         </Badge>
                       </>
                     ) : (importPlatMeta?.required_cookies ?? []).length > 0 ? (
@@ -880,12 +894,12 @@ export default function Accounts(props?: { embedded?: boolean }) {
                         const missing = detectedKeys.missingReq?.includes(rk)
                         return (
                           <Badge key={rk} tone={missing ? 'warn' : 'ok'}>
-                            {rk}: {missing ? '✗ 缺失' : '✓ 存在'}
+                            {rk}: {missing ? t('acctOps.accts.keyMissing') : t('acctOps.accts.keyPresent')}
                           </Badge>
                         )
                       })
                     ) : (
-                      <Badge tone="ok">✓ 格式合法，可继续入库</Badge>
+                      <Badge tone="ok">{t('acctOps.accts.formatOkBadge')}</Badge>
                     )}
                   </div>
                 )}
@@ -897,58 +911,58 @@ export default function Accounts(props?: { embedded?: boolean }) {
               <div className="wiz-panel-stage">
                 <StepStageBanner
                   stepNumber={3}
-                  title="配置备注、角色与代理（可选）"
-                  subtitle="按需填写账号备注、矩阵分组、角色定位、独立代理 IP 及导入说明；留空将使用默认配置"
+                  title={t('acctOps.accts.step3BannerTitle')}
+                  subtitle={t('acctOps.accts.step3BannerSub')}
                 />
 
                 <div className="form-grid">
-                  <Field label="账号备注 / 标签">
+                  <Field label={t('acctOps.accts.labelField')}>
                     <Input
                       value={label}
                       onChange={setLabel}
-                      placeholder="例如: 主账号 / 运营号 A"
+                      placeholder={t('acctOps.accts.labelPh')}
                       disabled={busy}
                     />
                   </Field>
-                  <Field label="矩阵分组">
+                  <Field label={t('acctOps.acard.editGroupLabel')}>
                     <Input
                       value={groupName}
                       onChange={setGroupName}
-                      placeholder="默认矩阵分组"
+                      placeholder={t('acctOps.acard.defaultGroup')}
                       disabled={busy}
                     />
                   </Field>
-                  <Field label="矩阵角色定位">
+                  <Field label={t('acctOps.accts.roleField')}>
                     <select
                       className="input"
                       value={roleTag}
                       onChange={(e) => setRoleTag(e.target.value)}
                       disabled={busy}
                     >
-                      <option value="monitor">📡 监控采集号 (参与均摊调度)</option>
-                      <option value="master">👑 主号 / 达人号</option>
-                      <option value="commenter">💬 互动评论号</option>
-                      <option value="service">🎧 私信客服号</option>
+                      <option value="monitor">{t('acctOps.accts.roleMonitor')}</option>
+                      <option value="master">{t('acctOps.accts.roleMaster')}</option>
+                      <option value="commenter">{t('acctOps.accts.roleCommenter')}</option>
+                      <option value="service">{t('acctOps.accts.roleService')}</option>
                     </select>
                   </Field>
                   <Field
-                    label="独立代理 IP (可选)"
-                    hint="当前没有独立代理 IP 请留空！留空时系统默认直连本机网络"
+                    label={t('acctOps.accts.proxyField')}
+                    hint={t('acctOps.accts.proxyHint')}
                   >
                     <Input
                       value={proxyUrl}
                       onChange={setProxyUrl}
-                      placeholder="留空即直连本机 (无代理无需填写)"
+                      placeholder={t('acctOps.accts.proxyPh')}
                       disabled={busy}
                     />
                   </Field>
                 </div>
 
-                <Field label="导入备注说明 (可选)">
+                <Field label={t('acctOps.accts.noteField')}>
                   <Input
                     value={note}
                     onChange={setNote}
-                    placeholder="默认：Cookie 导入"
+                    placeholder={t('acctOps.accts.notePh')}
                     disabled={busy}
                   />
                 </Field>
@@ -960,8 +974,8 @@ export default function Accounts(props?: { embedded?: boolean }) {
               <div className="wiz-panel-stage">
                 <StepStageBanner
                   stepNumber={4}
-                  title="确认入库与登录态体检"
-                  subtitle="核对下方导入摘要并提交加密建号，入库后可直接一键验证该账号登录态是否有效"
+                  title={t('acctOps.accts.step4Title')}
+                  subtitle={t('acctOps.accts.step4BannerSub')}
                 />
 
                 {/* 自定义模式前置未就绪提醒 */}
@@ -972,17 +986,17 @@ export default function Accounts(props?: { embedded?: boolean }) {
                       <div>
                         <strong className="simple-guide-title">
                           {!canAdd
-                            ? '托管账号配额已满，暂无法入库'
+                            ? t('acctOps.accts.cannotSaveQuota')
                             : !detectedKeys?.ok
-                              ? `${cookieFlowMode === 'custom' ? '自定义模式前置提醒：' : ''}尚未粘贴可解析的有效 Cookie`
-                              : '检测到该平台部分推荐必填 Cookie 缺失'}
+                              ? t('acctOps.accts.noValidCookieYet', { prefix: cookieFlowMode === 'custom' ? t('acctOps.accts.customPrefix') : '' })
+                              : t('acctOps.accts.someReqMissing')}
                         </strong>
                         <div>
                           {!canAdd
-                            ? `当前已用 ${allAccounts.length}/${maxAccounts}，请先删除闲置账号或升级会员。`
+                            ? t('acctOps.accts.quotaCleanDesc', { used: allAccounts.length, max: maxAccounts })
                             : !detectedKeys?.ok
-                              ? '入库按钮需先在第 2 步粘贴并成功解析 Cookie 后启用。'
-                              : '建议先回到第 2 步补齐缺失键，或在确认 Cookie 有效时直接提交入库。'}
+                              ? t('acctOps.accts.needStep2Desc')
+                              : t('acctOps.accts.missingKeyDesc')}
                         </div>
                       </div>
                     </div>
@@ -992,7 +1006,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                         kind="default"
                         onClick={() => setCookieStep(!canAdd ? 'platform' : 'cookie')}
                       >
-                        {!canAdd ? '← 查看第 1 步配额' : '← 前往第 2 步粘贴 Cookie'}
+                        {!canAdd ? t('acctOps.accts.backStep1Quota') : t('acctOps.accts.backStep2Paste')}
                       </Button>
                     </div>
                   </div>
@@ -1013,34 +1027,34 @@ export default function Accounts(props?: { embedded?: boolean }) {
                     }}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                      <span className="muted">目标平台</span>
+                      <span className="muted">{t('acctOps.accts.sumTargetPlat')}</span>
                       <strong>
                         {importPlatMeta?.icon || '🌐'} {importPlatMeta?.name || importPlatform} ({importPlatform})
                       </strong>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                      <span className="muted">Cookie 校验</span>
+                      <span className="muted">{t('acctOps.accts.sumCookieCheck')}</span>
                       <Badge tone={cookieStepDone ? 'ok' : detectedKeys?.ok ? 'warn' : 'bad'}>
                         {detectedKeys?.ok
-                          ? `已识别 ${detectedKeys.count} 项${cookieStepDone ? ' · 必填键完整 ✓' : ' · 存在缺失键'}`
-                          : '尚未提供有效 Cookie'}
+                          ? t('acctOps.accts.sumDetected', { n: detectedKeys.count, tail: cookieStepDone ? t('acctOps.accts.sumAllKeysOk') : t('acctOps.accts.sumSomeMissing') })
+                          : t('acctOps.accts.sumNoCookie')}
                       </Badge>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                      <span className="muted">账号备注 / 矩阵分组</span>
+                      <span className="muted">{t('acctOps.accts.sumLabelGroup')}</span>
                       <span>
-                        <strong>{label.trim() || '自动生成默认备注'}</strong> · {groupName.trim() || '默认矩阵分组'}
+                        <strong>{label.trim() || t('acctOps.accts.autoDefaultLabel')}</strong> · {groupName.trim() || t('acctOps.acard.defaultGroup')}
                       </span>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                      <span className="muted">角色定位 / 代理 IP</span>
+                      <span className="muted">{t('acctOps.accts.sumRoleProxy')}</span>
                       <span>
-                        {ROLE_LABELS[roleTag] || roleTag} · {proxyUrl.trim() || '直连本机'}
+                        {ROLE_LABEL_KEYS[roleTag] ? t(ROLE_LABEL_KEYS[roleTag]) : roleTag} · {proxyUrl.trim() || t('acctOps.accts.directShort')}
                       </span>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                      <span className="muted">导入说明</span>
-                      <span>{note.trim() || 'Cookie 导入'}</span>
+                      <span className="muted">{t('acctOps.accts.sumNote')}</span>
+                      <span>{note.trim() || t('acctOps.accts.defaultNote')}</span>
                     </div>
                   </div>
                 )}
@@ -1052,13 +1066,13 @@ export default function Accounts(props?: { embedded?: boolean }) {
                       kind="primary"
                       busy={busy}
                       disabled={!canAdd || !cookieText.trim() || !detectedKeys?.ok || busy}
-                      title={!canAdd ? '已达账号托管配额上限' : !detectedKeys?.ok ? '请先在第 2 步粘贴有效 Cookie' : undefined}
+                      title={!canAdd ? t('acctOps.accts.quotaLimitTitle') : !detectedKeys?.ok ? t('acctOps.accts.needValidCookieTitle') : undefined}
                       onClick={() => void handleImport()}
                     >
-                      导入并保存{importPlatMeta ? ` ${importPlatMeta.name} ` : ''}账号
+                      {t('acctOps.accts.importAndSaveBtn', { plat: importPlatMeta ? ` ${importPlatMeta.name} ` : ' ' })}
                     </Button>
                     <Button size="sm" kind="ghost" onClick={() => setCookieStep('meta')}>
-                      修改备注/代理
+                      {t('acctOps.accts.editMetaBtn')}
                     </Button>
                   </div>
                 ) : (
@@ -1081,7 +1095,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                     {postCheckRes && (
                       <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                         <Badge tone={postCheckRes.ok ? 'ok' : 'warn'}>
-                          {postCheckRes.ok ? '✓ 登录态体检通过' : '⚠ 登录态需检查'}
+                          {postCheckRes.ok ? t('acctOps.accts.postCheckOk') : t('acctOps.accts.postCheckWarn')}
                         </Badge>
                         <span className="muted" style={{ fontSize: 12.5 }}>{postCheckRes.msg}</span>
                       </div>
@@ -1095,7 +1109,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                           busy={postCheckBusy}
                           onClick={() => void handleCheckImportedAccount()}
                         >
-                          🩺 立即检测该账号登录态
+                          {t('acctOps.accts.checkNowBtn')}
                         </Button>
                       )}
                       {canAdd && (
@@ -1109,11 +1123,11 @@ export default function Accounts(props?: { embedded?: boolean }) {
                             setCookieStep('cookie')
                           }}
                         >
-                          ➕ 继续导入下一个
+                          {t('acctOps.accts.importNextBtn')}
                         </Button>
                       )}
                       <Button size="sm" kind="ghost" onClick={() => setDrawer('closed')}>
-                        完成并收起
+                        {t('acctOps.accts.finishCollapseBtn')}
                       </Button>
                     </div>
                   </div>
@@ -1128,26 +1142,26 @@ export default function Accounts(props?: { embedded?: boolean }) {
               onChange={setCookieStep}
               pendingHint={
                 cookieStep === 'platform'
-                  ? (canAdd ? '确认目标平台后点击下一步' : '当前已达账号托管配额上限')
+                  ? (canAdd ? t('acctOps.accts.guideStep1') : t('acctOps.accts.quotaLimitTitle'))
                   : cookieStep === 'cookie'
-                    ? '请粘贴完整的 Cookie 文本并确保必填字段全部识别通过'
+                    ? t('acctOps.accts.guideStep2')
                     : cookieStep === 'meta'
-                      ? '本步为可选配置，可直接进入第 4 步确认入库'
-                      : (okMsg ? '账号已导入成功，可立即体验登录态检测' : '核对清单后点击「导入并保存」提交建号')
+                      ? t('acctOps.accts.guideStep3')
+                      : (okMsg ? t('acctOps.accts.guideStep4Done') : t('acctOps.accts.guideStep4Idle'))
               }
               readyHint={
                 cookieStep === 'platform'
-                  ? `已确认「${importPlatMeta?.name || importPlatform}」且配额可用，可前往粘贴 Cookie`
+                  ? t('acctOps.accts.readyStep1', { plat: importPlatMeta?.name || importPlatform })
                   : cookieStep === 'cookie'
-                    ? '必填 Cookie 字段已校验通过，可进入备注配置或直接确认入库'
+                    ? t('acctOps.accts.readyStep2')
                     : cookieStep === 'meta'
-                      ? '账号元信息已就绪，可前往第 4 步确认入库'
-                      : '账号已完成加密入库，可立即检测登录态或收起抽屉'
+                      ? t('acctOps.accts.readyStep3')
+                      : t('acctOps.accts.readyStep4')
               }
               finishAction={
                 okMsg ? (
                   <Button size="sm" kind="primary" onClick={() => setDrawer('closed')}>
-                    完成并收起
+                    {t('acctOps.accts.finishCollapseBtn')}
                   </Button>
                 ) : (
                   <Button
@@ -1157,7 +1171,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                     disabled={!canAdd || !cookieText.trim() || !detectedKeys?.ok || busy}
                     onClick={() => void handleImport()}
                   >
-                    导入并保存{importPlatMeta ? ` ${importPlatMeta.name} ` : ''}账号
+                    {t('acctOps.accts.importAndSaveBtn', { plat: importPlatMeta ? ` ${importPlatMeta.name} ` : ' ' })}
                   </Button>
                 )
               }
@@ -1188,22 +1202,22 @@ export default function Accounts(props?: { embedded?: boolean }) {
                   <div style={{ textAlign: 'center', padding: '24px 12px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
                     <div className="muted hint">
                       {platformFilter === 'all'
-                        ? '暂无任何已托管平台账号，请点击上方对应平台子 Tab 进行扫码登录或导入 Cookie'
-                        : `当前「${activePlatMeta?.name || platformFilter}」子 Tab 暂无托管账号，可通过下方按钮完成登录绑定`}
+                        ? t('acctOps.accts.emptyAllPlats')
+                        : t('acctOps.accts.emptyOnePlat', { plat: activePlatMeta?.name || platformFilter })}
                     </div>
                     <div className="hstack" style={{ gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
                       {(platformFilter === 'all' || isDouyinTab) && (
                         <Button size="sm" kind="primary" disabled={!canAdd} onClick={() => toggleDrawer('qr')}>
-                          📱 抖音扫码新增
+                          {t('acctOps.accts.dyQrAddBtn')}
                         </Button>
                       )}
                       {isXhsTab && (
                         <Button size="sm" kind="primary" onClick={() => setDrawer('xhs_qr')}>
-                          🔐 小红书协议扫码登录
+                          {t('acctOps.accts.xhsQrLoginBtn')}
                         </Button>
                       )}
                       <Button size="sm" kind={isOtherPlatTab ? 'primary' : 'default'} disabled={!canAdd} onClick={() => toggleDrawer('cookie')}>
-                        📋 导入{activePlatMeta ? ` ${activePlatMeta.name} ` : ' '}Cookie
+                        {t('acctOps.accts.importCookieBtn', { plat: activePlatMeta ? ` ${activePlatMeta.name} ` : ' ' })}
                       </Button>
                     </div>
                   </div>
@@ -1227,7 +1241,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                 </Grid>
               ) : (
                 <div className="muted hint" style={{ textAlign: 'center', padding: '24px 0' }}>
-                  暂无托管账号，请先切换到「账号卡片」绑定账号
+                  {t('acctOps.accts.emptyTasks')}
                 </div>
               )
             }
@@ -1243,8 +1257,8 @@ export default function Accounts(props?: { embedded?: boolean }) {
 
   return (
     <Page
-      title="多平台托管账号中心"
-      desc="所有平台（抖音 / 小红书 / B站 / 快手 / 视频号）的账号扫码登录、Cookie 导入与登录态体检统一归口于此，按租户与平台双重加密隔离。"
+      title={t('acctOps.accts.pageTitle')}
+      desc={t('acctOps.accts.pageDesc')}
       actions={<Badge tone="neutral">{t('acc.count', { n: accounts.length })}</Badge>}
     >
       {body}

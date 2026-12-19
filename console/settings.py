@@ -161,6 +161,9 @@ DEFAULTS: Dict[str, Any] = {
     },
     "ai": {
         "enabled": False,
+        # AI 反代网关中心服务总开关 (2026-12-12): false = 管理员手动停用
+        # 反代统一聚合出口与各 Sidecar 通道 (ai_proxies 路由全量 403, 含 admin)。
+        "ai_proxy_hub_enabled": True,
         "max_output_tokens": 2048,
         "temperature": 0.3,
         "budget_per_hour_calls": 0,    # 0 = 不限制 (用户选择)
@@ -293,6 +296,18 @@ DEFAULTS: Dict[str, Any] = {
         # Advisory only: Windows 无 setrlimit, 该值只写进 health/审计文案,
         # **不声称已强制执行**。
         "sandbox_mem_mb": 256,
+        # 只审计不拦截: 非官方插件未声明 isolation 时写 warning 事件。
+        "audit_unclassified_isolation": True,
+        # 强制隔离策略: audit = 只审计不阻断 (默认, 兼容现状);
+        # enforce = 非官方插件必须声明可验证的隔离边界 (subprocess/container)
+        # 并给出合法数据目录白名单, 否则拒绝加载 (fail-closed)。
+        "enforce_isolation": "audit",
+        # ---- 第三方插件强制文件系统/进程沙箱 (2026-12-11): import 期
+        # in-process hook, 文件操作被限制在插件专属目录, 凭据/越界拒绝,
+        # 子进程禁止; 白名单与官方市场插件豁免。属纵深防御一层, 非恶意
+        # 代码防御 (真隔离仍是子进程 isolation=subprocess)。
+        "fs_sandbox_enabled": True,
+        "fs_sandbox_whitelist": [],
         # ---- P4 插件框架 (加载/订阅/权限/UI)
         "enabled": True,            # 插件系统总开关 (false = 完全不加载)
         "auto_start": True,         # 启动时按 plugins 表恢复上次启用的插件
@@ -313,6 +328,7 @@ DEFAULTS: Dict[str, Any] = {
         "allow_order": False,        # 下单/支付 (默认永关, 需显式开启)
         "audit_all_events": True,
         "redact_secrets_in_logs": True,
+        "zero_trust_mode": "audit",    # audit 保持兼容; enforce 拒绝未分类 API
     },
     "alerts": {
         "enabled": True,
@@ -334,6 +350,7 @@ DEFAULTS: Dict[str, Any] = {
         "daily_limit": 30,               # 每日综合试用解析次数 (单设备/IP)
         "ip_daily_limit": 30,            # 单 IP 每日最大试用次数 (防指纹轮换)
         "fp_daily_limit": 30,            # 单设备指纹每日最大试用次数 (防 IP 轮换)
+        "allow_admin_account_fallback": True,  # 游客解析可使用管理员探针账号 (兼容默认)
         "anti_abuse_level": "strict",    # 综合防刷级别: strict(全维度联合阻断) | standard(设备指纹主导) | loose(仅会话)
     },
 }
@@ -438,6 +455,8 @@ ENUMS: Dict[str, Tuple[Any, ...]] = {
     "plugins.trust_source": ("official", "community", "any"),
     "record.resolution": ("FULL_HD1", "HD1", "SD1", "SD2"),
     "guest.anti_abuse_level": ("strict", "standard", "loose"),
+    "security.zero_trust_mode": ("audit", "enforce"),
+    "plugins.enforce_isolation": ("audit", "enforce"),
 }
 
 

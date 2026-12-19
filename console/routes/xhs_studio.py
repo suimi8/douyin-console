@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from .. import accounts as acc_mod
 from .. import events as events_mod
 from .. import media_library as ml_mod
+from .. import publish_guard as pg_mod
 from .. import store as store_mod
 from .. import user_auth
 from ..platforms import normalize_platform_id, xhs_studio
@@ -228,6 +229,7 @@ class NotePublishRequest(BaseModel):
     visibility: str = "仅自己可见"
     is_original: bool = True
     schedule_at: str = ""
+    force: bool = False
 
 
 class UploadFileItem(BaseModel):
@@ -564,48 +566,75 @@ async def xhs_publish_note(
             else:
                 clean_refs.append(f"/api/platforms/xiaohongshu/media/{p.name}")
 
-    _check_user_quota(actor_user, is_admin, cost=1)
+    payload_hash = pg_mod.compute_payload_hash(
+        "xiaohongshu",
+        acct.account_id,
+        ntype,
+        body.title.strip(),
+        body.content.strip(),
+        clean_refs,
+        body.schedule_at.strip(),
+    )
+    guard = pg_mod.acquire_publish_guard(
+        owner_id,
+        "xiaohongshu",
+        acct.account_id,
+        payload_hash,
+        force=bool(body.force),
+    )
+    if not guard.get("ok"):
+        raise HTTPException(
+            status_code=409,
+            detail=str(guard.get("detail") or "相同内容正在发布或近期已发布，已拦截重复提交"),
+        )
 
     mgr = get_xhs_protocol_manager()
     via = "creator_video" if ntype == "video" else "protocol"
+    guard_status = "failed"
     try:
-        sess = await mgr.get_session(
-            owner_id=owner_id,
-            session_key=f"acct:{acct.account_id}",
-            cookies=dict(acct.cookies or {}),
-            proxy_url=acct.get_proxy_url() if hasattr(acct, "get_proxy_url") else None,
-        )
-        if ntype == "video":
-            res = await sess.publish_video_note(
-                title=body.title.strip(),
-                desc=body.content.strip(),
-                video_path=video_path,
-                cover_path=cover_path,
-                tags=[t.strip().lstrip("#") for t in body.tags if str(t).strip()],
-                visibility=body.visibility,
-                is_original=bool(body.is_original),
-                schedule_at=body.schedule_at.strip(),
-                location=body.location.strip(),
+        _check_user_quota(actor_user, is_admin, cost=1)
+        try:
+            sess = await mgr.get_session(
+                owner_id=owner_id,
+                session_key=f"acct:{acct.account_id}",
+                cookies=dict(acct.cookies or {}),
+                proxy_url=acct.get_proxy_url() if hasattr(acct, "get_proxy_url") else None,
             )
-        else:
-            res = await sess.publish_note(
-                title=body.title.strip(),
-                desc=body.content.strip(),
-                image_paths=resolved_paths,
-                tags=[t.strip().lstrip("#") for t in body.tags if str(t).strip()],
-                visibility=body.visibility,
-                is_original=bool(body.is_original),
-                schedule_at=body.schedule_at.strip(),
-            )
-    except Exception as exc:
-        res = {
-            "ok": False,
-            "need_verify": False,
-            "note_id": "",
-            "share_link": "",
-            "detail": f"发布异常：{type(exc).__name__}: {exc}",
-            "raw": "",
-        }
+            if ntype == "video":
+                res = await sess.publish_video_note(
+                    title=body.title.strip(),
+                    desc=body.content.strip(),
+                    video_path=video_path,
+                    cover_path=cover_path,
+                    tags=[t.strip().lstrip("#") for t in body.tags if str(t).strip()],
+                    visibility=body.visibility,
+                    is_original=bool(body.is_original),
+                    schedule_at=body.schedule_at.strip(),
+                    location=body.location.strip(),
+                )
+            else:
+                res = await sess.publish_note(
+                    title=body.title.strip(),
+                    desc=body.content.strip(),
+                    image_paths=resolved_paths,
+                    tags=[t.strip().lstrip("#") for t in body.tags if str(t).strip()],
+                    visibility=body.visibility,
+                    is_original=bool(body.is_original),
+                    schedule_at=body.schedule_at.strip(),
+                )
+        except Exception as exc:
+            res = {
+                "ok": False,
+                "need_verify": False,
+                "note_id": "",
+                "share_link": "",
+                "detail": f"发布异常：{type(exc).__name__}: {exc}",
+                "raw": "",
+            }
+        if res.get("ok"):
+            guard_status = "published"
+    finally:
+        pg_mod.release_publish_guard(guard["lock_key"], status=guard_status)
 
     detail = str(res.get("detail") or "")
     if res.get("warn"):

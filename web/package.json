@@ -1,7 +1,7 @@
 {
   "name": "douyin-console-web",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,25 +11,25 @@
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "pretypecheck": "node scripts/verify-markdown-whitelist.mjs && node scripts/check-i18n.mjs && node scripts/check-stale-artifacts.mjs",
-    "test": "node scripts/verify-markdown-whitelist.mjs && node scripts/check-i18n.mjs && node scripts/run-unit-tests.mjs"
+    "test": "node scripts/verify-markdown-whitelist.mjs && node scripts/check-i18n.mjs && node scripts/check-step-flows.mjs && node scripts/run-unit-tests.mjs && node scripts/test-app-shell.mjs"
   },
   "dependencies": {
-    "dompurify": "^3.2.4",
+    "dompurify": "^3.5.1",
     "hls.js": "^1.7.3",
     "marked": "^15.0.7",
     "mpegts.js": "^1.8.2",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.28.1"
+    "react-router-dom": "^7.18.8"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
+    "@types/node": "^22.19.0",
     "@types/qrcode": "^1.5.6",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
     "typescript": "^5.7.3",
-    "vite": "^6.0.7"
+    "vite": "^6.4.6"
   }
 }

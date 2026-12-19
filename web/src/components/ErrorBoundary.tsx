@@ -1,5 +1,6 @@
 // 全局错误边界：任一页面运行时异常时展示中文降级界面，避免整站白屏。
 import React from 'react'
+import { getLang, t } from '../i18n'
 import { isChunkLoadError, triggerChunkReloadOnce } from '../lib/lazyRetry'
 
 interface Props {
@@ -93,7 +94,7 @@ export default class ErrorBoundary extends React.Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
-    console.error('[ErrorBoundary] 页面运行时异常', error, info.componentStack)
+    console.error('[ErrorBoundary] Runtime error', error, info.componentStack)
     if (isChunkLoadError(error)) {
       triggerChunkReloadOnce()
     }
@@ -113,25 +114,26 @@ export default class ErrorBoundary extends React.Component<Props, State> {
     if (!error) return this.props.children
 
     const isChunk = isChunkLoadError(error)
+    const lang = getLang()
 
     return (
-      <div style={styles.page}>
+      <div style={styles.page} data-lang={lang}>
         <div style={styles.card} role="alert">
           <h2 style={styles.title}>
-            {isChunk ? '页面资源已更新' : (this.props.title ?? '页面出现异常')}
+            {isChunk ? t('shell.errBoundary.chunkTitle') : (this.props.title ?? t('shell.errBoundary.defaultTitle'))}
           </h2>
           <p style={styles.desc}>
             {isChunk
-              ? '系统刚刚发布了新版本，当前标签页引用的旧版模块已过期。请点击「立即刷新」获取最新页面资源。'
-              : '页面在运行过程中遇到未预期的问题，你可以重新加载页面，或返回首页继续使用。'}
+              ? t('shell.errBoundary.chunkDesc')
+              : t('shell.errBoundary.defaultDesc')}
           </p>
           {!isChunk && <pre style={styles.error}>{error.message || String(error)}</pre>}
           <div style={styles.actions}>
             <button type="button" style={styles.primary} onClick={this.handleReload}>
-              {isChunk ? '立即刷新' : '重新加载'}
+              {isChunk ? t('shell.errBoundary.refreshNow') : t('shell.errBoundary.reload')}
             </button>
             <button type="button" style={styles.secondary} onClick={this.handleHome}>
-              返回首页
+              {t('shell.errBoundary.goHome')}
             </button>
           </div>
         </div>

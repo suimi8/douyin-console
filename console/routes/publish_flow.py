@@ -2,12 +2,15 @@
 """全平台统一发布流程前置校验路由（`/api/publish/*`）。"""
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Dict, List
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .. import auth as auth_mod
+from .. import media_library as ml_mod
+from .. import media_preflight as mp_mod
 from .. import publish_flow as pf_mod
 
 router = APIRouter(prefix="/api/publish", tags=["publish-flow"])
@@ -59,6 +62,28 @@ def publish_flow_schema(request: Request, platform: str = "") -> Dict[str, Any]:
             for k in pf_mod.PLATFORM_PUBLISH_RULES
         },
     }
+
+
+class FaststartRequest(BaseModel):
+    asset_id: str = Field(..., min_length=1)
+
+
+@router.post("/faststart")
+async def publish_flow_faststart(body: FaststartRequest, request: Request) -> Dict[str, Any]:
+    """对当前登录用户自己的 MP4 视频素材执行无损 faststart 优化（moov 前置）。"""
+    owner_id, _is_admin = _require_actor(request)
+    try:
+        meta, fp = ml_mod.resolve_asset_path(owner_id, body.asset_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    if str(meta.get("kind") or "") != "video":
+        raise HTTPException(status_code=400, detail="仅支持对视频素材执行 MP4 faststart 优化")
+
+    res = await asyncio.to_thread(mp_mod.fix_mp4_faststart, str(fp))
+    return {"asset_id": str(meta.get("id") or body.asset_id), **res}
 
 
 @router.post("/preflight")

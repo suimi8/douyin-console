@@ -7,11 +7,13 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { ApiError, api } from '../api'
+import { safeExternalUrl } from '../lib/safeUrl'
 import { toast } from './Toast'
 import {
   Badge,
   Button,
   Card,
+  Confirm,
   CopyButton,
   Empty,
   ErrorBox,
@@ -22,6 +24,7 @@ import {
   Stack,
   fmtTime,
 } from './ui'
+import { t, useLang } from '../i18n'
 
 export type ProxyProviderKey = 'all' | 'unified' | 'claude' | 'mistral' | 'deepseek' | 'muse'
 
@@ -60,30 +63,32 @@ interface ProxyTaskDetail extends ProxyTaskSummary {
   steps: TaskStep[]
 }
 
-const PROVIDER_LABELS: Record<string, { label: string; icon: string }> = {
-  unified: { label: '统一出口', icon: '⚡' },
-  claude: { label: 'Claude', icon: '🧠' },
-  mistral: { label: 'Mistral', icon: '🌬️' },
-  deepseek: { label: 'DeepSeek', icon: '🐋' },
-  muse: { label: 'Muse', icon: '🎨' },
+function providerMeta(prov: string): { label: string; icon: string } {
+  if (prov === 'unified') return { label: t('maitian.proxy.prov.unified'), icon: '⚡' }
+  if (prov === 'claude') return { label: 'Claude', icon: '🧠' }
+  if (prov === 'mistral') return { label: 'Mistral', icon: '🌬️' }
+  if (prov === 'deepseek') return { label: 'DeepSeek', icon: '🐋' }
+  if (prov === 'muse') return { label: 'Muse', icon: '🎨' }
+  return { label: prov, icon: '🔌' }
 }
 
-const TYPE_LABELS: Record<string, string> = {
-  chat: '对话',
-  responses: 'Responses',
-  messages: 'Messages',
-  image: '文生图',
-  video: '文生视频',
-  search: '联网搜索',
-  fetch: '网页抓取',
-  muse_oneclick_image: 'Muse 一键图文',
-  muse_oneclick_video: 'Muse 一键视频',
+function typeLabel(taskType: string): string {
+  if (taskType === 'chat') return t('maitian.proxy.type.chat')
+  if (taskType === 'responses') return 'Responses'
+  if (taskType === 'messages') return 'Messages'
+  if (taskType === 'image') return t('maitian.proxy.type.image')
+  if (taskType === 'video') return t('maitian.proxy.type.video')
+  if (taskType === 'search') return t('maitian.proxy.type.search')
+  if (taskType === 'fetch') return t('maitian.proxy.type.fetch')
+  if (taskType === 'muse_oneclick_image') return t('maitian.proxy.type.muse_oneclick_image')
+  if (taskType === 'muse_oneclick_video') return t('maitian.proxy.type.muse_oneclick_video')
+  return taskType
 }
 
 function statusBadge(st: string) {
-  if (st === 'completed') return <Badge tone="ok">已完成</Badge>
-  if (st === 'failed') return <Badge tone="bad">失败</Badge>
-  return <Badge tone="info">进行中</Badge>
+  if (st === 'completed') return <Badge tone="ok">{t('maitian.proxy.status.completed')}</Badge>
+  if (st === 'failed') return <Badge tone="bad">{t('maitian.proxy.status.failed')}</Badge>
+  return <Badge tone="info">{t('maitian.proxy.status.running')}</Badge>
 }
 
 function stepTone(st: string): 'ok' | 'bad' | 'info' | 'neutral' {
@@ -112,6 +117,7 @@ export default function ProxyTaskHistoryPanel(props: {
   title?: string
   subtitle?: string
 }) {
+  useLang()
   const { provider, title, subtitle } = props
   const allowProviderSwitch = provider === 'all'
 
@@ -131,6 +137,11 @@ export default function ProxyTaskHistoryPanel(props: {
   const [detailTask, setDetailTask] = useState<ProxyTaskDetail | null>(null)
   const [showRawReq, setShowRawReq] = useState(false)
   const [showRawResp, setShowRawResp] = useState(false)
+
+  // 危险操作二次确认
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false)
+  const [confirmBusy, setConfirmBusy] = useState(false)
 
   useEffect(() => {
     if (!allowProviderSwitch) setFilterProvider(provider)
@@ -156,7 +167,7 @@ export default function ProxyTaskHistoryPanel(props: {
       setTotal(Number(res.total || 0))
       if (res.counts) setCounts(res.counts)
     } catch (e) {
-      setErr(e instanceof ApiError ? e : new ApiError(0, e instanceof Error ? e.message : '加载历史任务失败', [], 'server'))
+      setErr(e instanceof ApiError ? e : new ApiError(0, e instanceof Error ? e.message : t('maitian.proxy.err.load_list'), [], 'server'))
     } finally {
       setLoading(false)
     }
@@ -177,7 +188,7 @@ export default function ProxyTaskHistoryPanel(props: {
       )
       setDetailTask(res.task || null)
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '加载任务详细过程失败')
+      toast.error(e instanceof Error ? e.message : t('maitian.proxy.err.load_detail'))
       setDetailTask(null)
     } finally {
       setDetailLoading(false)
@@ -185,29 +196,37 @@ export default function ProxyTaskHistoryPanel(props: {
   }
 
   const handleDelete = async (taskId: string) => {
+    setConfirmBusy(true)
     try {
       await api.del(`/api/ai_proxies/tasks/${encodeURIComponent(taskId)}`)
-      toast.success('已删除该条历史任务')
+      toast.success(t('maitian.proxy.toast.deleted'))
       if (detailTask?.task_id === taskId) {
         setDetailOpen(false)
         setDetailTask(null)
       }
+      setConfirmDeleteId(null)
       void loadList()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '删除失败')
+      toast.error(e instanceof Error ? e.message : t('maitian.proxy.err.delete'))
+    } finally {
+      setConfirmBusy(false)
     }
   }
 
   const handleClear = async () => {
+    setConfirmBusy(true)
     try {
       const targetProv = allowProviderSwitch ? (filterProvider === 'all' ? '' : filterProvider) : provider
       const res = await api.post<{ ok: boolean; deleted: number }>('/api/ai_proxies/tasks/clear', {
         provider: targetProv,
       })
-      toast.success(`已清理 ${res.deleted || 0} 条历史任务`)
+      toast.success(t('maitian.proxy.toast.cleared', { n: res.deleted || 0 }))
+      setConfirmClearOpen(false)
       void loadList()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '清理失败')
+      toast.error(e instanceof Error ? e.message : t('maitian.proxy.err.clear'))
+    } finally {
+      setConfirmBusy(false)
     }
   }
 
@@ -223,98 +242,105 @@ export default function ProxyTaskHistoryPanel(props: {
       {err && <ErrorBox error={err} onRetry={() => void loadList()} onClose={() => setErr(null)} />}
 
       <Card
-        title={title || '📜 历史任务与详细过程追踪'}
-        subtitle={
-          subtitle ||
-          '持久记录本反代通道的所有调用任务（对话 / 生图 / 生视频 / 联网搜索 / 异步轮询），点击任意条目可回溯完整执行步骤、参数与输出'
-        }
+        title={title || t('maitian.proxy.title')}
         actions={
-          <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
-            <Badge tone="neutral">总计 {counts.total}</Badge>
-            <Badge tone="info">进行中 {counts.running}</Badge>
-            <Badge tone="ok">成功 {counts.completed}</Badge>
-            <Badge tone="bad">失败 {counts.failed}</Badge>
+          <div className="hstack" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+            <Badge tone="neutral">{t('maitian.proxy.badge_total', { n: counts.total })}</Badge>
+            <Badge tone="info">{t('maitian.proxy.badge_running', { n: counts.running })}</Badge>
+            <Badge tone="ok">{t('maitian.proxy.badge_ok', { n: counts.completed })}</Badge>
+            <Badge tone="bad">{t('maitian.proxy.badge_fail', { n: counts.failed })}</Badge>
             <Button size="sm" kind="ghost" busy={loading} onClick={() => void loadList()}>
-              刷新
+              {t('maitian.proxy.btn_refresh')}
             </Button>
             {counts.total > 0 && (
-              <Button size="sm" kind="ghost" onClick={() => void handleClear()}>
-                清空记录
+              <Button size="sm" kind="ghost" onClick={() => setConfirmClearOpen(true)}>
+                {t('maitian.proxy.btn_clear')}
               </Button>
             )}
           </div>
         }
       >
         <Stack gap={10}>
+          <div className="muted" style={{ fontSize: 12, lineHeight: 1.5 }}>
+            {subtitle || t('maitian.proxy.subtitle')}
+          </div>
+
           {/* 筛选工具条 */}
           <div
             style={{
-              display: 'grid',
-              gridTemplateColumns: allowProviderSwitch
-                ? '140px 120px 140px minmax(180px, 1fr)'
-                : '120px 140px minmax(180px, 1fr)',
+              display: 'flex',
+              flexWrap: 'wrap',
               gap: 8,
+              alignItems: 'center',
             }}
           >
             {allowProviderSwitch && (
+              <div style={{ flex: '0 1 150px', minWidth: 130 }}>
+                <Select
+                  value={filterProvider}
+                  onChange={setFilterProvider}
+                  options={[
+                    { value: 'all', label: t('maitian.proxy.filter.all_prov') },
+                    { value: 'unified', label: t('maitian.proxy.filter.unified_opt') },
+                    { value: 'claude', label: '🧠 Claude' },
+                    { value: 'mistral', label: '🌬️ Mistral' },
+                    { value: 'deepseek', label: '🐋 DeepSeek' },
+                    { value: 'muse', label: '🎨 Muse' },
+                  ]}
+                />
+              </div>
+            )}
+            <div style={{ flex: '0 1 130px', minWidth: 112 }}>
               <Select
-                value={filterProvider}
-                onChange={setFilterProvider}
+                value={filterStatus}
+                onChange={setFilterStatus}
                 options={[
-                  { value: 'all', label: '全部反代通道' },
-                  { value: 'unified', label: '⚡ 统一出口' },
-                  { value: 'claude', label: '🧠 Claude' },
-                  { value: 'mistral', label: '🌬️ Mistral' },
-                  { value: 'deepseek', label: '🐋 DeepSeek' },
-                  { value: 'muse', label: '🎨 Muse' },
+                  { value: 'all', label: t('maitian.proxy.filter.all_status') },
+                  { value: 'running', label: t('maitian.proxy.status.running') },
+                  { value: 'completed', label: t('maitian.proxy.status.completed') },
+                  { value: 'failed', label: t('maitian.proxy.status.failed') },
                 ]}
               />
-            )}
-            <Select
-              value={filterStatus}
-              onChange={setFilterStatus}
-              options={[
-                { value: 'all', label: '全部状态' },
-                { value: 'running', label: '进行中' },
-                { value: 'completed', label: '已完成' },
-                { value: 'failed', label: '失败' },
-              ]}
-            />
-            <Select
-              value={filterType}
-              onChange={setFilterType}
-              options={[
-                { value: 'all', label: '全部类型' },
-                { value: 'chat', label: '对话' },
-                { value: 'image', label: '文生图' },
-                { value: 'video', label: '文生视频' },
-                { value: 'muse_oneclick_image', label: 'Muse 一键图文' },
-                { value: 'muse_oneclick_video', label: 'Muse 一键视频' },
-                { value: 'responses', label: 'Responses' },
-                { value: 'messages', label: 'Messages' },
-                { value: 'search', label: '联网搜索' },
-                { value: 'fetch', label: '网页抓取' },
-              ]}
-            />
-            <Input
-              value={searchQ}
-              onChange={setSearchQ}
-              placeholder="搜索任务标题、模型名、任务 ID 或错误信息…"
-            />
+            </div>
+            <div style={{ flex: '0 1 148px', minWidth: 124 }}>
+              <Select
+                value={filterType}
+                onChange={setFilterType}
+                options={[
+                  { value: 'all', label: t('maitian.proxy.filter.all_types') },
+                  { value: 'chat', label: t('maitian.proxy.type.chat') },
+                  { value: 'image', label: t('maitian.proxy.type.image') },
+                  { value: 'video', label: t('maitian.proxy.type.video') },
+                  { value: 'muse_oneclick_image', label: t('maitian.proxy.type.muse_oneclick_image') },
+                  { value: 'muse_oneclick_video', label: t('maitian.proxy.type.muse_oneclick_video') },
+                  { value: 'responses', label: 'Responses' },
+                  { value: 'messages', label: 'Messages' },
+                  { value: 'search', label: t('maitian.proxy.type.search') },
+                  { value: 'fetch', label: t('maitian.proxy.type.fetch') },
+                ]}
+              />
+            </div>
+            <div style={{ flex: '1 1 240px', minWidth: 200 }}>
+              <Input
+                value={searchQ}
+                onChange={setSearchQ}
+                placeholder={t('maitian.proxy.search_ph')}
+              />
+            </div>
           </div>
 
           {items.length === 0 ? (
             <Empty
-              label={loading ? '正在加载历史任务…' : '暂无历史任务记录'}
-              hint="在当前反代工作台发起对话、生图、生视频或联网搜索后，所有任务的完整执行过程都会自动记录在这里"
+              label={loading ? t('maitian.proxy.loading_list') : t('maitian.proxy.empty_label')}
+              hint={t('maitian.proxy.empty_hint')}
             />
           ) : (
             <Stack gap={8}>
               <div className="muted" style={{ fontSize: 12 }}>
-                当前显示 {items.length} / 共 {total} 条（按创建时间倒序，点击「查看详细过程」可回溯每个执行阶段）
+                {t('maitian.proxy.showing_summary', { shown: items.length, total })}
               </div>
               {items.map((it) => {
-                const pMeta = PROVIDER_LABELS[it.provider] || { label: it.provider, icon: '🔌' }
+                const pMeta = providerMeta(it.provider)
                 return (
                   <div
                     key={it.task_id}
@@ -342,7 +368,7 @@ export default function ProxyTaskHistoryPanel(props: {
                         <Badge tone="neutral">
                           {pMeta.icon} {pMeta.label}
                         </Badge>
-                        <Badge tone="info">{TYPE_LABELS[it.task_type] || it.task_type}</Badge>
+                        <Badge tone="info">{typeLabel(it.task_type)}</Badge>
                         {it.model && <span style={{ fontSize: 11.5 }}><Mono>{it.model}</Mono></span>}
                         {it.http_status > 0 && (
                           <Badge tone={it.http_status < 400 ? 'ok' : 'bad'}>HTTP {it.http_status}</Badge>
@@ -350,24 +376,24 @@ export default function ProxyTaskHistoryPanel(props: {
                       </div>
                       <div className="hstack" style={{ gap: 6 }}>
                         <span className="muted" style={{ fontSize: 11.5 }}>
-                          耗时 {fmtMs(it.duration_ms)} · {it.step_count} 步 · {fmtTime(it.created_at)}
+                          {t('maitian.proxy.row_meta', { dur: fmtMs(it.duration_ms), steps: it.step_count, time: fmtTime(it.created_at) })}
                         </span>
                         <Button size="sm" kind="primary" onClick={() => void openDetail(it.task_id)}>
-                          🔍 查看详细过程
+                          {t('maitian.proxy.btn_inspect')}
                         </Button>
-                        <Button size="sm" kind="ghost" onClick={() => void handleDelete(it.task_id)}>
-                          删除
+                        <Button size="sm" kind="ghost" onClick={() => setConfirmDeleteId(it.task_id)}>
+                          {t('maitian.proxy.btn_delete')}
                         </Button>
                       </div>
                     </div>
 
                     <div style={{ fontSize: 13, fontWeight: 500, wordBreak: 'break-word' }}>
-                      {it.title || '（无标题任务）'}
+                      {it.title || t('maitian.proxy.untitled')}
                     </div>
 
                     {it.last_step?.message && (
                       <div className="muted" style={{ fontSize: 12, wordBreak: 'break-word' }}>
-                        最新阶段 [{it.last_step.stage}]：{it.last_step.message}
+                        {t('maitian.proxy.latest_stage', { stage: it.last_step.stage, msg: it.last_step.message })}
                       </div>
                     )}
 
@@ -382,7 +408,7 @@ export default function ProxyTaskHistoryPanel(props: {
                           wordBreak: 'break-word',
                         }}
                       >
-                        报错摘要：{it.error_detail}
+                        {t('maitian.proxy.error_summary', { msg: it.error_detail })}
                       </div>
                     )}
                   </div>
@@ -398,15 +424,15 @@ export default function ProxyTaskHistoryPanel(props: {
         open={detailOpen}
         title={
           detailTask
-            ? `🔍 任务详细过程 · ${PROVIDER_LABELS[detailTask.provider]?.label || detailTask.provider} (${TYPE_LABELS[detailTask.task_type] || detailTask.task_type})`
-            : '🔍 任务详细过程'
+            ? t('maitian.proxy.modal_title_with_task', { prov: providerMeta(detailTask.provider).label, type: typeLabel(detailTask.task_type) })
+            : t('maitian.proxy.modal_title')
         }
         onClose={() => setDetailOpen(false)}
       >
         {detailLoading ? (
-          <div className="loading">正在加载任务详细过程…</div>
+          <div className="loading">{t('maitian.proxy.detail_loading')}</div>
         ) : !detailTask ? (
-          <Empty label="未找到任务详情" hint="该任务可能已被删除或无权查看" />
+          <Empty label={t('maitian.proxy.detail_not_found')} hint={t('maitian.proxy.detail_not_found_hint')} />
         ) : (
           <Stack gap={12}>
             {/* 1. 基本元信息 */}
@@ -425,13 +451,13 @@ export default function ProxyTaskHistoryPanel(props: {
             >
               {statusBadge(detailTask.status)}
               <Badge tone="neutral">ID: {detailTask.task_id}</Badge>
-              {detailTask.model && <Badge tone="info">模型: {detailTask.model}</Badge>}
+              {detailTask.model && <Badge tone="info">{t('maitian.proxy.meta.model', { model: detailTask.model })}</Badge>}
               {detailTask.http_status > 0 && (
                 <Badge tone={detailTask.http_status < 400 ? 'ok' : 'bad'}>HTTP {detailTask.http_status}</Badge>
               )}
-              <Badge tone="neutral">总耗时: {fmtMs(detailTask.duration_ms)}</Badge>
+              <Badge tone="neutral">{t('maitian.proxy.meta.duration', { dur: fmtMs(detailTask.duration_ms) })}</Badge>
               {detailTask.upstream_task_id && (
-                <Badge tone="neutral">上游任务: {detailTask.upstream_task_id}</Badge>
+                <Badge tone="neutral">{t('maitian.proxy.meta.upstream', { id: detailTask.upstream_task_id })}</Badge>
               )}
               <span className="muted" style={{ marginLeft: 'auto' }}>
                 {fmtTime(detailTask.created_at)}
@@ -439,11 +465,11 @@ export default function ProxyTaskHistoryPanel(props: {
             </div>
 
             <div style={{ fontSize: 13 }}>
-              <strong>任务概要：</strong>
+              <strong>{t('maitian.proxy.summary_label')}</strong>
               {detailTask.title}
               <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
-                接口：<Mono>{detailTask.endpoint}</Mono>
-                {detailTask.username ? ` · 发起人：${detailTask.username}` : ''}
+                {t('maitian.proxy.endpoint_label')}<Mono>{detailTask.endpoint}</Mono>
+                {detailTask.username ? t('maitian.proxy.initiator', { user: detailTask.username }) : ''}
               </div>
             </div>
 
@@ -459,8 +485,8 @@ export default function ProxyTaskHistoryPanel(props: {
                 }}
               >
                 <div className="hstack" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
-                  <strong style={{ color: 'var(--bad)' }}>❌ 失败 / 上游报错明细</strong>
-                  <CopyButton text={detailTask.error_detail} label="复制报错" />
+                  <strong style={{ color: 'var(--bad)' }}>{t('maitian.proxy.error_detail_title')}</strong>
+                  <CopyButton text={detailTask.error_detail} label={t('maitian.proxy.btn_copy_err')} />
                 </div>
                 <pre
                   style={{
@@ -486,13 +512,13 @@ export default function ProxyTaskHistoryPanel(props: {
               }}
             >
               <div className="hstack" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
-                <strong style={{ fontSize: 13 }}>⏱ 执行过程时间线（共 {detailTask.steps.length} 步）</strong>
+                <strong style={{ fontSize: 13 }}>{t('maitian.proxy.timeline_title', { n: detailTask.steps.length })}</strong>
                 <Button size="sm" kind="ghost" onClick={() => void openDetail(detailTask.task_id)}>
-                  刷新进度
+                  {t('maitian.proxy.btn_refresh_progress')}
                 </Button>
               </div>
               {detailTask.steps.length === 0 ? (
-                <div className="muted" style={{ fontSize: 12 }}>暂无阶段明细</div>
+                <div className="muted" style={{ fontSize: 12 }}>{t('maitian.proxy.timeline_empty')}</div>
               ) : (
                 <Stack gap={8}>
                   {detailTask.steps.map((st, idx) => (
@@ -549,19 +575,19 @@ export default function ProxyTaskHistoryPanel(props: {
               }}
             >
               <div className="hstack" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                <strong style={{ fontSize: 13 }}>📦 响应结果与产物</strong>
+                <strong style={{ fontSize: 13 }}>{t('maitian.proxy.output_title')}</strong>
                 <div className="hstack" style={{ gap: 6 }}>
                   <Button size="sm" kind="ghost" onClick={() => setShowRawResp((v) => !v)}>
-                    {showRawResp ? '收起原始 JSON' : '查看原始 JSON'}
+                    {showRawResp ? t('maitian.proxy.btn_hide_json') : t('maitian.proxy.btn_show_json')}
                   </Button>
-                  <CopyButton text={respText || prettyJson(detailTask.response_payload)} label="复制输出" />
+                  <CopyButton text={respText || prettyJson(detailTask.response_payload)} label={t('maitian.proxy.btn_copy_out')} />
                 </div>
               </div>
 
               {respReasoning && (
                 <details style={{ marginBottom: 8 }}>
                   <summary className="muted" style={{ cursor: 'pointer', fontSize: 12 }}>
-                    💭 展开推理思考过程（{respReasoning.length} 字）
+                    {t('maitian.proxy.reasoning_toggle', { n: respReasoning.length })}
                   </summary>
                   <pre
                     style={{
@@ -600,13 +626,65 @@ export default function ProxyTaskHistoryPanel(props: {
               )}
 
               {respMediaUrls.length > 0 && (
-                <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <div className="muted" style={{ fontSize: 12 }}>生成媒体地址（{respMediaUrls.length}）：</div>
-                  {respMediaUrls.map((u, i) => (
-                    <span key={i} style={{ fontSize: 11.5, wordBreak: 'break-all' }}>
-                      <Mono>{u}</Mono>
-                    </span>
-                  ))}
+                <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div className="muted" style={{ fontSize: 12 }}>{t('maitian.proxy.media_artifacts', { n: respMediaUrls.length })}</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                    {respMediaUrls.map((u, i) => {
+                      const safeUrl = safeExternalUrl(u)
+                      const isImage = Boolean(
+                        safeUrl &&
+                          /\.(png|jpe?g|webp|gif|bmp|avif)(\?|#|$)/i.test(safeUrl),
+                      )
+                      return (
+                        <div
+                          key={i}
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 4,
+                            maxWidth: '100%',
+                          }}
+                        >
+                          {safeUrl && isImage && (
+                            <a href={safeUrl} target="_blank" rel="noopener noreferrer">
+                              <img
+                                src={safeUrl}
+                                alt={t('maitian.proxy.media_alt', { n: i + 1 })}
+                                loading="lazy"
+                                style={{
+                                  maxWidth: 180,
+                                  maxHeight: 180,
+                                  borderRadius: 6,
+                                  border: '1px solid var(--line)',
+                                  objectFit: 'cover',
+                                  display: 'block',
+                                }}
+                              />
+                            </a>
+                          )}
+                          {safeUrl ? (
+                            <a
+                              href={safeUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{
+                                fontSize: 11.5,
+                                wordBreak: 'break-all',
+                                color: 'var(--accent)',
+                                textDecoration: 'underline',
+                              }}
+                            >
+                              🔗 {safeUrl}
+                            </a>
+                          ) : (
+                            <span style={{ fontSize: 11.5, wordBreak: 'break-all' }}>
+                              <Mono>{u}</Mono>
+                            </span>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
                 </div>
               )}
 
@@ -639,12 +717,12 @@ export default function ProxyTaskHistoryPanel(props: {
               }}
             >
               <div className="hstack" style={{ justifyContent: 'space-between' }}>
-                <strong style={{ fontSize: 13 }}>📥 请求参数（已自动脱敏）</strong>
+                <strong style={{ fontSize: 13 }}>{t('maitian.proxy.req_title')}</strong>
                 <div className="hstack" style={{ gap: 6 }}>
                   <Button size="sm" kind="ghost" onClick={() => setShowRawReq((v) => !v)}>
-                    {showRawReq ? '收起参数' : '展开请求参数'}
+                    {showRawReq ? t('maitian.proxy.btn_hide_req') : t('maitian.proxy.btn_show_req')}
                   </Button>
-                  <CopyButton text={prettyJson(detailTask.request_payload)} label="复制参数" />
+                  <CopyButton text={prettyJson(detailTask.request_payload)} label={t('maitian.proxy.btn_copy_req')} />
                 </div>
               </div>
               {showRawReq && (
@@ -668,6 +746,41 @@ export default function ProxyTaskHistoryPanel(props: {
           </Stack>
         )}
       </Modal>
+
+      <Confirm
+        open={Boolean(confirmDeleteId)}
+        title={t('maitian.proxy.confirm_del_title')}
+        body={t('maitian.proxy.confirm_del_body')}
+        confirmLabel={t('maitian.proxy.confirm_del_btn')}
+        danger
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmDeleteId(null)
+        }}
+        onConfirm={() => {
+          if (confirmDeleteId) void handleDelete(confirmDeleteId)
+        }}
+      />
+
+      <Confirm
+        open={confirmClearOpen}
+        title={t('maitian.proxy.confirm_clear_title')}
+        body={
+          allowProviderSwitch && filterProvider === 'all'
+            ? t('maitian.proxy.confirm_clear_body_all', { n: counts.total })
+            : t('maitian.proxy.confirm_clear_body_prov', {
+                prov: providerMeta(allowProviderSwitch ? filterProvider : provider).label,
+                n: counts.total,
+              })
+        }
+        confirmLabel={t('maitian.proxy.confirm_clear_btn')}
+        danger
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmClearOpen(false)
+        }}
+        onConfirm={() => void handleClear()}
+      />
     </Stack>
   )
 }

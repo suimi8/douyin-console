@@ -330,7 +330,7 @@ export const IM_DICT = dict(
     'im.badge.msg': '{n} messages',
     'im.badge.missingNick': '{n} missing nicknames',
     'im.sync.result': '{conv} conversations ({convp} persisted) · {msg} messages ({msgp} persisted)',
-    'im.sync.sessionInvalid': 'The web login session is not accepted by the IM HTTP API (unexepcted session length). Locally synced data remains viewable; use “Start live receive” for new DMs. To fetch history, click “Import from PC client” on the Accounts page.',
+    'im.sync.sessionInvalid': 'The web login session is not accepted by the IM HTTP API (unexpected session length). Locally synced data remains viewable; use “Start live receive” for new DMs. To fetch history, click “Import from PC client” on the Accounts page.',
     'im.syncConv.result': 'Fetched {n}, persisted {p} ({src})',
     'im.sync.nickAdd': ' · nicknames +{n}',
     'im.sync.nickLeft': ', {n} left',

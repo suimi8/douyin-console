@@ -16,39 +16,43 @@ import {
 import type { ReactNode } from 'react'
 import { api } from './api'
 import { useAuth } from './AuthContext'
+import { getLang, t, useLang, type Lang } from './i18n'
 import type { PlatformSpec } from './types'
 
 const STORAGE_PREFIX = 'console.activePlatform'
 
-const FALLBACK_PLATFORMS: PlatformSpec[] = [
-  {
-    platform_id: 'douyin',
-    name: '抖音',
-    name_en: 'Douyin',
-    icon: '🎵',
-    color: '#fe2c55',
-    status: 'active',
-    description: '抖音短视频/图文解析、直播间监控录制、私信与评论区 AI 互动',
-    auth_methods: ['qr', 'cookie', 'protocol', 'sms', 'pc'],
-    capabilities: [
-      'parse',
-      'batch_scrape',
-      'library',
-      'my_content',
-      'live_monitor',
-      'live_record',
-      'im_bot',
-      'comment_ai',
-      'lead_radar',
-      'analytics',
-    ],
-    required_cookies: ['sessionid', 'UIFID'],
-    optional_cookies: ['ttwid', 'msToken'],
-    api_prefix: '/api',
-    plugin_namespace: 'douyin',
-    sort_order: 10,
-  },
-]
+function buildFallbackPlatforms(): PlatformSpec[] {
+  return [
+    {
+      platform_id: 'douyin',
+      name: t('chrome.platform.douyinName'),
+      name_en: 'Douyin',
+      icon: '🎵',
+      color: '#fe2c55',
+      status: 'active',
+      description: t('chrome.platform.douyinDesc'),
+      description_en: 'Douyin video/image parsing, live room monitoring & recording, and AI DM/comment engagement',
+      auth_methods: ['qr', 'cookie', 'protocol', 'sms', 'pc'],
+      capabilities: [
+        'parse',
+        'batch_scrape',
+        'library',
+        'my_content',
+        'live_monitor',
+        'live_record',
+        'im_bot',
+        'comment_ai',
+        'lead_radar',
+        'analytics',
+      ],
+      required_cookies: ['sessionid', 'UIFID'],
+      optional_cookies: ['ttwid', 'msToken'],
+      api_prefix: '/api',
+      plugin_namespace: 'douyin',
+      sort_order: 10,
+    },
+  ]
+}
 
 function storageKeyFor(userId: string): string {
   return userId ? `${STORAGE_PREFIX}:${userId}` : ''
@@ -75,39 +79,28 @@ function writeStoredPlatform(userId: string, pid: string): void {
   }
 }
 
-export function normalizePluginPlatforms(item: {
-  platform?: string
-  platforms?: string[]
-  manifest?: Record<string, unknown>
-}): { platform: string; platforms: string[] } {
-  const mf = (item?.manifest || {}) as Record<string, unknown>
-  const rawPlat = String(item?.platform ?? mf.platform ?? '').trim().toLowerCase()
-  const rawList = Array.isArray(item?.platforms)
-    ? item.platforms
-    : Array.isArray(mf.platforms)
-      ? (mf.platforms as unknown[])
-      : []
-  const plats = Array.from(
-    new Set(rawList.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)),
-  )
-  const plat =
-    rawPlat || (!plats.length || plats.includes('*') || plats.includes('global') ? 'global' : plats[0])
-  const finalList = plats.length ? plats : plat === 'global' ? ['*'] : [plat]
-  return { platform: plat, platforms: finalList }
+export { normalizePluginPlatforms, pluginMatchesPlatform } from './lib/pluginRegistry'
+
+export function platformDisplayName(
+  meta: { name?: string; name_en?: string; platform_id?: string } | null | undefined,
+  lang: Lang = getLang(),
+): string {
+  if (!meta) return ''
+  if (lang === 'en') {
+    return (meta.name_en || meta.name || meta.platform_id || '').trim()
+  }
+  return (meta.name || meta.name_en || meta.platform_id || '').trim()
 }
 
-export function pluginMatchesPlatform(
-  item: { platform?: string; platforms?: string[]; manifest?: Record<string, unknown> },
-  targetPlatform: string,
-  strict = false,
-): boolean {
-  const target = String(targetPlatform || '').trim().toLowerCase()
-  if (!target || target === 'all') return true
-  const { platform, platforms } = normalizePluginPlatforms(item)
-  const isGlobal = platform === 'global' || platforms.includes('*') || platforms.includes('global')
-  if (target === 'global') return isGlobal
-  const explicit = platform === target || platforms.includes(target)
-  return strict ? explicit : isGlobal || explicit
+export function platformDisplayDesc(
+  meta: { description?: string; description_en?: string } | null | undefined,
+  lang: Lang = getLang(),
+): string {
+  if (!meta) return ''
+  if (lang === 'en') {
+    return (meta.description_en || '').trim()
+  }
+  return (meta.description || meta.description_en || '').trim()
 }
 
 export function formatPlatformBadge(
@@ -119,7 +112,7 @@ export function formatPlatformBadge(
   if (p === 'global' || (supported && supported.includes('*'))) {
     const hasDouyin = supported && supported.includes('douyin') && !supported.includes('*')
     return {
-      label: hasDouyin ? '跨平台 · 含抖音' : '全平台通用',
+      label: hasDouyin ? t('chrome.platform.badgeCrossDouyin') : t('chrome.platform.badgeGlobal'),
       icon: '🌐',
       tone: 'info',
     }
@@ -127,7 +120,7 @@ export function formatPlatformBadge(
   const found = platformsList.find((x) => x.platform_id === p)
   if (found) {
     return {
-      label: `${found.name}专属`,
+      label: t('chrome.platform.badgeExclusive', { name: platformDisplayName(found) }),
       icon: found.icon || '🔌',
       tone: found.status === 'active' ? 'ok' : 'warn',
     }
@@ -157,22 +150,39 @@ interface PlatformContextValue {
 const PlatformContext = createContext<PlatformContextValue | null>(null)
 
 export function PlatformProvider(props: { children: ReactNode }) {
+  const [lang] = useLang()
   const { isAuthenticated, user } = useAuth()
   const userId = isAuthenticated && user?.id ? String(user.id) : ''
 
-  const [platforms, setPlatforms] = useState<PlatformSpec[]>(FALLBACK_PLATFORMS)
+  const [fetchedPlatforms, setFetchedPlatforms] = useState<PlatformSpec[] | null>(null)
+  const platforms = useMemo(
+    () => (fetchedPlatforms && fetchedPlatforms.length > 0 ? fetchedPlatforms : buildFallbackPlatforms()),
+    [fetchedPlatforms, lang],
+  )
   const [globalPluginCount, setGlobalPluginCount] = useState(0)
-  const [activePlatform, setActivePlatformState] = useState<string>('douyin')
+  const [platformState, setPlatformState] = useState<{ ownerId: string; platform: string }>(() => ({
+    ownerId: userId,
+    platform: userId ? readStoredPlatform(userId) : 'douyin',
+  }))
   const [loading, setLoading] = useState<boolean>(true)
   const [tick, setTick] = useState(0)
 
-  // 切换控制台租户或退出登录时，重置为该租户自己的平台偏好（未登录固定 douyin）
+  // 同步按租户隔离：在 userId 刚变化、useEffect 尚未执行的首帧，也绝不暴露上一位租户的平台选择
+  const activePlatform =
+    platformState.ownerId === userId
+      ? platformState.platform
+      : userId
+        ? readStoredPlatform(userId)
+        : 'douyin'
+
+  // 切换控制台租户或退出登录时，同步内部状态到该租户自己的平台偏好（未登录固定 douyin）
   useEffect(() => {
-    if (!isAuthenticated || !userId) {
-      setActivePlatformState('douyin')
-      return
-    }
-    setActivePlatformState(readStoredPlatform(userId))
+    const nextPlatform = isAuthenticated && userId ? readStoredPlatform(userId) : 'douyin'
+    setPlatformState((prev) =>
+      prev.ownerId === userId && prev.platform === nextPlatform
+        ? prev
+        : { ownerId: userId, platform: nextPlatform },
+    )
   }, [isAuthenticated, userId])
 
   useEffect(() => {
@@ -185,17 +195,22 @@ export function PlatformProvider(props: { children: ReactNode }) {
         const list =
           Array.isArray(res?.platforms) && res.platforms.length > 0
             ? res.platforms
-            : FALLBACK_PLATFORMS
-        setPlatforms(list)
+            : null
+        setFetchedPlatforms(list)
+        const effectiveList = list ?? buildFallbackPlatforms()
         setGlobalPluginCount(Number(res?.global_plugin_count || 0))
-        setActivePlatformState((cur) => {
-          if (cur === 'all') return 'all'
-          if (list.some((p) => p.platform_id === cur)) return cur
-          return res?.default_platform || list[0]?.platform_id || 'douyin'
+        setPlatformState((cur) => {
+          const base = cur.ownerId === userId ? cur.platform : userId ? readStoredPlatform(userId) : 'douyin'
+          let resolved = base
+          if (base !== 'all' && !effectiveList.some((p) => p.platform_id === base)) {
+            resolved = res?.default_platform || effectiveList[0]?.platform_id || 'douyin'
+          }
+          if (cur.ownerId === userId && cur.platform === resolved) return cur
+          return { ownerId: userId, platform: resolved }
         })
       })
       .catch(() => {
-        if (!cancelled) setPlatforms(FALLBACK_PLATFORMS)
+        if (!cancelled) setFetchedPlatforms(null)
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -221,7 +236,7 @@ export function PlatformProvider(props: { children: ReactNode }) {
       if (next !== 'all' && !platforms.some((p) => p.platform_id === next)) {
         return
       }
-      setActivePlatformState(next)
+      setPlatformState({ ownerId: userId, platform: next })
       if (userId) writeStoredPlatform(userId, next)
     },
     [platforms, userId],

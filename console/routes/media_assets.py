@@ -13,6 +13,8 @@ import asyncio
 import base64
 import hashlib
 import re
+import tempfile
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
@@ -29,6 +31,24 @@ router = APIRouter(prefix="/api/media_assets", tags=["media_assets"])
 
 _MUSE_MEDIA_NAME_RE = re.compile(r"^(?:/api/ai_proxies/muse/v1/media/|/v1/media/)?([A-Za-z0-9._-]{1,128})$")
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_MAX_RANGE_BYTES = 4 * 1024 * 1024  # 4 MB per HTTP Range slice
+
+
+def _resolve_media_owner(request: Request, asset_id: str) -> str:
+    """媒体文件/封面鉴权：支持正常登录态，或带有效短期 HMAC 签名的 ``?uid=&exp=&sig=`` 直连参数。"""
+    qp = request.query_params
+    q_uid = (qp.get("uid") or "").strip()
+    q_exp = (qp.get("exp") or "").strip()
+    q_sig = (qp.get("sig") or "").strip()
+    if q_uid and q_exp and q_sig:
+        try:
+            exp_i = int(q_exp)
+        except ValueError:
+            exp_i = 0
+        if ml_mod.verify_media_access(q_uid, asset_id, exp_i, q_sig):
+            return q_uid
+    owner_id, _ = _require_owner(request)
+    return owner_id
 
 
 def _require_owner(request: Request) -> Tuple[str, bool]:
@@ -131,6 +151,7 @@ def media_assets_list(
     request: Request,
     kind: str = "",
     source: str = "",
+    category: str = "",
     platform: str = "",
     q: str = "",
     limit: int = 80,
@@ -142,11 +163,13 @@ def media_assets_list(
         owner_id,
         kind=kind,
         source=source,
+        category=category,
         platform=platform,
         q=q,
         limit=limit,
         offset=offset,
     )
+    items = [ml_mod.attach_signed_urls(it, owner_id) for it in items]
     stats = st.media_assets_stats(owner_id)
     return {"ok": True, "items": items, "total": len(items), "stats": stats}
 
@@ -167,6 +190,7 @@ async def media_assets_check_hash(body: CheckHashRequest, request: Request) -> D
     if len(hashes) > 100:
         raise HTTPException(status_code=400, detail="单次最多查重 100 个哈希")
     existing = await ml_mod.check_existing_hashes(owner_id, hashes)
+    existing = {k: ml_mod.attach_signed_urls(v, owner_id) for k, v in existing.items()}
     return {"ok": True, "existing": existing, "matched_count": len(existing)}
 
 
@@ -208,7 +232,7 @@ async def media_assets_upload(body: AssetUploadRequest, request: Request) -> Dic
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-        saved.append(meta)
+        saved.append(ml_mod.attach_signed_urls(meta, owner_id))
     dedup_cnt = sum(1 for x in saved if x.get("deduplicated"))
     return {
         "ok": True,
@@ -231,51 +255,79 @@ async def media_assets_upload_raw(
 ) -> Dict[str, Any]:
     """Multipart 二进制分块直传（支持最大 200MB 视频与高清图片，流式算 SHA-256 去重入库）。"""
     owner_id, _ = _require_owner(request)
-    buf = bytearray()
+    owner_dir = ml_mod.safe_owner_dir(owner_id)
     hasher = hashlib.sha256()
     max_total = ml_mod.MAX_VIDEO_BYTES
+    total_size = 0
+    tmp_path: Optional[Path] = None
+    tmp_fp = None
     try:
+        tmp_fp = tempfile.NamedTemporaryFile(
+            dir=str(owner_dir),
+            prefix=".upload_",
+            suffix=".tmp",
+            delete=False,
+        )
+        tmp_path = Path(tmp_fp.name)
         while True:
             chunk = await file.read(1024 * 1024)
             if not chunk:
                 break
-            if len(buf) + len(chunk) > max_total:
+            total_size += len(chunk)
+            if total_size > max_total:
                 raise HTTPException(
                     status_code=413,
                     detail=f"文件大小超过上限（最大 {max_total // (1024 * 1024)} MB）",
                 )
-            buf.extend(chunk)
             hasher.update(chunk)
+            await asyncio.to_thread(tmp_fp.write, chunk)
+        await asyncio.to_thread(tmp_fp.flush)
+        tmp_fp.close()
+        tmp_fp = None
+
+        if total_size <= 0:
+            raise HTTPException(status_code=400, detail="上传文件为空")
+
+        digest = hasher.hexdigest()
+        tag_list = [x.strip().lstrip("#") for x in re.split(r"[,，\s]+", tags or "") if x.strip()]
+        try:
+            meta = await ml_mod.save_media_asset_from_file(
+                owner_id,
+                tmp_path,
+                file.filename or "upload.bin",
+                sha256=digest,
+                size_bytes=total_size,
+                title=title,
+                tags=tag_list,
+                source=source or "manual",
+                source_platform=source_platform or "global",
+                prompt=prompt,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        meta = ml_mod.attach_signed_urls(meta, owner_id)
+        return {
+            "ok": True,
+            "item": meta,
+            "items": [meta],
+            "deduplicated": bool(meta.get("deduplicated")),
+        }
     finally:
+        if tmp_fp is not None:
+            try:
+                tmp_fp.close()
+            except Exception:
+                pass
+        if tmp_path is not None:
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except OSError:
+                pass
         try:
             await file.close()
         except Exception:
             pass
-    if not buf:
-        raise HTTPException(status_code=400, detail="上传文件为空")
-    raw = bytes(buf)
-    digest = hasher.hexdigest()
-    tag_list = [x.strip().lstrip("#") for x in re.split(r"[,，\s]+", tags or "") if x.strip()]
-    try:
-        meta = await ml_mod.save_media_asset(
-            owner_id,
-            raw,
-            file.filename or "upload.bin",
-            title=title,
-            tags=tag_list,
-            source=source or "manual",
-            source_platform=source_platform or "global",
-            prompt=prompt,
-            sha256=digest,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    return {
-        "ok": True,
-        "item": meta,
-        "items": [meta],
-        "deduplicated": bool(meta.get("deduplicated")),
-    }
 
 
 @router.post("/import_from_muse")
@@ -337,7 +389,7 @@ async def media_assets_import_from_muse(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    return {"ok": True, "item": meta}
+    return {"ok": True, "item": ml_mod.attach_signed_urls(meta, owner_id)}
 
 
 @router.get("/muse/readiness")
@@ -415,6 +467,18 @@ async def media_assets_muse_video_job(task_id: str, request: Request) -> Dict[st
         raise HTTPException(status_code=502, detail=str(exc))
 
 
+@router.post("/muse/video_job/{task_id}/cancel")
+async def media_assets_muse_video_job_cancel(task_id: str, request: Request) -> Dict[str, Any]:
+    """手动取消进行中的 Muse 一键视频任务。"""
+    owner_id, is_admin = _require_owner(request)
+    try:
+        return await muse_cr.muse_cancel_video_job(owner_id, task_id, is_admin=is_admin)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+
 @router.patch("/{asset_id}")
 async def media_asset_update(
     asset_id: str, body: AssetUpdateRequest, request: Request
@@ -425,7 +489,7 @@ async def media_asset_update(
     )
     if not updated:
         raise HTTPException(status_code=404, detail="素材不存在或无权操作")
-    return {"ok": True, "item": updated}
+    return {"ok": True, "item": ml_mod.attach_signed_urls(updated, owner_id)}
 
 
 @router.delete("/{asset_id}")
@@ -440,10 +504,32 @@ async def media_asset_delete(asset_id: str, request: Request) -> Dict[str, Any]:
     return {"ok": True, "id": asset_id}
 
 
+@router.get("/{asset_id}/poster")
+async def media_asset_poster(asset_id: str, request: Request) -> Response:
+    """租户隔离的视频首帧封面（支持登录态或短期 HMAC 签名直连，自动缓存为 JPEG）。"""
+    owner_id = _resolve_media_owner(request, asset_id)
+    try:
+        poster_fp = await ml_mod.ensure_video_poster(owner_id, asset_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="素材不存在或无权访问")
+    if poster_fp is None or not poster_fp.is_file():
+        raise HTTPException(status_code=404, detail="视频封面不可用")
+    return FileResponse(
+        path=str(poster_fp),
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @router.get("/{asset_id}/file")
 async def media_asset_serve(asset_id: str, request: Request) -> Response:
-    """租户隔离的媒体文件读取（支持 HTTP Range 206，确保大视频流畅拖动播放）。"""
-    owner_id, _ = _require_owner(request)
+    """租户隔离的媒体文件读取（支持 HTTP Range 206 与短期 HMAC 签名播放，单次分片上限 4MB）。"""
+    owner_id = _resolve_media_owner(request, asset_id)
     try:
         meta, fp = ml_mod.resolve_asset_path(owner_id, asset_id)
     except ValueError as exc:
@@ -459,11 +545,18 @@ async def media_asset_serve(asset_id: str, request: Request) -> Response:
         m = _RANGE_RE.match(range_hdr)
         if m:
             s_str, e_str = m.groups()
-            start = int(s_str) if s_str else 0
-            end = int(e_str) if e_str else min(size - 1, start + 2 * 1024 * 1024 - 1)
-            if start >= size or start < 0 or end < start:
-                return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
-            end = min(end, size - 1)
+            if not s_str and e_str:
+                suffix = min(int(e_str), size, _MAX_RANGE_BYTES)
+                if suffix <= 0 or size <= 0:
+                    return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+                start = max(0, size - suffix)
+                end = size - 1
+            else:
+                start = int(s_str) if s_str else 0
+                end = int(e_str) if e_str else min(size - 1, start + 2 * 1024 * 1024 - 1)
+                if start >= size or start < 0 or end < start:
+                    return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+                end = min(end, size - 1, start + _MAX_RANGE_BYTES - 1)
             length = end - start + 1
 
             def _read_slice() -> bytes:

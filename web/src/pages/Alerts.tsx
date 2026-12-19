@@ -20,6 +20,7 @@ import {
   fmtNum,
 } from '../components/ui'
 import PageSettings from '../components/settings/PageSettings'
+import { HelpTipPopover } from '../components/HelpTip'
 import type { Tone } from '../components/ui'
 
 // 后端 alerting.py rules_public() 的真实形状 (types.ts 里的 AlertRule 是旧假设)。
@@ -67,6 +68,15 @@ interface ScanResult {
   hint?: string
 }
 
+interface WebhookTestResult {
+  ok?: boolean
+  channel?: string
+  status_code?: number
+  latency_ms?: number
+  fallback_used?: boolean
+  detail?: string
+}
+
 interface PanelField {
   path?: string
   key?: string
@@ -109,6 +119,9 @@ export default function Alerts() {
   const [pending, setPending] = useState<Record<string, boolean>>({})
   const [optError, setOptError] = useState<unknown>(null)
   const [scanOk, setScanOk] = useState<string | null>(null)
+  const [webhookUrl, setWebhookUrl] = useState('')
+  const [webhookTitle, setWebhookTitle] = useState('')
+  const [webhookContent, setWebhookContent] = useState('')
 
   const rulesQ = useQuery(() => api.get<RulesResp>('/api/alerts/rules'), [accountId], {
     intervalMs: 20000,
@@ -145,6 +158,13 @@ export default function Alerts() {
       '/api/settings',
       { patch },
     ),
+  )
+  const testWebhook = useAction(() =>
+    api.post<WebhookTestResult>('/api/alerts/test-webhook', {
+      url: webhookUrl.trim() || undefined,
+      title: webhookTitle.trim() || undefined,
+      content: webhookContent.trim() || undefined,
+    }),
   )
 
   const rules = rulesQ.data?.rules ?? []
@@ -209,14 +229,18 @@ export default function Alerts() {
     <Page
       title={t('alert.title')}
       desc={t('alert.desc')}
-      actions={<PageSettings prefixes={['alerts.']} />}
+      actions={
+        <div className="hstack" style={{ gap: 8 }}>
+          <HelpTipPopover
+            label={t('opsEx.alerts.helpBtn')}
+            title={t('opsEx.alerts.helpTitle')}
+            content={t('alert.explain.main')}
+          />
+          <PageSettings prefixes={['alerts.']} buttonKind="default" />
+        </div>
+      }
     >
       <Stack>
-      <Card title={t('alert.explain.title')}>
-        <div className="muted hint" style={{ fontSize: 12.5, lineHeight: 1.7 }}>
-          {t('alert.explain.main')}
-        </div>
-      </Card>
       <StatRow min={150}>
         <Tile label={t('alert.k.sent')} v={fmtNum(statusQ.data?.sent ?? 0)} hint="sent" />
         <Tile label={t('alert.k.suppressed')} v={fmtNum(statusQ.data?.suppressed ?? 0)} hint={t('alert.k.suppressed_hint')} />
@@ -228,6 +252,95 @@ export default function Alerts() {
         />
       </StatRow>
       {statusQ.error && <ErrorBox error={statusQ.error} onRetry={statusQ.reload} />}
+
+      <Card
+        title={
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span>{t('opsEx.alerts.whCardTitle')}</span>
+            <Badge tone={statusQ.data?.webhook ? 'ok' : 'warn'}>
+              {statusQ.data?.webhook ? t('opsEx.alerts.whSaved') : t('opsEx.alerts.whUnsaved')}
+            </Badge>
+            <HelpTipPopover
+              size="sm"
+              title={t('opsEx.alerts.whTipTitle')}
+              content={t('opsEx.alerts.whTipContent')}
+            />
+          </span>
+        }
+        subtitle={t('opsEx.alerts.whSubtitle')}
+        actions={
+          <Button
+            size="sm"
+            kind="primary"
+            busy={testWebhook.busy}
+            onClick={() => void testWebhook.run().then(() => statusQ.reload())}
+          >
+            {t('opsEx.alerts.whSendBtn')}
+          </Button>
+        }
+      >
+        <Stack gap={10}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+            <Field label={t('opsEx.alerts.whUrlLabel')}>
+              <Input
+                value={webhookUrl}
+                onChange={setWebhookUrl}
+                placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
+              />
+            </Field>
+            <Field label={t('opsEx.alerts.whTitleLabel')}>
+              <Input
+                value={webhookTitle}
+                onChange={setWebhookTitle}
+                placeholder={t('opsEx.alerts.whTitlePh')}
+              />
+            </Field>
+            <Field label={t('opsEx.alerts.whBodyLabel')}>
+              <Input
+                value={webhookContent}
+                onChange={setWebhookContent}
+                placeholder={t('opsEx.alerts.whBodyPh')}
+              />
+            </Field>
+          </div>
+          {testWebhook.error && <ErrorBox error={testWebhook.error} onClose={testWebhook.clear} />}
+          {testWebhook.result && (
+            <div
+              style={{
+                padding: '9px 12px',
+                borderRadius: 9,
+                border: `1px solid ${testWebhook.result.ok ? 'color-mix(in srgb, var(--ok, #10b981) 42%, var(--line))' : 'color-mix(in srgb, var(--bad, #ef4444) 42%, var(--line))'}`,
+                background: testWebhook.result.ok
+                  ? 'color-mix(in srgb, var(--ok, #10b981) 7%, var(--bg2))'
+                  : 'color-mix(in srgb, var(--bad, #ef4444) 7%, var(--bg2))',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                fontSize: 12,
+              }}
+            >
+              <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
+                <Badge tone={testWebhook.result.ok ? 'ok' : 'bad'}>
+                  {testWebhook.result.ok ? t('opsEx.alerts.whOk') : t('opsEx.alerts.whFail')}
+                </Badge>
+                {testWebhook.result.channel && <Badge tone="info">{t('opsEx.alerts.whChannel', { ch: testWebhook.result.channel })}</Badge>}
+                {typeof testWebhook.result.status_code === 'number' && (
+                  <Badge tone={testWebhook.result.status_code >= 200 && testWebhook.result.status_code < 300 ? 'ok' : 'warn'}>
+                    HTTP {testWebhook.result.status_code}
+                  </Badge>
+                )}
+                {typeof testWebhook.result.latency_ms === 'number' && (
+                  <Badge tone="neutral">{testWebhook.result.latency_ms} ms</Badge>
+                )}
+                {testWebhook.result.fallback_used && <Badge tone="warn">{t('opsEx.alerts.whFallback')}</Badge>}
+              </div>
+              {testWebhook.result.detail && (
+                <div style={{ color: 'var(--fg2)', lineHeight: 1.45 }}>{testWebhook.result.detail}</div>
+              )}
+            </div>
+          )}
+        </Stack>
+      </Card>
 
       <Card title={t('alert.scan.title')} subtitle={t('alert.scan.subtitle')}>
         <div className="hstack">
@@ -324,9 +437,18 @@ export default function Alerts() {
       </Card>
 
       <Card
-        title={t('alert.rule.title')}
+        title={
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span>{t('alert.rule.title')}</span>
+            <HelpTipPopover
+              size="sm"
+              title={t('opsEx.alerts.rulesHelpTitle')}
+              items={[t('alert.rule.hint'), t('alert.rule.metric_hint')]}
+            />
+          </span>
+        }
         subtitle={t('alert.rule.subtitle', { on: listed.length, off: off.length })}
-        actions={<Button size="sm" kind="ghost" onClick={rulesQ.reload}>{t('common.refresh')}</Button>}
+        actions={<Button size="sm" kind="default" onClick={rulesQ.reload}>{t('common.refresh')}</Button>}
       >
         {rulesQ.error && <ErrorBox error={rulesQ.error} onRetry={rulesQ.reload} />}
         {saveRules.error && <ErrorBox error={saveRules.error} onRetry={saveRules.clear} />}
@@ -413,12 +535,6 @@ export default function Alerts() {
             ]}
           />
         )}
-        <div className="muted hint">
-          {t('alert.rule.hint')}
-        </div>
-        <div className="muted hint" style={{ marginTop: 4 }}>
-          {t('alert.rule.metric_hint')}
-        </div>
       </Card>
 
       <Card title={t('alert.recent.title')} subtitle={t('alert.recent.subtitle')}>

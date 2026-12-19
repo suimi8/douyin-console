@@ -4,7 +4,7 @@ import { ApiError, api, useQuery } from '../api'
 import { useViewMode } from '../hooks/useViewMode'
 import { Async, Badge, Button, Empty } from './ui'
 import { toast } from './Toast'
-import { t } from '../i18n'
+import { getLocaleTag, t, useLang } from '../i18n'
 import { Avatar, safeImageUrl } from './ConversationList'
 import { safeExternalUrl } from '../lib/safeUrl'
 
@@ -107,29 +107,30 @@ function sameMinute(a: number | null, b: number | null): boolean {
 }
 
 const SH_TZ = 'Asia/Shanghai'
-const TIME_FMT = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: SH_TZ,
-  hour: '2-digit', minute: '2-digit', hour12: false,
-})
-const DAY_FMT = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: SH_TZ, month: 'numeric', day: 'numeric',
-})
-const DAY_FMT_Y = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: SH_TZ, year: 'numeric', month: 'numeric', day: 'numeric',
-})
-const YEAR_FMT = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: SH_TZ, year: 'numeric',
-})
 
-/** 时间列: 当天 HH:MM; 跨天补日期; 跨年再补年份（固定上海时区）。 */
+/** 时间列: 当天 HH:MM; 跨天补日期; 跨年再补年份（固定上海时区，运行时按当前语言动态格式化）。 */
 function stampTime(ms: number): string {
+  const loc = getLocaleTag()
+  const timeFmt = new Intl.DateTimeFormat(loc, {
+    timeZone: SH_TZ,
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  })
+  const dayFmt = new Intl.DateTimeFormat(loc, {
+    timeZone: SH_TZ, month: 'numeric', day: 'numeric',
+  })
+  const dayFmtY = new Intl.DateTimeFormat(loc, {
+    timeZone: SH_TZ, year: 'numeric', month: 'numeric', day: 'numeric',
+  })
+  const yearFmt = new Intl.DateTimeFormat(loc, {
+    timeZone: SH_TZ, year: 'numeric',
+  })
   const now = new Date()
   const d = new Date(ms)
-  const time = TIME_FMT.format(d)
-  const sameDay = DAY_FMT_Y.format(d) === DAY_FMT_Y.format(now)
+  const time = timeFmt.format(d)
+  const sameDay = dayFmtY.format(d) === dayFmtY.format(now)
   if (sameDay) return time
-  const sameYear = YEAR_FMT.format(d) === YEAR_FMT.format(now)
-  return `${sameYear ? DAY_FMT.format(d) : DAY_FMT_Y.format(d)} ${time}`
+  const sameYear = yearFmt.format(d) === yearFmt.format(now)
+  return `${sameYear ? dayFmt.format(d) : dayFmtY.format(d)} ${time}`
 }
 
 /** 行头悬浮提示: 保留可追查性 (type / 消息 id / 会话 id)。 */
@@ -476,7 +477,7 @@ function extractSendError(e: unknown): string {
       return clean(o.message)
     }
   }
-  return '发送失败'
+  return t('opsEx.msg.sendFail')
 }
 
 export default function MessageThread(props: {
@@ -498,6 +499,7 @@ export default function MessageThread(props: {
   transportLabel?: string
 }) {
   const navigate = useNavigate()
+  useLang()
   const { showDetails } = useViewMode()
   const [showSys, setShowSys] = useState(false)
   // 更早的历史批次 (按 before 逐窗上翻, 与最新窗合并且去重)。
@@ -528,24 +530,24 @@ export default function MessageThread(props: {
         confirm: true,
       })
       if (resp && resp.ok === false) {
-        throw new Error(resp.error || resp.detail || '发送失败')
+        throw new Error(resp.error || resp.detail || t('opsEx.msg.sendFail'))
       }
       setDraftText('')
       if (textareaRef.current) {
         textareaRef.current.style.height = 'auto'
       }
       const viaMap: Record<string, string> = {
-        browser_web_ui: '官方浏览器通道',
-        desktop: '桌面 IM 通道',
-        cdp: 'CDP 通道',
-        http: '协议通道',
+        browser_web_ui: t('opsEx.msg.viaBrowser'),
+        desktop: t('opsEx.msg.viaDesktop'),
+        cdp: t('opsEx.msg.viaCdp'),
+        http: t('opsEx.msg.viaHttp'),
       }
       const via = resp?.transport ? viaMap[resp.transport] || resp.transport : ''
-      toast.success(showDetails && via ? `私信已通过${via}发出` : '私信已发送')
+      toast.success(showDetails && via ? t('opsEx.msg.sentVia', { via }) : t('opsEx.msg.sent'))
       q.reload()
     } catch (e: unknown) {
       const fullReason = extractSendError(e)
-      toast.error(fullReason, { title: '私信发送未成功' })
+      toast.error(fullReason, { title: t('opsEx.msg.sendErrTitle') })
     } finally {
       setSending(false)
     }
@@ -750,7 +752,7 @@ export default function MessageThread(props: {
     return showDetails ? (
       <Empty label={t('im.thread.emptySelect')} hint={t('im.thread.emptySelectHint')} />
     ) : (
-      <Empty label="请选择一位联系人" hint="点击左侧联系人列表，即可查看聊天记录并发送私信" />
+      <Empty label={t('opsEx.msg.emptyLabel')} hint={t('opsEx.msg.emptyHint')} />
     )
   }
 
@@ -800,7 +802,7 @@ export default function MessageThread(props: {
               {!showDetails && hasMsgs && !noOlder && (
                 <div style={{ textAlign: 'center', marginBottom: 10 }}>
                   <Button size="sm" kind="ghost" busy={olderLoading} onClick={loadOlder}>
-                    加载更早消息
+                    {t('opsEx.msg.loadOlder')}
                   </Button>
                 </div>
               )}
@@ -810,7 +812,7 @@ export default function MessageThread(props: {
                     ? (sysRows.length > 0
                         ? t('im.sys.allHidden', { n: sysRows.length })
                         : t('im.thread.empty'))
-                    : '暂无聊天记录，在下方输入消息即可开始对话'}
+                    : t('opsEx.msg.noHistory')}
                 </div>
               ) : null}
               {shown.map((m, i) => {
@@ -827,10 +829,13 @@ export default function MessageThread(props: {
                 const isSystemShape = kind === 'system'
                 const peerName = (props.peerName ?? '').trim()
                 const peerAvatar = safeImageUrl(props.peerAvatar)
+                const dayFmt = new Intl.DateTimeFormat(getLocaleTag(), {
+                  timeZone: SH_TZ, year: 'numeric', month: 'numeric', day: 'numeric',
+                })
                 const dayChanged =
                   ts !== null && prevTs !== null &&
-                  DAY_FMT_Y.format(new Date(ts)) !==
-                    DAY_FMT_Y.format(new Date(prevTs))
+                  dayFmt.format(new Date(ts)) !==
+                    dayFmt.format(new Date(prevTs))
                 // 卡片跳转: 后端 link 字典的 id 已实测校验 (纯数字);
                 // 没有 id 就纯展示, 绝不虚构 URL。
                 const cardLink = kind === 'card' ? (p?.link ?? null) : null
@@ -911,7 +916,7 @@ export default function MessageThread(props: {
                       <span className="muted" style={{ fontSize: 11 }}> · {t('im.msg.unknownNote')}</span>
                     </span>
                   ) : (
-                    <span className="muted" style={{ fontSize: 12.5 }}>[暂不支持展示的消息]</span>
+                    <span className="muted" style={{ fontSize: 12.5 }}>{t('opsEx.msg.unsupported')}</span>
                   )
                 } else {
                   // text (以及任何带 parsed.text 的可读内容): [名] 命中开映射
@@ -1054,7 +1059,7 @@ export default function MessageThread(props: {
                   void handleSend()
                 }
               }}
-              placeholder="输入私信内容，Enter 发送，Shift+Enter 换行..."
+              placeholder={t('opsEx.msg.inputPh')}
               disabled={sending}
             />
             <div className="im-composer-foot">
@@ -1065,17 +1070,17 @@ export default function MessageThread(props: {
                       className={`im-composer-gate ${props.realDmEnabled ? 'is-open' : 'is-blocked'}`}
                       title={
                         props.realDmEnabled
-                          ? '后端五道闸门已放行，可直接发出私信'
-                          : ((props.blockedReasons ?? []).join('；') || '当前未放行真实发送')
+                          ? t('opsEx.msg.gateOpenTip')
+                          : ((props.blockedReasons ?? []).join('; ') || t('opsEx.msg.gateBlockedTip'))
                       }
                     >
                       {props.realDmEnabled
-                        ? `🟢 真发就绪${props.transportLabel ? ` · ${props.transportLabel}` : ''}`
-                        : '🛡️ 已拦截：点击上方开启私信真实发送'}
+                        ? `${t('opsEx.msg.gateReady')}${props.transportLabel ? ` · ${props.transportLabel}` : ''}`
+                        : t('opsEx.msg.gateBlocked')}
                     </span>
                   ) : (
                     <span className={`im-composer-gate ${props.realDmEnabled ? 'is-open' : 'is-blocked'}`}>
-                      {props.realDmEnabled ? '🟢 可发送私信 · Enter 发送' : '⏸ 请先在上方开启私信发送'}
+                      {props.realDmEnabled ? t('opsEx.msg.simpleReady') : t('opsEx.msg.simplePaused')}
                     </span>
                   )
                 )}
@@ -1084,11 +1089,11 @@ export default function MessageThread(props: {
                     className="im-composer-hint"
                     title={`${t('im.thread.note1')}\n${t('im.thread.note2')}`}
                   >
-                    Enter 发送 · Shift+Enter 换行
+                    {t('opsEx.msg.enterHint')}
                   </span>
                 ) : (
                   <span className="im-composer-hint">
-                    {props.realDmEnabled === undefined ? 'Enter 发送 · Shift+Enter 换行' : 'Shift+Enter 换行'}
+                    {props.realDmEnabled === undefined ? t('opsEx.msg.enterHint') : t('opsEx.msg.shiftEnterHint')}
                   </span>
                 )}
               </div>
@@ -1100,7 +1105,7 @@ export default function MessageThread(props: {
                   disabled={!draftText.trim() || sending}
                   onClick={() => void handleSend()}
                 >
-                  发送
+                  {t('opsEx.msg.sendBtn')}
                 </Button>
               </div>
             </div>

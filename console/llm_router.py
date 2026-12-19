@@ -531,6 +531,12 @@ class LLMRouter:
                 kind = classify(r.status_code, body)
                 attempts.append({"step": step, "status": r.status_code,
                                  "latency_ms": round(ms, 1), "kind": kind})
+                # 修复误报: 大量反代网关不实现 GET /models (返回 404/405)。
+                # 探测端点与实际调用端点 (/chat/completions) 不一致时, 不得
+                # 据此判定 key 不可用 —— auto 模式下降级用 chat 再探一次。
+                if (step == "models" and r.status_code in (404, 405)
+                        and len(plans) > 1):
+                    continue
                 if kind == OK:
                     await self._mark_key(cid, OK, r.status_code, ok=True)
                     await self._mark_provider(pid, True, r.status_code)

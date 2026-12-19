@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ApiError, api } from '../api'
-import { getLang, t, useLang } from '../i18n'
+import { t, useLang } from '../i18n'
 import { toast } from './Toast'
 import { Badge, Button, Card, Confirm, ErrorBox, Loading, Mono, Toggle } from './ui'
 
@@ -66,7 +66,7 @@ export function collectRejections(resp: SettingsPatchResp | null | undefined): s
   for (const r of resp?.results ?? []) {
     if (r.ok === true) continue
     const head = [r.path, r.error].filter(Boolean).join(': ')
-    out.push(r.hint ? `${head} —— ${r.hint}` : head || '未知拒绝原因')
+    out.push(r.hint ? `${head} —— ${r.hint}` : head || t('acctOps.sec.unknownReject'))
   }
   return out
 }
@@ -207,31 +207,31 @@ export interface HighRiskDef {
 export const HIGH_RISK: HighRiskDef[] = [
   {
     path: 'security.allow_write',
-    label: '允许写库 (security.allow_write)',
+    get label() { return t('acctOps.sec.allowWriteLabel') },
     riskyWhen: 'on',
-    effect: '打开后所有写操作 (发消息/发评论/下单/插件 write:store) 才被放行, 关闭时全系统强制只读。',
-    defaultText: '默认 false',
+    get effect() { return t('acctOps.sec.allowWriteEffect') },
+    get defaultText() { return t('acctOps.sec.defFalse') },
   },
   {
     path: 'security.allow_order',
-    label: '允许下单 (security.allow_order)',
+    get label() { return t('acctOps.sec.allowOrderLabel') },
     riskyWhen: 'on',
-    effect: '打开后才进入下单判定, 但它本身还不够 —— 必须与 allow_write 同时为 true 才会真下单 (双重锁)。',
-    defaultText: '默认 false',
+    get effect() { return t('acctOps.sec.allowOrderEffect') },
+    get defaultText() { return t('acctOps.sec.defFalse') },
   },
   {
     path: 'plugins.full_trust',
-    label: '插件完全信任 (plugins.full_trust)',
+    get label() { return t('acctOps.sec.fullTrustLabel') },
     riskyWhen: 'on',
-    effect: '打开后插件不再受清单权限限制 (文件/网络/任意 JS 全部放行), 一个恶意插件即可读取本机任意文件。',
-    defaultText: '默认 false',
+    get effect() { return t('acctOps.sec.fullTrustEffect') },
+    get defaultText() { return t('acctOps.sec.defFalse') },
   },
   {
     path: 'im.kill_switch',
-    label: '私信急停 (im.kill_switch)',
+    get label() { return t('acctOps.sec.killSwitchLabel') },
     riskyWhen: 'off',
-    effect: '命名反直觉: true = 禁止发送。关掉它才是危险动作 —— 解除急停后, 满足其它闸门时私信会被真实发出。',
-    defaultText: '默认 true (禁止发送)',
+    get effect() { return t('acctOps.sec.killSwitchEffect') },
+    get defaultText() { return t('acctOps.sec.defTrueNoSend') },
   },
 ]
 
@@ -243,59 +243,59 @@ interface ExtraRiskDef extends HighRiskDef {
 const EXTRA_RISKY_TARGETS: ExtraRiskDef[] = [
   {
     path: 'im.allow_protocol_send',
-    label: '纯协议发信总开关 (im.allow_protocol_send)',
+    get label() { return t('acctOps.sec.protoSendLabel') },
     riskyWhen: 'on',
     riskyValues: [true],
-    effect: '打开后允许纯 HTTP 协议直连通道发信，实测部分会话可能触发 KICK 并使会话掉线。',
-    defaultText: '默认 false',
+    get effect() { return t('acctOps.sec.protoSendEffect') },
+    get defaultText() { return t('acctOps.sec.defFalse') },
   },
   {
     path: 'im.auto_reply_enabled',
-    label: '私信 AI 自动回复 (im.auto_reply_enabled)',
+    get label() { return t('acctOps.sec.imAutoLabel') },
     riskyWhen: 'on',
     riskyValues: [true],
-    effect: '开启后系统收到新私信会自动生成回复；是否真实发出取决于私信真实发送开关与模式。',
-    defaultText: '默认 false',
+    get effect() { return t('acctOps.sec.imAutoEffect') },
+    get defaultText() { return t('acctOps.sec.defFalse') },
   },
   {
     path: 'im.auto_reply_dry_run',
-    label: '私信自动回复仅草稿 (im.auto_reply_dry_run)',
+    get label() { return t('acctOps.sec.imDryRunLabel') },
     riskyWhen: 'off',
     riskyValues: [false],
-    effect: '关闭后自动回复将不再仅生成草稿，在写库开启且未急停时会真实发送给对方。',
-    defaultText: '默认 true (仅草稿)',
+    get effect() { return t('acctOps.sec.imDryRunEffect') },
+    get defaultText() { return t('acctOps.sec.defTrueDraft') },
   },
   {
     path: 'im.mode',
-    label: '私信回复模式 (im.mode)',
+    get label() { return t('acctOps.sec.imModeLabel') },
     riskyWhen: 'on',
     riskyValues: ['auto_whitelist', 'auto_full'],
-    effect: '切到 auto_whitelist 或 auto_full 后，满足其他安全闸门时将自动真实发出私信。',
-    defaultText: '默认 draft',
+    get effect() { return t('acctOps.sec.imModeEffect') },
+    get defaultText() { return t('acctOps.sec.defDraft') },
   },
   {
     path: 'comment_ai.enabled',
-    label: '评论区 AI 自动回复 (comment_ai.enabled)',
+    get label() { return t('acctOps.sec.cmtAiLabel') },
     riskyWhen: 'on',
     riskyValues: [true],
-    effect: '开启后后台将定时扫描自己作品的新评论并触发 AI 自动回复流程。',
-    defaultText: '默认 false',
+    get effect() { return t('acctOps.sec.cmtAiEffect') },
+    get defaultText() { return t('acctOps.sec.defFalse') },
   },
   {
     path: 'comment_ai.dry_run',
-    label: '评论演练/仅草稿 (comment_ai.dry_run)',
+    get label() { return t('acctOps.sec.cmtDryRunLabel') },
     riskyWhen: 'off',
     riskyValues: [false],
-    effect: '关闭后允许评论 AI 与线索雷达在写库开启时真实对外发布评论。',
-    defaultText: '默认 true (仅草稿)',
+    get effect() { return t('acctOps.sec.cmtDryRunEffect') },
+    get defaultText() { return t('acctOps.sec.defTrueDraft') },
   },
   {
     path: 'comment_ai.require_approval',
-    label: '评论需人工审批 (comment_ai.require_approval)',
+    get label() { return t('acctOps.sec.cmtApprovalLabel') },
     riskyWhen: 'off',
     riskyValues: [false],
-    effect: '关闭后评论 AI 生成的回复无需人工点确认即可直接发布（在非草稿模式下）。',
-    defaultText: '默认 true',
+    get effect() { return t('acctOps.sec.cmtApprovalEffect') },
+    get defaultText() { return t('acctOps.sec.defTrue') },
   },
 ]
 
@@ -367,7 +367,6 @@ export default function SecuritySwitches(props: {
   allValues?: Record<string, unknown>
 }) {
   useLang()
-  const en = getLang() === 'en'
 
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<ApiError | null>(null)
@@ -432,44 +431,44 @@ export default function SecuritySwitches(props: {
   const dmBlockers: { short: string; full: string }[] = []
   if (!allowWrite)
     dmBlockers.push({
-      short: en ? 'writes locked' : '写库关闭',
+      short: t('acctOps.sec.blkWritesLocked'),
       full: 'security.allow_write = false',
     })
   if (killSwitch)
     dmBlockers.push({
-      short: en ? 'kill switch' : '私信急停',
+      short: t('acctOps.sec.blkKillSwitch'),
       full: 'im.kill_switch = true',
     })
   if (imMode === 'draft')
     dmBlockers.push({
-      short: en ? 'draft mode' : '草稿模式',
+      short: t('acctOps.sec.blkDraftMode'),
       full: 'im.mode = draft',
     })
   if (imAutoDryRun)
     dmBlockers.push({
-      short: en ? 'auto-reply dry-run' : '自动回复演练',
+      short: t('acctOps.sec.blkAutoDryRun'),
       full: 'im.auto_reply_dry_run = true',
     })
   if (imRequireHumanConfirm)
     dmBlockers.push({
-      short: en ? 'human confirm' : '需人工确认',
+      short: t('acctOps.sec.blkHumanConfirm'),
       full: 'im.require_human_confirm = true',
     })
   if (!allowProtocolSend)
     dmBlockers.push({
-      short: en ? 'protocol send off' : '纯协议发信未开',
+      short: t('acctOps.sec.blkProtoOff'),
       full: 'im.allow_protocol_send = false',
     })
 
   const commentBlockers: { short: string; full: string }[] = []
   if (!allowWrite)
     commentBlockers.push({
-      short: en ? 'writes locked' : '写库关闭',
+      short: t('acctOps.sec.blkWritesLocked'),
       full: 'security.allow_write = false',
     })
   if (commentDryRun)
     commentBlockers.push({
-      short: en ? 'dry-run only' : '演练草稿模式',
+      short: t('acctOps.sec.blkDryRunOnly'),
       full: 'comment_ai.dry_run = true',
     })
 
@@ -502,11 +501,7 @@ export default function SecuritySwitches(props: {
           entries: paths.map((p) => [p, String(patch[p])]),
         })
       }
-      toast.success(
-        en
-          ? `Security switches updated (${paths.length} setting(s) verified)`
-          : `安全开关已生效并回读复核（更新 ${paths.length} 项）`,
-      )
+      toast.success(t('acctOps.sec.updatedToast', { n: paths.length }))
       props.onApplied()
     } catch (e) {
       const apiErr = e instanceof ApiError ? e : new ApiError(0, String(e))
@@ -531,14 +526,10 @@ export default function SecuritySwitches(props: {
         ...(imMode === 'draft' ? { 'im.mode': 'auto_full' } : {}),
       }
       setPending({
-        title: en ? 'Confirm Enabling Real DM Sending' : '确认开启「私信真实发送开关」',
-        description: en
-          ? 'This atomically unlocks global writes, disables the DM kill switch, disables auto-reply dry-run & human confirm, enables im.allow_protocol_send=true, and exits draft mode.'
-          : '开启后将原子放开全局写库、解除私信急停、关闭演练与逐条确认，并开启纯协议发信授权 (im.allow_protocol_send=true) 且退出 draft 模式。',
+        title: t('acctOps.sec.confirmDmTitle'),
+        description: t('acctOps.sec.confirmDmDesc'),
         patch,
-        riskNote: en
-          ? 'HIGH RISK: Enabling im.allow_protocol_send=true unlocks pure-protocol web DM sending which may trigger Douyin KICK disconnects on some sessions. Manual DMs, AI auto-replies (when active), and live auto-DMs will send REAL messages!'
-          : '高危提示：开启 im.allow_protocol_send=true 会解锁纯协议 Web 私信发送通道，部分会话可能触发抖音 KICK 掉线；同时手动私信、私信 AI 自动回复（开启时）与直播自动私信将真实发往对方抖音账号！',
+        riskNote: t('acctOps.sec.confirmDmRisk'),
       })
     } else {
       // 关闭立即生效，真正在 SendGate / im_send / im_reply / routes/im / live auto_dm 硬拦截
@@ -561,14 +552,10 @@ export default function SecuritySwitches(props: {
         'comment_ai.require_approval': false,
       }
       setPending({
-        title: en ? 'Confirm Enabling Real Comment Publishing' : '确认开启「评论真实发送开关」',
-        description: en
-          ? 'This atomically enables global writes, disables comment dry-run mode, and disables mandatory manual approval.'
-          : '开启后将原子开启全局写库、关闭评论演练草稿模式，并解除逐条人工审批拦截。',
+        title: t('acctOps.sec.confirmCmtTitle'),
+        description: t('acctOps.sec.confirmCmtDesc'),
         patch,
-        riskNote: en
-          ? 'Once enabled, Comment AI replies and Lead Radar comments will be published LIVE on Douyin!'
-          : '开启后，评论 AI 自动回复与线索雷达获客评论将真实公开发布到抖音作品评论区！',
+        riskNote: t('acctOps.sec.confirmCmtRisk'),
       })
     } else {
       // 关闭立即生效，同时拦截 comment_ai 与 lead_radar 真发评论
@@ -583,18 +570,12 @@ export default function SecuritySwitches(props: {
         'comment_ai.auto_discover': true,
       }
       setPending({
-        title: en ? 'Confirm Enabling Comment AI Auto-Reply' : '确认开启「自己作品评论 AI 自动回复」',
-        description: en
-          ? 'Enables background scanning of your published works and turns on auto-discovery for your own works.'
-          : '开启后后台将定时巡检你发布的作品新评论，并自动启用「自动发现自己的作品」。',
+        title: t('acctOps.sec.confirmCmtAiTitle'),
+        description: t('acctOps.sec.confirmCmtAiDesc'),
         patch,
         riskNote: commentRealSendOn
-          ? en
-            ? 'Real Comment Publishing is currently ON — matched comments will be replied to LIVE!'
-            : '注意：上方「评论真实发送开关」当前已开启，扫描到的新评论将自动真实发布回复！'
-          : en
-            ? 'Real Comment Publishing is currently OFF — AI replies will only be saved as drafts until you turn on Real Comment Publishing.'
-            : '当前「评论真实发送开关」处于关闭状态，开启后仅自动生成回复草稿，不会真发。',
+          ? t('acctOps.sec.confirmCmtAiRiskLive')
+          : t('acctOps.sec.confirmCmtAiRiskDraft'),
       })
     } else {
       void applyPatch({ 'comment_ai.enabled': false }, false)
@@ -607,18 +588,12 @@ export default function SecuritySwitches(props: {
         'im.auto_reply_enabled': true,
       }
       setPending({
-        title: en ? 'Confirm Enabling DM AI Auto-Reply' : '确认开启「私信 AI 自动回复」',
-        description: en
-          ? 'Enables automatic AI response generation whenever new incoming DMs arrive.'
-          : '开启后系统收到新私信时将自动调用回复引擎生成私信回复。',
+        title: t('acctOps.sec.confirmImAiTitle'),
+        description: t('acctOps.sec.confirmImAiDesc'),
         patch,
         riskNote: dmRealSendOn
-          ? en
-            ? 'Real DM Sending is currently ON — incoming DMs will receive LIVE automated replies!'
-            : '注意：上方「私信真实发送开关」当前已开启，新收到的私信将自动真实发出回复！'
-          : en
-            ? 'Real DM Sending is currently OFF — AI replies will only be saved as drafts until you turn on Real DM Sending.'
-            : '当前「私信真实发送开关」处于关闭状态，开启后仅生成私信草稿，不会真发。',
+          ? t('acctOps.sec.confirmImAiRiskLive')
+          : t('acctOps.sec.confirmImAiRiskDraft'),
       })
     } else {
       void applyPatch({ 'im.auto_reply_enabled': false }, false)
@@ -645,11 +620,11 @@ export default function SecuritySwitches(props: {
   const posture = allowWrite
     ? {
         tone: 'bad' as const,
-        text: en ? 'Write Unlocked' : '写库已放开',
+        text: t('acctOps.sec.writeUnlocked'),
       }
     : {
         tone: 'ok' as const,
-        text: en ? 'Safe Read-Only' : '安全只读',
+        text: t('acctOps.sec.safeReadOnly'),
       }
 
   const hasPanelMeta = Object.keys(flatValues).length > 0
@@ -657,12 +632,8 @@ export default function SecuritySwitches(props: {
   return (
     <Card
       className="settings-card"
-      title={en ? 'Core Real-Send Master Switches' : '核心真实发送总控开关'}
-      subtitle={
-        en
-          ? 'Mapped 1-to-1 to backend SendGate & CommentAI guards · enabling requires confirm=true, disabling blocks immediately'
-          : '直连后端 SendGate / 私信引擎 / 评论 AI / 线索雷达真实闸门：开启需二次确认，关闭立即拦截并回读复核'
-      }
+      title={t('acctOps.sec.masterTitle')}
+      subtitle={t('acctOps.sec.masterSubtitle')}
       actions={
         <>
           <Badge tone={posture.tone}>{posture.text}</Badge>
@@ -684,21 +655,15 @@ export default function SecuritySwitches(props: {
             <div className={'set-master-card' + (dmRealSendOn ? ' is-live' : '')}>
               <div className="set-master-top">
                 <div className="set-master-title">
-                  <span>{en ? '💬 Real DM Sending' : '💬 私信真实发送开关'}</span>
+                  <span>{t('acctOps.sec.dmCardTitle')}</span>
                   <HelpTip
-                    title={en ? 'Real DM Sending Switch' : '私信真实发送开关'}
-                    body={
-                      en
-                        ? 'Turning ON atomically sets security.allow_write=true, im.kill_switch=false, im.auto_reply_dry_run=false, im.require_human_confirm=false, im.allow_protocol_send=true, and exits draft mode (warning: pure-protocol web DM sending may trigger KICK on some sessions). Turning OFF immediately sets im.kill_switch=true, im.auto_reply_dry_run=true, and im.allow_protocol_send=false.'
-                        : '开启时原子放开写库、解除急停、关闭演练与人工确认、授权 im.allow_protocol_send=true 并退出 draft 模式（注意：纯协议 Web 发信在部分会话存在 KICK 掉线风险）；关闭时立即设 kill_switch=true、auto_reply_dry_run=true、allow_protocol_send=false 全链路硬拦截。'
-                    }
+                    title={t('acctOps.sec.dmTipTitle')}
+                    body={t('acctOps.sec.dmTipBody')}
                     danger
                     dangerNote={
                       dmBlockers.length > 0
-                        ? `${en ? 'Blocking:' : '当前拦截：'} ${dmBlockers.map((b) => b.full).join(' · ')}`
-                        : en
-                          ? 'Controls real outbound Douyin DM delivery (includes pure-protocol KICK risk)'
-                          : '控制全平台是否允许向抖音用户真实发送私信（含纯协议 KICK 风险）'
+                        ? `${t('acctOps.sec.blockingPrefix')} ${dmBlockers.map((b) => b.full).join(' · ')}`
+                        : t('acctOps.sec.dmDangerNote')
                     }
                     meta="security.allow_write · im.kill_switch · im.mode · im.auto_reply_dry_run · im.require_human_confirm · im.allow_protocol_send"
                   />
@@ -708,18 +673,12 @@ export default function SecuritySwitches(props: {
                   danger={dmRealSendOn}
                   disabled={busy}
                   onChange={toggleDmRealSend}
-                  label={dmRealSendOn ? (en ? 'ON' : '开启') : (en ? 'OFF' : '拦截')}
+                  label={dmRealSendOn ? t('acctOps.sec.onLabel') : t('acctOps.sec.blockLabel')}
                 />
               </div>
               <div className="set-master-status">
                 <Badge tone={dmRealSendOn ? 'ok' : 'neutral'}>
-                  {dmRealSendOn
-                    ? en
-                      ? '🟢 Live DM Sending Allowed'
-                      : '🟢 已放行真实私信'
-                    : en
-                      ? '🛡️ Blocked · Safe Default'
-                      : '🛡️ 已拦截 · 禁止真发'}
+                  {dmRealSendOn ? t('acctOps.sec.dmLiveBadge') : t('acctOps.sec.dmBlockedBadge')}
                 </Badge>
                 {dmRealSendOn && <Badge tone="info">{imMode}</Badge>}
               </div>
@@ -732,13 +691,11 @@ export default function SecuritySwitches(props: {
                 }
               >
                 {dmRealSendOn ? (
-                  en
-                    ? 'All 6 DM gates open (incl. protocol send) — watch for KICK risk.'
-                    : '全闸已放行（含纯协议发信），请注意部分会话存在 KICK 风险。'
+                  t('acctOps.sec.dmLiveSummary')
                 ) : (
                   <>
                     <span className="set-blocker-count">
-                      {en ? `${dmBlockers.length} blocked` : `${dmBlockers.length} 项拦截`}
+                      {t('acctOps.sec.blockedCount', { n: dmBlockers.length })}
                     </span>
                     {dmBlockers.map((b) => b.short).join(' · ')}
                   </>
@@ -750,21 +707,15 @@ export default function SecuritySwitches(props: {
             <div className={'set-master-card' + (commentRealSendOn ? ' is-live' : '')}>
               <div className="set-master-top">
                 <div className="set-master-title">
-                  <span>{en ? '💭 Real Comment Publishing' : '💭 评论真实发送开关'}</span>
+                  <span>{t('acctOps.sec.cmtCardTitle')}</span>
                   <HelpTip
-                    title={en ? 'Real Comment Publishing Switch' : '评论真实发送开关'}
-                    body={
-                      en
-                        ? 'Turning ON atomically sets security.allow_write=true, comment_ai.dry_run=false, and comment_ai.require_approval=false. Turning OFF immediately sets comment_ai.dry_run=true to block ALL real comment publishing across both Comment AI and Lead Radar.'
-                        : '开启时原子设置 allow_write=true、comment_ai.dry_run=false 与 comment_ai.require_approval=false；关闭时立即设置 comment_ai.dry_run=true，同步阻断「评论 AI」与「线索雷达」的全部真实发评动作。'
-                    }
+                    title={t('acctOps.sec.cmtTipTitle')}
+                    body={t('acctOps.sec.cmtTipBody')}
                     danger
                     dangerNote={
                       commentBlockers.length > 0
-                        ? `${en ? 'Blocking:' : '当前拦截：'} ${commentBlockers.map((b) => b.full).join(' · ')}`
-                        : en
-                          ? 'Controls real public comment posting on Douyin works'
-                          : '控制是否允许向抖音作品评论区真实公开发布评论'
+                        ? `${t('acctOps.sec.blockingPrefix')} ${commentBlockers.map((b) => b.full).join(' · ')}`
+                        : t('acctOps.sec.cmtDangerNote')
                     }
                     meta="security.allow_write · comment_ai.dry_run · comment_ai.require_approval"
                   />
@@ -774,21 +725,15 @@ export default function SecuritySwitches(props: {
                   danger={commentRealSendOn}
                   disabled={busy}
                   onChange={toggleCommentRealSend}
-                  label={commentRealSendOn ? (en ? 'ON' : '开启') : (en ? 'OFF' : '草稿')}
+                  label={commentRealSendOn ? t('acctOps.sec.onLabel') : t('acctOps.sec.draftLabel')}
                 />
               </div>
               <div className="set-master-status">
                 <Badge tone={commentRealSendOn ? 'ok' : 'neutral'}>
-                  {commentRealSendOn
-                    ? en
-                      ? '🟢 Live Comments Allowed'
-                      : '🟢 已放行真实发评'
-                    : en
-                      ? '🛡️ Draft / Dry-Run Only'
-                      : '🛡️ 仅草稿 · 禁止真发'}
+                  {commentRealSendOn ? t('acctOps.sec.cmtLiveBadge') : t('acctOps.sec.cmtDraftBadge')}
                 </Badge>
                 {commentRealSendOn && commentRequireApproval && (
-                  <Badge tone="warn">{en ? 'Approval Required' : '需人工审批'}</Badge>
+                  <Badge tone="warn">{t('acctOps.sec.approvalRequired')}</Badge>
                 )}
               </div>
               <div
@@ -800,19 +745,13 @@ export default function SecuritySwitches(props: {
                 }
               >
                 {commentRealSendOn ? (
-                  commentRequireApproval ? (
-                    en
-                      ? 'Real posting unlocked; replies still wait for manual approval.'
-                      : '真发通道已开，新回复仍需人工确认后发出。'
-                  ) : en ? (
-                    'Comment AI & Lead Radar can publish live comments.'
-                  ) : (
-                    '评论 AI 与线索雷达均已放行真实公开发布。'
-                  )
+                  commentRequireApproval
+                    ? t('acctOps.sec.cmtLiveApprovalSummary')
+                    : t('acctOps.sec.cmtLiveOpenSummary')
                 ) : (
                   <>
                     <span className="set-blocker-count">
-                      {en ? `${commentBlockers.length} blocked` : `${commentBlockers.length} 项拦截`}
+                      {t('acctOps.sec.blockedCount', { n: commentBlockers.length })}
                     </span>
                     {commentBlockers.map((b) => b.short).join(' · ')}
                   </>
@@ -824,20 +763,12 @@ export default function SecuritySwitches(props: {
             <div className={'set-master-card' + (commentAiEnabled ? ' is-active' : '')}>
               <div className="set-master-top">
                 <div className="set-master-title">
-                  <span>{en ? '🤖 Comment AI Auto-Reply' : '🤖 作品评论 AI 自动回复'}</span>
+                  <span>{t('acctOps.sec.cmtAiCardTitle')}</span>
                   <HelpTip
-                    title={en ? 'Own Works Comment AI Auto-Reply' : '自己作品评论 AI 自动回复'}
-                    body={
-                      en
-                        ? 'Directly toggles comment_ai.enabled (and turns on comment_ai.auto_discover=true when enabling). Whether replies are published live or saved as drafts depends on the Real Comment Publishing Switch above.'
-                        : '直接控制 comment_ai.enabled（开启时同步打开 comment_ai.auto_discover=true 自动发现自己的作品）。扫描到新评论后是自动真发还是仅存草稿，由上方「评论真实发送开关」决定。'
-                    }
+                    title={t('acctOps.sec.cmtAiTipTitle')}
+                    body={t('acctOps.sec.cmtAiTipBody')}
                     danger
-                    dangerNote={
-                      en
-                        ? 'Automatically generates replies to comments on your works'
-                        : '后台将定时扫描自己作品评论并调用 AI 生成回复'
-                    }
+                    dangerNote={t('acctOps.sec.cmtAiDangerNote')}
                     meta="comment_ai.enabled · comment_ai.auto_discover"
                   />
                 </div>
@@ -845,32 +776,26 @@ export default function SecuritySwitches(props: {
                   checked={commentAiEnabled}
                   disabled={busy}
                   onChange={toggleCommentAiAutoReply}
-                  label={commentAiEnabled ? (en ? 'ON' : '运行') : (en ? 'OFF' : '关闭')}
+                  label={commentAiEnabled ? t('acctOps.sec.runLabel') : t('acctOps.sec.offLabel')}
                 />
               </div>
               <div className="set-master-status">
                 {commentAiEnabled ? (
                   commentRealSendOn && !commentRequireApproval ? (
-                    <Badge tone="ok">{en ? '🟢 Auto-Publishing Live' : '🟢 自动真实回复中'}</Badge>
+                    <Badge tone="ok">{t('acctOps.sec.cmtAiLiveBadge')}</Badge>
                   ) : (
-                    <Badge tone="warn">{en ? '📝 Running · Draft Only' : '📝 运行中 · 仅存草稿'}</Badge>
+                    <Badge tone="warn">{t('acctOps.sec.runningDraftBadge')}</Badge>
                   )
                 ) : (
-                  <Badge tone="neutral">{en ? '⚪ Stopped' : '⚪ 未开启巡检'}</Badge>
+                  <Badge tone="neutral">{t('acctOps.sec.cmtAiStoppedBadge')}</Badge>
                 )}
               </div>
               <div className="set-master-summary">
                 {commentAiEnabled
                   ? commentRealSendOn && !commentRequireApproval
-                    ? en
-                      ? 'Auto-discovering your works and publishing live AI replies.'
-                      : '正按频率限制自动发现作品并真实发布 AI 回复。'
-                    : en
-                      ? 'Saving AI draft replies safely (blocked by real-send switch).'
-                      : '受真实发送开关或审批保护，AI 回复仅存草稿供审阅。'
-                  : en
-                    ? 'Enable to monitor new comments on your published works.'
-                    : '开启后自动巡检自己发布的作品新评论并生成 AI 回复。'}
+                    ? t('acctOps.sec.cmtAiLiveSummary')
+                    : t('acctOps.sec.cmtAiDraftSummary')
+                  : t('acctOps.sec.cmtAiIdleSummary')}
               </div>
             </div>
 
@@ -878,20 +803,12 @@ export default function SecuritySwitches(props: {
             <div className={'set-master-card' + (imAutoReplyEnabled ? ' is-active' : '')}>
               <div className="set-master-top">
                 <div className="set-master-title">
-                  <span>{en ? '🤖 DM AI Auto-Reply' : '🤖 私信 AI 自动回复'}</span>
+                  <span>{t('acctOps.sec.imAiCardTitle')}</span>
                   <HelpTip
-                    title={en ? 'DM AI Auto-Reply' : '私信 AI 自动回复'}
-                    body={
-                      en
-                        ? 'Directly toggles im.auto_reply_enabled. When incoming DMs arrive, replies are either sent live or saved as drafts depending on the Real DM Sending Switch above.'
-                        : '直接控制 im.auto_reply_enabled。收到新私信后，系统是自动真发还是仅生成草稿待人工发送，取决于上方「私信真实发送开关」状态。'
-                    }
+                    title={t('acctOps.sec.imAiTipTitle')}
+                    body={t('acctOps.sec.imAiTipBody')}
                     danger
-                    dangerNote={
-                      en
-                        ? 'Automatically triggers AI reply pipeline on incoming DMs'
-                        : '收到新私信时将自动触发 AI 回复管线'
-                    }
+                    dangerNote={t('acctOps.sec.imAiDangerNote')}
                     meta="im.auto_reply_enabled"
                   />
                 </div>
@@ -899,34 +816,28 @@ export default function SecuritySwitches(props: {
                   checked={imAutoReplyEnabled}
                   disabled={busy}
                   onChange={toggleImAutoReply}
-                  label={imAutoReplyEnabled ? (en ? 'ON' : '运行') : (en ? 'OFF' : '关闭')}
+                  label={imAutoReplyEnabled ? t('acctOps.sec.runLabel') : t('acctOps.sec.offLabel')}
                 />
               </div>
               <div className="set-master-status">
                 {imAutoReplyEnabled ? (
                   dmRealSendOn ? (
                     <Badge tone="ok">
-                      {en ? `🟢 Live Auto-Reply (${imMode})` : `🟢 自动真实发信（${imMode}）`}
+                      {t('acctOps.sec.imAiLiveBadge', { mode: imMode })}
                     </Badge>
                   ) : (
-                    <Badge tone="warn">{en ? '📝 Running · Draft Only' : '📝 运行中 · 仅存草稿'}</Badge>
+                    <Badge tone="warn">{t('acctOps.sec.runningDraftBadge')}</Badge>
                   )
                 ) : (
-                  <Badge tone="neutral">{en ? '⚪ Stopped' : '⚪ 仅手动回复'}</Badge>
+                  <Badge tone="neutral">{t('acctOps.sec.imAiStoppedBadge')}</Badge>
                 )}
               </div>
               <div className="set-master-summary">
                 {imAutoReplyEnabled
                   ? dmRealSendOn
-                    ? en
-                      ? 'Automatically replying to incoming DMs within rate limits.'
-                      : '正按分钟/小时频控规则，对新私信自动真实发送 AI 回复。'
-                    : en
-                      ? 'Saving AI draft replies safely (blocked by real-send switch).'
-                      : '受私信真实发送开关保护，自动回复仅存草稿不会发出。'
-                  : en
-                    ? 'Enable to auto-draft or auto-reply to incoming DMs.'
-                    : '开启后收到新私信自动生成回复（可在私信页配人设与白名单）。'}
+                    ? t('acctOps.sec.imAiLiveSummary')
+                    : t('acctOps.sec.imAiDraftSummary')
+                  : t('acctOps.sec.imAiIdleSummary')}
               </div>
             </div>
           </div>
@@ -935,9 +846,7 @@ export default function SecuritySwitches(props: {
           {verified && (
             <div className="hstack master-switch-verified">
               <Badge tone="ok">
-                {en
-                  ? `✅ Verified (rev ${verified.revision ?? '—'})`
-                  : `✅ 已落库并回读复核（rev ${verified.revision ?? '—'}）`}
+                {t('acctOps.sec.verifiedBadge', { rev: verified.revision ?? '—' })}
               </Badge>
               {verified.entries.map(([p, v]) => (
                 <Badge key={p} tone="neutral">
@@ -970,15 +879,11 @@ export default function SecuritySwitches(props: {
             <div className="lowlevel-gates-hd">
               <div className="hstack" style={{ gap: 8 }}>
                 <strong style={{ fontSize: 13 }}>
-                  {en ? '🔒 Low-Level Security Boundary Gates' : '🔒 底层安全边界闸门'}
+                  {t('acctOps.sec.lowLevelTitle')}
                 </strong>
                 <HelpTip
-                  title={en ? 'Low-Level Security Boundary Gates' : '底层安全边界闸门'}
-                  body={
-                    en
-                      ? 'Underlying global lock bits enforced by backend Settings guards (allow_write, allow_order dual-lock, plugins.full_trust, and inverted im.kill_switch). Synced in real time with the master switches above.'
-                      : '后端底层 Settings 守卫直接读取的 4 项基础边界锁（写库总闸、下单双重锁、插件完全信任、反直觉私信急停），与上方 4 个总控开关实时双向同步。'
-                  }
+                  title={t('acctOps.sec.lowLevelTipTitle')}
+                  body={t('acctOps.sec.lowLevelTipBody')}
                 />
                 <Badge tone={allowWrite ? 'warn' : 'ok'}>
                   {t('sec.write')}: {allowWrite ? t('sec.allowed') : t('common.no')}
@@ -994,13 +899,7 @@ export default function SecuritySwitches(props: {
                 </Badge>
               </div>
               <Button size="sm" kind="ghost" onClick={() => setShowLowLevel((s) => !s)}>
-                {showLowLevel
-                  ? en
-                    ? '▲ Collapse'
-                    : '▲ 收起'
-                  : en
-                    ? '▼ Expand (4)'
-                    : '▼ 展开 (4)'}
+                {showLowLevel ? t('acctOps.sec.collapse') : t('acctOps.sec.expand4')}
               </Button>
             </div>
 
@@ -1090,12 +989,8 @@ export default function SecuritySwitches(props: {
                               danger
                               dangerNote={
                                 d.riskyWhen === 'on'
-                                  ? en
-                                    ? 'Enabling requires confirm=true'
-                                    : '开启该底层开关需要二次确认 (confirm=true)'
-                                  : en
-                                    ? 'Disabling (false) unblocks sending and requires confirm=true'
-                                    : '关闭 (false) 即解除拦截，需要二次确认 (confirm=true)'
+                                  ? t('acctOps.sec.riskConfirmOn')
+                                  : t('acctOps.sec.riskConfirmOff')
                               }
                               meta={`${d.path} · ${d.defaultText}`}
                             />

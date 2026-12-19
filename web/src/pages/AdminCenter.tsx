@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { t } from '../i18n'
+import { t, useLang } from '../i18n'
 import Settings from './Settings'
 import Plugins from './Plugins'
 import Capability from './Capability'
@@ -15,6 +15,7 @@ import {
 type TabKey = 'settings' | 'plugins' | 'capability' | 'alerts'
 
 export default function AdminCenter(props: { defaultTab?: TabKey }) {
+  useLang()
   const [params, setParams] = useSearchParams()
   const qTab = params.get('tab') as TabKey | null
   const [activeTab, setActiveTab] = useState<TabKey>(
@@ -37,13 +38,13 @@ export default function AdminCenter(props: { defaultTab?: TabKey }) {
   }
 
   return (
-    <div className="studio-container admin-mode">
+    <div className="studio-container admin-mode shell-fluid">
       <div className="admin-banner-bar">
         <div className="admin-banner-info">
           <SettingsIcon size={18} />
           <div>
             <span className="admin-banner-title">{t('portal.admin_title')}</span>
-            <span className="admin-banner-desc">系统底层配置、沙箱插件、逆向探针与安全告警中心</span>
+            <span className="admin-banner-desc">{t('acctOps.adminCenter.desc')}</span>
           </div>
         </div>
       </div>

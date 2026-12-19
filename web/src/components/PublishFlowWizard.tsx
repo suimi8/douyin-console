@@ -11,18 +11,21 @@
 //   第 3 步 · 完善文案与合规（标题/正文非空、字数合规、无高危违禁词）
 //   第 4 步 · 配置选项并发布（前置条件全检绿勾 + 可见性/定时合法 -> 提交发布）
 
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api } from '../api'
+import { t, useLang } from '../i18n'
 import { toast } from './Toast'
 import {
-  StepStageBanner,
+  applyCustomStepOrder,
   StepWizardBar,
   StepWizardFooter,
-  useStepFlowMode,
+  useStepFlowPref,
+  type StepFlowMode,
   type WizardStepDef,
 } from './StepWizard'
 import { Badge, Button, Stack } from './ui'
+import { HelpTipPopover } from './HelpTip'
 
 export type PublishFlowStepId = 'account' | 'media' | 'copy' | 'publish'
 
@@ -89,65 +92,67 @@ export function buildPublishFlowSteps(g: PublishFlowGateInput): WizardStepDef<Pu
   return [
     {
       id: 'account',
-      title: '账号与发布形态',
-      desc: s1Done ? `${g.publishTypeLabel} · 账号已就绪` : g.accountMissingReason,
+      title: t('pubHub.wiz.step1Title'),
+      desc: s1Done ? t('pubHub.wiz.step1DescDone', { type: g.publishTypeLabel }) : g.accountMissingReason,
       done: s1Done,
       unlocked: true,
-      badge: s1Done ? (g.accountBadge || '已就绪') : '待准备',
+      badge: s1Done ? (g.accountBadge || t('pubHub.wiz.ready')) : t('pubHub.wiz.pendingPrep'),
     },
     {
       id: 'media',
-      title: '准备媒体素材',
-      desc: s2Done ? (g.mediaBadge || '素材已就绪') : g.mediaMissingReason,
+      title: t('pubHub.wiz.step2Title'),
+      desc: s2Done ? (g.mediaBadge || t('pubHub.wiz.mediaReady')) : g.mediaMissingReason,
       done: s2Done,
       unlocked: s2Unlocked,
-      lockReason: !s1Done ? `请先完成第 1 步：${g.accountMissingReason}` : g.mediaMissingReason,
-      badge: s2Done ? (g.mediaBadge || '已就绪') : s2Unlocked ? '待准备' : '待前置',
+      lockReason: !s1Done ? t('pubHub.wiz.completeStep1', { reason: g.accountMissingReason }) : g.mediaMissingReason,
+      badge: s2Done ? (g.mediaBadge || t('pubHub.wiz.ready')) : s2Unlocked ? t('pubHub.wiz.pendingPrep') : t('pubHub.wiz.pendingPrereq'),
     },
     {
       id: 'copy',
-      title: '完善文案与合规',
-      desc: s3Done ? (g.copyBadge || '文案合规已就绪') : g.copyMissingReason,
+      title: t('pubHub.wiz.step3Title'),
+      desc: s3Done ? (g.copyBadge || t('pubHub.wiz.copyReady')) : g.copyMissingReason,
       done: s3Done,
       unlocked: s3Unlocked,
       lockReason: !s1Done
-        ? `请先完成第 1 步：${g.accountMissingReason}`
+        ? t('pubHub.wiz.completeStep1', { reason: g.accountMissingReason })
         : !s2Done
-          ? `请先完成第 2 步：${g.mediaMissingReason}`
+          ? t('pubHub.wiz.completeStep2', { reason: g.mediaMissingReason })
           : g.copyMissingReason,
-      badge: s3Done ? (g.copyBadge || '已就绪') : s3Unlocked ? '待完善' : '待前置',
+      badge: s3Done ? (g.copyBadge || t('pubHub.wiz.ready')) : s3Unlocked ? t('pubHub.wiz.pendingEdit') : t('pubHub.wiz.pendingPrereq'),
     },
     {
       id: 'publish',
-      title: '配置选项并发布',
+      title: t('pubHub.wiz.step4Title'),
       desc: s4Done
-        ? '全部前置条件通过，可立即发布'
-        : g.scheduleMissingReason || '核对前置清单与发布选项后提交',
+        ? t('pubHub.wiz.step4DescDone')
+        : g.scheduleMissingReason || t('pubHub.wiz.step4DescPending'),
       done: s4Done,
       unlocked: s4Unlocked,
       lockReason: !s1Done
-        ? `请先完成第 1 步：${g.accountMissingReason}`
+        ? t('pubHub.wiz.completeStep1', { reason: g.accountMissingReason })
         : !s2Done
-          ? `请先完成第 2 步：${g.mediaMissingReason}`
+          ? t('pubHub.wiz.completeStep2', { reason: g.mediaMissingReason })
           : !s3Done
-            ? `请先完成第 3 步：${g.copyMissingReason}`
-            : g.scheduleMissingReason || '请检查发布选项',
-      badge: s4Done ? '可发布' : s4Unlocked ? '待确认' : '待前置',
+            ? t('pubHub.wiz.completeStep3', { reason: g.copyMissingReason })
+            : g.scheduleMissingReason || t('pubHub.wiz.checkOptions'),
+      badge: s4Done ? t('pubHub.wiz.canPublish') : s4Unlocked ? t('pubHub.wiz.pendingConfirm') : t('pubHub.wiz.pendingPrereq'),
     },
   ]
 }
 
-const STEP_STAGE_SUBTITLES: Record<PublishFlowStepId, string> = {
-  account: '确认本平台发布账号已绑定有效登录态，并选定本次发布形态（顺序模式下未绑定账号不可进入下一步）',
-  media: '从全平台统一素材库选用、本地上传或使用 Muse 一键生成所需视频/图片素材',
-  copy: '填写或 AI 生成标题、正文与话题标签，并通过广告法违禁词合规体检（高危风险词需清零才可发布）',
-  publish: '核对全部前置条件绿勾清单，配置可见性、定时与权限后正式提交发布',
+function getStepStageSubtitle(step: PublishFlowStepId): string {
+  if (step === 'account') return t('pubHub.wiz.subAccount')
+  if (step === 'media') return t('pubHub.wiz.subMedia')
+  if (step === 'copy') return t('pubHub.wiz.subCopy')
+  return t('pubHub.wiz.subPublish')
 }
 
 export function PublishFlowShell(props: {
   gate: PublishFlowGateInput
   activeStep: PublishFlowStepId
   onStepChange: (step: PublishFlowStepId) => void
+  /** 账号池尚在初始化加载时为 true，期间禁止强跳回第 1 步（防止刷新页面误弹回） */
+  accountsLoading?: boolean
   flowKey?: string
   topExtra?: ReactNode
   stageActions?: ReactNode
@@ -159,6 +164,7 @@ export function PublishFlowShell(props: {
     gate,
     activeStep,
     onStepChange,
+    accountsLoading = false,
     flowKey: explicitFlowKey,
     topExtra,
     stageActions,
@@ -167,22 +173,32 @@ export function PublishFlowShell(props: {
     children,
   } = props
 
+  const [lang] = useLang()
   const flowKey = explicitFlowKey || `publish:${preflightPayload?.platform || gate.platformName}`
-  const [flowMode, setFlowMode] = useStepFlowMode(flowKey, 'sequential')
+  const [flowPref, setFlowPref] = useStepFlowPref(flowKey, 'sequential')
+  const flowMode = flowPref.mode
+  const setFlowMode = useCallback(
+    (mode: StepFlowMode) => {
+      setFlowPref((prev) => (prev.mode === mode ? prev : { ...prev, mode }))
+    },
+    [setFlowPref],
+  )
 
-  const steps = useMemo(() => buildPublishFlowSteps(gate), [gate])
+  const steps = useMemo(() => buildPublishFlowSteps(gate), [gate, lang])
   const [preflightBusy, setPreflightBusy] = useState(false)
   const [preflightRes, setPreflightRes] = useState<PreflightResponse | null>(null)
 
   // 顺序模式下自动回退门禁：若用户在中途移除账号/素材/文案，不留在已锁定的后续步骤；
+  // 账号尚在加载时保留当前步骤（防止刷新页面时因短暂空账号误弹回第 1 步）；
   // 自定义模式下保留用户当前位置，允许自由编辑任意步骤并在顶部核对清单看到缺口。
   const activeDef = steps.find((s) => s.id === activeStep) ?? steps[0]
   const safeStep: PublishFlowStepId = useMemo(() => {
     if (flowMode === 'custom') return activeDef.id
+    if (accountsLoading) return activeDef.id
     if (activeDef && activeDef.unlocked !== false) return activeDef.id
     const firstPending = steps.find((s) => !s.done)
     return firstPending ? firstPending.id : 'account'
-  }, [activeDef, steps, flowMode])
+  }, [activeDef, steps, flowMode, accountsLoading])
 
   useEffect(() => {
     if (safeStep !== activeStep) {
@@ -195,8 +211,12 @@ export function PublishFlowShell(props: {
     if (safeStep !== 'publish') setPreflightRes(null)
   }, [safeStep])
 
-  const activeIdx = Math.max(0, steps.findIndex((s) => s.id === safeStep))
-  const curStep = steps[activeIdx]
+  // 按自定义顺序计算当前实际步骤序号，确保自定义编排后 StageBanner 与核对清单序号同步
+  const orderedSteps = useMemo(
+    () => applyCustomStepOrder(steps, flowPref, safeStep),
+    [steps, flowPref, safeStep],
+  )
+  const activeIdx = Math.max(0, orderedSteps.findIndex((s) => s.id === safeStep))
 
   const pendingHint =
     safeStep === 'account'
@@ -205,16 +225,16 @@ export function PublishFlowShell(props: {
         ? gate.mediaMissingReason
         : safeStep === 'copy'
           ? gate.copyMissingReason
-          : gate.scheduleMissingReason || '请核对发布选项'
+          : gate.scheduleMissingReason || t('pubHub.wiz.verifyOptions')
 
   const readyHint =
     safeStep === 'account'
-      ? `账号与「${gate.publishTypeLabel}」形态已就绪，点击进入第 2 步准备素材`
+      ? t('pubHub.wiz.readyStep1', { type: gate.publishTypeLabel })
       : safeStep === 'media'
-        ? '媒体素材已满足要求，点击进入第 3 步完善文案与合规'
+        ? t('pubHub.wiz.readyStep2')
         : safeStep === 'copy'
-          ? '标题、正文与合规校验已通过，点击进入第 4 步最终发布'
-          : '4 项前置条件全部绿灯，可正式提交发布'
+          ? t('pubHub.wiz.readyStep3')
+          : t('pubHub.wiz.readyStep4')
 
   const handleServerPreflight = async () => {
     if (!preflightPayload) return
@@ -223,27 +243,27 @@ export function PublishFlowShell(props: {
       const r = await api.post<PreflightResponse>('/api/publish/preflight', preflightPayload)
       setPreflightRes(r)
       if (r.can_publish) {
-        toast.success('服务端 4 步前置门禁全检通过，可以安全发布！')
+        toast.success(t('pubHub.wiz.serverPassToast'))
       } else {
         const blocker = r.steps.find((s) => !s.done)
         toast.warn(
-          blocker?.issues?.[0] || '存在未通过的前置校验项，请按提示完善',
-          { title: `第 ${blocker?.index || '?'} 步未通过` },
+          blocker?.issues?.[0] || t('pubHub.wiz.serverFailFallback'),
+          { title: t('pubHub.wiz.stepFailedTitle', { n: blocker?.index || '?' }) },
         )
       }
     } catch (e) {
-      toast.warn(e instanceof Error ? e.message : '服务端前置校验请求失败')
+      toast.warn(e instanceof Error ? e.message : t('pubHub.wiz.serverReqFailed'))
     } finally {
       setPreflightBusy(false)
     }
   }
 
-  const showChecklist = safeStep === 'publish' || flowMode === 'custom'
+  const isPublishStep = safeStep === 'publish'
 
   return (
-    <Stack gap={12}>
+    <Stack gap={10}>
       <StepWizardBar
-        title={`${gate.platformName}发布流程（支持顺序 / 自定义）`}
+        title={t('pubHub.wiz.barTitle', { platform: gate.platformName })}
         steps={steps}
         activeId={safeStep}
         onChange={onStepChange}
@@ -254,71 +274,81 @@ export function PublishFlowShell(props: {
         extra={topExtra}
       />
 
-      <StepStageBanner
-        stepNumber={activeIdx + 1}
-        title={curStep.title}
-        subtitle={STEP_STAGE_SUBTITLES[safeStep]}
-        actions={stageActions}
-      />
-
-      {/* 第 4 步或自定义模式顶部：4 项前置条件实时汇总核对条 + 服务端全检 */}
-      {showChecklist && (
-        <div
-          style={{
-            padding: '10px 14px',
-            borderRadius: 12,
-            background: 'var(--bg2)',
-            border: '1px solid var(--line)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 8,
-          }}
-        >
-          <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-            <strong style={{ fontSize: 13 }}>
-              ✅ 发布前置条件实时核对清单（点击任意项直达对应步骤）
-            </strong>
-            {preflightPayload && (
-              <Button size="sm" kind="ghost" busy={preflightBusy} onClick={() => void handleServerPreflight()}>
-                🔍 执行服务端前置全检
-              </Button>
-            )}
+      {/* 避免与上方 StepWizardBar 叠加 3 层重复步骤条：
+          - 第 1~3 步：极简单行阶段栏，将冗长步骤说明收敛进 [第 N 步 · 标题] 旁的醒目感叹号悬浮窗；
+          - 第 4 步（最终发布）：合二为一展示 4 项前置核对清单、感叹号说明与服务端全检入口。 */}
+      {isPublishStep ? (
+        <div className="wiz-checklist">
+          <div className="wiz-checklist-hd">
+            <div className="wiz-stage-inline-main">
+              <strong style={{ fontSize: 12.5 }}>
+                {t('pubHub.wiz.checklistTitle')}
+              </strong>
+              <HelpTipPopover
+                size="sm"
+                title={t('pubHub.wiz.stepHeading', { n: activeIdx + 1, title: activeDef.title })}
+                content={t('pubHub.wiz.publishHelp', { sub: getStepStageSubtitle('publish') })}
+              />
+            </div>
+            <div className="wiz-bar-actions">
+              {stageActions}
+              {preflightPayload && (
+                <Button size="sm" kind="ghost" busy={preflightBusy} onClick={() => void handleServerPreflight()}>
+                  {t('pubHub.wiz.runServerPreflight')}
+                </Button>
+              )}
+            </div>
           </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {steps.map((st, i) => (
+          <div className="wiz-checklist-pills">
+            {orderedSteps.map((st, i) => (
               <button
                 key={st.id}
                 type="button"
                 onClick={() => st.id !== safeStep && onStepChange(st.id)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '5px 10px',
-                  borderRadius: 999,
-                  border: '1px solid var(--line)',
-                  background: st.done ? 'rgba(16,185,129,0.1)' : 'rgba(245,158,11,0.1)',
-                  color: st.done ? '#059669' : '#d97706',
-                  fontSize: 12,
-                  fontWeight: 600,
-                  cursor: st.id !== safeStep ? 'pointer' : 'default',
-                }}
+                className={`wiz-checklist-pill${st.done ? ' is-done' : ''}${st.id === safeStep ? ' is-current' : ''}`}
               >
                 <span>{st.done ? '✓' : '⏳'}</span>
-                <span>第{i + 1}步 {st.title}</span>
+                <span>{t('pubHub.wiz.stepItem', { n: i + 1, title: st.title })}</span>
                 {st.badge && <Badge tone={st.done ? 'ok' : 'warn'}>{st.badge}</Badge>}
               </button>
             ))}
           </div>
           {preflightRes && (
-            <div style={{ fontSize: 12, color: preflightRes.can_publish ? '#059669' : '#dc2626' }}>
+            <div style={{ fontSize: 12, color: preflightRes.can_publish ? 'var(--ok)' : 'var(--bad)' }}>
               {preflightRes.can_publish
-                ? '✓ 服务端全量校验通过：账号归属、租户素材文件、标题字数、违禁词与定时窗口均合法。'
-                : `⚠️ 服务端校验拦截：${
-                    preflightRes.steps.find((s) => !s.done)?.issues?.join('；') || '请返回对应步骤修正'
-                  }`}
+                ? t('pubHub.wiz.serverPassDetail')
+                : t('pubHub.wiz.serverBlocked', { msg: preflightRes.steps.find((s) => !s.done)?.issues?.join('; ') || t('pubHub.wiz.returnToFix') })}
             </div>
           )}
+        </div>
+      ) : (
+        <div className="wiz-stage-banner is-inline">
+          <div className="wiz-stage-inline-main">
+            <span className="wiz-stage-pill">{t('pubHub.wiz.stepHeading', { n: activeIdx + 1, title: activeDef.title })}</span>
+            <HelpTipPopover
+              size="sm"
+              title={t('pubHub.wiz.stepHeading', { n: activeIdx + 1, title: activeDef.title })}
+              content={getStepStageSubtitle(safeStep)}
+            />
+          </div>
+          {(stageActions || (flowMode === 'custom' && preflightPayload)) && (
+            <div className="wiz-bar-actions">
+              {stageActions}
+              {flowMode === 'custom' && preflightPayload && (
+                <Button size="sm" kind="ghost" busy={preflightBusy} onClick={() => void handleServerPreflight()}>
+                  {t('pubHub.wiz.serverPreflightShort')}
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!isPublishStep && flowMode === 'custom' && preflightRes && (
+        <div style={{ fontSize: 12, color: preflightRes.can_publish ? 'var(--ok)' : 'var(--bad)', paddingInline: 4 }}>
+          {preflightRes.can_publish
+            ? t('pubHub.wiz.serverPassDetail')
+            : t('pubHub.wiz.serverBlocked', { msg: preflightRes.steps.find((s) => !s.done)?.issues?.join('; ') || t('pubHub.wiz.returnToFix') })}
         </div>
       )}
 

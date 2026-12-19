@@ -22,6 +22,7 @@ import uuid
 from dataclasses import dataclass, field, asdict
 from typing import Any, Dict, List, Optional
 
+from . import netguard
 from .cryptobox import SecretBox, SecretBoxError, get_box
 from .fingerprint import random_fingerprint, validate_custom
 
@@ -50,6 +51,58 @@ REQUIRED_SIGN = ("uifid", "webid")
 # 避免 CRUD 与文件落盘交错导致内存与磁盘状态分叉。
 _STORE_LOCK = threading.RLock()
 
+_ALLOWED_PROXY_SCHEMES = frozenset({"http", "https", "socks5", "socks5h"})
+
+
+def validate_proxy_url(proxy_url: Optional[str]) -> Optional[str]:
+    """校验账号代理 URL 协议与目标地址，防范 SSRF（默认拦截内网/回环/链路本地/云元数据 IP）。
+
+    空值或空白串返回 ``None``；显式配置了非法协议或内网目标时抛出 ``ValueError``。
+    仅当环境变量 ``DY_ALLOW_PRIVATE_PROXY=1`` 时放行私网/回环代理（适用于本机透明代理部署）。
+    """
+    import urllib.parse
+
+    raw = (proxy_url or "").strip()
+    if not raw:
+        return None
+    if any(ch.isspace() or ord(ch) < 32 for ch in raw):
+        raise ValueError("代理地址不能包含空白或控制字符")
+
+    parsed = urllib.parse.urlsplit(raw)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in _ALLOWED_PROXY_SCHEMES:
+        raise ValueError("代理地址仅支持 http:// / https:// / socks5:// / socks5h:// 协议")
+
+    host = (parsed.hostname or "").strip()
+    if not host:
+        raise ValueError("代理地址缺少主机名")
+
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("代理地址端口无效") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError("代理地址端口超出范围 (1-65535)")
+
+    if os.environ.get("DY_ALLOW_PRIVATE_PROXY") == "1":
+        return raw
+
+    lit = netguard.literal_ip_ok(host)
+    if lit is not None:
+        ok, why = lit
+        if not ok:
+            raise ValueError(f"代理地址被安全策略拦截（禁止内网/回环/元数据地址）: {why}")
+        return raw
+
+    low_host = host.lower().rstrip(".")
+    if low_host == "localhost" or low_host.endswith((".local", ".internal", ".localhost")):
+        raise ValueError(f"代理地址被安全策略拦截（禁止本机/内网域名）: {host}")
+
+    ok, why = netguard.resolved_ips_ok(host)
+    if not ok:
+        raise ValueError(f"代理地址安全校验失败: {why}")
+    return raw
+
 
 @dataclass
 class Account:
@@ -77,13 +130,14 @@ class Account:
 
     # ---------- 全局网络代理与沙箱隔离舱 ----------
     def get_proxy_url(self) -> Optional[str]:
-        """返回标准化代理 URL (去除首尾空格)，未设置或为空则返回 None。"""
+        """返回标准化且通过 SSRF 校验的代理 URL；未设置或校验不通过则返回 None。"""
         p = (getattr(self, "proxy_url", None) or "").strip()
         if not p:
             return None
-        if not (p.startswith("http://") or p.startswith("https://") or p.startswith("socks5://") or p.startswith("socks5h://")):
+        try:
+            return validate_proxy_url(p)
+        except ValueError:
             return None
-        return p
 
     def get_urllib_opener(self):
         """生成与该账号代理严格绑定的 urllib OpenerDirector。"""
@@ -585,6 +639,7 @@ class AccountStore:
             security_material: Optional[Dict[str, str]] = None,
             platform: str = "douyin") -> Account:
         with _STORE_LOCK:
+            clean_proxy = validate_proxy_url(proxy_url)
             plat = str(platform or "douyin").strip().lower() or "douyin"
             aid = account_id or uuid.uuid4().hex[:12]
             previous = self._accounts.get(aid)
@@ -607,7 +662,7 @@ class AccountStore:
                         sign_material=sm,
                         note=note,
                         owner_id=owner_id or "admin",
-                        proxy_url=proxy_url,
+                        proxy_url=clean_proxy,
                         role_tags=role_tags or [],
                         group_name=group_name or "默认矩阵分组",
                         daily_quota=daily_quota or {"dm": 30, "comment": 20},
@@ -632,8 +687,15 @@ class AccountStore:
     def update(self, account_id: str, **kw) -> Account:
         with _STORE_LOCK:
             a = self.get(account_id)
+            has_proxy_kw = "proxy_url" in kw
+            validated_proxy: Optional[str] = None
+            if has_proxy_kw:
+                raw_proxy = kw["proxy_url"]
+                validated_proxy = validate_proxy_url(
+                    str(raw_proxy) if raw_proxy is not None else None
+                )
             snapshot = (a.label, dict(a.cookies), dict(a.sign_material),
-                        a.note, a.last_used, bool(a.enabled))
+                        a.note, a.last_used, bool(a.enabled), a.proxy_url)
             cookies = kw.get("cookies")
             uid = kw.get("uid")
             old_uid = a.sign_material.get("uid")
@@ -692,8 +754,7 @@ class AccountStore:
                 if k in kw:
                     val = kw[k]
                     if k == "proxy_url":
-                        val = (str(val).strip() if val is not None else "") or None
-                        setattr(a, k, val)
+                        setattr(a, k, validated_proxy)
                     elif val is not None:
                         setattr(a, k, val)
             if "enabled" in kw and kw["enabled"] is not None:
@@ -702,7 +763,7 @@ class AccountStore:
                 self._save()
             except Exception:
                 (a.label, a.cookies, a.sign_material, a.note,
-                 a.last_used, a.enabled) = snapshot
+                 a.last_used, a.enabled, a.proxy_url) = snapshot
                 raise
             if cookies:
                 try:

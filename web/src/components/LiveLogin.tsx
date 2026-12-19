@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, useAction } from '../api'
 import { Badge, Button, Card, ErrorBox, Field, Input, Mono, Toggle } from './ui'
-import { t } from '../i18n'
+import { t, useLang } from '../i18n'
 
 /**
  * 交互式登录卡片 —— 撞风控 (error_code=2046 / 4031) 时的兜底通道。
@@ -52,14 +52,17 @@ interface LiveSnapshot {
   label?: string
 }
 
-const STATUS_TEXT: Record<string, string> = {
-  starting: '启动中',
-  waiting: '等待登录',
-  verify: '等待完成风控验证',
-  confirmed: '登录成功',
-  expired: '已超时',
-  error: '出错',
-  unknown: '未知',
+function getStatusText(status: string): string {
+  switch (status) {
+    case 'starting': return t('liveStd.k0048')
+    case 'waiting': return t('liveStd.k0047')
+    case 'verify': return t('liveStd.k0046')
+    case 'confirmed': return t('liveStd.k0045')
+    case 'expired': return t('liveStd.k0044')
+    case 'error': return t('liveStd.k0043')
+    case 'unknown': return t('liveStd.k0042')
+    default: return status
+  }
 }
 
 const STATUS_TONE: Record<string, 'ok' | 'warn' | 'bad' | 'neutral'> = {
@@ -73,6 +76,7 @@ const STATUS_TONE: Record<string, 'ok' | 'warn' | 'bad' | 'neutral'> = {
 }
 
 export default function LiveLogin(props: { onImported?: () => void }) {
+  useLang()
   const [key, setKey] = useState('')
   const [snap, setSnap] = useState<LiveSnapshot | null>(null)
   const [timeout, setTimeoutSec] = useState(300)
@@ -138,7 +142,7 @@ export default function LiveLogin(props: { onImported?: () => void }) {
   return (
     <Card
       title={t('live.login.title')}
-      subtitle="POST /api/auth/live/start · 打开官方登录页，短信/滑块由官方 UI 处理"
+      subtitle={t('liveStd.k0041')}
       actions={
         <>
           {busy ? (
@@ -150,7 +154,7 @@ export default function LiveLogin(props: { onImported?: () => void }) {
                 reset()
               }}
             >
-              停止
+              {t('liveStd.k0017')}
             </Button>
           ) : null}
           <Button
@@ -225,7 +229,7 @@ export default function LiveLogin(props: { onImported?: () => void }) {
         <div style={{ marginTop: 12 }}>
           <div className="row" style={{ gap: 8, marginBottom: 8 }}>
             <Badge tone={STATUS_TONE[snap.status] ?? 'neutral'}>
-              {STATUS_TEXT[snap.status] ?? snap.status}
+              {getStatusText(snap.status)}
             </Badge>
             {snap.browser ? <Badge tone="neutral">{snap.browser}</Badge> : null}
             {snap.saw_verify ? (
@@ -271,14 +275,14 @@ export default function LiveLogin(props: { onImported?: () => void }) {
           {finished || snap.status === 'error' ? (
             <div className="row" style={{ gap: 8, marginTop: 10 }}>
               <Button size="sm" kind="ghost" onClick={reset}>
-                关闭
+                {t('liveStd.k0040')}
               </Button>
             </div>
           ) : null}
         </div>
       ) : busy ? (
         <div className="muted hint" style={{ marginTop: 10 }}>
-          正在启动浏览器…
+          {t('liveStd.k0039')}
         </div>
       ) : null}
     </Card>

@@ -22,9 +22,9 @@ export default defineConfig({
             if (id.includes('react') || id.includes('react-dom') || id.includes('react-router-dom')) {
               return 'vendor-react'
             }
-            if (id.includes('hls.js') || id.includes('mpegts.js')) {
-              return 'vendor-media'
-            }
+            // The players import only the decoder for the selected stream format.
+            if (id.includes('hls.js')) return 'vendor-hls'
+            if (id.includes('mpegts.js')) return 'vendor-mpegts'
             if (id.includes('marked') || id.includes('dompurify')) {
               return 'vendor-markdown'
             }

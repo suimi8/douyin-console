@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from .. import accounts as acc_mod
 from .. import events as events_mod
 from .. import media_library as ml_mod
+from .. import publish_guard as pg_mod
 from .. import store as store_mod
 from .. import user_auth
 from ..platforms import douyin_publish as dy_pub
@@ -138,6 +139,7 @@ class DouyinPublishSubmitRequest(BaseModel):
     is_original: bool = False
     allow_comment: bool = True
     allow_save: bool = True
+    force: bool = False
 
 
 class DouyinDraftUpsertRequest(BaseModel):
@@ -355,39 +357,65 @@ async def douyin_publish_submit(
     if not (body.title.strip() or body.content.strip()):
         raise HTTPException(status_code=400, detail="前置条件未就绪（第 3 步）：作品标题或正文不能同时为空")
 
-    _check_user_quota(actor_user, is_admin, cost=1)
+    payload_hash = pg_mod.compute_payload_hash(
+        "douyin",
+        acct.account_id,
+        ptype,
+        body.title.strip(),
+        body.content.strip(),
+        clean_ids,
+        sched_norm,
+    )
+    guard = pg_mod.acquire_publish_guard(
+        owner_id,
+        "douyin",
+        acct.account_id,
+        payload_hash,
+        force=bool(body.force),
+    )
+    if not guard.get("ok"):
+        raise HTTPException(
+            status_code=409,
+            detail=str(guard.get("detail") or "相同内容正在发布或近期已发布，已拦截重复提交"),
+        )
 
     is_daily_flag = bool(body.is_daily or ptype == "daily")
     clean_tags = [str(t).strip().lstrip("#") for t in body.tags if str(t).strip()][:10]
-
+    guard_status = "failed"
     try:
-        res = await dy_pub.publish_to_douyin_creator(
-            cookies=dict(getattr(acct, "cookies", None) or {}),
-            publish_type=ptype,
-            title=body.title.strip(),
-            content=body.content.strip(),
-            tags=clean_tags,
-            file_paths=resolved_paths,
-            cover_path=cover_path,
-            visibility=body.visibility,
-            is_daily=is_daily_flag,
-            schedule_at=sched_norm,
-            location=body.location.strip(),
-            is_original=bool(body.is_original),
-            allow_comment=bool(body.allow_comment),
-            allow_save=bool(body.allow_save),
-            proxy_url=acct.get_proxy_url() if hasattr(acct, "get_proxy_url") else None,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc:
-        res = {
-            "ok": False,
-            "need_verify": False,
-            "aweme_id": "",
-            "share_link": "",
-            "detail": f"发布引擎执行异常：{type(exc).__name__}: {exc}",
-        }
+        _check_user_quota(actor_user, is_admin, cost=1)
+        try:
+            res = await dy_pub.publish_to_douyin_creator(
+                cookies=dict(getattr(acct, "cookies", None) or {}),
+                publish_type=ptype,
+                title=body.title.strip(),
+                content=body.content.strip(),
+                tags=clean_tags,
+                file_paths=resolved_paths,
+                cover_path=cover_path,
+                visibility=body.visibility,
+                is_daily=is_daily_flag,
+                schedule_at=sched_norm,
+                location=body.location.strip(),
+                is_original=bool(body.is_original),
+                allow_comment=bool(body.allow_comment),
+                allow_save=bool(body.allow_save),
+                proxy_url=acct.get_proxy_url() if hasattr(acct, "get_proxy_url") else None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            res = {
+                "ok": False,
+                "need_verify": False,
+                "aweme_id": "",
+                "share_link": "",
+                "detail": f"发布引擎执行异常：{type(exc).__name__}: {exc}",
+            }
+        if res.get("ok"):
+            guard_status = "published"
+    finally:
+        pg_mod.release_publish_guard(guard["lock_key"], status=guard_status)
 
     rec = await store_mod.get_store().douyin_publish_history_add(
         owner_id,

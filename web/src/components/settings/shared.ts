@@ -80,6 +80,7 @@ export const FIELD_HINTS: Record<string, string> = {
   'retention.rollup_interval_s': '将近期原始采样汇总落库为聚合统计指标的执行周期（秒，默认 60）。调小图表刷新更即时，调大降低磁盘写入。',
   // ai AI 分析 (40)
   'ai.enabled': 'AI 分析引擎后台总开关。关闭后定时分析、自动复盘报告等 AI 任务将暂停执行（不影响模型配置管理）。',
+  'ai.ai_proxy_hub_enabled': 'AI 反代网关中心服务总开关。关闭后统一聚合出口与 Claude/Mistral/DeepSeek 各反代通道的接口将对所有用户（含管理员）返回 403，Sidecar 不再被自动拉起；不影响在「大模型底座」中配置的自定义网关与官方 API 直连。',
   'ai.max_output_tokens': '单次调用大模型允许生成的最大输出 token 数（默认 2048，范围 64~200000）。调大可生成更长报告，费用与耗时同步上升。',
   'ai.temperature': '大模型采样随机性温度（默认 0.3，范围 0.0~2.0）。越低回答越严谨稳定（适合数据分析），越高更有创意（适合文案）。',
   'ai.budget_per_hour_calls': '每小时允许发起的 LLM 调用次数硬上限，超额自动拦截防止失控扣费；设为 0 表示不限制。',
@@ -151,6 +152,8 @@ export const FIELD_HINTS: Record<string, string> = {
   'plugins.sandbox_enabled': '是否启用插件子进程隔离沙箱（对声明 isolation=subprocess 的插件独立拉起子进程运行，防崩溃影响主进程）。',
   'plugins.sandbox_timeout_s': '子进程沙箱内单次插件调用或钩子的硬超时时间（秒，默认 30，范围 5~600），超时将强杀子进程。',
   'plugins.sandbox_mem_mb': '插件子进程内存上限建议值（MB，默认 256，范围 64~4096；Windows 下仅用于健康审计提示，不做硬杀）。',
+  'plugins.fs_sandbox_enabled': '是否对已安装的第三方插件强制启用文件系统/进程沙箱：插件导入期的文件操作被限制在插件专属目录内，凭据文件与越界路径直接拒绝，子进程一律禁止（白名单与官方市场插件豁免）。',
+  'plugins.fs_sandbox_whitelist': '豁免文件系统沙箱的插件 id 列表（内置或受信插件）；仅建议加入通过审查的官方市场插件。',
   'plugins.enabled': '插件框架全局总开关；关闭后启动时不加载任何插件，所有已安装的插件扩展页与后台任务均不运行。',
   'plugins.auto_start': '主服务启动时是否自动恢复上次已启用的插件；关闭后每次重启均需手动逐个启用插件。',
   'plugins.event_buffer': '插件事件总线内存中保留的最近事件环形缓冲条数（默认 500，范围 50~20000），供诊断排查回溯。',
@@ -274,6 +277,7 @@ export const FIELD_HINTS_EN: Record<string, string> = {
   'retention.rollup_interval_s': 'Interval in seconds for rolling recent raw samples into aggregate tables (default 60). Lower updates trend charts sooner.',
   // ai (40)
   'ai.enabled': 'Master switch for background AI analysis tasks and automated reports (does not prevent managing LLM providers/keys).',
+  'ai.ai_proxy_hub_enabled': 'Master switch for the AI reverse-proxy gateway hub. When off, the unified outlet and all Claude/Mistral/DeepSeek proxy channels return 403 for every user (admin included) and sidecars are no longer auto-started; custom gateways and official API providers configured in the LLM console are unaffected.',
   'ai.max_output_tokens': 'Maximum output tokens generated per LLM call (default 2048, range 64-200000). Higher allows longer reports at higher latency/cost.',
   'ai.temperature': 'Sampling randomness for LLM responses (default 0.3, range 0.0-2.0). Lower is deterministic/factual; higher is more creative.',
   'ai.budget_per_hour_calls': 'Hard hourly cap on total LLM API calls to prevent runaway bills; set to 0 for unlimited.',
@@ -345,6 +349,8 @@ export const FIELD_HINTS_EN: Record<string, string> = {
   'plugins.sandbox_enabled': 'Run plugins declaring isolation=subprocess inside isolated child processes with watchdog timeouts to protect the main host.',
   'plugins.sandbox_timeout_s': 'Hard timeout in seconds for a single sandboxed plugin call/hook (default 30, range 5-600) before terminating the child process.',
   'plugins.sandbox_mem_mb': 'Advisory memory limit in MB for plugin subprocesses (default 256, range 64-4096; advisory-only for health/audit on Windows).',
+  'plugins.fs_sandbox_enabled': 'Force a filesystem/process sandbox for installed third-party plugins: during plugin import, file operations are confined to the plugin directory, credential and out-of-bounds paths are denied, and subprocesses are blocked (whitelisted and official marketplace plugins exempt).',
+  'plugins.fs_sandbox_whitelist': 'Plugin ids exempt from the filesystem sandbox (built-in or trusted); keep limited to reviewed official marketplace plugins.',
   'plugins.enabled': 'Master switch for the entire plugin framework; disabling stops loading all plugins and extensions on startup.',
   'plugins.auto_start': 'Automatically re-enable previously active plugins on host startup; turn off to enable plugins manually after restart.',
   'plugins.event_buffer': 'In-memory ring buffer capacity for recent plugin bus events (default 500, range 50-20000) used for diagnostics.',
@@ -468,6 +474,7 @@ export const FIELD_LABELS: Record<string, string> = {
   'retention.rollup_interval_s': '聚合落库间隔 (秒)',
   // ai
   'ai.enabled': '启用 AI 分析',
+  'ai.ai_proxy_hub_enabled': '启用反代网关中心服务',
   'ai.max_output_tokens': '单次最大输出 tokens',
   'ai.temperature': '温度 (随机性)',
   'ai.budget_per_hour_calls': '每小时调用预算',
@@ -541,11 +548,15 @@ export const FIELD_LABELS: Record<string, string> = {
   'plugins.sandbox_enabled': '启用子进程沙箱',
   'plugins.sandbox_timeout_s': '沙箱超时 (秒)',
   'plugins.sandbox_mem_mb': '沙箱内存上限 (MB)',
+  'plugins.fs_sandbox_enabled': '第三方插件文件沙箱',
+  'plugins.fs_sandbox_whitelist': '沙箱豁免插件',
   'plugins.enabled': '启用插件系统',
   'plugins.auto_start': '随宿主自启',
   'plugins.event_buffer': '事件缓冲条数',
   'plugins.record_unwatched_events': '记录未被订阅的事件',
   'plugins.audit_denied': '审计被拒绝的调用',
+  'plugins.audit_unclassified_isolation': '审计未声明插件隔离',
+  'plugins.enforce_isolation': '插件隔离强制模式',
   'plugins.hook_timeout_s': 'hook 超时 (秒)',
   'plugins.restart_backoff_base': '插件重启退避基数 (秒)',
   'plugins.restart_backoff_max': '插件重启退避上限 (秒)',
@@ -555,6 +566,7 @@ export const FIELD_LABELS: Record<string, string> = {
   'security.allow_order': '下单开关 (需与 allow_write 同开)',
   'security.audit_all_events': '全量审计',
   'security.redact_secrets_in_logs': '日志脱敏密钥',
+  'security.zero_trust_mode': '零信任未分类接口模式',
   // alerts
   'alerts.enabled': '启用告警',
   'alerts.scan_on_cycle': '每轮顺手扫描',
@@ -605,6 +617,7 @@ export const FIELD_LABELS: Record<string, string> = {
   'guest.ip_daily_limit': '单 IP 每日最大试用次数',
   'guest.fp_daily_limit': '单设备指纹每日最大试用次数',
   'guest.anti_abuse_level': '综合防刷级别',
+  'guest.allow_admin_account_fallback': '允许游客回退使用管理员探针账号',
 }
 
 /** 任务 14: 中文标签的英文版 (同一批 key, 英文模式 UI 用)。 */
@@ -663,6 +676,7 @@ export const FIELD_LABELS_EN: Record<string, string> = {
   'retention.rollup_interval_s': 'Rollup interval (s)',
   // ai
   'ai.enabled': 'Enable AI analysis',
+  'ai.ai_proxy_hub_enabled': 'Enable AI proxy gateway hub',
   'ai.max_output_tokens': 'Max output tokens per call',
   'ai.temperature': 'Temperature',
   'ai.budget_per_hour_calls': 'Hourly call budget',
@@ -736,11 +750,15 @@ export const FIELD_LABELS_EN: Record<string, string> = {
   'plugins.sandbox_enabled': 'Enable subprocess sandbox',
   'plugins.sandbox_timeout_s': 'Sandbox timeout (s)',
   'plugins.sandbox_mem_mb': 'Sandbox memory cap (MB)',
+  'plugins.fs_sandbox_enabled': 'Third-party plugin FS sandbox',
+  'plugins.fs_sandbox_whitelist': 'FS sandbox exemptions',
   'plugins.enabled': 'Enable plugin system',
   'plugins.auto_start': 'Auto start with host',
   'plugins.event_buffer': 'Event buffer size',
   'plugins.record_unwatched_events': 'Record unsubscribed events',
   'plugins.audit_denied': 'Audit denied calls',
+  'plugins.audit_unclassified_isolation': 'Audit plugins without isolation declaration',
+  'plugins.enforce_isolation': 'Plugin isolation enforcement mode',
   'plugins.hook_timeout_s': 'Hook timeout (s)',
   'plugins.restart_backoff_base': 'Plugin restart backoff base (s)',
   'plugins.restart_backoff_max': 'Plugin restart backoff cap (s)',
@@ -750,6 +768,7 @@ export const FIELD_LABELS_EN: Record<string, string> = {
   'security.allow_order': 'Ordering switch (needs allow_write too)',
   'security.audit_all_events': 'Audit all events',
   'security.redact_secrets_in_logs': 'Redact secrets in logs',
+  'security.zero_trust_mode': 'Unclassified endpoint mode',
   // alerts
   'alerts.enabled': 'Enable alerts',
   'alerts.scan_on_cycle': 'Scan on every cycle',
@@ -800,6 +819,7 @@ export const FIELD_LABELS_EN: Record<string, string> = {
   'guest.ip_daily_limit': 'Daily Max Parses per IP',
   'guest.fp_daily_limit': 'Daily Max Parses per Device Fingerprint',
   'guest.anti_abuse_level': 'Anti-Abuse Strictness Level',
+  'guest.allow_admin_account_fallback': 'Allow guest fallback to admin probe account',
 }
 
 /** 任务 14: 按语言取字段标签; panel 只下发 key, 前端负责显示名。 */

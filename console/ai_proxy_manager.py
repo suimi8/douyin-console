@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import csv
+import io
 import json
 import logging
 import os
@@ -42,6 +44,228 @@ _PLUGINS_ROOT = _REPO_ROOT / "console" / "plugins"
 _DEFAULT_DATA_ROOT = _REPO_ROOT / "console" / "data" / "plugins"
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# Windows Job Object: 保证主进程崩溃 / 被 SIGKILL / 任务管理器结束时，所有受管 Sidecar
+# （含 Node 反代与 Muse Chromium 子进程树）由内核自动清理，彻底杜绝孤儿进程与端口漂移。
+_WIN_JOB_LOCK = threading.Lock()
+_WIN_JOB_HANDLE: Optional[int] = None
+_WIN_JOB_INIT_DONE = False
+_WIN_KERNEL32: Any = None
+
+
+def _ensure_windows_job() -> Optional[int]:
+    global _WIN_JOB_HANDLE, _WIN_JOB_INIT_DONE, _WIN_KERNEL32
+    if os.name != "nt":
+        return None
+    if _WIN_JOB_INIT_DONE:
+        return _WIN_JOB_HANDLE
+    with _WIN_JOB_LOCK:
+        if _WIN_JOB_INIT_DONE:
+            return _WIN_JOB_HANDLE
+        _WIN_JOB_INIT_DONE = True
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD),
+                ]
+
+            class _IO_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ("ReadOperationCount", ctypes.c_uint64),
+                    ("WriteOperationCount", ctypes.c_uint64),
+                    ("OtherOperationCount", ctypes.c_uint64),
+                    ("ReadTransferCount", ctypes.c_uint64),
+                    ("WriteTransferCount", ctypes.c_uint64),
+                    ("OtherTransferCount", ctypes.c_uint64),
+                ]
+
+            class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                    ("IoInfo", _IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+            k32.CreateJobObjectW.restype = wintypes.HANDLE
+            k32.SetInformationJobObject.argtypes = [
+                wintypes.HANDLE,
+                ctypes.c_int,
+                ctypes.c_void_p,
+                wintypes.DWORD,
+            ]
+            k32.SetInformationJobObject.restype = wintypes.BOOL
+            k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+            k32.AssignProcessToJobObject.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+
+            job = k32.CreateJobObjectW(None, None)
+            if not job:
+                return None
+            info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            # JobObjectExtendedLimitInformation = 9, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+            info.BasicLimitInformation.LimitFlags = 0x2000
+            if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                k32.CloseHandle(job)
+                return None
+            _WIN_KERNEL32 = k32
+            _WIN_JOB_HANDLE = int(job)
+        except Exception as exc:
+            _log.debug("[sidecar-job] init Windows Job Object skipped: %s", exc)
+            _WIN_JOB_HANDLE = None
+        return _WIN_JOB_HANDLE
+
+
+def _assign_proc_to_windows_job(proc: subprocess.Popen) -> None:
+    if os.name != "nt":
+        return
+    job = _ensure_windows_job()
+    if not job or _WIN_KERNEL32 is None:
+        return
+    try:
+        handle = getattr(proc, "_handle", None)
+        if handle:
+            _WIN_KERNEL32.AssignProcessToJobObject(job, int(handle))
+    except Exception as exc:
+        _log.debug("[sidecar-job] AssignProcessToJobObject ignored (pid=%s): %s", proc.pid, exc)
+
+
+def _kill_pid_tree(pid: int) -> None:
+    if pid <= 1 or pid == os.getpid():
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=_CREATE_NO_WINDOW,
+                timeout=8,
+                check=False,
+            )
+        else:
+            try:
+                pgid = os.getpgid(pid)
+            except ProcessLookupError:
+                return
+            try:
+                os.killpg(pgid, signal.SIGTERM)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    return
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return
+                except PermissionError:
+                    break
+                time.sleep(0.1)
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except OSError:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+    except Exception:
+        pass
+
+
+def _pid_matches_sidecar(pid: int, cmd_hint: str = "") -> bool:
+    """确认 PID 仍存活且其可执行名/命令行属于受管 Sidecar（node / python），防止误杀复用 PID。"""
+    if pid <= 1 or pid == os.getpid():
+        return False
+    hint = (cmd_hint or "").strip().lower()
+    hint_stem = Path(hint).stem if hint else ""
+    expected_tokens = {"node", "python", "python3"}
+    if hint_stem and len(hint_stem) >= 3:
+        expected_tokens.add(hint_stem)
+
+    if os.name == "nt":
+        try:
+            r = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=_CREATE_NO_WINDOW,
+                timeout=5,
+                check=False,
+            )
+            out = (r.stdout or "").strip()
+            if not out or out.startswith("INFO:"):
+                return False
+            for row in csv.reader(io.StringIO(out)):
+                if len(row) >= 2 and row[1].strip() == str(pid):
+                    image = row[0].strip().lower()
+                    return any(tok in image for tok in expected_tokens)
+            return False
+        except Exception:
+            return False
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return False
+    except OSError:
+        return False
+
+    proc_cmdline = Path(f"/proc/{pid}/cmdline")
+    if proc_cmdline.is_file():
+        try:
+            raw = proc_cmdline.read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="replace").lower()
+            return any(tok in raw for tok in expected_tokens)
+        except Exception:
+            pass
+    try:
+        r = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "comm=,args="],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            check=False,
+        )
+        line = (r.stdout or "").strip().lower()
+        return bool(line) and any(tok in line for tok in expected_tokens)
+    except Exception:
+        return False
+
+
+def _new_sidecar_http_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        trust_env=False,
+        limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
+        timeout=httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0),
+    )
 
 
 def _find_node_bin() -> str:
@@ -307,9 +531,9 @@ def _kill_process_tree(proc: Optional[subprocess.Popen]) -> None:
 
 
 class _ManagedProc:
-    """带线程安全日志环形缓冲的单个受管子进程句柄。"""
+    """带线程安全日志环形缓冲、PID 落盘防孤儿与 Windows Job Object 托管的单个受管子进程句柄。"""
 
-    def __init__(self, name: str, max_logs: int = 240) -> None:
+    def __init__(self, name: str, max_logs: int = 240, *, pid_dir: Optional[Path] = None) -> None:
         self.name = name
         self.proc: Optional[subprocess.Popen] = None
         self.started_at: Optional[float] = None
@@ -318,6 +542,59 @@ class _ManagedProc:
         self._logs: Deque[str] = collections.deque(maxlen=max_logs)
         self._log_lock = threading.Lock()
         self._reader_thread: Optional[threading.Thread] = None
+        self._pid_dir: Path = (pid_dir if pid_dir is not None else _DEFAULT_DATA_ROOT).resolve()
+
+    @property
+    def pid_file(self) -> Path:
+        return self._pid_dir / f"{self.name}.pid"
+
+    def _write_pid_file(self, pid: int, cmd: List[str]) -> None:
+        try:
+            self._pid_dir.mkdir(parents=True, exist_ok=True)
+            cmd_hint = Path(cmd[0]).name if cmd else self.name
+            payload = {
+                "pid": int(pid),
+                "cmd_hint": cmd_hint,
+                "created_at": float(self.started_at or time.time()),
+            }
+            pf = self.pid_file
+            tmp = pf.with_suffix(".pid.tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(str(tmp), str(pf))
+        except Exception as exc:
+            _log.debug("[sidecar-pid] write %s failed: %s", self.name, exc)
+
+    def _remove_pid_file(self) -> None:
+        try:
+            pf = self.pid_file
+            if pf.is_file():
+                pf.unlink()
+        except OSError:
+            pass
+
+    def cleanup_stale_pid(self) -> bool:
+        """检查残留 PID 文件：若旧 Sidecar 仍存活则整树清理，避免端口漂移或 Chromium Profile 锁死。"""
+        pf = self.pid_file
+        if not pf.is_file():
+            return False
+        killed = False
+        try:
+            raw = json.loads(pf.read_text(encoding="utf-8"))
+            pid = int(raw.get("pid") or 0) if isinstance(raw, dict) else 0
+            cmd_hint = str(raw.get("cmd_hint") or "") if isinstance(raw, dict) else ""
+            if pid > 1 and pid != os.getpid() and (self.proc is None or self.proc.pid != pid):
+                if _pid_matches_sidecar(pid, cmd_hint):
+                    _log.warning(
+                        "[sidecar-pid] 检测到残留孤儿进程 %s (pid=%d, cmd=%s)，正在整树清理",
+                        self.name, pid, cmd_hint,
+                    )
+                    _kill_pid_tree(pid)
+                    killed = True
+        except Exception as exc:
+            _log.debug("[sidecar-pid] cleanup_stale_pid(%s) ignored: %s", self.name, exc)
+        finally:
+            self._remove_pid_file()
+        return killed
 
     def is_running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -342,6 +619,7 @@ class _ManagedProc:
 
     def spawn(self, cmd: List[str], cwd: Path, env: Dict[str, str]) -> None:
         self.stop()
+        self.cleanup_stale_pid()
         self.last_error = ""
         self.last_exit_code = None
         kwargs: Dict[str, Any] = {
@@ -360,8 +638,10 @@ class _ManagedProc:
         else:
             kwargs["start_new_session"] = True
         proc = subprocess.Popen(cmd, **kwargs)
+        _assign_proc_to_windows_job(proc)
         self.proc = proc
         self.started_at = time.time()
+        self._write_pid_file(proc.pid, cmd)
 
         def _pump() -> None:
             stream = proc.stdout
@@ -405,6 +685,7 @@ class _ManagedProc:
                 proc.stdout.close()
             except Exception:
                 pass
+        self._remove_pid_file()
 
 
 async def _wait_http_ready(
@@ -450,8 +731,23 @@ class ClaudeSidecar:
         self.port = int(port)
         self.data_dir = (data_dir or (_DEFAULT_DATA_ROOT / self.plugin_id)).resolve()
         self._runtime_override = runtime_dir.resolve() if runtime_dir else None
-        self._proc = _ManagedProc("claude")
+        self._proc = _ManagedProc("claude", pid_dir=None if data_dir is None else self.data_dir)
         self._lock = asyncio.Lock()
+        self._http_client: Optional[httpx.AsyncClient] = None
+
+    def _get_http_client(self) -> httpx.AsyncClient:
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = _new_sidecar_http_client()
+        return self._http_client
+
+    async def _close_http_client(self) -> None:
+        client = self._http_client
+        self._http_client = None
+        if client is not None and not client.is_closed:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
 
     @property
     def runtime_dir(self) -> Path:
@@ -659,6 +955,9 @@ class ClaudeSidecar:
             if self._proc.is_running():
                 return self.status()
 
+            if await asyncio.to_thread(self._proc.cleanup_stale_pid):
+                await asyncio.sleep(0.25)
+
             if not _is_port_free(self.host, self.port):
                 alt = _choose_free_port(self.host, self.port, step=1, exclude={8790, 8799})
                 _log.warning("[claude-sidecar] 端口 %d 已被本机其他进程占用，自动顺延至 %d", self.port, alt)
@@ -688,6 +987,7 @@ class ClaudeSidecar:
 
     async def stop(self) -> Dict[str, Any]:
         async with self._lock:
+            await self._close_http_client()
             await asyncio.to_thread(self._proc.stop)
             _log.info("[claude-sidecar] stopped")
             return self.status()
@@ -733,21 +1033,22 @@ class ClaudeSidecar:
         headers = self._auth_headers(use_admin=use_admin)
         if content_type:
             headers["Content-Type"] = content_type
-        async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
-            resp = await client.request(
-                method.upper(),
-                url,
-                params=params,
-                json=json_body if raw_body is None else None,
-                content=raw_body,
-                headers=headers,
-            )
-            out_headers = {
-                k.lower(): v
-                for k, v in resp.headers.items()
-                if k.lower() in ("content-type", "retry-after", "x-request-id")
-            }
-            return resp.status_code, out_headers, resp.content
+        client = self._get_http_client()
+        resp = await client.request(
+            method.upper(),
+            url,
+            params=params,
+            json=json_body if raw_body is None else None,
+            content=raw_body,
+            headers=headers,
+            timeout=timeout,
+        )
+        out_headers = {
+            k.lower(): v
+            for k, v in resp.headers.items()
+            if k.lower() in ("content-type", "retry-after", "x-request-id")
+        }
+        return resp.status_code, out_headers, resp.content
 
     async def stream_request(
         self,
@@ -763,23 +1064,24 @@ class ClaudeSidecar:
             await self.ensure_running()
             url = f"{self.base_url}{path}"
             headers = self._auth_headers(use_admin=use_admin)
-            async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
-                async with client.stream(
-                    method.upper(),
-                    url,
-                    params=params,
-                    json=json_body,
-                    headers=headers,
-                ) as resp:
-                    if resp.status_code >= 400:
-                        body = await resp.aread()
-                        err_text = body.decode("utf-8", errors="replace")
-                        yield f"data: {json.dumps({'error': {'status': resp.status_code, 'message': err_text}}, ensure_ascii=False)}\n\n".encode("utf-8")
-                        yield b"data: [DONE]\n\n"
-                        return
-                    async for chunk in resp.aiter_bytes():
-                        if chunk:
-                            yield chunk
+            client = self._get_http_client()
+            async with client.stream(
+                method.upper(),
+                url,
+                params=params,
+                json=json_body,
+                headers=headers,
+                timeout=timeout,
+            ) as resp:
+                if resp.status_code >= 400:
+                    body = await resp.aread()
+                    err_text = body.decode("utf-8", errors="replace")
+                    yield f"data: {json.dumps({'error': {'status': resp.status_code, 'message': err_text}}, ensure_ascii=False)}\n\n".encode("utf-8")
+                    yield b"data: [DONE]\n\n"
+                    return
+                async for chunk in resp.aiter_bytes():
+                    if chunk:
+                        yield chunk
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -928,9 +1230,25 @@ class MistralSidecar:
         self.gui_port = int(gui_port)
         self.data_dir = (data_dir or (_DEFAULT_DATA_ROOT / self.plugin_id)).resolve()
         self._runtime_override = runtime_dir.resolve() if runtime_dir else None
-        self._proxy_proc = _ManagedProc("mistral-proxy")
-        self._gui_proc = _ManagedProc("mistral-gui")
+        _pid_dir = None if data_dir is None else self.data_dir
+        self._proxy_proc = _ManagedProc("mistral-proxy", pid_dir=_pid_dir)
+        self._gui_proc = _ManagedProc("mistral-gui", pid_dir=_pid_dir)
         self._lock = asyncio.Lock()
+        self._http_client: Optional[httpx.AsyncClient] = None
+
+    def _get_http_client(self) -> httpx.AsyncClient:
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = _new_sidecar_http_client()
+        return self._http_client
+
+    async def _close_http_client(self) -> None:
+        client = self._http_client
+        self._http_client = None
+        if client is not None and not client.is_closed:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
 
     @property
     def runtime_dir(self) -> Path:
@@ -1066,6 +1384,8 @@ class MistralSidecar:
             })
 
             if start_proxy and not self._proxy_proc.is_running():
+                if await asyncio.to_thread(self._proxy_proc.cleanup_stale_pid):
+                    await asyncio.sleep(0.25)
                 if self.proxy_port == self.gui_port or not _is_port_free(self.host, self.proxy_port):
                     in_default_band = 8790 <= self.proxy_port <= 8809
                     alt = _choose_free_port(
@@ -1105,6 +1425,8 @@ class MistralSidecar:
                     raise RuntimeError(f"Mistral 反代服务启动失败: {err}")
 
             if start_gui and not self._gui_proc.is_running():
+                if await asyncio.to_thread(self._gui_proc.cleanup_stale_pid):
+                    await asyncio.sleep(0.25)
                 if self.gui_port == self.proxy_port or not _is_port_free(self.host, self.gui_port):
                     alt = _choose_free_port(
                         self.host,
@@ -1149,6 +1471,7 @@ class MistralSidecar:
 
     async def stop(self) -> Dict[str, Any]:
         async with self._lock:
+            await self._close_http_client()
             await asyncio.gather(
                 asyncio.to_thread(self._proxy_proc.stop),
                 asyncio.to_thread(self._gui_proc.stop),
@@ -1193,21 +1516,22 @@ class MistralSidecar:
 
         url = f"{self.proxy_base_url}{path}"
         headers = self._auth_headers(extra_headers)
-        async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
-            resp = await client.request(
-                method.upper(),
-                url,
-                params=params,
-                json=json_body if raw_body is None else None,
-                content=raw_body,
-                headers=headers,
-            )
-            out_headers = {
-                k.lower(): v
-                for k, v in resp.headers.items()
-                if k.lower() in ("content-type", "mcp-session-id")
-            }
-            return resp.status_code, out_headers, resp.content
+        client = self._get_http_client()
+        resp = await client.request(
+            method.upper(),
+            url,
+            params=params,
+            json=json_body if raw_body is None else None,
+            content=raw_body,
+            headers=headers,
+            timeout=timeout,
+        )
+        out_headers = {
+            k.lower(): v
+            for k, v in resp.headers.items()
+            if k.lower() in ("content-type", "mcp-session-id")
+        }
+        return resp.status_code, out_headers, resp.content
 
     async def proxy_stream(
         self,
@@ -1221,17 +1545,19 @@ class MistralSidecar:
             await self.ensure_proxy_running()
             url = f"{self.proxy_base_url}{path}"
             headers = self._auth_headers()
-            async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
-                async with client.stream(method.upper(), url, json=json_body, headers=headers) as resp:
-                    if resp.status_code >= 400:
-                        body = await resp.aread()
-                        err_text = body.decode("utf-8", errors="replace")
-                        yield f"data: {json.dumps({'error': {'status': resp.status_code, 'message': err_text}}, ensure_ascii=False)}\n\n".encode("utf-8")
-                        yield b"data: [DONE]\n\n"
-                        return
-                    async for chunk in resp.aiter_bytes():
-                        if chunk:
-                            yield chunk
+            client = self._get_http_client()
+            async with client.stream(
+                method.upper(), url, json=json_body, headers=headers, timeout=timeout
+            ) as resp:
+                if resp.status_code >= 400:
+                    body = await resp.aread()
+                    err_text = body.decode("utf-8", errors="replace")
+                    yield f"data: {json.dumps({'error': {'status': resp.status_code, 'message': err_text}}, ensure_ascii=False)}\n\n".encode("utf-8")
+                    yield b"data: [DONE]\n\n"
+                    return
+                async for chunk in resp.aiter_bytes():
+                    if chunk:
+                        yield chunk
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1258,37 +1584,38 @@ class MistralSidecar:
 
         url = f"{self.gui_base_url}{path}"
         headers = self._auth_headers()
-        async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
-            resp = await client.request(
-                method.upper(),
-                url,
-                params=params,
-                json=json_body,
-                headers=headers,
-            )
-            out_headers = {
-                k.lower(): v
-                for k, v in resp.headers.items()
-                if k.lower() in ("content-type",)
-            }
-            return resp.status_code, out_headers, resp.content
+        client = self._get_http_client()
+        resp = await client.request(
+            method.upper(),
+            url,
+            params=params,
+            json=json_body,
+            headers=headers,
+            timeout=timeout,
+        )
+        out_headers = {
+            k.lower(): v
+            for k, v in resp.headers.items()
+            if k.lower() in ("content-type",)
+        }
+        return resp.status_code, out_headers, resp.content
 
     async def gui_sse_stream(self, path: str, timeout: float = 3600.0) -> AsyncIterator[bytes]:
         try:
             await self.ensure_gui_running()
             url = f"{self.gui_base_url}{path}"
             headers = self._auth_headers()
-            async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
-                async with client.stream("GET", url, headers=headers) as resp:
-                    if resp.status_code >= 400:
-                        body = await resp.aread()
-                        err_text = body.decode("utf-8", errors="replace")
-                        yield f"data: {json.dumps({'error': {'status': resp.status_code, 'message': err_text}}, ensure_ascii=False)}\n\n".encode("utf-8")
-                        yield b"data: [DONE]\n\n"
-                        return
-                    async for chunk in resp.aiter_bytes():
-                        if chunk:
-                            yield chunk
+            client = self._get_http_client()
+            async with client.stream("GET", url, headers=headers, timeout=timeout) as resp:
+                if resp.status_code >= 400:
+                    body = await resp.aread()
+                    err_text = body.decode("utf-8", errors="replace")
+                    yield f"data: {json.dumps({'error': {'status': resp.status_code, 'message': err_text}}, ensure_ascii=False)}\n\n".encode("utf-8")
+                    yield b"data: [DONE]\n\n"
+                    return
+                async for chunk in resp.aiter_bytes():
+                    if chunk:
+                        yield chunk
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1467,8 +1794,23 @@ class MuseSidecar:
         cfg = self._load_config()
         self.port = int(cfg.get("port") or port)
         self.cdp_port = int(cfg.get("cdp_port") or cdp_port)
-        self._proc = _ManagedProc("muse")
+        self._proc = _ManagedProc("muse", pid_dir=None if data_dir is None else self.data_dir)
         self._lock = asyncio.Lock()
+        self._http_client: Optional[httpx.AsyncClient] = None
+
+    def _get_http_client(self) -> httpx.AsyncClient:
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = _new_sidecar_http_client()
+        return self._http_client
+
+    async def _close_http_client(self) -> None:
+        client = self._http_client
+        self._http_client = None
+        if client is not None and not client.is_closed:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
 
     @property
     def runtime_dir(self) -> Path:
@@ -1827,6 +2169,9 @@ class MuseSidecar:
             if self._proc.is_running():
                 return self.status()
 
+            if await asyncio.to_thread(self._proc.cleanup_stale_pid):
+                await asyncio.sleep(0.3)
+
             in_default_band = 18610 <= self.port <= 18629
             if not _is_port_free(self.host, self.port):
                 alt = _choose_free_port(
@@ -1906,6 +2251,7 @@ class MuseSidecar:
 
     async def stop(self) -> Dict[str, Any]:
         async with self._lock:
+            await self._close_http_client()
             await asyncio.to_thread(self._proc.stop)
             _log.info("[muse-sidecar] stopped")
             return self.status()
@@ -1941,21 +2287,22 @@ class MuseSidecar:
         headers = self._auth_headers()
         if content_type:
             headers["Content-Type"] = content_type
-        async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
-            resp = await client.request(
-                method.upper(),
-                url,
-                params=params,
-                json=json_body if raw_body is None else None,
-                content=raw_body,
-                headers=headers,
-            )
-            out_headers = {
-                k.lower(): v
-                for k, v in resp.headers.items()
-                if k.lower() in ("content-type", "content-disposition", "cache-control", "retry-after")
-            }
-            return resp.status_code, out_headers, resp.content
+        client = self._get_http_client()
+        resp = await client.request(
+            method.upper(),
+            url,
+            params=params,
+            json=json_body if raw_body is None else None,
+            content=raw_body,
+            headers=headers,
+            timeout=timeout,
+        )
+        out_headers = {
+            k.lower(): v
+            for k, v in resp.headers.items()
+            if k.lower() in ("content-type", "content-disposition", "cache-control", "retry-after")
+        }
+        return resp.status_code, out_headers, resp.content
 
     async def stream_request(
         self,
@@ -1969,17 +2316,19 @@ class MuseSidecar:
             await self.ensure_running()
             url = f"{self.base_url}{path}"
             headers = self._auth_headers()
-            async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
-                async with client.stream(method.upper(), url, json=json_body, headers=headers) as resp:
-                    if resp.status_code >= 400:
-                        body = await resp.aread()
-                        err_text = body.decode("utf-8", errors="replace")
-                        yield f"data: {json.dumps({'error': {'status': resp.status_code, 'message': err_text}}, ensure_ascii=False)}\n\n".encode("utf-8")
-                        yield b"data: [DONE]\n\n"
-                        return
-                    async for chunk in resp.aiter_bytes():
-                        if chunk:
-                            yield chunk
+            client = self._get_http_client()
+            async with client.stream(
+                method.upper(), url, json=json_body, headers=headers, timeout=timeout
+            ) as resp:
+                if resp.status_code >= 400:
+                    body = await resp.aread()
+                    err_text = body.decode("utf-8", errors="replace")
+                    yield f"data: {json.dumps({'error': {'status': resp.status_code, 'message': err_text}}, ensure_ascii=False)}\n\n".encode("utf-8")
+                    yield b"data: [DONE]\n\n"
+                    return
+                async for chunk in resp.aiter_bytes():
+                    if chunk:
+                        yield chunk
         except asyncio.CancelledError:
             raise
         except Exception as exc:

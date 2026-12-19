@@ -1,9 +1,11 @@
 // 顶栏多平台切换器：在「全部聚合」与各已注册平台（抖音 / 小红书 / B站 / 快手 / 视频号...）间切换。
 
 import { useAuth } from '../AuthContext'
-import { usePlatform } from '../PlatformContext'
+import { t, useLang } from '../i18n'
+import { platformDisplayName, usePlatform } from '../PlatformContext'
 
 export default function PlatformSwitcher(props: { compact?: boolean }) {
+  const [lang] = useLang()
   const { isAuthenticated } = useAuth()
   const { platforms, activePlatform, activePlatformMeta, setActivePlatform } = usePlatform()
 
@@ -17,13 +19,13 @@ export default function PlatformSwitcher(props: { compact?: boolean }) {
         alignItems: 'center',
         gap: 6,
       }}
-      title="切换当前聚合平台作用域（账号池、业务模块与平台专属插件同步切换）"
+      title={t('chrome.platformSwitcher.tooltip')}
     >
       <span style={{ fontSize: 13 }} aria-hidden>
         {activePlatform === 'all' ? '🌐' : activePlatformMeta?.icon || '🎵'}
       </span>
       <select
-        aria-label="选择聚合平台"
+        aria-label={t('chrome.platformSwitcher.aria')}
         className="input"
         value={activePlatform}
         onChange={(e) => setActivePlatform(e.target.value)}
@@ -33,20 +35,25 @@ export default function PlatformSwitcher(props: { compact?: boolean }) {
           fontSize: 12.5,
           fontWeight: 600,
           borderRadius: 8,
-          minWidth: props.compact ? 112 : 140,
+          minWidth: props.compact ? 0 : 140,
           cursor: 'pointer',
         }}
       >
-        <option value="all">🌐 全部平台聚合</option>
+        <option value="all">🌐 {t('chrome.platformSwitcher.all')}</option>
         {platforms.map((p) => {
-          const statusSuffix = p.status === 'planned' ? ' · 扩展槽' : p.status === 'beta' ? ' · Beta' : ''
+          const statusSuffix =
+            p.status === 'planned'
+              ? t('chrome.platformSwitcher.plannedSuffix')
+              : p.status === 'beta'
+                ? ' · Beta'
+                : ''
           const countSuffix =
             typeof p.account_count === 'number' && p.account_count > 0
               ? ` (${p.account_count})`
               : ''
           return (
             <option key={p.platform_id} value={p.platform_id}>
-              {p.icon} {p.name}
+              {p.icon} {platformDisplayName(p, lang)}
               {countSuffix}
               {statusSuffix}
             </option>

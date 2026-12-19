@@ -68,8 +68,8 @@ class FollowManager:
         try:
             value = float(self.settings.get("record.follow_interval_s", 10.0))
         except Exception:                                # noqa: BLE001
-            value = 10.0
-        return max(5.0, min(300.0, value))
+            value = 20.0
+        return max(10.0, min(300.0, value))
 
     def start(self) -> None:
         if self._task is not None and not self._task.done():
@@ -214,7 +214,7 @@ class FollowManager:
     # ------------------------------------------------------------------ 动作
     async def _on_live(self, account_id: str, room_id: str,
                        anchor_id: str, first: bool) -> None:
-        # 1) 加入监控（采集用）。录像只认「录像库」，这里不再直接起录。
+        # 1) 加入监控（采集用）。
         try:
             from .collector import get_manager
             manager = get_manager(account_id)
@@ -222,7 +222,31 @@ class FollowManager:
                 await manager.add_room(room_id, anchor_id=anchor_id)
         except Exception as exc:                         # noqa: BLE001
             self.last_error = "add_room: %s" % exc
-        # 2) 录像只能由用户手动「开始录制」，关注只做开播检测与监控。
+        # 2) 若当前账号所属租户已开启「直播无人值守自动录制」，开播立即自动拉起录制！
+        try:
+            from .accounts import store as acct_store_fn
+            from .live_recorder import get_recorder
+            acct = acct_store_fn().get(account_id)
+            owner_id = str(getattr(acct, "owner_id", "") or "").strip() or "admin"
+            rule = self.store.get_autopilot_rule(owner_id)
+            if rule.get("enabled") and rule.get("auto_record_on_live", True):
+                rec = get_recorder()
+                if rec is not None:
+                    cur_sess = rec.sessions.get(room_id)
+                    if cur_sess is not None and cur_sess.running():
+                        pass
+                    else:
+                        res = await rec.start_rooms([room_id], account_id=account_id, source="auto")
+                        if res.get("ok"):
+                            try:
+                                await self.store.log_event(
+                                    "live.autopilot.record_started",
+                                    {"owner_id": owner_id, "account_id": account_id,
+                                     "anchor_id": anchor_id, "room_id": room_id})
+                            except Exception:            # noqa: BLE001
+                                pass
+        except Exception as exc:                         # noqa: BLE001
+            self.last_error = "autopilot_record: %s" % exc
         if first:
             try:
                 await self.store.log_event(

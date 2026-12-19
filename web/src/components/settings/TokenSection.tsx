@@ -28,7 +28,7 @@ export function TokenSection(props: {
     setConfigured(trimmed !== '')
     setEditing(false)
     toast.success(
-      en ? 'Console auth token saved to localStorage' : '控制台鉴权 Token 已保存至本机浏览器',
+      t('liveStd.k0038'),
     )
     props.onTokenChanged?.()
   }
@@ -38,7 +38,7 @@ export function TokenSection(props: {
     setVal('')
     setConfigured(false)
     setEditing(false)
-    toast.info(en ? 'Console auth token cleared' : '已清除控制台鉴权 Token')
+    toast.info(t('liveStd.k0037'))
     props.onTokenChanged?.()
   }
 
@@ -50,12 +50,12 @@ export function TokenSection(props: {
           <span>{t('set.token.title')}</span>
           <Badge tone="ok">{t('set.token.ok')}</Badge>
           <span className="muted hint" style={{ fontWeight: 400 }}>
-            {en ? 'Stored locally in browser (X-Console-Token)' : '已通过本地浏览器自动附带 X-Console-Token'}
+            {t('liveStd.k0036')}
           </span>
         </div>
         <div className="set-token-bar-actions">
           <Button size="sm" kind="ghost" onClick={() => setEditing(true)}>
-            {en ? 'Modify' : '修改'}
+            {t('liveStd.k0035')}
           </Button>
           <Button size="sm" kind="ghost" onClick={clear}>
             {t('common.clear')}
@@ -69,9 +69,7 @@ export function TokenSection(props: {
     <Card
       title={`🔑 ${t('set.token.title')}`}
       subtitle={
-        en
-          ? 'Backend API requires X-Console-Token (auto-expanded when missing or unauthorized)'
-          : '后端 API 已启用 Token 鉴权，所有请求需携带 X-Console-Token（未配置或 401 时自动展开）'
+        t('liveStd.k0034')
       }
       actions={
         <div className="hstack" style={{ gap: 6 }}>
@@ -97,9 +95,8 @@ export function TokenSection(props: {
             </>
           ) : (
             <>
-              在运行 console 的机器上执行 <code>cat console/data/console.token</code>
-              ，把输出内容粘贴到这里（也可用环境变量 <code>DY_CONSOLE_TOKEN</code> 在服务端覆盖）。Token
-              仅保存在本浏览器 localStorage。
+              {t('liveStd.k0033')} <code>cat console/data/console.token</code>
+              {t('liveStd.k0032')} <code>DY_CONSOLE_TOKEN</code> {t('liveStd.k0031')}
             </>
           )
         }

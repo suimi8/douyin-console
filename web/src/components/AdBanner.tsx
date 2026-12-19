@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { api } from '../api'
 import { usePermissions } from '../hooks/usePermissions'
 import { safeExternalUrl, safeHashRoute } from '../lib/safeUrl'
+import { t, useLang } from '../i18n'
 
 export interface AdSlot {
   slot_id: string
@@ -31,6 +32,7 @@ export default function AdBanner({
   compact = false,
   onOpenManage,
 }: AdBannerProps) {
+  useLang()
   const { isAdmin } = usePermissions()
   const [slot, setSlot] = useState<AdSlot | null>(null)
   const [loading, setLoading] = useState<boolean>(true)
@@ -83,8 +85,10 @@ export default function AdBanner({
     return null
   }
 
-  // 管理员查看未启用的空广告位占位符
+  // 管理员查看未启用的空广告位占位符：仅当提供了 onOpenManage 回调时才渲染可操作的配置框，
+  // 否则返回 null，避免在子功能页（如 LiveCartRanker）留下不可操作的虚线占位块。
   if ((!isEnabled || !slot) && isAdmin && !loading) {
+    if (!onOpenManage) return null
     return (
       <div
         className={`ad-banner-placeholder ${className}`}
@@ -104,10 +108,10 @@ export default function AdBanner({
           <span style={{ fontSize: 18 }}>📢</span>
           <div>
             <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--fg)' }}>
-              预留商业广告展位: <code style={{ color: 'var(--primary)' }}>{slotId}</code>
+              {t('acctOps.adBanner.reservedSlot')} <code style={{ color: 'var(--primary)' }}>{slotId}</code>
             </div>
             <div style={{ fontSize: 11, color: 'var(--fg2)' }}>
-              当前展位暂未配置或已隐藏，仅管理员可见。点击右侧按钮一键配置投放图文与跳转链接。
+              {t('acctOps.adBanner.unconfiguredHint')}
             </div>
           </div>
         </div>
@@ -118,7 +122,7 @@ export default function AdBanner({
             onClick={() => onOpenManage(slotId)}
             style={{ flexShrink: 0, fontSize: 12, padding: '4px 12px' }}
           >
-            ⚙️ 配置广告位
+            {t('acctOps.adBanner.configSlotBtn')}
           </button>
         )}
       </div>
@@ -167,9 +171,9 @@ export default function AdBanner({
               textTransform: 'uppercase',
             }}
           >
-            {slot.badge || '商业推广'}
+            {slot.badge || t('acctOps.adBanner.defaultBadge')}
           </span>
-          <span style={{ fontSize: 11, opacity: 0.7 }}>官方严选 · 合作保障</span>
+          <span style={{ fontSize: 11, opacity: 0.7 }}>{t('acctOps.adBanner.officialPick')}</span>
         </div>
 
         <h3
@@ -223,7 +227,7 @@ export default function AdBanner({
             onMouseEnter={(e) => (e.currentTarget.style.transform = 'translateY(-1px)')}
             onMouseLeave={(e) => (e.currentTarget.style.transform = 'translateY(0)')}
           >
-            {slot.button_text || '了解详情 ↗'}
+            {slot.button_text || t('acctOps.adBanner.defaultCta')}
           </button>
         )}
 
@@ -245,9 +249,9 @@ export default function AdBanner({
               alignItems: 'center',
               gap: 4,
             }}
-            title="管理员专属广告展位配置"
+            title={t('acctOps.adBanner.adminConfigTitle')}
           >
-            ⚙️ 配置
+            {t('acctOps.adBanner.configBtn')}
           </button>
         )}
       </div>

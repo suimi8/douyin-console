@@ -4,6 +4,7 @@
 // - 模块级外部 store，组件内外均可直接调用 toast.info / success / warn / error。
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
+import { t, useLang } from '../i18n'
 
 export type ToastTone = 'info' | 'success' | 'warn' | 'error'
 
@@ -138,14 +139,15 @@ const TONE_ICON: Record<ToastTone, string> = {
   error: '❌',
 }
 
-const TONE_TITLE: Record<ToastTone, string> = {
-  info: '系统提示',
-  success: '操作成功',
-  warn: '注意事项',
-  error: '操作失败',
+const TONE_TITLE_KEY: Record<ToastTone, string> = {
+  info: 'shell.toast.info',
+  success: 'shell.toast.success',
+  warn: 'shell.toast.warn',
+  error: 'shell.toast.error',
 }
 
 export function ToastViewport() {
+  useLang()
   const list = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   const [expanded, setExpanded] = useState(false)
 
@@ -161,7 +163,7 @@ export function ToastViewport() {
   const visibleItems = expanded ? list : list.slice(0, MAX_VISIBLE)
 
   return createPortal(
-    <div className="toast-viewport" role="region" aria-label="通知提示" aria-live="polite">
+    <div className="toast-viewport" role="region" aria-label={t('shell.toast.regionAria')} aria-live="polite">
       {hiddenCount > 0 && (
         <div className="toast-overflow-bar">
           <button
@@ -170,8 +172,8 @@ export function ToastViewport() {
             onClick={() => setExpanded((v) => !v)}
           >
             {expanded
-              ? `收起多余消息（当前展示全部 ${list.length} 条）`
-              : `还有 ${hiddenCount} 条通知已折叠 · 点击展开`}
+              ? t('shell.toast.collapse', { count: list.length })
+              : t('shell.toast.expand', { count: hiddenCount })}
           </button>
           <button
             type="button"
@@ -181,7 +183,7 @@ export function ToastViewport() {
               toast.clear()
             }}
           >
-            全部清空
+            {t('shell.toast.clearAll')}
           </button>
         </div>
       )}
@@ -196,13 +198,13 @@ export function ToastViewport() {
           >
             <span className="toast-icon" aria-hidden>{TONE_ICON[it.tone]}</span>
             <div className="toast-body">
-              <div className="toast-title">{it.title || TONE_TITLE[it.tone]}</div>
+              <div className="toast-title">{it.title || t(TONE_TITLE_KEY[it.tone])}</div>
               <div className="toast-msg">{it.message}</div>
             </div>
             <button
               type="button"
               className="toast-close"
-              aria-label="关闭通知"
+              aria-label={t('shell.toast.closeAria')}
               onClick={() => toast.dismiss(it.id)}
             >
               ×

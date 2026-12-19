@@ -6,39 +6,50 @@
 .wiz-shell {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 8px;
   min-width: 0;
+  width: 100%;
 }
 
 .wiz-bar {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: 5px;
+  padding: 6px 10px;
   border-radius: var(--radius-lg, 12px);
   border: 1px solid var(--line);
   background: var(--bg2);
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  container-type: inline-size;
+  container-name: wizbar;
 }
 
 .wiz-bar.is-compact {
-  padding: 9px 12px;
-  gap: 8px;
+  padding: 5px 9px;
+  gap: 4px;
 }
 
 .wiz-bar-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 4px 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .wiz-bar-title {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.3;
   font-weight: 600;
   color: var(--fg);
 }
@@ -46,8 +57,8 @@
 .wiz-bar-progress {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
+  gap: 5px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--fg3);
 }
@@ -55,20 +66,23 @@
 .wiz-bar-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .wiz-free-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 9px;
+  gap: 4px;
+  padding: 1.5px 7px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--bg3);
   color: var(--fg2);
-  font-size: 11.5px;
+  font-size: 11px;
+  line-height: 1.35;
   cursor: pointer;
   transition: all 0.16s ease;
 }
@@ -93,18 +107,21 @@
   border: 1px solid var(--line);
   background: var(--bg3);
   gap: 2px;
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 
 .wiz-mode-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 10px;
+  padding: 1.5px 7px;
   border-radius: 999px;
   border: none;
   background: transparent;
   color: var(--fg2);
-  font-size: 11.5px;
+  font-size: 11px;
+  line-height: 1.35;
   font-weight: 500;
   font-family: inherit;
   cursor: pointer;
@@ -127,13 +144,14 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
-  padding: 6px 10px;
-  border-radius: 8px;
+  padding: 4px 8px;
+  border-radius: 7px;
   border: 1px dashed color-mix(in srgb, var(--accent) 42%, var(--line));
   background: color-mix(in srgb, var(--accent) 6%, var(--bg));
-  font-size: 11.5px;
+  font-size: 11px;
+  line-height: 1.35;
   color: var(--fg2);
 }
 
@@ -262,23 +280,36 @@
 
 .wiz-track {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr));
+  gap: 5px;
   min-width: 0;
+  width: 100%;
 }
 
 .wiz-bar.is-compact .wiz-track {
-  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 1fr));
+  gap: 5px;
+}
+
+@container wizbar (max-width: 760px) {
+  .wiz-track,
+  .wiz-bar.is-compact .wiz-track {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .wiz-track:has(> :nth-child(3):last-child) > :nth-child(3),
+  .wiz-bar.is-compact .wiz-track:has(> :nth-child(3):last-child) > :nth-child(3) {
+    grid-column: 1 / -1;
+  }
 }
 
 .wiz-step {
   position: relative;
   display: flex;
   align-items: flex-start;
-  gap: 9px;
-  padding: 9px 11px;
-  border-radius: 10px;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 8px;
   border: 1px solid var(--line);
   background: var(--bg);
   color: var(--fg2);
@@ -286,12 +317,14 @@
   font-family: inherit;
   cursor: pointer;
   min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
   transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
 }
 
 .wiz-bar.is-compact .wiz-step {
-  padding: 7px 9px;
-  gap: 7px;
+  padding: 4px 7px;
+  gap: 5px;
 }
 
 .wiz-step:hover:not(.is-locked) {
@@ -320,14 +353,14 @@
 }
 
 .wiz-step-num {
-  flex: 0 0 24px;
-  width: 24px;
-  height: 24px;
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  font-size: 10.5px;
   font-weight: 700;
   border: 1px solid var(--line);
   background: var(--bg3);
@@ -336,10 +369,10 @@
 }
 
 .wiz-bar.is-compact .wiz-step-num {
-  flex: 0 0 20px;
-  width: 20px;
-  height: 20px;
-  font-size: 11px;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  font-size: 10px;
 }
 
 .wiz-step.is-active .wiz-step-num {
@@ -362,41 +395,46 @@
 .wiz-step-body {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
   flex: 1;
+  overflow: hidden;
 }
 
 .wiz-step-head {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .wiz-step-label {
-  font-size: 12.5px;
+  font-size: 12px;
+  line-height: 1.3;
   font-weight: 600;
   color: inherit;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .wiz-bar.is-compact .wiz-step-label {
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .wiz-step-badge {
   flex-shrink: 0;
-  padding: 0 6px;
+  padding: 0 5px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
   background: var(--bg3);
   color: var(--fg2);
   border: 1px solid var(--line);
-  line-height: 1.5;
+  line-height: 1.35;
 }
 
 .wiz-step.is-done .wiz-step-badge {
@@ -412,30 +450,35 @@
 }
 
 .wiz-step-desc {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--fg3);
-  line-height: 1.35;
+  line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .wiz-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   flex-wrap: wrap;
-  padding: 12px 16px;
+  padding: 7px 10px;
   border-radius: var(--radius-lg, 12px);
   border: 1px solid var(--line);
   background: var(--bg2);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .wiz-footer-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px 10px;
+  flex: 1 1 240px;
   flex-wrap: wrap;
   min-width: 0;
 }
@@ -446,6 +489,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  line-height: 1.4;
 }
 
 .wiz-footer-hint.is-ready {
@@ -462,12 +507,19 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.wiz-footer .btn {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .wiz-panel-stage {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 8px;
   min-width: 0;
   animation: wizFadeIn 0.16s ease-out;
 }
@@ -487,39 +539,177 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px 10px;
   flex-wrap: wrap;
-  padding: 10px 14px;
-  border-radius: 10px;
+  padding: 5px 10px;
+  border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
   background: color-mix(in srgb, var(--accent) 6%, var(--bg2));
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .wiz-stage-banner-title {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13.5px;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  line-height: 1.3;
   font-weight: 700;
   color: var(--fg);
 }
 
 .wiz-stage-banner-sub {
-  font-size: 12px;
+  font-size: 11px;
+  line-height: 1.3;
   color: var(--fg2);
-  margin-top: 2px;
+  margin-top: 0;
 }
 
-@media (max-width: 720px) {
-  .wiz-track {
-    grid-template-columns: 1fr 1fr;
+.wiz-stage-banner.is-inline {
+  padding: 4px 10px;
+  min-height: 30px;
+}
+
+.wiz-stage-inline-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.wiz-stage-pill {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  white-space: nowrap;
+}
+
+.wiz-stage-inline-text {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--fg2);
+  min-width: 0;
+}
+
+.wiz-checklist {
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wiz-checklist-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.wiz-checklist-pills {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wiz-checklist-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.wiz-checklist-pill.is-done {
+  background: var(--ok-bg);
+  border-color: var(--ok-line);
+  color: var(--ok);
+}
+
+.wiz-checklist-pill.is-current {
+  cursor: default;
+}
+
+@media (max-width: 680px) {
+  .wiz-bar,
+  .wiz-bar.is-compact {
+    padding: 8px 9px;
+    gap: 6px;
+  }
+  .wiz-bar-head {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .wiz-bar-actions {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .wiz-track,
+  .wiz-bar.is-compact .wiz-track {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .wiz-track:has(> :nth-child(3):last-child) > :nth-child(3),
+  .wiz-bar.is-compact .wiz-track:has(> :nth-child(3):last-child) > :nth-child(3) {
+    grid-column: 1 / -1;
+  }
+  .wiz-step,
+  .wiz-bar.is-compact .wiz-step {
+    min-width: 0;
+    width: 100%;
+    padding: 6px 7px;
+    gap: 6px;
+  }
+  .wiz-step-num,
+  .wiz-bar.is-compact .wiz-step-num {
+    flex: 0 0 18px;
+    width: 18px;
+    height: 18px;
+    font-size: 10.5px;
+  }
+  .wiz-step-badge {
+    font-size: 9.5px;
+    padding: 0 4px;
   }
   .wiz-footer {
     flex-direction: column;
     align-items: stretch;
+    padding: 8px 10px;
   }
   .wiz-footer-right {
     justify-content: flex-end;
+  }
+}
+
+@media (max-width: 360px) {
+  .wiz-track,
+  .wiz-bar.is-compact .wiz-track {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -669,4 +859,29 @@
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+/* StepWizard collapsed & inline fix banner */
+.wiz-bar.is-collapsed {
+  padding-bottom: 6px;
+}
+
+.wiz-fix-banner {
+  margin-top: 4px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--warn, #f59e0b) 42%, var(--line));
+  background: color-mix(in srgb, var(--warn, #f59e0b) 8%, var(--bg));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--fg);
+}
+
+.wiz-fix-banner.is-hint {
+  border-color: color-mix(in srgb, var(--accent, #6366f1) 32%, var(--line));
+  background: color-mix(in srgb, var(--accent, #6366f1) 6%, var(--bg));
 }

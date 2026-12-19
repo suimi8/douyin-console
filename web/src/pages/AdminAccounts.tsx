@@ -4,6 +4,7 @@ import type { SaaSUser } from '../types'
 import { useAuth } from '../AuthContext'
 import { usePlatform } from '../PlatformContext'
 import { toast } from '../components/Toast'
+import { getLocaleTag, t, useLang } from '../i18n'
 
 interface GlobalAccount {
   account_id: string
@@ -27,6 +28,7 @@ interface GlobalAccount {
 }
 
 export default function AdminAccounts() {
+  useLang()
   const { user: currentUser } = useAuth()
   const { platforms, getPlatformMeta } = usePlatform()
   const [accounts, setAccounts] = useState<GlobalAccount[]>([])
@@ -53,7 +55,7 @@ export default function AdminAccounts() {
       }
     } catch (err) {
       if (err instanceof ApiError) setError(err.message)
-      else setError('加载全局账号列表失败')
+      else setError(t('acctOps.adminAccts.loadErr'))
     } finally {
       setLoading(false)
     }
@@ -88,32 +90,34 @@ export default function AdminAccounts() {
         ...prev,
         [accountId]: {
           ok: res.ok,
-          hint: res.ok ? `登录态有效 (${res.nickname || '已验证'})` : (res.hint || '登录态已失效'),
+          hint: res.ok
+            ? t('acctOps.adminAccts.loginValid', { name: res.nickname || t('acctOps.adminAccts.verified') })
+            : (res.hint || t('acctOps.adminAccts.loginInvalid')),
           busy: false,
         },
       }))
     } catch (err) {
       setCheckResult((prev) => ({
         ...prev,
-        [accountId]: { ok: false, hint: err instanceof ApiError ? err.message : '探测异常', busy: false },
+        [accountId]: { ok: false, hint: err instanceof ApiError ? err.message : t('acctOps.adminAccts.probeErr'), busy: false },
       }))
     }
   }
 
   const handleDeleteAccount = async (accountId: string, ownerName: string) => {
-    if (!confirm(`确认要强制删除租户 [${ownerName}] 的账号 (${accountId}) 吗？`)) return
+    if (!confirm(t('acctOps.adminAccts.confirmDelete', { owner: ownerName, id: accountId }))) return
     try {
       await api.delete(`/api/accounts/${encodeURIComponent(accountId)}`)
       fetchData()
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '删除失败')
+      toast.error(err instanceof ApiError ? err.message : t('acctOps.adminAccts.deleteErr'))
     }
   }
 
   if (currentUser?.role !== 'admin') {
     return (
       <div className="card" style={{ padding: 32, textAlign: 'center' }}>
-        <h3>需要管理员权限</h3>
+        <h3>{t('acctOps.adminAccts.needAdmin')}</h3>
       </div>
     )
   }
@@ -121,46 +125,57 @@ export default function AdminAccounts() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       {/* Top Banner */}
-      <div className="card" style={{ padding: '20px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div>
+      <div
+        className="card"
+        style={{
+          padding: '20px 24px',
+          display: 'flex',
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          gap: 12,
+          justifyContent: 'space-between',
+          alignItems: 'center',
+        }}
+      >
+        <div style={{ minWidth: 0, flex: '1 1 260px' }}>
           <h2 style={{ margin: '0 0 6px', fontSize: 20, fontWeight: 700 }}>
-            租户账号资产看板
+            {t('acctOps.adminAccts.title')}
           </h2>
-          <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
-            跨租户与多平台统一监控全部托管账号 · 实时检测登录态与凭据物料健康度
+          <p style={{ margin: 0, fontSize: 13, color: 'var(--fg2)' }}>
+            {t('acctOps.adminAccts.subtitle')}
           </p>
         </div>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>平台:</span>
+          <span style={{ fontSize: 13, color: 'var(--fg2)', whiteSpace: 'nowrap' }}>{t('acctOps.adminAccts.platformLabel')}</span>
           <select
             className="input"
             value={filterPlatform}
             onChange={(e) => setFilterPlatform(e.target.value)}
             style={{ width: 145 }}
           >
-            <option value="all">全部平台 ({accounts.length})</option>
+            <option value="all">{t('acctOps.adminAccts.allPlatforms', { n: accounts.length })}</option>
             {platforms.map((pl) => (
               <option key={pl.platform_id} value={pl.platform_id}>
                 {pl.icon} {pl.name} ({accounts.filter((a) => String(a.platform || 'douyin').toLowerCase() === pl.platform_id).length})
               </option>
             ))}
           </select>
-          <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>租户:</span>
+          <span style={{ fontSize: 13, color: 'var(--fg2)', whiteSpace: 'nowrap' }}>{t('acctOps.adminAccts.tenantLabel')}</span>
           <select
             className="input"
             value={filterOwner}
             onChange={(e) => setFilterOwner(e.target.value)}
             style={{ width: 160 }}
           >
-            <option value="all">全部租户 ({accounts.length})</option>
+            <option value="all">{t('acctOps.adminAccts.allTenants', { n: accounts.length })}</option>
             {users.map((u) => (
               <option key={u.id} value={u.id}>
                 {u.username} ({accounts.filter((a) => (a.owner_id || 'admin') === u.id).length})
               </option>
             ))}
           </select>
-          <button className="btn btn-secondary" onClick={fetchData} disabled={loading}>
-            {loading ? '刷新中...' : '刷新资产'}
+          <button className="btn btn-secondary" style={{ whiteSpace: 'nowrap' }} onClick={fetchData} disabled={loading}>
+            {loading ? t('acctOps.adminAccts.refreshing') : t('acctOps.adminAccts.refresh')}
           </button>
         </div>
       </div>
@@ -172,25 +187,25 @@ export default function AdminAccounts() {
       )}
 
       {/* Table */}
-      <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+      <div className="card" style={{ padding: 0, overflowX: 'auto' }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: 13 }}>
           <thead>
-            <tr style={{ background: 'var(--bg-secondary, rgba(0,0,0,0.03))', borderBottom: '1px solid var(--border-color)' }}>
-              <th style={{ padding: '14px 18px', fontWeight: 600 }}>归属租户</th>
-              <th style={{ padding: '14px 18px', fontWeight: 600 }}>账号名称 / ID</th>
-              <th style={{ padding: '14px 18px', fontWeight: 600 }}>Cookie 项数</th>
-              <th style={{ padding: '14px 18px', fontWeight: 600 }}>签名物料</th>
-              <th style={{ padding: '14px 18px', fontWeight: 600 }}>状态</th>
-              <th style={{ padding: '14px 18px', fontWeight: 600 }}>添加时间</th>
-              <th style={{ padding: '14px 18px', fontWeight: 600 }}>登录态实测</th>
-              <th style={{ padding: '14px 18px', fontWeight: 600, textAlign: 'right' }}>操作</th>
+            <tr style={{ background: 'var(--bg3)', borderBottom: '1px solid var(--line)' }}>
+              <th style={{ padding: '14px 18px', fontWeight: 600, whiteSpace: 'nowrap' }}>{t('acctOps.adminAccts.colTenant')}</th>
+              <th style={{ padding: '14px 18px', fontWeight: 600, whiteSpace: 'nowrap' }}>{t('acctOps.adminAccts.colAccount')}</th>
+              <th style={{ padding: '14px 18px', fontWeight: 600, whiteSpace: 'nowrap' }}>{t('acctOps.adminAccts.colCookies')}</th>
+              <th style={{ padding: '14px 18px', fontWeight: 600, whiteSpace: 'nowrap' }}>{t('acctOps.adminAccts.colMaterial')}</th>
+              <th style={{ padding: '14px 18px', fontWeight: 600, whiteSpace: 'nowrap' }}>{t('acctOps.adminAccts.colStatus')}</th>
+              <th style={{ padding: '14px 18px', fontWeight: 600, whiteSpace: 'nowrap' }}>{t('acctOps.adminAccts.colCreated')}</th>
+              <th style={{ padding: '14px 18px', fontWeight: 600, whiteSpace: 'nowrap' }}>{t('acctOps.adminAccts.colLoginCheck')}</th>
+              <th style={{ padding: '14px 18px', fontWeight: 600, textAlign: 'right', whiteSpace: 'nowrap' }}>{t('acctOps.adminAccts.colActions')}</th>
             </tr>
           </thead>
           <tbody>
             {filteredAccounts.length === 0 ? (
               <tr>
-                <td colSpan={8} style={{ padding: 36, textAlign: 'center', color: 'var(--text-muted)' }}>
-                  当前筛选无托管账号
+                <td colSpan={8} style={{ padding: 36, textAlign: 'center', color: 'var(--fg2)' }}>
+                  {t('acctOps.adminAccts.empty')}
                 </td>
               </tr>
             ) : (
@@ -199,9 +214,11 @@ export default function AdminAccounts() {
                 const check = checkResult[a.account_id]
                 const usable = a.material?.usable
                 return (
-                  <tr key={a.account_id} style={{ borderBottom: '1px solid var(--border-color)' }}>
-                    <td style={{ padding: '14px 18px' }}>
+                  <tr key={a.account_id} style={{ borderBottom: '1px solid var(--line)' }}>
+                    <td style={{ padding: '14px 18px', whiteSpace: 'nowrap' }}>
                       <span style={{
+                        display: 'inline-block',
+                        whiteSpace: 'nowrap',
                         padding: '3px 8px',
                         borderRadius: 12,
                         fontSize: 12,
@@ -212,33 +229,37 @@ export default function AdminAccounts() {
                         {ownerName}
                       </span>
                     </td>
-                    <td style={{ padding: '14px 18px' }}>
+                    <td style={{ padding: '14px 18px', minWidth: 180 }}>
                       {(() => {
                         const pm = getPlatformMeta(a.platform || 'douyin')
                         return (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <span style={{ fontWeight: 600 }}>{a.label || a.account_id}</span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap' }}>
+                            <span style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{a.label || a.account_id}</span>
                             <span style={{
+                              display: 'inline-block',
+                              whiteSpace: 'nowrap',
                               padding: '1px 6px',
                               borderRadius: 6,
                               fontSize: 11,
-                              background: 'var(--bg-secondary, rgba(0,0,0,0.06))',
-                              color: 'var(--text-muted)',
+                              background: 'var(--bg3)',
+                              color: 'var(--fg2)',
                             }}>
                               {pm ? `${pm.icon} ${pm.name}` : (a.platform || 'douyin')}
                             </span>
                           </div>
                         )
                       })()}
-                      <div style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'monospace' }}>{a.account_id}</div>
+                      <div style={{ fontSize: 11, color: 'var(--fg2)', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>{a.account_id}</div>
                     </td>
-                    <td style={{ padding: '14px 18px' }}>
-                      <span style={{ padding: '2px 8px', borderRadius: 6, background: 'var(--bg-secondary)', fontWeight: 600 }}>
-                        {a.cookie_count ?? 0} 项
+                    <td style={{ padding: '14px 18px', whiteSpace: 'nowrap' }}>
+                      <span style={{ display: 'inline-block', whiteSpace: 'nowrap', padding: '2px 8px', borderRadius: 6, background: 'var(--bg3)', fontWeight: 600 }}>
+                        {t('acctOps.adminAccts.cookieItems', { n: a.cookie_count ?? 0 })}
                       </span>
                     </td>
-                    <td style={{ padding: '14px 18px' }}>
+                    <td style={{ padding: '14px 18px', whiteSpace: 'nowrap' }}>
                       <span style={{
+                        display: 'inline-block',
+                        whiteSpace: 'nowrap',
                         padding: '3px 8px',
                         borderRadius: 12,
                         fontSize: 12,
@@ -246,11 +267,13 @@ export default function AdminAccounts() {
                         background: usable ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
                         color: usable ? '#10b981' : '#ef4444'
                       }}>
-                        {usable ? '齐全' : '物料缺失'}
+                        {usable ? t('acctOps.adminAccts.matReady') : t('acctOps.adminAccts.matMissing')}
                       </span>
                     </td>
-                    <td style={{ padding: '14px 18px' }}>
+                    <td style={{ padding: '14px 18px', whiteSpace: 'nowrap' }}>
                       <span style={{
+                        display: 'inline-block',
+                        whiteSpace: 'nowrap',
                         padding: '3px 8px',
                         borderRadius: 12,
                         fontSize: 12,
@@ -258,33 +281,34 @@ export default function AdminAccounts() {
                         background: a.enabled ? 'rgba(16, 185, 129, 0.15)' : 'rgba(100, 116, 139, 0.15)',
                         color: a.enabled ? '#10b981' : '#64748b'
                       }}>
-                        {a.enabled ? '启用中' : '已停用'}
+                        {a.enabled ? t('acctOps.adminAccts.enabled') : t('acctOps.adminAccts.disabled')}
                       </span>
                     </td>
-                    <td style={{ padding: '14px 18px', color: 'var(--text-muted)' }}>
-                      {a.created_at ? new Date(a.created_at * 1000).toLocaleString('zh-CN', { hour12: false }) : '—'}
+                    <td style={{ padding: '14px 18px', color: 'var(--fg2)', whiteSpace: 'nowrap' }}>
+                      {a.created_at ? new Date(a.created_at * 1000).toLocaleString(getLocaleTag(), { hour12: false }) : '—'}
                     </td>
-                    <td style={{ padding: '14px 18px' }}>
+                    <td style={{ padding: '14px 18px', whiteSpace: 'nowrap' }}>
                       {check ? (
-                        <span style={{ fontSize: 12, color: check.ok ? '#10b981' : '#ef4444', fontWeight: 500 }}>
-                          {check.busy ? '探测中...' : check.hint}
+                        <span style={{ fontSize: 12, color: check.ok ? '#10b981' : '#ef4444', fontWeight: 500, whiteSpace: 'nowrap' }}>
+                          {check.busy ? t('acctOps.adminAccts.probing') : check.hint}
                         </span>
                       ) : (
                         <button
                           className="btn btn-secondary btn-sm"
+                          style={{ whiteSpace: 'nowrap' }}
                           onClick={() => handleCheckLogin(a.account_id)}
                         >
-                          探测有效性
+                          {t('acctOps.adminAccts.probeBtn')}
                         </button>
                       )}
                     </td>
-                    <td style={{ padding: '14px 18px', textAlign: 'right' }}>
+                    <td style={{ padding: '14px 18px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                       <button
                         className="btn btn-secondary btn-sm"
-                        style={{ color: '#ef4444' }}
+                        style={{ color: '#ef4444', whiteSpace: 'nowrap' }}
                         onClick={() => handleDeleteAccount(a.account_id, ownerName)}
                       >
-                        强制删除
+                        {t('acctOps.adminAccts.forceDelete')}
                       </button>
                     </td>
                   </tr>
