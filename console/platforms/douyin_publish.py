@@ -1216,7 +1216,8 @@ _WORK_STATUS_LABELS = {
 
 
 def _match_work_item(items: List[Dict[str, Any]], title: str, content: str) -> Optional[Dict[str, Any]]:
-    norm = lambda s: re.sub(r"\s+", "", str(s or "")).strip().lower()
+    def norm(s: Any) -> str:
+        return re.sub(r"\s+", "", str(s or "")).strip().lower()
     probes = [norm(title), norm(content)[:32]]
     probes = [p for p in probes if len(p) >= 2]
     if not probes:
@@ -1803,7 +1804,7 @@ async def publish_to_douyin_creator(
             caption_chk = await _verify_caption_readback(
                 page,
                 expected_title=title,
-                expected_topics=norm_topics,
+                expected_topics=clean_tags,
             )
             if not caption_chk.get("ok") and caption_chk.get("detail"):
                 warnings.append(str(caption_chk["detail"]))

@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
+from console.ffmpeg_utils import find_cjk_font
+
 _EMPHASIS_YELLOW = "&H0000E6FF"
 _EMPHASIS_RED = "&H00303BFF"
 
@@ -22,8 +24,6 @@ def _apply_keyword_emphasis(text: str, emphasis: Sequence[str], red_words: Seque
             if pat:
                 out = re.sub(pat, lambda m, t=tag: f"{t}{m.group(0)}{{\\r}}", out)
     return out
-
-from console.ffmpeg_utils import find_cjk_font
 
 # 各平台在 1920px 竖屏高度下的默认底部安全区 MarginV
 PLATFORM_SAFE_MARGIN_V: Dict[str, int] = {

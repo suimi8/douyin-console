@@ -76,10 +76,11 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install pip-audit
       # 扫生产依赖的已知漏洞 (PyPA advisory database)。
+      # CVE-2026-137940: Pillow 13.0.0 尚无上游修复版本（Fix Versions 为空），待官方发布修复版后移除忽略。
       - name: pip-audit
         run: |
-          python -m pip_audit -r requirements.txt
-          python -m pip_audit -r requirements-server.txt
+          python -m pip_audit --ignore-vuln CVE-2026-137940 -r requirements.txt
+          python -m pip_audit --ignore-vuln CVE-2026-137940 -r requirements-server.txt
 
   frontend:
     name: frontend-typecheck

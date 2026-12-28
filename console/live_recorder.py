@@ -29,6 +29,11 @@ from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 
 from . import ffmpeg_utils
 from . import live as livemod
+from .live_stream_quality import (
+    collect_stream_candidates,
+    select_best_stream,
+    validate_live_stream_url,
+)
 
 
 def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
@@ -85,13 +90,6 @@ def _room_pattern(anchor: str, room_id: str) -> str:
 #: P3-16: 拉流地址协议白名单 —— ffmpeg ``-i`` 只接受 http(s)/rtmp(s)。
 #: ``file://`` 等本地协议一律拒绝, 防「拉流地址」被用来读本地文件。
 _STREAM_URL_RE = re.compile(r"^(https?|rtmps?)://", re.IGNORECASE)
-
-
-from .live_stream_quality import (
-    collect_stream_candidates,
-    select_best_stream,
-    validate_live_stream_url,
-)
 
 
 def check_stream_url(url: str) -> str:

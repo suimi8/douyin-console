@@ -22,6 +22,8 @@ _MUSE_SRC = (
     / "muse"
     / "src"
 )
+if not _MUSE_SRC.is_dir():
+    pytest.skip("optional muse2api runtime not installed in CI/clean checkout", allow_module_level=True)
 if str(_MUSE_SRC) not in sys.path:
     sys.path.insert(0, str(_MUSE_SRC))
 
