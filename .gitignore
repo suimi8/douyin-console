@@ -168,6 +168,7 @@ scripts/*
 !scripts/creator-ctl.ps1
 # CI / PR 插件市场合规静态校验脚本（无凭据）
 !scripts/verify_plugin_market.py
+!scripts/reset_prod_safe_gates.py
 # 客户端提取物新增目录与二进制工具
 extract/har_js/
 extract/secsdk/

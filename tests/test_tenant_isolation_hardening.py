@@ -157,6 +157,11 @@ class TestAccountStoreAndClientForFailClosed:
     def test_client_for_blocks_anonymous_http_and_cross_tenant(self, tmp_path, monkeypatch):
         st = self._build_store(tmp_path)
         monkeypatch.setattr(acc_mod, "store", lambda: st)
+        monkeypatch.setattr(
+            acc_mod.AccountClient,
+            "build",
+            classmethod(lambda cls, a, **kw: object()),
+        )
 
         # 匿名 HTTP 请求 (in_http_request_var=True, current_user_var=None): 绝不允许调用任何托管账号
         h_tok = in_http_request_var.set(True)

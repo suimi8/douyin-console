@@ -19,6 +19,7 @@ import io
 import os
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any, Iterable, List, Optional, Tuple
 
@@ -62,15 +63,20 @@ class PluginFSSandbox:
                 continue
         self._active = False
         self._saved: List[Tuple[Any, str, Any]] = []
+        self._tls = threading.local()
 
     # ------------------------------------------------------------ 策略
     def _resolve(self, p: Any) -> Optional[Path]:
         if isinstance(p, int):          # fd
             return None
+        prev = getattr(self._tls, "in_check", False)
+        self._tls.in_check = True
         try:
             return Path(p).resolve()
         except (TypeError, ValueError, OSError):
             return None
+        finally:
+            self._tls.in_check = prev
 
     def check(self, p: Any) -> Optional[Path]:
         """返回允许使用的真实路径; 越界抛 SandboxViolation。fd/非路径返回 None。"""
@@ -95,8 +101,11 @@ class PluginFSSandbox:
         # 单路径参数函数
         orig = getattr(owner, name)
         check = self.check
+        tls = self._tls
 
         def wrapper(p, *a, **k):
+            if getattr(tls, "in_check", False):
+                return orig(p, *a, **k)
             rp = check(p)
             return orig(rp if rp is not None else p, *a, **k)
         wrapper.__name__ = name
@@ -108,8 +117,11 @@ class PluginFSSandbox:
         # src/dst 双路径函数
         orig = getattr(owner, name)
         check = self.check
+        tls = self._tls
 
         def wrapper(src, dst, *a, **k):
+            if getattr(tls, "in_check", False):
+                return orig(src, dst, *a, **k)
             rs, rd = check(src), check(dst)
             return orig(rs if rs is not None else src,
                         rd if rd is not None else dst, *a, **k)

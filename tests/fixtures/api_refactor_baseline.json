@@ -3892,6 +3892,83 @@
       "endpoint": "trigger_autopilot_once"
     },
     {
+      "path": "/api/auto_edit/autopilot/batch_trigger",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "batch_trigger_autopilot"
+    },
+    {
+      "path": "/api/auto_edit/autopilot/scan_now",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "scan_autopilot_now"
+    },
+    {
+      "path": "/api/auto_edit/autopilot/runs/{run_id}/retry",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "retry_autopilot_run"
+    },
+    {
+      "path": "/api/auto_edit/lanes/status",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_auto_edit_lanes_status"
+    },
+    {
+      "path": "/api/auto_edit/projects/{project_id}/push_to_publish",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "push_project_to_publish"
+    },
+    {
+      "path": "/api/auto_edit/motion/templates",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_motion_templates"
+    },
+    {
+      "path": "/api/auto_edit/motion/script",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "create_motion_script"
+    },
+    {
+      "path": "/api/auto_edit/motion/render",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "start_motion_render"
+    },
+    {
+      "path": "/api/auto_edit/motion/jobs",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_motion_jobs"
+    },
+    {
+      "path": "/api/auto_edit/motion/jobs/{job_id}",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_motion_job"
+    },
+    {
+      "path": "/api/auto_edit/motion/swap_bgm",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "swap_motion_bgm"
+    },
+    {
       "path": "/api/platforms",
       "methods": [
         "GET"
@@ -4382,6 +4459,13 @@
       "endpoint": "douyin_publish_history"
     },
     {
+      "path": "/api/platforms/douyin/publish/resume_verify",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "douyin_publish_resume_verify"
+    },
+    {
       "path": "/api/platforms/douyin/publish/drafts",
       "methods": [
         "GET"
@@ -4688,6 +4772,251 @@
         "GET"
       ],
       "endpoint": "get_overview"
+    },
+    {
+      "path": "/api/image_toolkit/capabilities",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "image_toolkit_capabilities"
+    },
+    {
+      "path": "/api/image_toolkit/preview",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "image_toolkit_preview"
+    },
+    {
+      "path": "/api/image_toolkit/batch_process",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "image_toolkit_batch_process"
+    },
+    {
+      "path": "/api/ecommerce_suite/products",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "api_list_products"
+    },
+    {
+      "path": "/api/ecommerce_suite/products",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "api_upsert_product"
+    },
+    {
+      "path": "/api/ecommerce_suite/products/{row_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "api_delete_product"
+    },
+    {
+      "path": "/api/ecommerce_suite/products/import_csv",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "api_import_products_csv"
+    },
+    {
+      "path": "/api/ecommerce_suite/products/match",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "api_match_product"
+    },
+    {
+      "path": "/api/ecommerce_suite/cart_quota",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "api_cart_quota"
+    },
+    {
+      "path": "/api/ecommerce_suite/qianchuan/accounts",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "api_list_qc_accounts"
+    },
+    {
+      "path": "/api/ecommerce_suite/qianchuan/accounts",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "api_upsert_qc_account"
+    },
+    {
+      "path": "/api/ecommerce_suite/qianchuan/accounts/{row_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "api_delete_qc_account"
+    },
+    {
+      "path": "/api/ecommerce_suite/qianchuan/plans",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "api_list_qc_plans"
+    },
+    {
+      "path": "/api/ecommerce_suite/qianchuan/plans",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "api_upsert_qc_plan"
+    },
+    {
+      "path": "/api/ecommerce_suite/qianchuan/plans/{row_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "api_delete_qc_plan"
+    },
+    {
+      "path": "/api/ecommerce_suite/qianchuan/plans/import_csv",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "api_import_qc_plans_csv"
+    },
+    {
+      "path": "/api/ecommerce_suite/qianchuan/coverage",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "api_qc_coverage"
+    },
+    {
+      "path": "/api/ecommerce_suite/qianchuan/diff",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "api_qc_diff"
+    },
+    {
+      "path": "/api/notifications/categories",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_notification_categories_route"
+    },
+    {
+      "path": "/api/notifications",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_notifications_route"
+    },
+    {
+      "path": "/api/notifications/read",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "mark_notifications_read_route"
+    },
+    {
+      "path": "/api/notifications/channels",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_notify_channels_route"
+    },
+    {
+      "path": "/api/notifications/channels",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "upsert_notify_channel_route"
+    },
+    {
+      "path": "/api/notifications/channels",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "delete_notify_channel_query_route"
+    },
+    {
+      "path": "/api/notifications/channels/{channel_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "delete_notify_channel_route"
+    },
+    {
+      "path": "/api/notifications/channels/{channel_id}/test",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "test_notify_channel_route"
+    },
+    {
+      "path": "/api/publish/overnight/rules",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_overnight_rules_route"
+    },
+    {
+      "path": "/api/publish/overnight/rules",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "upsert_overnight_rule_route"
+    },
+    {
+      "path": "/api/publish/overnight/queue",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "list_overnight_queue_route"
+    },
+    {
+      "path": "/api/publish/overnight/queue",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "enqueue_overnight_route"
+    },
+    {
+      "path": "/api/publish/overnight/queue",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "delete_overnight_query_route"
+    },
+    {
+      "path": "/api/publish/overnight/queue/{item_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "endpoint": "delete_overnight_item_route"
+    },
+    {
+      "path": "/api/publish/overnight/rollover",
+      "methods": [
+        "POST"
+      ],
+      "endpoint": "rollover_overnight_route"
+    },
+    {
+      "path": "/api/publish/batch_report",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "batch_report_route"
+    },
+    {
+      "path": "/api/system/self_test",
+      "methods": [
+        "GET"
+      ],
+      "endpoint": "get_system_self_test"
     },
     {
       "path": "/{spa_path:path}",

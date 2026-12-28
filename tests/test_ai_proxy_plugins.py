@@ -331,11 +331,15 @@ def test_plugin_manager_lifecycle_for_all_consolidated_suites(tmp_path: Path) ->
                 "xhs.ops.suite",
                 "bilibili.ops.suite",
                 "video.auto.editor",
+                "media.image.toolkit",
+                "douyin.ecommerce.suite",
+                "agent.reach.radar",
+                "multi.platform.publisher",
             )
             found_ids = {d.get("plugin_id") for d in pm.discover() if d.get("plugin_id")}
             for pid in expected_ids:
                 assert pid in found_ids, f"缺少合并后的官方插件: {pid}"
-            assert len(found_ids) == 8, f"预期严格 8 个官方插件，实际: {sorted(found_ids)}"
+            assert len(found_ids) == len(expected_ids), f"预期严格 {len(expected_ids)} 个官方插件，实际: {sorted(found_ids)}"
 
             for pid in expected_ids:
                 await pm.load(pid)
@@ -440,6 +444,10 @@ def test_multitenant_plugin_governance_and_market_lifecycle(
                     "xhs.ops.suite",
                     "bilibili.ops.suite",
                     "video.auto.editor",
+                    "media.image.toolkit",
+                    "douyin.ecommerce.suite",
+                    "agent.reach.radar",
+                    "multi.platform.publisher",
                 }
                 assert all(e["installed"] is False for e in r_mkt.json()["entries"])
 

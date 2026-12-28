@@ -28,15 +28,15 @@ class StoreRegression(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.st.close)
 
     async def test_database_path_resolution(self):
-        expected = self.root / 'sub' / 'test.db'
-        self.assertEqual(Path(self.st.path), expected)
-        self.assertEqual(user_auth._user_db_path(), expected)
+        expected = (self.root / 'sub' / 'test.db').resolve()
+        self.assertEqual(Path(self.st.path).resolve(), expected)
+        self.assertEqual(user_auth._user_db_path().resolve(), expected)
         with closing(user_auth._get_conn()) as conn:
-            self.assertEqual(Path(conn.execute('PRAGMA database_list').fetchone()[2]), expected)
-        other = self.root / 'override.db'
-        self.assertEqual(console_db_path(str(other)), other)
+            self.assertEqual(Path(conn.execute('PRAGMA database_list').fetchone()[2]).resolve(), expected)
+        other = (self.root / 'override.db').resolve()
+        self.assertEqual(console_db_path(str(other)).resolve(), other)
         with patch.object(user_auth, 'DB_PATH', other):
-            self.assertEqual(user_auth._user_db_path(), other)
+            self.assertEqual(user_auth._user_db_path().resolve(), other)
         with patch.dict(os.environ, DY_CONSOLE_DB=''):
             default = Path(store.__file__).resolve().parent / 'data' / 'console.db'
             self.assertEqual(console_db_path(), default)
