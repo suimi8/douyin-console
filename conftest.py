@@ -230,7 +230,10 @@ def normalize_lexical_path(raw: Any) -> str:
             if cleaned:
                 parts.append(cleaned)
         return f"{drive}:\\" + "\\".join(parts).upper()
-    return os.path.normpath(os.path.abspath(text))
+    posix_text = text.replace("\\", "/")
+    if any("~" in part for part in posix_text.split("/")):
+        raise RuntimeError(f"测试路径含 8.3 短名符号 '~'，无法做红线判定: {raw}")
+    return os.path.normpath(os.path.abspath(posix_text))
 
 
 def assert_not_production_data_path(raw: Any) -> None:

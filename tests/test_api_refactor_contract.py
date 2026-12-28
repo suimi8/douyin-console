@@ -49,6 +49,8 @@ def test_console_api_route_table_and_spa_order_unchanged():
         for r in baseline["routes"]
         if has_static or r["path"] != "/{spa_path:path}"
     }
+    if not has_static:
+        expected_set.add(("/", ("GET",), "_no_web"))
     current_set = {(r["path"], tuple(r["methods"]), r["endpoint"]) for r in current}
     missing = expected_set - current_set
     assert not missing, f"Missing routes after refactor: {sorted(missing)[:10]}"
