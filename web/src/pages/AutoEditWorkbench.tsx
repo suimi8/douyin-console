@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth } from '../AuthContext'
-import { usePlatform } from '../PlatformContext'
+import { platformDisplayName as localizePlatform, usePlatform } from '../PlatformContext'
 import { MEDIA_ASSETS_CHANGED_EVENT, useMediaUpload } from '../MediaUploadContext'
 import { readSessionDraft, writeSessionDraft, clearSessionDraft } from '../lib/draftStore'
 import { setPublishHandoff } from '../lib/handoffStore'
@@ -294,6 +294,7 @@ export default function AutoEditWorkbench(props: AutoEditWorkbenchProps) {
       banner: { ...DEFAULT_BANNER, ...(saved.banner || {}) },
       bgm: { ...DEFAULT_BGM, ...(saved.bgm || {}) },
       tts: { ...DEFAULT_TTS, ...(saved.tts || {}) },
+      concat: { ...DEFAULT_CONCAT, ...(saved.concat || {}) },
     })
     setAnalyzeJob(null)
     setProxyJob(null)
@@ -713,7 +714,7 @@ export default function AutoEditWorkbench(props: AutoEditWorkbenchProps) {
     if (!Array.isArray(platforms) || platforms.length === 0) return fallback
     const opts = platforms
       .filter((pf) => pf.platform_id && pf.platform_id !== 'all')
-      .map((pf) => ({ value: pf.platform_id, label: pf.name || platformDisplayName(pf.platform_id) }))
+      .map((pf) => ({ value: pf.platform_id, label: localizePlatform(pf) || platformDisplayName(pf.platform_id) }))
     return opts.length > 0 ? opts : fallback
   }, [platforms, lang])
 
@@ -985,7 +986,29 @@ export default function AutoEditWorkbench(props: AutoEditWorkbenchProps) {
               </div>
               <div className="ae-field" style={{ gridColumn: 'span 2', justifyContent: 'flex-end' }}>
                 <div className="ae-handoff-actions">
-                  <Button size="md" kind="primary" busy={saving} disabled={activeClips.length === 0} onClick={() => void handleStartAnalyze()}>
+                  <Button
+                    size="md"
+                    kind="primary"
+                    busy={saving}
+                    disabled={activeClips.length === 0}
+                    onClick={async () => {
+                      setError(null)
+                      try {
+                        const items = activeClips
+                          .map((c) => ({
+                            segment_id: c.segment_id || '',
+                            asset_id: c.asset_id || '',
+                          }))
+                          .filter((x) => x.segment_id || x.asset_id)
+                        if (items.length === 0) return
+                        await api.post('/api/auto_edit/autopilot/batch_trigger', { items })
+                        toast.success(t('liveStd.autoFlow.oneClickSent'))
+                      } catch (err) { setError(err) }
+                    }}
+                  >
+                    {t('liveStd.autoFlow.oneClickBtn')}
+                  </Button>
+                  <Button size="md" kind="ghost" busy={saving} disabled={activeClips.length === 0} onClick={() => void handleStartAnalyze()}>
                     {t('liveStd.k0791')}
                   </Button>
                   <Button
@@ -1025,6 +1048,11 @@ export default function AutoEditWorkbench(props: AutoEditWorkbenchProps) {
                 ) : (
                   <Button size="sm" kind="primary" busy={saving} disabled={activeClips.length === 0} onClick={() => void handleStartAnalyze()}>
                     {draft.analyzedReady ? t('liveStd.k0786') : t('liveStd.k0785')}
+                  </Button>
+                )}
+                {draft.analyzedReady && !isJobActive(analyzeJob) && (
+                  <Button size="sm" kind="primary" onClick={() => void handleStartRender('master_1080p', false)}>
+                    {t('liveStd.autoFlow.oneClickBtn')}
                   </Button>
                 )}
                 <Button size="sm" kind="ghost" onClick={() => patchDraft({ step: 'step3_edit' })}>
@@ -1161,8 +1189,8 @@ export default function AutoEditWorkbench(props: AutoEditWorkbenchProps) {
             <Card title={t('liveStd.k0766')}>
               <div className="ae-progress-wrap">
                 <div className="ae-stat-strip">
-                  <Badge tone="neutral">{t('liveStd.k0765')} {draft.aspectRatio}</Badge>
-                  <Badge tone="neutral">{t('liveStd.k0708')} {activeClips.length} {t('liveStd.k0764')} {fmtSec(totalEstDuration)}</Badge>
+                  <Badge tone="neutral">{t('workbenchUi.autoEdit.aspectRatio', { ratio: ASPECT_OPTIONS.find((option) => option.value === draft.aspectRatio)?.label || draft.aspectRatio })}</Badge>
+                  <Badge tone="neutral">{t('workbenchUi.autoEdit.clipSummary', { count: activeClips.length, duration: fmtSec(totalEstDuration) })}</Badge>
                   <Badge tone="info">{t('liveStd.k0763')}{platformDisplayName(draft.platform)}</Badge>
                   {draft.banner.enabled && <Badge tone="ok">{t('liveStd.k0762')}</Badge>}
                   {draft.bgm.enabled && draft.bgm.asset_id && <Badge tone="ok">{t('liveStd.k0761')}</Badge>}
@@ -1179,7 +1207,7 @@ export default function AutoEditWorkbench(props: AutoEditWorkbenchProps) {
                 <div className="ae-handoff-actions">
                   {isJobActive(masterJob) ? (
                     <Button size="md" kind="danger" onClick={() => void handleCancelJob(masterJob?.id || draft.activeMasterJobId)}>
-                      {t('liveStd.k0757')}{Math.round((masterJob?.progress || 0) * 100)}%)
+                      {t('workbenchUi.autoEdit.cancelRender', { value: Math.round((masterJob?.progress || 0) * 100) })}
                     </Button>
                   ) : (
                     <Button size="md" kind="primary" busy={saving} disabled={activeClips.length === 0} onClick={() => void handleStartRender('master_1080p')}>
@@ -1267,13 +1295,13 @@ export default function AutoEditWorkbench(props: AutoEditWorkbenchProps) {
                     </Button>
                     {isSpecificPlatform ? (
                       <Button size="sm" kind="primary" onClick={() => handleDeliverToPublish(lockedPlatform)}>
-                        {t('liveStd.k0749')}{platformDisplayName(lockedPlatform)}{t('liveStd.k0747')}
+                        {t('workbenchUi.publish.sendOneClick', { platform: platformDisplayName(lockedPlatform) })}
                       </Button>
                     ) : (
                       <>
                         <Select value={draft.platform} onChange={(v) => patchDraft({ platform: v })} options={platformOptions} />
                         <Button size="sm" kind="primary" onClick={() => handleDeliverToPublish(draft.platform)}>
-                          {t('liveStd.k0748')}{platformDisplayName(draft.platform)}{t('liveStd.k0747')}
+                          {t('workbenchUi.publish.send', { platform: platformDisplayName(draft.platform) })}
                         </Button>
                       </>
                     )}
@@ -1296,7 +1324,7 @@ export default function AutoEditWorkbench(props: AutoEditWorkbenchProps) {
         finishAction={
           draft.outputUrl ? (
             <Button size="sm" kind="primary" onClick={() => handleDeliverToPublish(lockedPlatform || draft.platform)}>
-              {t('liveStd.k0743')}{platformDisplayName(lockedPlatform || draft.platform)}{t('liveStd.k0742')}
+              {t('workbenchUi.publish.go', { platform: platformDisplayName(lockedPlatform || draft.platform) })}
             </Button>
           ) : undefined
         }

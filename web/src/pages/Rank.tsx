@@ -242,7 +242,7 @@ export default function Rank() {
                 }
               />
             </Field>
-            <Field label="room_id">
+            <Field label={t('pageUi.roomId')}>
               <Input value={roomId} onChange={setRoomId} placeholder="7697805956037544754" />
             </Field>
           </div>

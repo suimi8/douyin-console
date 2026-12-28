@@ -87,7 +87,7 @@
   min-width: 260px;
   min-height: 220px;
   max-width: calc(100vw - 24px);
-  max-height: calc(100vh - 24px);
+  max-height: calc(100dvh - 24px);
 }
 
 .danmaku-player-box.is-floating.is-portrait {
@@ -104,7 +104,7 @@
   position: fixed;
   inset: 0;
   width: 100vw;
-  height: 100vh;
+  height: 100dvh;
   z-index: var(--z-modal, 1300);
   background: #000;
   overflow: hidden;
@@ -487,7 +487,7 @@
 /* ---------------------------------------------------------------- grid */
 .ig-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr));
   gap: 8px;
   min-width: 0;
 }
@@ -618,7 +618,7 @@
 .ig-lightbox {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  z-index: var(--z-modal);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -646,7 +646,7 @@
   width: auto;
   height: auto;
   max-width: min(90vw, 1360px);
-  max-height: calc(100vh - 150px);
+  max-height: calc(100dvh - 150px);
   object-fit: contain;
   border-radius: calc(var(--radius) - 2px);
   background: var(--bg);
@@ -785,13 +785,13 @@
 
   .ig-lightbox-body {
     max-width: 96vw;
-    max-height: calc(100vh - 86px);
+    max-height: calc(100dvh - 86px);
     padding: 7px;
   }
 
   .ig-lightbox-img {
     max-width: 92vw;
-    max-height: calc(100vh - 160px);
+    max-height: calc(100dvh - 160px);
   }
 
   .ig-lightbox-prev { left: 8px; }

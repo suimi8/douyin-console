@@ -2,6 +2,7 @@
 """AI 自动剪辑分析与语音合成管线（Faster-Whisper ASR + 静音检测 + LLM Map-Reduce 高光编排 + Edge-TTS）。"""
 from __future__ import annotations
 
+import array
 import asyncio
 import copy
 import json
@@ -12,13 +13,16 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from console.ffmpeg_utils import find_ffmpeg, probe_media, register_cuda_dlls
+from . import asr_pool as _asr_pool
+from . import clip_guard as _clip_guard
 from . import director as dir_mod
 
 _log = logging.getLogger("console.auto_edit.ai_pipeline")
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+_WHISPER_RUN_LOCK = threading.Lock()
 
 _SILENCE_START_RE = re.compile(r"silence_start:\s*([0-9.+-]+)")
 _SILENCE_END_RE = re.compile(r"silence_end:\s*([0-9.+-]+)\s*\|\s*silence_duration:\s*([0-9.+-]+)")
@@ -107,6 +111,348 @@ def _detect_silences_sync(
     return silences
 
 
+_WHISPER_WATERMARK_RE = re.compile(
+    r"(?:中文字幕|字幕由|字幕组|字幕|amara\.org|amara|subtitles\s+by|thank\s+you\s+for\s+watching|谢谢观看|感谢观看|请订阅|请点赞关注)",
+    re.IGNORECASE,
+)
+_CHAR_LOOP_PHRASE_RE = re.compile(r"(.{2,12}?)\1{3,}")
+_CHAR_LOOP_SINGLE_RE = re.compile(r"(.)\1{5,}")
+_NORM_STRIP_RE = re.compile(r"[\s\W_]+", re.UNICODE)
+
+
+def _norm_asr_text(text: str) -> str:
+    return _NORM_STRIP_RE.sub("", str(text or "").strip().lower())
+
+
+def detect_hallucination_spans(
+    segments: Sequence[Dict[str, Any]],
+) -> List[Tuple[float, float, str]]:
+    """检测 Whisper 复读机幻觉区间：
+    1) 周期 1~4 的连续复读句段；
+    2) 单句内部字符/短语循环（如同一短语重复 >=4 次）；
+    3) 常见 Whisper 水印幻觉（字幕/中文字幕/Amara/Subtitles by 等）。
+    返回合并后的 [(start_s, end_s, reason), ...]。"""
+    n = len(segments)
+    if n == 0:
+        return []
+    norms = [_norm_asr_text(str(s.get("text") or "")) for s in segments]
+    raw_hits: List[Tuple[float, float, str]] = []
+
+    def _span(i0: int, i1: int) -> Tuple[float, float]:
+        st = float(segments[i0].get("start") or 0.0)
+        en = max(float(segments[k].get("end") or segments[k].get("start") or 0.0) for k in range(i0, i1 + 1))
+        return round(st, 3), round(max(st + 0.05, en), 3)
+
+    # 1) 单句水印与单句字符循环
+    for i, seg in enumerate(segments):
+        txt = str(seg.get("text") or "").strip()
+        nt = norms[i]
+        if txt and _WHISPER_WATERMARK_RE.search(txt):
+            st, en = _span(i, i)
+            raw_hits.append((st, en, "watermark"))
+        elif nt and (_CHAR_LOOP_PHRASE_RE.search(nt) or _CHAR_LOOP_SINGLE_RE.search(nt)):
+            st, en = _span(i, i)
+            raw_hits.append((st, en, "char_loop"))
+
+    # 2) 周期 1~4 连续复读句段
+    for period in (1, 2, 3, 4):
+        i = 0
+        min_cycles = 3
+        while i + period * min_cycles <= n:
+            pat = norms[i : i + period]
+            if not all(pat):
+                i += 1
+                continue
+            j = i + period
+            while j + period <= n and norms[j : j + period] == pat:
+                j += period
+            cycles = (j - i) // period
+            if cycles >= min_cycles:
+                st, en = _span(i, j - 1)
+                raw_hits.append((st, en, f"repeat_p{period}"))
+                i = j
+            else:
+                i += 1
+
+    if not raw_hits:
+        return []
+    raw_hits.sort(key=lambda x: (x[0], x[1]))
+    merged: List[Tuple[float, float, str]] = [raw_hits[0]]
+    for st, en, reason in raw_hits[1:]:
+        p_st, p_en, p_rsn = merged[-1]
+        if st <= p_en + 1.0:
+            parts = p_rsn.split("+")
+            if reason not in parts:
+                parts.append(reason)
+            merged[-1] = (p_st, max(p_en, en), "+".join(parts))
+        else:
+            merged.append((st, en, reason))
+    return merged
+
+
+def _percentile(sorted_vals: Sequence[float], q: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    pos = max(0.0, min(1.0, float(q))) * (len(sorted_vals) - 1)
+    lo = int(pos)
+    hi = min(len(sorted_vals) - 1, lo + 1)
+    frac = pos - lo
+    return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
+
+
+def pcm_has_speech_energy(
+    pcm_bytes: bytes,
+    sample_rate: int = 16000,
+    sample_width: int = 2,
+) -> bool:
+    """50ms 分块方差初筛：计算 P75 能量与 P90/P10 峰值比，过滤纯静音与平稳底噪。"""
+    if not pcm_bytes or sample_width not in (2, 4) or sample_rate <= 0:
+        return False
+    n_bytes = len(pcm_bytes) - (len(pcm_bytes) % sample_width)
+    if n_bytes <= 0:
+        return False
+    if sample_width == 2:
+        arr = array.array("h")
+        arr.frombytes(pcm_bytes[:n_bytes])
+        scale = 32768.0
+    else:
+        arr = array.array("f")
+        arr.frombytes(pcm_bytes[:n_bytes])
+        scale = 1.0
+    chunk_len = max(1, int(round(sample_rate * 0.05)))
+    total_samples = len(arr)
+    n_chunks = total_samples // chunk_len
+    if n_chunks < 2:
+        return False
+    variances: List[float] = []
+    for ci in range(n_chunks):
+        off = ci * chunk_len
+        seg = arr[off : off + chunk_len]
+        inv_n = 1.0 / chunk_len
+        mean = (sum(seg) * inv_n) / scale
+        var = sum(((x / scale) - mean) ** 2 for x in seg) * inv_n
+        variances.append(var)
+    variances.sort()
+    p10 = _percentile(variances, 0.10)
+    p75 = _percentile(variances, 0.75)
+    p90 = _percentile(variances, 0.90)
+    if p75 < 1.5e-5:
+        return False
+    peak_ratio = p90 / max(p10, 1e-12)
+    return peak_ratio >= 2.5
+
+
+def detect_coverage_gaps(
+    segments: Sequence[Dict[str, Any]],
+    total_duration_s: float,
+    min_gap_s: float = 4.0,
+) -> List[Tuple[float, float]]:
+    """检测 [0, total_duration_s] 内未被字幕覆盖且时长 >= min_gap_s 的空白缺口区间。"""
+    dur = max(0.0, float(total_duration_s or 0.0))
+    gap_lim = max(0.1, float(min_gap_s))
+    if dur < gap_lim:
+        return []
+    spans: List[Tuple[float, float]] = []
+    for s in segments:
+        st = max(0.0, min(dur, float(s.get("start") or 0.0)))
+        en = max(st, min(dur, float(s.get("end") or st)))
+        if en > st:
+            spans.append((st, en))
+    if not spans:
+        return [(0.0, round(dur, 3))]
+    spans.sort()
+    merged: List[Tuple[float, float]] = [spans[0]]
+    for st, en in spans[1:]:
+        if st <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], en))
+        else:
+            merged.append((st, en))
+    gaps: List[Tuple[float, float]] = []
+    cursor = 0.0
+    for st, en in merged:
+        if st - cursor >= gap_lim:
+            gaps.append((round(cursor, 3), round(st, 3)))
+        cursor = max(cursor, en)
+    if dur - cursor >= gap_lim:
+        gaps.append((round(cursor, 3), round(dur, 3)))
+    return gaps
+
+
+def bigram_overlap_ratio(a: str, b: str) -> float:
+    """双字二元组（character bigram）交叉验真重叠度（Jaccard 系数，范围 [0.0, 1.0]）。"""
+    na = _norm_asr_text(a)
+    nb = _norm_asr_text(b)
+    if not na and not nb:
+        return 1.0
+    if not na or not nb:
+        return 0.0
+    if len(na) == 1 or len(nb) == 1:
+        return 1.0 if na == nb else 0.0
+    ba = {na[i : i + 2] for i in range(len(na) - 1)}
+    bb = {nb[i : i + 2] for i in range(len(nb) - 1)}
+    union = ba | bb
+    return len(ba & bb) / len(union) if union else 0.0
+
+
+def _extract_pcm_s16le_sync(
+    video_path: Union[str, Path],
+    start_s: float,
+    duration_s: float,
+) -> bytes:
+    """使用 FFmpeg 抽取指定时间窗的 16kHz 单声道 s16le PCM 字节。"""
+    ff_bin = find_ffmpeg()
+    p = Path(video_path)
+    if not ff_bin or not p.is_file() or duration_s <= 0.1:
+        return b""
+    cmd = [
+        ff_bin, "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-ss", f"{max(0.0, float(start_s)):.3f}",
+        "-t", f"{max(0.1, float(duration_s)):.3f}",
+        "-i", str(p),
+        "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-",
+    ]
+    try:
+        res = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=60,
+            creationflags=_CREATE_NO_WINDOW,
+            check=False,
+        )
+        return res.stdout if res.returncode == 0 and res.stdout else b""
+    except Exception:
+        return b""
+
+
+def _retranscribe_pcm_window(
+    model: Any,
+    pcm_s16: bytes,
+    offset_s: float,
+    *,
+    vad_filter: bool = True,
+) -> List[Dict[str, Any]]:
+    """对 16kHz s16le PCM 音频窗执行独立重听（强制 condition_on_previous_text=False）。"""
+    if not pcm_s16 or model is None:
+        return []
+    import numpy as np  # type: ignore
+
+    audio_f32 = np.frombuffer(pcm_s16, dtype=np.int16).astype(np.float32) / 32768.0
+    if audio_f32.size < 1600:
+        return []
+    segs_iter, _info = model.transcribe(
+        audio_f32,
+        word_timestamps=True,
+        vad_filter=vad_filter,
+        condition_on_previous_text=False,
+        no_speech_threshold=0.65,
+        language="zh",
+        initial_prompt="普通话简体中文字幕。",
+    )
+    out: List[Dict[str, Any]] = []
+    for seg in segs_iter:
+        txt = str(getattr(seg, "text", "") or "").strip()
+        if not txt or _WHISPER_WATERMARK_RE.search(txt):
+            continue
+        words: List[Dict[str, Any]] = []
+        for w in (getattr(seg, "words", None) or []):
+            wt = str(getattr(w, "word", "") or "").strip()
+            if not wt:
+                continue
+            words.append({
+                "word": wt,
+                "text": wt,
+                "start": round(offset_s + float(getattr(w, "start", seg.start)), 3),
+                "end": round(offset_s + float(getattr(w, "end", seg.end)), 3),
+            })
+        out.append({
+            "start": round(offset_s + float(getattr(seg, "start", 0.0)), 3),
+            "end": round(offset_s + float(getattr(seg, "end", 0.0)), 3),
+            "text": txt,
+            "words": words,
+        })
+    return out
+
+
+def recheck_transcript_segments(
+    video_path: Union[str, Path],
+    segments: Sequence[Dict[str, Any]],
+    model: Any,
+    total_duration_s: float = 0.0,
+    max_rechecks: int = 12,
+) -> List[Dict[str, Any]]:
+    """Whisper 复读幻觉与空白漏转二次重听自愈（异常时优雅降级保留原转写，绝不阻塞主流程）。"""
+    orig = [dict(s) for s in (segments or []) if isinstance(s, dict)]
+    if model is None or max_rechecks <= 0:
+        return orig
+    try:
+        cur = list(orig)
+        dur = float(total_duration_s or 0.0)
+        if dur <= 0.0 and cur:
+            dur = max(float(s.get("end") or 0.0) for s in cur)
+        budget = int(max_rechecks)
+
+        # 阶段 1：对命中的复读/字符循环/水印幻觉区间切 22s 错位窗重听替换
+        hallucinations = detect_hallucination_spans(cur)
+        for h_st, h_en, _reason in hallucinations:
+            if budget <= 0:
+                break
+            win_s = max(0.0, h_st - 1.5)
+            win_e = min(dur if dur > 0 else (h_en + 22.0), max(h_en + 1.5, win_s + 22.0))
+            if win_e - win_s > 22.0:
+                win_e = win_s + 22.0
+            pcm = _extract_pcm_s16le_sync(video_path, win_s, win_e - win_s)
+            budget -= 1
+            if not pcm:
+                continue
+            fresh = _retranscribe_pcm_window(model, pcm, win_s, vad_filter=True)
+            # 过滤重听中仍残留的幻觉，仅保留落在 [h_st - 0.5, h_en + 0.5] 的有效句
+            fresh_bad = detect_hallucination_spans(fresh)
+            clean_fresh = [
+                s for s in fresh
+                if (s["end"] > h_st - 0.5 and s["start"] < h_en + 0.5)
+                and not any(s["start"] < be and bs < s["end"] for bs, be, _ in fresh_bad)
+            ]
+            kept = [s for s in cur if float(s.get("end") or 0.0) <= h_st or float(s.get("start") or 0.0) >= h_en]
+            cur = sorted(kept + clean_fresh, key=lambda x: (float(x.get("start") or 0.0), float(x.get("end") or 0.0)))
+
+        # 阶段 2：对 >=4s 空白段先用 PCM 语音能量初筛，有人声再切 18s 窗重听并交叉验真安全并入
+        if dur >= 4.0 and budget > 0:
+            gaps = detect_coverage_gaps(cur, dur, min_gap_s=4.0)
+            for g_st, g_en in gaps:
+                if budget <= 0:
+                    break
+                cursor = g_st
+                while cursor < g_en - 0.5 and budget > 0:
+                    seg_len = min(18.0, g_en - cursor)
+                    pcm = _extract_pcm_s16le_sync(video_path, cursor, seg_len)
+                    if not pcm or not pcm_has_speech_energy(pcm):
+                        cursor += seg_len
+                        continue
+                    budget -= 1
+                    recovered = _retranscribe_pcm_window(model, pcm, cursor, vad_filter=False)
+                    rec_bad = detect_hallucination_spans(recovered)
+                    for rs in recovered:
+                        if any(rs["start"] < be and bs < rs["end"] for bs, be, _ in rec_bad):
+                            continue
+                        if rs["end"] <= g_st or rs["start"] >= g_en:
+                            continue
+                        # 与相邻已有字幕做 bigram 交叉验真，防止边界重复并入
+                        dup = any(
+                            abs(float(ex.get("start") or 0.0) - rs["start"]) <= 2.5
+                            and bigram_overlap_ratio(str(ex.get("text") or ""), rs["text"]) >= 0.65
+                            for ex in cur
+                        )
+                        if not dup:
+                            cur.append(rs)
+                    cursor += seg_len
+            cur.sort(key=lambda x: (float(x.get("start") or 0.0), float(x.get("end") or 0.0)))
+        return cur
+    except Exception as exc:
+        _log.warning("[auto_edit.ai] recheck_transcript_segments 异常，已优雅降级保留原转写: %s", exc)
+        return orig
+
+
 _WHISPER_MODEL_CACHE: Dict[str, Any] = {}
 
 
@@ -128,30 +474,31 @@ def _transcribe_faster_whisper_sync(
     except Exception as exc:
         return [], False, f"faster_whisper 未安装: {exc}"
 
-    model_name = (os.environ.get("AUTO_EDIT_WHISPER_MODEL") or "base").strip()
-    model = _WHISPER_MODEL_CACHE.get(model_name)
+    model_name = (os.environ.get("AUTO_EDIT_WHISPER_MODEL") or "small").strip()
+    model = None
+    active_spec: Tuple[str, str] = ("cpu", "int8")
     last_err = ""
-    if model is None:
-        allow_download = os.environ.get("AUTO_EDIT_WHISPER_OFFLINE", "").strip().lower() not in ("1", "true", "yes")
-        modes = (True, False) if allow_download else (True,)
-        for local_only in modes:
-            if not local_only:
-                os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
-            for device, compute_type in (("cuda", "float16"), ("cpu", "int8")):
-                try:
-                    model = WhisperModel(
-                        model_name,
-                        device=device,
-                        compute_type=compute_type,
-                        local_files_only=local_only,
-                    )
-                    _WHISPER_MODEL_CACHE[model_name] = model
-                    break
-                except Exception as exc:
-                    last_err = str(exc)
-                    continue
-            if model is not None:
+    allow_download = os.environ.get("AUTO_EDIT_WHISPER_OFFLINE", "").strip().lower() not in ("1", "true", "yes")
+    modes = (True, False) if allow_download else (True,)
+    for local_only in modes:
+        if not local_only:
+            os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+        for device, compute_type in (("cuda", "float16"), ("cpu", "int8")):
+            try:
+                model = _asr_pool.acquire_model(
+                    model_name,
+                    device=device,
+                    compute_type=compute_type,
+                    local_files_only=local_only,
+                    loader=WhisperModel,
+                )
+                active_spec = (device, compute_type)
                 break
+            except Exception as exc:
+                last_err = str(exc)
+                continue
+        if model is not None:
+            break
 
     if model is None:
         return [], False, f"本地 Whisper 模型未缓存或初始化失败: {last_err[:200]}"
@@ -177,12 +524,35 @@ def _transcribe_faster_whisper_sync(
             if pcm_proc.returncode == 0 and pcm_proc.stdout:
                 audio_input = np.frombuffer(pcm_proc.stdout, dtype=np.float32).copy()
 
+        _T2S_DICT = str.maketrans({
+            "這": "这", "沒": "没", "死": "死", "傷": "伤", "害": "害", "絕": "绝", "對": "对",
+            "夠": "够", "殺": "杀", "碼": "码", "來": "来", "說": "说", "為": "为", "麼": "么",
+            "會": "会", "過": "过", "開": "开", "關": "关", "時": "时", "長": "长", "個": "个",
+            "們": "们", "發": "发", "動": "动", "車": "车", "門": "门", "電": "电", "點": "点",
+            "實": "实", "線": "线", "體": "体", "圖": "图", "樣": "样", "機": "机", "場": "场",
+            "區": "区", "報": "报", "條": "条", "數": "数", "問": "问", "題": "题", "經": "经",
+            "總": "总", "組": "组", "結": "结", "給": "给", "讓": "让", "變": "变", "轉": "转",
+            "進": "进", "選": "选", "邊": "边", "錯": "错", "認": "认", "記": "记", "議": "议",
+            "論": "论", "證": "证", "讀": "读", "講": "讲", "誰": "谁", "請": "请", "謝": "谢",
+            "該": "该", "談": "谈", "課": "课", "誤": "误", "調": "调", "設": "设", "許": "许",
+            "試": "试", "話": "话", "語": "语", "幹": "干", "應": "应", "無": "无", "頭": "头",
+            "裡": "里", "後": "后", "萬": "万", "億": "亿", "塊": "块", "錢": "钱", "買": "买",
+            "賣": "卖", "貨": "货", "價": "价", "歡": "欢", "樂": "乐", "聽": "听", "見": "见",
+            "愛": "爱", "護": "护", "學": "学", "戰": "战", "勝": "胜", "敗": "败", "別": "别",
+            "還": "还", "從": "从", "種": "种", "著": "着",
+        })
+        _HALLUCINATION_RE = re.compile(
+            r"^(?:谢谢观看|感谢观看|请订阅|字幕由.+提供|字幕组|请点赞关注|Thank you for watching\.?)$",
+            re.IGNORECASE,
+        )
+
         def _run_transcribe(mdl: Any) -> List[Dict[str, Any]]:
             segments_iter, _info = mdl.transcribe(
                 audio_input,
                 word_timestamps=True,
                 vad_filter=True,
                 condition_on_previous_text=False,
+                no_speech_threshold=0.65,
                 language="zh",
                 initial_prompt="普通话简体中文字幕。",
             )
@@ -190,9 +560,12 @@ def _transcribe_faster_whisper_sync(
             for seg in segments_iter:
                 if cancel_event is not None and cancel_event.is_set():
                     break
+                txt_raw = str(getattr(seg, "text", "") or "").strip().translate(_T2S_DICT)
+                if txt_raw and _HALLUCINATION_RE.match(txt_raw):
+                    continue
                 words: List[Dict[str, Any]] = []
                 for w in (getattr(seg, "words", None) or []):
-                    w_txt = str(getattr(w, "word", "") or "").strip()
+                    w_txt = str(getattr(w, "word", "") or "").strip().translate(_T2S_DICT)
                     if not w_txt:
                         continue
                     words.append({
@@ -201,7 +574,7 @@ def _transcribe_faster_whisper_sync(
                         "start": round(float(getattr(w, "start", seg.start)), 3),
                         "end": round(float(getattr(w, "end", seg.end)), 3),
                     })
-                txt = str(getattr(seg, "text", "") or "").strip()
+                txt = txt_raw
                 if not txt and not words:
                     continue
                 items.append({
@@ -212,18 +585,37 @@ def _transcribe_faster_whisper_sync(
                 })
             return items
 
-        try:
-            out = _run_transcribe(model)
-        except Exception as cuda_exc:
-            msg_low = str(cuda_exc).lower()
-            if any(k in msg_low for k in ("cublas", "cudnn", "cuda", "dll", "gpu")):
-                _log.warning("[auto_edit.ai] Whisper CUDA 推理失败，自动降级 CPU int8 重试: %s", cuda_exc)
-                _WHISPER_MODEL_CACHE.pop(model_name, None)
-                cpu_model = WhisperModel(model_name, device="cpu", compute_type="int8", local_files_only=True)
-                _WHISPER_MODEL_CACHE[model_name] = cpu_model
-                out = _run_transcribe(cpu_model)
-            else:
-                raise
+        def _infer_and_recheck() -> List[Dict[str, Any]]:
+            active_model = model
+            try:
+                out_segs = _run_transcribe(model)
+            except Exception as cuda_exc:
+                msg_low = str(cuda_exc).lower()
+                if any(k in msg_low for k in ("cublas", "cudnn", "cuda", "dll", "gpu")):
+                    _log.warning("[auto_edit.ai] Whisper CUDA 推理失败，自动降级 CPU int8 重试: %s", cuda_exc)
+                    _asr_pool.invalidate_model(model_name, active_spec[0], active_spec[1])
+                    cpu_model = _asr_pool.acquire_model(
+                        model_name,
+                        device="cpu",
+                        compute_type="int8",
+                        local_files_only=True,
+                        loader=WhisperModel,
+                    )
+                    active_model = cpu_model
+                    out_segs = _run_transcribe(cpu_model)
+                else:
+                    raise
+            if cancel_event is None or not cancel_event.is_set():
+                try:
+                    dur_est = 0.0
+                    if hasattr(audio_input, "size") and isinstance(getattr(audio_input, "size", None), int):
+                        dur_est = float(audio_input.size) / 16000.0
+                    out_segs = recheck_transcript_segments(media_path, out_segs, active_model, total_duration_s=dur_est)
+                except Exception as rc_exc:
+                    _log.warning("[auto_edit.ai] ASR 二次重听自愈异常，保留原转写: %s", rc_exc)
+            return out_segs
+
+        out = _asr_pool.run_serialized(_infer_and_recheck)
         return _split_short_video_cues(out, max_units=12.0), True, ""
     except Exception as exc:
         return [], False, f"Whisper 转写失败: {exc}"
@@ -255,7 +647,9 @@ def _split_short_video_cues(
             if not buf:
                 return
             txt = "".join(str(x.get("word") or "") for x in buf).strip()
-            txt_clean = txt.rstrip("，,、")
+            txt_clean = re.sub(r"[\s,，、。.;；:：]+$", "", txt).strip()
+            txt_clean = txt_clean.replace(",", " ").replace("，", " ")
+            txt_clean = re.sub(r"\s{2,}", " ", txt_clean).strip()
             if txt_clean:
                 out.append({
                     "start": round(float(buf[0]["start"]), 3),
@@ -436,23 +830,25 @@ async def _llm_curate_highlights(
         return None, "未配置全局 LLMRouter，已降级为规则切分"
 
     user_key = f"auto_edit:{owner_id}:{project_id}"
+    blocked_spans = _clip_guard.build_blocked_spans(transcript)
+    safe_transcript = _clip_guard.filter_transcript_for_llm(transcript, blocked_spans)
 
-    # Map 阶段：当口播文本较长时按块压缩摘要
+    # Map 阶段：当口播文本较长时按块压缩摘要（仅发送带 1-based 编号且已剔除隐私/禁区的字幕）
     chunk_size = 25
-    chunks = [transcript[i:i + chunk_size] for i in range(0, len(transcript), chunk_size)]
+    chunks = [safe_transcript[i:i + chunk_size] for i in range(0, len(safe_transcript), chunk_size)]
     mapped_notes: List[str] = []
 
     if len(chunks) > 1:
         for idx, ch in enumerate(chunks[:8]):
-            lines = [f"[{s['start']:.1f}s-{s['end']:.1f}s] {s['text']}" for s in ch]
+            lines = [f"[#{s['idx']} {s['start']:.1f}s-{s['end']:.1f}s] {s['text']}" for s in ch]
             try:
                 resp, _meta = await router.chat_json(
                     [
                         {
                             "role": "system",
                             "content": (
-                                "你是短视频高光剪辑编导。请从给定口播片段中挑出最有信息密度与情绪钩子的时间段，"
-                                "返回 JSON: {\"highlights\": [{\"start\": 0.0, \"end\": 5.0, \"reason\": \"...\"}]}"
+                                "你是短视频高光剪辑编导。请从给定编号口播片段中挑出最有信息密度与情绪钩子的字幕索引区间，"
+                                "严格返回 JSON: {\"highlights\": [{\"start_idx\": 1, \"end_idx\": 3, \"reason\": \"...\"}]}"
                             ),
                         },
                         {"role": "user", "content": "\n".join(lines)},
@@ -467,14 +863,14 @@ async def _llm_curate_highlights(
             except Exception as exc:
                 return None, f"LLM Map 阶段失败: {exc}"
     else:
-        for s in transcript:
-            mapped_notes.append(f"[{s['start']:.1f}s-{s['end']:.1f}s] {s['text']}")
+        for s in safe_transcript:
+            mapped_notes.append(f"[#{s['idx']} {s['start']:.1f}s-{s['end']:.1f}s] {s['text']}")
 
     reduce_prompt = (
         f"目标平台: {platform}，剪辑模式: {mode}，原始总时长: {total_dur:.1f}s，原工程标题: {existing_title or '未命名'}。\n"
-        f"请基于以下素材内容编排最终高光片段与三段式顶部横幅标题，严格输出 JSON：\n"
+        f"请基于以下带编号的口播素材编排最终高光片段（优先使用字幕编号 start_idx/end_idx）与三段式顶部横幅标题，严格输出 JSON：\n"
         f"{{\"banner_title\": \"不超过16字的爆款主标题\", \"banner_subtitle\": \"不超过18字的副标题\", "
-        f"\"segments\": [{{\"start\": 0.0, \"end\": 5.0, \"reason\": \"高光理由\"}}]}}\n\n"
+        f"\"segments\": [{{\"start_idx\": 1, \"end_idx\": 3, \"reason\": \"高光理由\"}}]}}\n\n"
         + ("\n".join(mapped_notes)[:6000] if mapped_notes else "（无口播字幕，请结合标题生成通用三段式主副标题）")
     )
 
@@ -490,6 +886,12 @@ async def _llm_curate_highlights(
             total_timeout_s=30.0,
         )
         if isinstance(result, dict):
+            raw_segs = result.get("segments")
+            if isinstance(raw_segs, list) and transcript:
+                result = dict(result)
+                result["segments"] = _clip_guard.ground_and_filter_segments(
+                    raw_segs, transcript, blocked_spans
+                )
             return result, ""
         return None, "LLM 返回非 JSON 对象"
     except Exception as exc:
@@ -601,31 +1003,119 @@ async def analyze_project_media(
         "note": asr_notes[0] if asr_notes else "",
     })
 
-    # 2) AI 导演内容理解与多节奏高光编排（LLMRouter -> Muse Chat -> 本地五维导演引擎）
-    _emit(progress_cb, 0.65, "curate", "AI 导演正在理解画面与内容，设计分镜剪辑方案")
-    dmk_pts = _load_segment_danmaku_offsets(clip_infos[0][0]) if len(clip_infos) == 1 else []
-    dmk_peaks = sorted({round(rel, 1) for rel, w in dmk_pts if w >= 2.0})[:12]
-    llm_plan, llm_engine, llm_err = await dir_mod.call_director_llm(
-        title=str(new_edl.get("title") or ""),
-        platform=platform,
-        mode=mode,
-        total_dur=total_dur,
-        transcript=all_transcript,
-        audio_peaks=audio_peaks_all,
-        scene_cuts=scene_cuts_all,
-        motion_peaks=motion_peaks_all,
-        danmaku_peaks=dmk_peaks,
-        owner_id=owner_id,
-        project_id=project_id,
-    )
-    llm_used = llm_plan is not None
-    fallback_reason = "" if llm_used else llm_err
-
-    # 3) 生成导演级多段 clips / 调色转场配置 / ai_analysis / 金句字幕
+    # 2) 优先使用融合版 LiveClip 引擎（参考 AIXKOM 索引接地架构：AI 只选 1-based 行号，时间 100% 由原始 Whisper 回溯）
+    _emit(progress_cb, 0.65, "curate", "正在用融合版 LiveClip 引擎筛选完整高光事件")
     curated_clips: List[Dict[str, Any]] = []
     hook_quotes: List[str] = []
     ai_analysis: Dict[str, Any] = {}
-    if len(clip_infos) == 1:
+    llm_plan: Optional[Dict[str, Any]] = None
+    llm_engine = "local_fallback"
+    llm_used = False
+    fallback_reason = ""
+    if len(clip_infos) == 1 and (per_clip_transcripts.get(0) or []):
+        try:
+            from .liveclip_engine import select_liveclip_events
+            base_clip_lc, info_lc, _p_lc = clip_infos[0]
+            dmk_lc = _load_segment_danmaku_offsets(base_clip_lc)
+            lc_res = await select_liveclip_events(
+                base_clip=base_clip_lc,
+                transcript=per_clip_transcripts.get(0) or [],
+                max_dur=max(0.2, float(info_lc.get("duration_s") or 0.0)),
+                title=str(new_edl.get("title") or ""),
+                mode=mode,
+                owner_id=owner_id,
+                danmaku_pts=dmk_lc,
+                video_path=_p_lc,
+                motion_peaks=motion_peaks_all,
+            )
+            if lc_res.get("ok") and lc_res.get("clips"):
+                # 回写 AI 上下文字幕精校（彻底消除 ABC瞄了/大冒兴/Tm 等同音错字）
+                lc_fixes = lc_res.get("subtitle_fixes") if isinstance(lc_res.get("subtitle_fixes"), dict) else {}
+                per0 = per_clip_transcripts.get(0) or []
+                for fk, fv in lc_fixes.items():
+                    try:
+                        idx_1 = int(str(fk).lstrip("#").strip())
+                    except ValueError:
+                        continue
+                    fixed_t = re.sub(r"[\s,，、。.;；:：]+$", "", str(fv or "").strip()).strip()
+                    if 1 <= idx_1 <= len(per0) and fixed_t and len(fixed_t) <= 36:
+                        per0[idx_1 - 1]["text"] = fixed_t
+                        per0[idx_1 - 1]["words"] = []
+                curated_clips = lc_res["clips"]
+                ai_analysis = lc_res.get("ai_analysis") or {}
+                if lc_res.get("publish_meta"):
+                    new_edl["publish_meta"] = lc_res["publish_meta"]
+                llm_engine = str(lc_res.get("engine") or "liveclip")
+                llm_used = llm_engine.startswith("liveclip:")
+                # 9:16 竖屏三段式开启顶部毛玻璃区爆款标题（绝不挡中间主画面）；横屏模式保持关闭避免撞字
+                b_cfg = dict(new_edl.get("banner") or {})
+                is_portrait_three = (
+                    str(new_edl.get("aspect_ratio") or "").strip() == "9:16"
+                    or str(new_edl.get("reframe_mode") or "").strip().lower() == "three_stage"
+                )
+                if is_portrait_three:
+                    pm_lc = lc_res.get("publish_meta") if isinstance(lc_res.get("publish_meta"), dict) else {}
+                    tags_lc = pm_lc.get("hashtags") if isinstance(pm_lc.get("hashtags"), list) else []
+                    b_cfg["enabled"] = True
+                    b_cfg["title"] = str(pm_lc.get("title") or new_edl.get("title") or "高光时刻")[:24]
+                    b_cfg["subtitle"] = " · ".join(f"#{str(x).lstrip('#')}" for x in tags_lc[:3] if str(x).strip()) or "AI 高能精剪"
+                else:
+                    b_cfg["enabled"] = False
+                new_edl["banner"] = b_cfg
+                c_cfg = dict(new_edl.get("concat") or {})
+                c_cfg["filter"] = c_cfg.get("filter") or "concat.contrast-pop"
+                c_cfg.setdefault("enhance_voice", True)
+                new_edl["concat"] = c_cfg
+                _log.info("[auto_edit.ai] LiveClip selected %d grounded event clips via %s (blocked=%s)", len(curated_clips), llm_engine, lc_res.get("blocked_count"))
+        except Exception as lc_exc:
+            _log.warning("[auto_edit.ai] LiveClip engine skipped, falling back: %s", lc_exc)
+
+    if not curated_clips:
+        blocked_spans = _clip_guard.build_blocked_spans(all_transcript) if all_transcript else []
+        safe_transcript = _clip_guard.filter_transcript_for_llm(all_transcript, blocked_spans) if blocked_spans else all_transcript
+        dmk_pts = _load_segment_danmaku_offsets(clip_infos[0][0]) if len(clip_infos) == 1 else []
+        dmk_peaks = sorted({round(rel, 1) for rel, w in dmk_pts if w >= 2.0})[:12]
+        llm_plan, llm_engine, llm_err = await dir_mod.call_director_llm(
+            title=str(new_edl.get("title") or ""),
+            platform=platform,
+            mode=mode,
+            total_dur=total_dur,
+            transcript=safe_transcript,
+            audio_peaks=audio_peaks_all,
+            scene_cuts=scene_cuts_all,
+            motion_peaks=motion_peaks_all,
+            danmaku_peaks=dmk_peaks,
+            owner_id=owner_id,
+            project_id=project_id,
+        )
+        llm_used = llm_plan is not None
+        fallback_reason = "" if llm_used else llm_err
+
+        # 2.5) 若 AI 返回了字幕同音错别字校对（subtitle_fixes），回写到原始字幕并清掉逐字残词
+        raw_fixes = (llm_plan or {}).get("subtitle_fixes") if isinstance(llm_plan, dict) else None
+        if isinstance(raw_fixes, dict) and all_transcript:
+            for k, v in raw_fixes.items():
+                try:
+                    idx_1 = int(str(k).lstrip("#").strip())
+                except ValueError:
+                    continue
+                fixed_txt = re.sub(r"[\s,，、。.;；:：]+$", "", str(v or "").strip()).strip()
+                if 1 <= idx_1 <= len(all_transcript) and fixed_txt and len(fixed_txt) <= 36:
+                    seg_obj = all_transcript[idx_1 - 1]
+                    seg_obj["text"] = fixed_txt
+                    seg_obj["words"] = []
+                    ci = int(seg_obj.get("clip_index", 0))
+                    per_list = per_clip_transcripts.get(ci) or []
+                    for ps in per_list:
+                        if abs(float(ps.get("start", -9)) - float(seg_obj.get("start", -1))) < 0.06:
+                            ps["text"] = fixed_txt
+                            ps["words"] = []
+                            break
+
+    # 3) 若 LiveClip 未接管，则走原导演/多素材回退路径
+    if curated_clips:
+        pass
+    elif len(clip_infos) == 1:
         base_clip, info, _p = clip_infos[0]
         max_dur = max(0.2, float(info.get("duration_s") or 0.0))
         chor = dir_mod.choreograph_director_edl(
@@ -646,6 +1136,8 @@ async def analyze_project_media(
         curated_clips = chor["clips"]
         hook_quotes = chor["hook_quotes"]
         ai_analysis = chor["ai_analysis"]
+        if chor.get("publish_meta"):
+            new_edl["publish_meta"] = chor["publish_meta"]
         banner_cfg = dict(new_edl.get("banner") or {})
         banner_cfg["title"] = chor["banner_title"]
         banner_cfg["subtitle"] = chor["banner_subtitle"]
@@ -658,23 +1150,107 @@ async def analyze_project_media(
         concat_cfg.setdefault("enhance_voice", chor["enhance_voice"])
         new_edl["concat"] = concat_cfg
     else:
-        for idx, (clip, info, _p) in enumerate(clip_infos):
-            dur = max(0.2, float(info.get("duration_s") or 0.0))
-            for seg_c in _rule_based_cut_segments(clip, dur, all_silences.get(idx) or [], mode):
+        # 多素材混剪：优先采用 LLM 导演编排（banner_title/segments/hook_quotes），
+        # 把绝对时间轴片段映射回素材内裁剪点；LLM 未给出可用片段时，
+        # 每段素材用「语速密度+热词+弹幕峰值」挑选最精彩 45s 窗口。
+        # 不再退化为「去静音全保留」的规则连播。
+        clip_offsets: List[float] = []
+        _off = 0.0
+        for _ci, (_bc, _binf, _bp) in enumerate(clip_infos):
+            clip_offsets.append(_off)
+            _off += max(0.2, float(_binf.get("duration_s") or 0.0))
+        target_total_s = 150.0
+        _ROLE_LABEL = {
+            "hook": "倒叙钩子", "setup": "背景铺垫", "buildup": "节奏推进",
+            "climax": "高潮爆发", "punchline": "金句点睛", "ending": "收尾",
+        }
+        plan_segments = []
+        for s in ((llm_plan or {}).get("segments") or []):
+            if not isinstance(s, dict):
+                continue
+            _ss = max(0.0, float(s.get("start") or 0.0))
+            _se = float(s.get("end") or 0.0)
+            if _se - _ss < 1.5:
+                continue
+            plan_segments.append({
+                "start": _ss,
+                "end": _se,
+                "role": str(s.get("role") or "buildup").strip().lower(),
+                "reason": str(s.get("reason") or "").strip(),
+            })
+        # 保留倒叙 hook 在首位，其余片段按时间正序排列
+        hook_segs = [x for x in plan_segments if x["role"] == "hook"]
+        other_segs = sorted([x for x in plan_segments if x["role"] != "hook"], key=lambda x: x["start"])
+        plan_segments = hook_segs + other_segs
+        used_total = 0.0
+        if plan_segments:
+            for seg in plan_segments:
+                if used_total >= target_total_s:
+                    break
+                s_idx = None
+                for _ci, _co in enumerate(clip_offsets):
+                    _cd = max(0.2, float(clip_infos[_ci][1].get("duration_s") or 0.0))
+                    if _co <= seg["start"] < _co + _cd:
+                        s_idx = _ci
+                        break
+                if s_idx is None:
+                    continue
+                base_c, info_c, _p = clip_infos[s_idx]
+                c_dur = max(0.2, float(info_c.get("duration_s") or 0.0))
+                ts = max(0.0, seg["start"] - clip_offsets[s_idx])
+                te = min(c_dur, seg["end"] - clip_offsets[s_idx])
+                if te - ts < 1.5:
+                    continue
+                c = dict(base_c)
+                c["id"] = f"{base_c.get('id') or 'clip'}_llm{len(curated_clips) + 1}"
+                c["trim_start"] = round(ts, 3)
+                c["trim_end"] = round(te, 3)
+                c["start"] = c["trim_start"]
+                c["end"] = c["trim_end"]
+                c["_src_idx"] = s_idx
+                c["zoom"] = 1.12
+                c["speed"] = 1.0
+                c["transition_in"] = "none" if not curated_clips else "flash"
+                c["sfx"] = "impact" if seg["role"] in ("hook", "climax", "punchline") else "whoosh"
+                c["role"] = seg["role"] if seg["role"] in _ROLE_LABEL else "buildup"
+                c["role_label"] = _ROLE_LABEL.get(c["role"], "节奏推进")
+                used_total += te - ts
+                curated_clips.append(c)
+        if not curated_clips:
+            for idx, (clip, info, _p) in enumerate(clip_infos):
+                dur = max(0.2, float(info.get("duration_s") or 0.0))
+                seg_c = await asyncio.to_thread(
+                    _select_speech_highlight_window, clip, dur, per_clip_transcripts.get(idx) or [], 45.0,
+                )
                 seg_c["_src_idx"] = idx
-                seg_c.setdefault("zoom", 1.12 if idx == 0 else (1.15 if idx == len(clip_infos) // 2 else 1.0))
-                seg_c.setdefault("speed", 1.0)
-                seg_c.setdefault("transition_in", "none" if len(curated_clips) == 0 else "flash")
-                seg_c.setdefault("sfx", "impact" if len(curated_clips) == 0 else "whoosh")
-                seg_c.setdefault("role", "hook" if len(curated_clips) == 0 else "buildup")
-                seg_c.setdefault("role_label", "高光混剪" if len(curated_clips) == 0 else f"镜头 #{len(curated_clips) + 1}")
+                seg_c["zoom"] = 1.12
+                seg_c["speed"] = 1.0
+                seg_c["transition_in"] = "none" if not curated_clips else "flash"
+                seg_c["sfx"] = "impact" if not curated_clips else "whoosh"
+                seg_c["role"] = "hook" if not curated_clips else "buildup"
+                seg_c["role_label"] = _ROLE_LABEL.get(seg_c["role"], "节奏推进")
                 curated_clips.append(seg_c)
+        hook_quotes = [str(x).strip() for x in ((llm_plan or {}).get("hook_quotes") or []) if str(x).strip()][:3]
+        banner_title = str((llm_plan or {}).get("banner_title") or "").strip()[:20] or (str(new_edl.get("title") or "").strip()[:20] or "直播高光精选")
+        banner_sub = str((llm_plan or {}).get("banner_subtitle") or "").strip()[:26] or (f"{len(curated_clips)}段AI精剪 · 高能混剪" if curated_clips else "AI 高光混剪")
+        if curated_clips:
+            new_edl["banner"] = {"enabled": True, "title": banner_title, "subtitle": banner_sub}
         genre, flt, tr, enh = dir_mod.detect_genre_and_look(str(new_edl.get("title") or ""), all_transcript)
         ai_analysis = {
             "genre": genre,
-            "summary": f"多素材混剪（共 {len(clip_infos)} 段原始素材，总长 {total_dur:.1f}s），自动去除静音气口并编排多镜节奏。",
-            "edit_strategy": f"对 {len(curated_clips)} 段切片自动施加推镜、闪白转场与冲击音效，并匹配「{flt}」调色。",
-            "highlights": [],
+            "summary": (
+                f"多素材混剪（共 {len(clip_infos)} 段原始素材，总长 {total_dur:.1f}s），"
+                + (f"AI 导演编排 {len(curated_clips)} 个高光片段并生成爆款标题条。" if plan_segments else f"每段素材自动挑选语速/热词/弹幕峰值最精彩窗口，共 {len(curated_clips)} 段。")
+            ),
+            "edit_strategy": (
+                f"LLM 导演编排 {len(curated_clips)} 段高光（hook/climax 角色化节奏 + 顶部爆款标题条 + 推镜闪白音效），匹配「{flt}」调色。"
+                if plan_segments else
+                f"每段素材挑选最精彩 45s 窗口共 {len(curated_clips)} 段，匹配「{flt}」调色。"
+            ),
+            "highlights": [
+                {"start": seg["start"], "end": seg["end"], "reason": seg["reason"]}
+                for seg in plan_segments[:12]
+            ],
             "metrics": {
                 "orig_duration_s": round(total_dur, 2),
                 "edited_duration_s": round(sum(max(0.1, float(c.get("trim_end", 0)) - float(c.get("trim_start", 0))) for c in curated_clips), 2),
@@ -682,7 +1258,7 @@ async def analyze_project_media(
                 "audio_peaks_count": len(audio_peaks_all),
                 "scene_cuts_count": len(scene_cuts_all),
                 "motion_peaks_count": len(motion_peaks_all),
-                "hook_added": False,
+                "hook_added": any(c.get("role") == "hook" for c in curated_clips),
                 "llm_engine": llm_engine,
             },
         }
@@ -720,19 +1296,48 @@ async def analyze_project_media(
                         "end": round(out_cursor + (min(we, ce) - cs) / spd, 3),
                     })
                 txt = "".join(w["word"] for w in kept_words).strip() if kept_words else str(s["text"]).strip()
+                txt = re.sub(r"[\s,，、。.;；:：]+$", "", txt).strip()
+                txt = re.sub(r"\s{2,}", " ", txt.replace(",", " ").replace("，", " ")).strip()
                 if not txt:
                     continue
+                st_mapped = round(out_cursor + (ov_s - cs) / spd, 3)
+                en_mapped = round(out_cursor + (ov_e - cs) / spd, 3)
+                # 丢弃切点腰斩产生的单字孤立残片（如倒叙切口里的「先」）
+                if len(txt) <= 1 and (en_mapped - st_mapped) < 0.65:
+                    continue
+                # 合并紧邻过短断尾残片（如 ≤2 字且间隔 ≤0.30s），避免词语被拦腰切开
+                if (
+                    remapped_subs
+                    and len(txt) <= 2
+                    and (st_mapped - float(remapped_subs[-1]["end"])) <= 0.30
+                    and len(str(remapped_subs[-1]["text"]) + txt) <= 15
+                ):
+                    remapped_subs[-1]["text"] = str(remapped_subs[-1]["text"]) + txt
+                    remapped_subs[-1]["end"] = max(float(remapped_subs[-1]["end"]), en_mapped)
+                    remapped_subs[-1]["words"] = list(remapped_subs[-1].get("words") or []) + kept_words
+                    continue
+                # 严格防相邻字幕时间戳重叠
+                if remapped_subs and st_mapped < float(remapped_subs[-1]["end"]) + 0.02:
+                    remapped_subs[-1]["end"] = round(max(float(remapped_subs[-1]["start"]) + 0.12, st_mapped - 0.02), 3)
                 is_hook_line = (
                     c_role in ("hook", "climax", "punchline")
                     and (any(q in txt for q in hook_quotes) or any(kw in txt for kw in _EXCITE_WORDS))
                 )
+                emph_words = [kw for kw in _EXCITE_WORDS if kw in txt][:2]
+                num_hits = re.findall(r"\d+(?:\.\d+)?[%万亿倍元块秒分]?", txt)
+                for nh in num_hits[:2]:
+                    if nh not in emph_words:
+                        emph_words.append(nh)
+                red_hits = [rw for rw in ("绝对", "千万别", "暴跌", "翻车", "离谱", "血亏", "拉满", "绝杀") if rw in txt][:2]
                 remapped_subs.append({
                     "id": f"sub_{len(remapped_subs) + 1}",
-                    "start": round(out_cursor + (ov_s - cs) / spd, 3),
-                    "end": round(out_cursor + (ov_e - cs) / spd, 3),
+                    "start": st_mapped,
+                    "end": min(round(st_mapped + 3.6, 3), max(round(st_mapped + 0.18, 3), en_mapped)),
                     "text": txt,
                     "words": kept_words,
                     "is_hook": is_hook_line,
+                    "emphasis": emph_words,
+                    "red_words": red_hits,
                 })
             out_cursor += cdur_eff
 
@@ -860,4 +1465,12 @@ async def synthesize_tts_audio(
             pass
 
 
-__all__ = ["analyze_project_media", "synthesize_tts_audio"]
+__all__ = [
+    "analyze_project_media",
+    "synthesize_tts_audio",
+    "detect_hallucination_spans",
+    "pcm_has_speech_energy",
+    "detect_coverage_gaps",
+    "bigram_overlap_ratio",
+    "recheck_transcript_segments",
+]

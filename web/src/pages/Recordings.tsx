@@ -21,6 +21,7 @@ import {
   Toggle,
 } from '../components/ui'
 import PageSettings from '../components/settings/PageSettings'
+import { settingOptionLabel } from '../components/settings/shared'
 import {
   StepWizardBar,
   StepWizardFooter,
@@ -121,6 +122,20 @@ type FollowItem = {
 }
 
 const PER_PAGE = 3
+
+const RECORDING_STATUS_KEY: Record<string, string> = {
+  starting: 'pageUi.recording.status.starting',
+  recording: 'pageUi.recording.status.recording',
+  stopped: 'pageUi.recording.status.stopped',
+  exited: 'pageUi.recording.status.exited',
+  error: 'pageUi.recording.status.error',
+}
+
+function recordingStatusLabel(status?: string): string {
+  if (!status) return '—'
+  const key = RECORDING_STATUS_KEY[status]
+  return key ? t(key) : status
+}
 
 function fmtBytes(n: number): string {
   const v = Number(n) || 0
@@ -898,7 +913,7 @@ export default function Recordings() {
                     <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg)' }}>
                       <div className="muted hint">{t('liveStd.k1090')}</div>
                       <div style={{ fontWeight: 600, marginTop: 4 }}>
-                        {t('liveStd.k1034')} {status?.resolution ?? 'FULL_HD1'} {t('liveStd.k1089')} {Math.round((status?.segment_s ?? 600) / 60)} {t('liveStd.k1088')}
+                        {t('liveStd.k1034')} {settingOptionLabel('record.resolution', status?.resolution ?? 'FULL_HD1')} {t('liveStd.k1089')} {Math.round((status?.segment_s ?? 600) / 60)} {t('liveStd.k1088')}
                       </div>
                     </div>
                     <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg)' }}>
@@ -1268,7 +1283,7 @@ export default function Recordings() {
                   {t('liveStd.k1025')} {status?.library_count ?? library.length}
                 </Badge>
                 <span className="muted hint">
-                  {t('liveStd.k1034')} {status?.resolution ?? 'FULL_HD1'} {t('liveStd.k1033')} {Math.round((status?.segment_s ?? 600) / 60)} {t('liveStd.k1032')} {status?.disk_free_gb ?? '—'} GB
+                  {t('liveStd.k1034')} {settingOptionLabel('record.resolution', status?.resolution ?? 'FULL_HD1')} {t('liveStd.k1033')} {Math.round((status?.segment_s ?? 600) / 60)} {t('liveStd.k1032')} {status?.disk_free_gb ?? '—'} GB
                 </span>
                 {msg ? (
                   <span className="muted hint" style={{ color: 'var(--ok, #390)' }}>{msg}</span>
@@ -1320,7 +1335,7 @@ export default function Recordings() {
                           {showDetails && <td>{s.source === 'library' ? t('liveStd.k1025') : s.source === 'auto' ? t('liveStd.k1024') : s.source === 'follow' ? t('liveStd.k1023') : t('liveStd.k1022')}</td>}
                           <td>
                             <Badge tone={s.status === 'recording' ? 'ok' : 'warn'}>
-                              {s.status === 'recording' ? t('liveStd.k1021') : s.status}
+                              {recordingStatusLabel(s.status)}
                             </Badge>
                           </td>
                           <td>{fmtUptime(s.uptime_s)}</td>

@@ -657,6 +657,20 @@ def test_xhs_compliance_and_feed_normalizer_and_poll_race_unit():
     clean = xhs_studio.check_xhs_compliance("10平出租屋改造实测", "分享几个亲测好用的平价收纳技巧～", ["租房改造"])
     assert clean["score"] == 100 and clean["level"] == "safe" and clean["findings"] == []
 
+    # 1b) 非小红书平台使用各自标题上限与平台名，默认小红书 20 字上限保持不变
+    title_27 = "春季户外徒步轻量化装备选购清单与新手避坑实用分享全攻略"
+    assert len(title_27) == 27
+    dy_ok = xhs_studio.check_xhs_compliance(
+        title_27, "分享实用装备清单", [], max_title_len=30, platform_name="抖音"
+    )
+    assert dy_ok["score"] == 100 and dy_ok["level"] == "safe" and dy_ok["findings"] == []
+    xhs_warn = xhs_studio.check_xhs_compliance(title_27, "分享实用装备清单", [])
+    assert xhs_warn["level"] == "warn"
+    assert any(
+        f["category"] == "标题超长提醒" and "小红书标题上限 20 字" in f["suggestion"]
+        for f in xhs_warn["findings"]
+    )
+
     # 2) _normalize_feed_items 兼容 note_card / noteCard / 直接卡片
     raw_items = [
         {

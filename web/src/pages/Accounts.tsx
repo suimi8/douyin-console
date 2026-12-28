@@ -9,10 +9,10 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { ApiError, api, useQuery } from '../api'
+import { ApiError, api, localizeApiError, useQuery } from '../api'
 import { useAccount } from '../AccountContext'
 import { usePageActive } from '../app/PageActivityContext'
-import { usePlatform } from '../PlatformContext'
+import { platformDisplayName, usePlatform } from '../PlatformContext'
 import { t, useLang } from '../i18n'
 import AccountCard, { parseCookieInput } from '../components/AccountCard'
 import type { AccountsResp } from '../components/AccountCard'
@@ -139,6 +139,8 @@ export default function Accounts(props?: { embedded?: boolean }) {
   const canAdd = canAddAccount(allAccounts.length)
   const activePlatMeta = platformFilter !== 'all' ? getPlatformMeta(platformFilter) : null
   const importPlatMeta = getPlatformMeta(importPlatform)
+  const activePlatName = platformDisplayName(activePlatMeta) || platformFilter
+  const importPlatName = platformDisplayName(importPlatMeta) || importPlatform
 
   // 自动补齐历史已绑定但缺少昵称/个人简介/头像的账号，每个账号本会话仅静默触发一次
   const autoProfileTriedRef = useRef<Set<string>>(new Set())
@@ -233,7 +235,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
       {
         id: 'platform',
         title: t('acctOps.accts.step1Title'),
-        desc: `${importPlatMeta?.name || importPlatform} · ${isAdmin ? t('acctOps.accts.unlimitedQuota') : t('acctOps.accts.usedQuota', { used: allAccounts.length, max: maxAccounts })}`,
+        desc: `${importPlatName} · ${isAdmin ? t('acctOps.accts.unlimitedQuota') : t('acctOps.accts.usedQuota', { used: allAccounts.length, max: maxAccounts })}`,
         done: Boolean(importPlatform) && canAdd,
         badge: isAdmin ? t('acctOps.pc.unlimited') : `${allAccounts.length}/${maxAccounts}`,
       },
@@ -303,7 +305,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
       const targetPlat = importPlatform || 'douyin'
       const cookies = parseCookieInput(cookieText)
       const r = await api.post<{ account?: { account_id?: string } }>('/api/accounts', {
-        label: label.trim() || `${importPlatMeta?.name || targetPlat}_${Date.now().toString().slice(-4)}`,
+        label: label.trim() || `${importPlatName}_${Date.now().toString().slice(-4)}`,
         cookies,
         platform: targetPlat,
         note: note.trim() || t('acctOps.accts.defaultNote'),
@@ -315,7 +317,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
       const msg = t('acc.added', { id: createdId })
       setOkMsg(msg)
       setLastImported(createdId ? { accountId: createdId, platform: targetPlat } : null)
-      toast.success(msg, { title: t('acctOps.accts.importOkTitle', { platform: importPlatMeta?.name || targetPlat }) })
+      toast.success(msg, { title: t('acctOps.accts.importOkTitle', { platform: importPlatName }) })
       setCookieText('')
       setLabel('')
       setNote('')
@@ -346,7 +348,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
         const ok = Boolean(r.ok)
         const msg = ok
           ? t('acctOps.accts.loginValid', { nick: r.nickname ? ` · ${r.nickname}` : '', uid: r.uid ? ` · uid=${r.uid}` : '' })
-          : (r.hint || r.error || t('acctOps.accts.loginFailedCode', { code: String(r.status_code ?? '?') }))
+          : localizeApiError(r.hint || r.error || t('acctOps.accts.loginFailedCode', { code: String(r.status_code ?? '?') }))
         setPostCheckRes({ ok, msg })
         if (ok) toast.success(msg, { title: t('acctOps.accts.loginOkTitle') })
         else toast.warn(msg, { title: t('acctOps.accts.loginWarnTitle') })
@@ -370,7 +372,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
         const nick = r.nickname || r.uname || r.username || ''
         const msg = ok
           ? t('acctOps.accts.loginValid', { nick: nick ? ` · ${nick}` : '', uid: '' })
-          : (r.message || r.hint || r.error || t('acctOps.accts.loginExpired'))
+          : localizeApiError(r.message || r.hint || r.error || t('acctOps.accts.loginExpired'))
         setPostCheckRes({ ok, msg })
         if (ok) toast.success(msg, { title: t('acctOps.accts.loginOkTitle') })
         else toast.warn(msg, { title: t('acctOps.accts.loginWarnTitle') })
@@ -403,9 +405,9 @@ export default function Accounts(props?: { embedded?: boolean }) {
         } catch {}
       }
       if (okCnt === accounts.length) {
-        toast.success(t('acctOps.accts.batchAllOk', { platform: activePlatMeta.name, n: accounts.length }), { title: t('acctOps.accts.batchOkTitle') })
+        toast.success(t('acctOps.accts.batchAllOk', { platform: activePlatName, n: accounts.length }), { title: t('acctOps.accts.batchOkTitle') })
       } else {
-        toast.warn(t('acctOps.accts.batchPartial', { platform: activePlatMeta.name, ok: okCnt, total: accounts.length }), {
+        toast.warn(t('acctOps.accts.batchPartial', { platform: activePlatName, ok: okCnt, total: accounts.length }), {
           title: t('acctOps.accts.batchDoneTitle'),
         })
       }
@@ -442,7 +444,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
   const currentTitle =
     platformFilter === 'all'
       ? t('acctOps.accts.allPlatTitle')
-      : t('acctOps.accts.platManagedTitle', { icon: activePlatMeta?.icon || '', name: activePlatMeta?.name || platformFilter })
+      : t('acctOps.accts.platManagedTitle', { icon: activePlatMeta?.icon || '', name: activePlatName })
 
   const body = (
     <Stack gap={16}>
@@ -472,7 +474,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                 kind="ghost"
                 onClick={() => selectPlatformTab(pl.platform_id)}
               >
-                {pl.icon} {pl.name} ({cnt}) →
+                {pl.icon} {platformDisplayName(pl)} ({cnt}) →
               </Button>
             )
           })}
@@ -543,7 +545,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
             title={canAdd ? t('acctOps.accts.importCookieTitle') : t('acctOps.accts.quotaLimitTitle')}
             onClick={() => toggleDrawer('cookie')}
           >
-            {t('acctOps.accts.importCookieBtn', { plat: activePlatMeta ? ` ${activePlatMeta.name} ` : ' ' })}
+            {t('acctOps.accts.importCookieBtn', { plat: activePlatMeta ? ` ${activePlatName} ` : ' ' })}
           </Button>
 
           <Button size="sm" kind="ghost" busy={q.loading} onClick={refresh}>
@@ -641,7 +643,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                 </div>
               </div>
             </div>
-            <Link to="/user/vip" className="btn btn-secondary" style={{ fontSize: 13, textDecoration: 'none', whiteSpace: 'nowrap' }}>
+            <Link to="/user/vip" className="btn btn-secondary" style={{ fontSize: 13, textDecoration: 'none', maxWidth: '100%' }}>
               {t('acctOps.accts.viewVipPerks')}
             </Link>
           </div>
@@ -703,7 +705,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
           }}
         >
           <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <strong>{t('acctOps.accts.credSpecHead', { icon: activePlatMeta.icon, name: activePlatMeta.name })}</strong>
+            <strong>{t('acctOps.accts.credSpecHead', { icon: activePlatMeta.icon, name: activePlatName })}</strong>
             {activePlatMeta.required_cookies && activePlatMeta.required_cookies.length > 0 ? (
               <>
                 <span className="muted">{t('acctOps.accts.requiredKeysLabel')}</span>
@@ -724,7 +726,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
       {/* 3d. 通用多平台 Cookie 导入抽屉（4 步向导：顺序操作 + 自定义操作双模） */}
       {showCookieDrawer && (
         <Card
-          title={t('acctOps.accts.importCardTitle', { plat: importPlatMeta ? ` ${importPlatMeta.name} ` : ' ' })}
+          title={t('acctOps.accts.importCardTitle', { plat: importPlatMeta ? ` ${importPlatName} ` : ' ' })}
           subtitle={t('acctOps.accts.importCardSub')}
           actions={
             <Button size="sm" kind="ghost" onClick={() => setDrawer('closed')}>
@@ -735,7 +737,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
           <div className="wiz-shell">
             <StepWizardBar
               flowKey={cookieFlowKey}
-              title={t('acctOps.accts.cookieWizardTitle', { plat: importPlatMeta?.name || importPlatform })}
+              title={t('acctOps.accts.cookieWizardTitle', { plat: importPlatName })}
               compact
               steps={cookieWizardSteps}
               activeId={cookieStep}
@@ -772,7 +774,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                   >
                     {platforms.map((pl) => (
                       <option key={pl.platform_id} value={pl.platform_id}>
-                        {pl.icon} {pl.name} ({pl.platform_id})
+                        {pl.icon} {platformDisplayName(pl)} ({pl.platform_id})
                         {pl.status === 'planned' ? t('acctOps.accts.extSlotSuffix') : ''}
                       </option>
                     ))}
@@ -792,7 +794,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                   }}
                 >
                   <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
-                    <strong>{t('acctOps.accts.keyCookieSpec', { icon: importPlatMeta?.icon || '🌐', name: importPlatMeta?.name || importPlatform })}</strong>
+                    <strong>{t('acctOps.accts.keyCookieSpec', { icon: importPlatMeta?.icon || '🌐', name: importPlatName })}</strong>
                     {importPlatform === 'douyin' ? (
                       <>
                         <Mono>sessionid</Mono>
@@ -858,7 +860,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                         ? t('acctOps.accts.phDouyin')
                         : importPlatform === 'xiaohongshu'
                           ? t('acctOps.accts.phXhs')
-                          : t('acctOps.accts.phOther', { plat: importPlatMeta?.name || importPlatform })
+                          : t('acctOps.accts.phOther', { plat: importPlatName })
                     }
                     rows={5}
                     disabled={busy}
@@ -1029,7 +1031,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                       <span className="muted">{t('acctOps.accts.sumTargetPlat')}</span>
                       <strong>
-                        {importPlatMeta?.icon || '🌐'} {importPlatMeta?.name || importPlatform} ({importPlatform})
+                        {importPlatMeta?.icon || '🌐'} {importPlatName} ({importPlatform})
                       </strong>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
@@ -1069,7 +1071,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                       title={!canAdd ? t('acctOps.accts.quotaLimitTitle') : !detectedKeys?.ok ? t('acctOps.accts.needValidCookieTitle') : undefined}
                       onClick={() => void handleImport()}
                     >
-                      {t('acctOps.accts.importAndSaveBtn', { plat: importPlatMeta ? ` ${importPlatMeta.name} ` : ' ' })}
+                      {t('acctOps.accts.importAndSaveBtn', { plat: importPlatMeta ? ` ${importPlatName} ` : ' ' })}
                     </Button>
                     <Button size="sm" kind="ghost" onClick={() => setCookieStep('meta')}>
                       {t('acctOps.accts.editMetaBtn')}
@@ -1151,7 +1153,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
               }
               readyHint={
                 cookieStep === 'platform'
-                  ? t('acctOps.accts.readyStep1', { plat: importPlatMeta?.name || importPlatform })
+                  ? t('acctOps.accts.readyStep1', { plat: importPlatName })
                   : cookieStep === 'cookie'
                     ? t('acctOps.accts.readyStep2')
                     : cookieStep === 'meta'
@@ -1171,7 +1173,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                     disabled={!canAdd || !cookieText.trim() || !detectedKeys?.ok || busy}
                     onClick={() => void handleImport()}
                   >
-                    {t('acctOps.accts.importAndSaveBtn', { plat: importPlatMeta ? ` ${importPlatMeta.name} ` : ' ' })}
+                    {t('acctOps.accts.importAndSaveBtn', { plat: importPlatMeta ? ` ${importPlatName} ` : ' ' })}
                   </Button>
                 )
               }
@@ -1203,7 +1205,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                     <div className="muted hint">
                       {platformFilter === 'all'
                         ? t('acctOps.accts.emptyAllPlats')
-                        : t('acctOps.accts.emptyOnePlat', { plat: activePlatMeta?.name || platformFilter })}
+                        : t('acctOps.accts.emptyOnePlat', { plat: activePlatName })}
                     </div>
                     <div className="hstack" style={{ gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
                       {(platformFilter === 'all' || isDouyinTab) && (
@@ -1217,7 +1219,7 @@ export default function Accounts(props?: { embedded?: boolean }) {
                         </Button>
                       )}
                       <Button size="sm" kind={isOtherPlatTab ? 'primary' : 'default'} disabled={!canAdd} onClick={() => toggleDrawer('cookie')}>
-                        {t('acctOps.accts.importCookieBtn', { plat: activePlatMeta ? ` ${activePlatMeta.name} ` : ' ' })}
+                        {t('acctOps.accts.importCookieBtn', { plat: activePlatMeta ? ` ${activePlatName} ` : ' ' })}
                       </Button>
                     </div>
                   </div>

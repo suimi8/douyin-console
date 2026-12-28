@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../api'
 import type { SaaSUser, AuditStats, PlatformSpec } from '../types'
 import { Link } from 'react-router-dom'
+import { platformDisplayName } from '../PlatformContext'
 import { t, useLang } from '../i18n'
 
 interface PlatformsResp {
@@ -158,7 +159,7 @@ export default function AdminOverview() {
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                     <span style={{ fontWeight: 700, fontSize: 14, color: 'var(--fg)' }}>
-                      {pl.icon} {pl.name}
+                      {pl.icon} {platformDisplayName(pl)}
                     </span>
                     <span
                       style={{

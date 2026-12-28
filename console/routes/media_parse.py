@@ -16,6 +16,18 @@ from pydantic import BaseModel, Field
 router = APIRouter()
 
 
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
+
 def _h():
     """Run-time host module lookup so monkeypatch on console.api stays effective."""
     from .. import api as _api
@@ -111,8 +123,232 @@ def probe_live(body: ProbeIn) -> Dict[str, Any]:
 
 # ---------------- 已通功能 ----------------
 
-_SHORT_URL_FAIL_HINT = ("请粘贴含 /video|note|slides/ 的作品分享链接，"
+_SHORT_URL_FAIL_HINT = ("请粘贴含 /video|note|slides|article/ 的作品分享链接，"
                         "或直接粘贴纯数字 aweme_id")
+
+_SHARE_CMD_TOKEN_RE = re.compile(
+    r"(?:\u203b\u203b([A-Za-z0-9]{6,24})(?:\u300a\u300a|\ufe3d\ufe3d)|"
+    r"##([A-Za-z0-9]{6,24})##|"
+    r"\u20b4([A-Za-z0-9]{6,24})\u20b4|"
+    r"\uffe5([A-Za-z0-9]{6,24})\uffe5)"
+)
+_SHARE_CMD_TITLE_RE = re.compile(r"\u3010([^\u3011]{2,80})\u3011")
+
+
+def _extract_share_command(raw: str) -> Optional[Tuple[str, str]]:
+    """识别抖音 App 加密口令（无 http 短链），返回 (token, clean_title)。"""
+    s = str(raw or "").strip()
+    if not s or re.search(r"https?://", s, re.IGNORECASE):
+        return None
+    m = _SHARE_CMD_TOKEN_RE.search(s)
+    is_hint = bool(re.search(r"复制打开抖音|打开抖音.*阅读文章", s))
+    if not m and not is_hint:
+        return None
+    token = next((g for g in (m.groups() if m else ()) if g), "")
+    tm = _SHARE_CMD_TITLE_RE.search(s)
+    clean_title = re.sub(r"[:/\\]+\s*", "", tm.group(1)).strip() if tm else ""
+    return token, clean_title
+
+
+def _title_overlap_score(needle: str, hay: str) -> float:
+    n = re.sub(r"[\s\W_]+", "", needle or "").lower()
+    h = re.sub(r"[\s\W_]+", "", hay or "").lower()
+    if not n or not h:
+        return 0.0
+    if n in h:
+        return 1.0
+    if len(n) < 4:
+        return 0.0
+    grams = {n[i:i + 2] for i in range(len(n) - 1)}
+    hit = sum(1 for g in grams if g in h)
+    return hit / max(1, len(grams))
+
+
+def _resolve_share_command_via_search(c: Any, raw: str) -> Tuple[Optional[str], Dict[str, Any]]:
+    """尝试用已登录账号搜索口令标题，高置信度精确匹配则返回 aweme_id。"""
+    parsed = _extract_share_command(raw)
+    if not parsed:
+        return None, {}
+    token, clean_title = parsed
+    meta: Dict[str, Any] = {"token": token, "title": clean_title, "verify_check": False}
+    if not clean_title or not hasattr(c, "search"):
+        return None, meta
+    try:
+        res = c.search(clean_title, offset=0, n=15)
+    except Exception as exc:
+        meta["search_error"] = f"{type(exc).__name__}: {exc}"
+        return None, meta
+    if not isinstance(res, dict):
+        return None, meta
+    nil_type = str((res.get("search_nil_info") or {}).get("search_nil_type") or "")
+    if nil_type == "verify_check":
+        meta["verify_check"] = True
+        return None, meta
+    best_id, best_score = "", 0.0
+    for item in (res.get("data") or []):
+        aw = item.get("aweme_info") or {}
+        aid = str(aw.get("aweme_id") or "")
+        if not aid:
+            continue
+        cand_text = f"{aw.get('item_title') or ''} {aw.get('desc') or ''}"
+        sc = _title_overlap_score(clean_title, cand_text)
+        if sc > best_score:
+            best_score, best_id = sc, aid
+    meta["best_score"] = round(best_score, 3)
+    if best_id and best_score >= 0.72:
+        return best_id, meta
+    return None, meta
+
+
+# ---------------- 抖音口令：纯协议精确解析 ----------------
+# 口令的转换接口 /aweme/v2/platform/share/command/trans/ 只校验 App 签名头，不依赖登录态；
+# 签名在 console/platforms/douyin_command.py 里本地计算。下面的原因是「两条通道都没有
+# 解析出作品」时下发给调用方的说明（中文；前端另按 reason_code 给双语文案）。
+_SHARE_CMD_REASONS: Dict[str, Tuple[str, str]] = {
+    "command_not_found": (
+        "分享文案里没有找到口令（可能复制时不完整）",
+        "请在抖音 App 里重新点「分享 → 复制口令」，把整段分享文案原样粘贴"),
+    "command_not_configured": (
+        "口令精确解析尚未启用（管理员还没有配置抖音 App 的设备号）",
+        "管理员请在「解析」页的「口令解析设置」里填写 device_id，"
+        "或设置环境变量 DY_DOUYIN_DEVICE_ID 后重启服务"),
+    "command_invalid": (
+        "抖音服务端不识别这条口令（可能已过期，或复制时不完整）",
+        "请在抖音 App 里重新点「分享 → 复制口令」，把整段分享文案原样粘贴"),
+    "command_device_rejected": (
+        "抖音服务端不认可当前配置的设备号（device_id）",
+        "请管理员更换为另一次真实安装的抖音 App 的 device_id"),
+    "command_unreachable": (
+        "暂时连不上抖音口令转换接口",
+        "请稍后重试；若持续失败，请管理员检查服务器到抖音接口的网络"),
+}
+_SHARE_CMD_SEARCH_ONLY = (
+    "口令没有翻译出作品，按标题搜索反查也没有找到",
+    "请确认分享文案完整；管理员配置口令解析的设备号后可按口令精确解析")
+_SHARE_CMD_SEARCH_BLOCKED = (
+    "按标题搜索反查时遇到抖音的人机验证，且口令没有翻译出作品",
+    "请稍后重试；管理员配置口令解析的设备号后可按口令精确解析")
+
+
+def _looks_like_share_command(raw: str) -> bool:
+    """分享文案像不像「口令」（本地判断，零外呼）。"""
+    if _extract_share_command(raw):
+        return True
+    try:
+        from ..platforms.douyin_command import looks_like_command
+        return bool(looks_like_command(raw))
+    except Exception:                                          # noqa: BLE001
+        return False
+
+
+def _plain_input_unrecognized(raw: str) -> bool:
+    """不带链接的纯文本既识别不出作品 id、也不像口令分享（与批量解析同口径）。
+
+    解析页把所有不带链接的文本都交给后端判断是不是口令分享，所以这类输入要在占用额度、
+    选择账号之前判为「无法识别」，不会被当成短链送去上游。纯本地判断，不外呼。
+    """
+    s = str(raw or "").strip()
+    if not s or s.lower().startswith("http"):
+        return False
+    match = _h()._match_target(s, "aweme")                     # 不注入展开回调：短链只识别、不展开
+    if getattr(match, "aweme_id", None) or str(getattr(match, "kind", "") or "") == "short_url":
+        return False
+    return not _looks_like_share_command(s)
+
+
+def _resolve_share_command_protocol(raw: str) -> Dict[str, Any]:
+    """口令的纯协议精确解析。任何异常都归一成 reason_code，不向调用方抛。"""
+    try:
+        from ..platforms.douyin_command import resolve
+        return resolve(raw)
+    except Exception as exc:                                   # noqa: BLE001
+        return {"ok": False, "reason_code": "command_unreachable",
+                "error": ("%s: %s" % (type(exc).__name__, exc))[:200]}
+
+
+def _command_brief(cmd: Dict[str, Any]) -> Dict[str, Any]:
+    """放进响应里的口令解析摘要：只留展示要用的字段，不带口令本身与分享人标识。"""
+    return {"via": "protocol", "share_scene": cmd.get("share_scene"),
+            "schema_type": cmd.get("schema_type"),
+            "title": cmd.get("title") or "", "author_name": cmd.get("author_name") or "",
+            "cover": cmd.get("cover") or "", "aweme_type": cmd.get("aweme_type"),
+            "media_type": cmd.get("media_type")}
+
+
+def _resolve_share_command(c: Any, raw: str) -> Tuple[str, Dict[str, Any]]:
+    """抖音口令 → (aweme_id, 诊断信息)；aweme_id 为空串表示没有解析出作品。
+
+    两条通道：先走纯协议精确解析（服务端把口令翻译成作品，结果就是作品本身）。
+    精确解析没有给出定论时（没有配置设备号 / 接口不可达 / 文案里抠不出口令）再退回
+    原来的「按标题搜索反查」；服务端已经明确判定口令无效或设备号不被认可时不再按标题去猜，
+    避免把标题相近的别的作品当成结果。
+    """
+    cmd = _resolve_share_command_protocol(raw)
+    proto = {k: cmd.get(k) for k in ("reason_code", "status_code", "invalid_reason")}
+    if cmd.get("ok") and cmd.get("aweme_id"):
+        return str(cmd["aweme_id"]), {"protocol": proto, "command": _command_brief(cmd)}
+    if proto.get("reason_code") in ("command_invalid", "command_device_rejected"):
+        return "", {"protocol": proto}
+    aid, meta = _resolve_share_command_via_search(c, raw)
+    meta["protocol"] = proto
+    return (aid or ""), meta
+
+
+def _share_command_fail(cmd_meta: Dict[str, Any], raw: str) -> Tuple[str, Dict[str, Any], str]:
+    """口令两条通道都没有解析出作品 -> (reason_code, 502 的 detail, 审计用的 status_msg)。
+
+    detail 里带 ``code`` 与 ``reason_code`` 供前端显示双语文案，``error`` / ``hint``
+    是给直接调用接口的客户端看的中文说明。
+    """
+    proto = cmd_meta.get("protocol") or {}
+    rc = str(proto.get("reason_code") or "")
+    reason, hint = _SHARE_CMD_REASONS.get(rc, ("", ""))
+    if not reason:
+        if cmd_meta.get("verify_check"):
+            rc, (reason, hint) = "share_command_search_blocked", _SHARE_CMD_SEARCH_BLOCKED
+        else:
+            rc, (reason, hint) = "share_command_unresolved", _SHARE_CMD_SEARCH_ONLY
+    status_msg = "抖音口令未能解析出作品（%s）" % rc
+    return rc, {
+        "code": "SHARE_COMMAND_UNRESOLVED",
+        "reason_code": rc,
+        "error": reason,
+        "hint": hint,
+    }, status_msg
+
+
+def _aweme_usable(aw: Any) -> bool:
+    """``detail()`` 的结果能不能当作作品用：非空 dict，且没有上游失败痕迹。"""
+    return bool(isinstance(aw, dict) and aw and aw.get("ok") is not False
+                and aw.get("status_code") in (None, 0))
+
+
+def _command_detail_error(c: Any, aweme_id: str, aw: Any, err: str = "",
+                          account_id: str = "") -> str:
+    """口令已翻译出作品、但作品详情没取到时，给前端看的失败原因（不抛异常）。"""
+    if err:
+        return str(err)[:300]
+    try:
+        return _detail_fail_text(
+            _classify_detail_fail(c, aweme_id, aw, account_id=account_id), "作品详情")
+    except HTTPException as e:                                # 取证链自己失败时退回它的文案
+        return str(e.detail)[:300]
+
+
+def _command_only_aweme(aweme_id: str, brief: Dict[str, Any]) -> Dict[str, Any]:
+    """口令已精确翻译出作品、但作品详情没取到时，用口令给出的信息拼出的最小作品数据。
+
+    形状与上游 aweme 一致（标题 / 作者 / 封面），和正常作品一样交给 ``slim_aweme`` 输出；
+    前端按普通作品渲染，再用 ``detail_error`` 说明详情缺失。
+    """
+    cover = str(brief.get("cover") or "")
+    return {
+        "aweme_id": aweme_id, "desc": brief.get("title") or "",
+        "aweme_type": brief.get("aweme_type"),
+        "author": {"uid": None, "nickname": brief.get("author_name") or None, "sec_uid": None},
+        "statistics": {},
+        "video": {"cover": {"url_list": [cover]} if cover else {}},
+    }
 
 
 def _expand_short_url(url: str) -> Tuple[str, str]:
@@ -278,6 +514,15 @@ def video_detail(aweme_id: str = "", short_url: str = "",
                  request: Request = None) -> Dict[str, Any]:
     if not aweme_id and not short_url:
         raise HTTPException(status_code=400, detail="需提供 aweme_id 或 short_url")
+    if short_url and not (aweme_id and aweme_id.strip().isdigit()) \
+            and _plain_input_unrecognized(short_url):
+        # 前端不再自己枚举口令的包裹符（由抖音服务端下发，会变化），不带链接的文本一律送来
+        # 由这里判断。既不是作品链接、也不像口令分享的纯文本：不占额度、不选账号、不外呼。
+        raise HTTPException(status_code=400, detail={
+            "code": "INPUT_UNRECOGNIZED", "reason_code": "unrecognized_input",
+            "error": "无法识别作品 ID",
+            "hint": "请粘贴作品链接、分享文案（含口令）或纯数字 aweme_id；"
+                    "用户主页链接或 uid 不能当作品 id"})
     u = _h()._current_user(request)
     is_guest = not (u and u.get("id"))
     from ..audit_log import record_audit
@@ -339,11 +584,29 @@ def video_detail(aweme_id: str = "", short_url: str = "",
     # (0 外呼), 短链域才交给 _resolve_share_id 展开 (≤5 s)。
     share_match = None
     share_aid = ""
+    cmd_meta: Dict[str, Any] = {}
     if short_url and not (aweme_id and aweme_id.strip().isdigit()):
         share_match = _h()._match_target(short_url, "aweme")
         share_aid = str(getattr(share_match, "aweme_id", "") or "")
         if not share_aid:
             share_aid = _h()._resolve_share_id(short_url) or ""
+        if not share_aid and _looks_like_share_command(short_url):
+            # 口令：纯协议精确解析优先（不依赖登录态），解析不出作品时才退回按标题搜索反查。
+            cmd_aid, cmd_meta = _resolve_share_command(c, short_url)
+            if cmd_aid:
+                share_aid = cmd_aid
+            else:
+                rc, cl, status_msg = _share_command_fail(cmd_meta, short_url)
+                _detail_audit_log({
+                    "aweme_id": str(cmd_meta.get("token") or short_url)[:40],
+                    "reason_code": rc,
+                    "status_code": None, "status_msg": status_msg,
+                    "filter_reason": None, "hops": [],
+                    "via": "share_command_route"}, account_id=a.account_id)
+                raise HTTPException(status_code=502, detail=cl)
+    # 口令已被服务端精确翻译成作品：详情这一步失败时仍可下发口令给出的信息。
+    cmd_brief: Optional[Dict[str, Any]] = cmd_meta.get("command")
+    detail_error = ""
     try:
         if aweme_id and aweme_id.strip().isdigit():
             aw = c.detail(aweme_id)
@@ -370,9 +633,18 @@ def video_detail(aweme_id: str = "", short_url: str = "",
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=502, detail="%s: %s" % (type(e).__name__, e))
+        if not cmd_brief:
+            raise HTTPException(status_code=502, detail="%s: %s" % (type(e).__name__, e))
+        aw, detail_error = None, "%s: %s" % (type(e).__name__, e)
+    if cmd_brief and not detail_error and not _aweme_usable(aw):
+        # 口令已经精确翻译出作品，但详情这一步没取到（登录态失效 / 被过滤 / 空壳）：
+        # 仍把口令给出的标题、作者、封面回给前端，并附上详情失败的原因。
+        detail_error = _command_detail_error(c, str(share_aid), aw, account_id=a.account_id)
+        aw = None
+    if aw is None and cmd_brief:
+        aw = _command_only_aweme(str(share_aid), cmd_brief)
     aw = _h()._require_aweme(c, aw, str(aweme_id or share_aid or ""),
-                        account_id=a.account_id)
+                             account_id=a.account_id)
     slim = _h()._slim_aweme(aw)
     # P1-05 只增字段: 播放候选已在 slim 内 (order0 == play_url), 这里补失败
     # 原因与识别诊断, 旧字段一个不少。
@@ -380,7 +652,15 @@ def video_detail(aweme_id: str = "", short_url: str = "",
         slim.get("play_candidates") or [], aw)
     slim["resolve"] = _h()._resolve_diag(
         str(aweme_id or short_url or share_aid or ""), aw, entry="aweme")
-    if not is_guest:
+    from ..parse_media import article_of
+    article = article_of(aw)
+    if article:
+        slim["article"] = article
+    if cmd_brief:
+        slim["command"] = cmd_brief
+    if detail_error:
+        slim["detail_error"] = detail_error
+    if not is_guest and aw is not None and not detail_error:
         try:
             _h()._store().library_upsert_sync(
                 "image_text" if slim.get("has_images") else "video",
@@ -395,7 +675,9 @@ def video_detail(aweme_id: str = "", short_url: str = "",
         action_group="PARSE", action_name="VIDEO_PARSE",
         target_res=str(aweme_id or short_url or share_aid or "")[:60], status="SUCCESS",
         cost_quota=1, duration_ms=int((time.time() - _t_parse_start) * 1000),
-        details={"aweme_id": str(slim.get("aweme_id") or "")},
+        details={"aweme_id": str(slim.get("aweme_id") or ""),
+                 **({"via": "share_command"} if cmd_brief else {}),
+                 **({"detail_error": detail_error} if detail_error else {})},
         request=request
     )
     res_dict = {"account": "" if used_system_probe else (a.account_id if a else ""), "aweme": slim}
@@ -432,6 +714,9 @@ def video_batch_parse(b: BatchParseIn) -> Dict[str, Any]:
         aw = None
         err = None
         aid = ""
+        cmd_meta: Dict[str, Any] = {}
+        cmd_rc = ""
+        cmd_hints: List[str] = []
         match = _resolve_share_match(raw)
         aid = str(getattr(match, "aweme_id", "") or "")
         try:
@@ -446,6 +731,16 @@ def video_batch_parse(b: BatchParseIn) -> Dict[str, Any]:
                     aid = str(aw.get("aweme_id") or "")
                 else:
                     aid = raw[:40]
+            elif _looks_like_share_command(raw):
+                # 抖音口令: 与单条解析同口径 (纯协议精确解析优先, 标题反查兜底)。
+                cmd_aid, cmd_meta = _resolve_share_command(c, raw)
+                if cmd_aid:
+                    aid = cmd_aid
+                    aw = c.detail(cmd_aid)
+                else:
+                    cmd_rc, fail, _status = _share_command_fail(cmd_meta, raw)
+                    err = "；".join(x for x in (fail["error"], fail["hint"]) if x)
+                    cmd_hints = [fail["hint"]]
             else:
                 err = "无法识别作品 ID"
         except Exception as e:                              # noqa: BLE001
@@ -455,26 +750,43 @@ def video_batch_parse(b: BatchParseIn) -> Dict[str, Any]:
                 err = _detail_fail_text(_share_fail_cl(match, str(e)), "批量解析")
             else:
                 err = "%s: %s" % (type(e).__name__, e)
+        detail_error = ""
+        cmd_brief = cmd_meta.get("command")
+        if cmd_brief and not _aweme_usable(aw):
+            # 口令已精确翻译出作品、但详情没取到：与单条解析同口径，下发口令给出的
+            # 标题/作者/封面并附上失败原因（detail_error），没有详情就不落库。
+            detail_error = _command_detail_error(c, str(aid), aw, err, account_id=a.account_id)
+            err = None
+            aw = _command_only_aweme(str(aid), cmd_brief)
         if isinstance(aw, dict) and aw:
             slim = _h()._slim_aweme(aw)
             # P1-06 批量响应控体: 候选只保留前 3 条 (play_url 仍取 order0)。
             cands = slim.get("play_candidates") or []
             slim["play_candidates"] = cands[:3]
             try:
-                _h()._store().library_upsert_sync(
-                    "image_text" if slim.get("has_images") else "video",
-                    str(slim.get("aweme_id") or ""),
-                    str(slim.get("desc") or ""), slim, "batch_parse")
+                if not detail_error:
+                    _h()._store().library_upsert_sync(
+                        "image_text" if slim.get("has_images") else "video",
+                        str(slim.get("aweme_id") or ""),
+                        str(slim.get("desc") or ""), slim, "batch_parse")
             except Exception:
                 pass
+            if cmd_brief:
+                slim["command"] = cmd_brief
+            if detail_error:
+                slim["detail_error"] = detail_error
+            from ..parse_media import article_of
+            article = article_of(aw)
+            if article:
+                slim["article"] = article
             results.append({"input": raw, "ok": True, "aweme": slim,
                             "reason_code": None, "hints": [],
                             **_h()._match_brief(match)})
         elif err:
             results.append({"input": raw, "ok": False, "error": err,
-                            "reason_code": str(getattr(match, "reason_code", "")
-                                               or "unrecognized_input"),
-                            "hints": _match_hints(match)})
+                            "reason_code": cmd_rc or str(
+                                getattr(match, "reason_code", "") or "unrecognized_input"),
+                            "hints": cmd_hints or _match_hints(match)})
         else:
             cl = _classify_detail_fail(c, str(aid or raw[:40]), aw,
                                        account_id=a.account_id)
@@ -487,9 +799,26 @@ def video_batch_parse(b: BatchParseIn) -> Dict[str, Any]:
                              or "请确认作品是否已删除/私密/地区限制，"
                                 "或更换账号重试"]})
         time.sleep(0.8)
+    ok_cnt = sum(1 for x in results if x["ok"])
+    fail_cnt = sum(1 for x in results if not x["ok"])
+    try:
+        owner_id = str(getattr(a, "owner_id", "") or "")
+        if not owner_id:
+            owner_id = str(_h()._tenant_scope()[0] or "")
+    except Exception:
+        owner_id = ""
+    _notify(
+        owner_id,
+        "success" if fail_cnt == 0 else "warn",
+        "parse_collect",
+        "批量内容解析完成" if fail_cnt == 0 else "批量内容解析完成（含失败项）",
+        "共处理 %d 条：成功 %d 条，失败 %d 条" % (len(results), ok_cnt, fail_cnt),
+        payload={"count": len(results), "ok": ok_cnt, "failed": fail_cnt,
+                 "account_id": getattr(a, "account_id", "")},
+    )
     return {"count": len(results),
-            "ok": sum(1 for x in results if x["ok"]),
-            "failed": sum(1 for x in results if not x["ok"]),
+            "ok": ok_cnt,
+            "failed": fail_cnt,
             "results": results}
 
 

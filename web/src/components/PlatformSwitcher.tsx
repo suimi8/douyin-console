@@ -3,6 +3,7 @@
 import { useAuth } from '../AuthContext'
 import { t, useLang } from '../i18n'
 import { platformDisplayName, usePlatform } from '../PlatformContext'
+import { platformStatusText } from '../lib/pluginI18n'
 
 export default function PlatformSwitcher(props: { compact?: boolean }) {
   const [lang] = useLang()
@@ -45,7 +46,7 @@ export default function PlatformSwitcher(props: { compact?: boolean }) {
             p.status === 'planned'
               ? t('chrome.platformSwitcher.plannedSuffix')
               : p.status === 'beta'
-                ? ' · Beta'
+                ? ` · ${platformStatusText(p.status)}`
                 : ''
           const countSuffix =
             typeof p.account_count === 'number' && p.account_count > 0

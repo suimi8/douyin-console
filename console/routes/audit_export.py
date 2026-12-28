@@ -20,6 +20,18 @@ def _h():
     from .. import api as _api
     return _api
 
+
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
 __all__ = [
     "healthz",
     "health",
@@ -217,6 +229,12 @@ def export_audit_csv_api(
         status=status,
     )
     filename = f"audit_logs_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+    _notify(
+        str((u or {}).get("id") or ""), "info", "account_system",
+        "审计日志导出完成",
+        f"已导出审计日志 CSV 文件 {filename}",
+        payload={"filename": filename, "action_group": action_group, "status": status, "bytes": len(csv_text.encode("utf-8"))},
+    )
     return Response(
         content=csv_text.encode("utf-8"),
         media_type="text/csv",

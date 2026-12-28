@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { t, useLang } from '../i18n'
+import { workbenchDriverLabel, workbenchStatusLabel } from '../i18n/workbenchUi'
 import type { ChangeEvent, CSSProperties } from 'react'
 import { ApiError, api, getConsoleToken } from '../api'
 import { useKeepAlivePin } from '../app/keepAlivePin'
@@ -1187,7 +1188,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
       id: 'service',
       title: t('aiProxy.s408'),
       desc: svcRunning
-        ? t('aiProxy.tpl.museRunningDriver', { port: status?.port ?? cfgPort, driver: status?.driver || cfgDriver })
+        ? t('aiProxy.tpl.museRunningDriver', { port: status?.port ?? cfgPort, driver: workbenchDriverLabel(status?.driver || cfgDriver) })
         : t('aiProxy.s409'),
       done: svcRunning,
       unlocked: acctReady || svcRunning,
@@ -1288,7 +1289,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
             <Badge tone={status?.running ? 'ok' : 'warn'}>
               {status?.running ? t('aiProxy.tpl.runningPort', { port: status.port }) : t('aiProxy.s31')}
             </Badge>
-            <Badge tone="info">{t('aiProxy.s435')} {status?.driver || cfgDriver}</Badge>
+            <Badge tone="info">{t('aiProxy.s435')} {workbenchDriverLabel(status?.driver || cfgDriver)}</Badge>
             <Badge tone="neutral">{t('aiProxy.s139')} {status?.accounts_count ?? 0}</Badge>
           </div>
           <div className="aip-hero-actions" style={{ gap: 6 }}>
@@ -1352,14 +1353,14 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
         </div>
         <div className="aip-endpoints" style={{ gap: 6, minWidth: 0 }}>
           <span className="aip-endpoint-chip" style={{ padding: '2px 8px', fontSize: 11.5, maxWidth: '100%', overflowWrap: 'anywhere' }}>
-            OpenAI: {status?.openai_base_url || `http://127.0.0.1:${status?.port ?? cfgPort}/v1`}
+            {t('workbenchUi.endpoint.openai')}{status?.openai_base_url || `http://127.0.0.1:${status?.port ?? cfgPort}/v1`}
             <CopyButton text={status?.openai_base_url || `http://127.0.0.1:${status?.port ?? cfgPort}/v1`} label={t('aiProxy.s128')} />
           </span>
           {isAdmin && status?.data_dir && (
             <details style={{ fontSize: 11.5, color: 'var(--fg3)', display: 'inline-block' }}>
               <summary style={{ cursor: 'pointer', userSelect: 'none' }}>{t('aiProxy.s148')}</summary>
               <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--fg2)', wordBreak: 'break-all' }}>
-                PID: {status?.pid ?? '—'} {t('aiProxy.s149')}{status.data_dir}
+                {t('workbenchUi.endpoint.pid')}{status?.pid ?? '—'} {t('aiProxy.s149')}{status.data_dir}
               </div>
             </details>
           )}
@@ -1433,7 +1434,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
               <Stack gap={12}>
                 <StatRow>
                   <StatTile label={t('aiProxy.s453')} value={t('aiProxy.tpl.countGe', { count: accountsCount })} />
-                  <StatTile label={t('aiProxy.s454')} value={status?.driver || cfgDriver} />
+                  <StatTile label={t('aiProxy.s454')} value={workbenchDriverLabel(status?.driver || cfgDriver)} />
                   <StatTile label={t('aiProxy.s455')} value={svcRunning ? t('aiProxy.tpl.runningPort', { port: status?.port ?? cfgPort }) : t('aiProxy.s31')} />
                   <StatTile label={t('aiProxy.s456')} value={acctReady ? t('aiProxy.s457') : t('aiProxy.s458')} />
                 </StatRow>
@@ -1524,7 +1525,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
               <Stack gap={12}>
                 <StatRow>
                   <StatTile label={t('aiProxy.s83')} value={svcRunning ? t('aiProxy.s475') : t('aiProxy.s476')} />
-                  <StatTile label={t('aiProxy.s477')} value={status?.driver || cfgDriver} />
+                  <StatTile label={t('aiProxy.s477')} value={workbenchDriverLabel(status?.driver || cfgDriver)} />
                   <StatTile label={t('aiProxy.s478')} value={t('aiProxy.tpl.countGe', { count: accountsCount })} />
                   <StatTile
                     label={isAdmin ? t('aiProxy.s479') : t('aiProxy.s480')}
@@ -1871,7 +1872,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                   <div style={{ padding: 10, borderRadius: 8, background: 'var(--bg2)', fontSize: 12.5 }}>
                     <div className="hstack" style={{ gap: 8 }}>
                       <Badge tone={imgTask.status === 'completed' ? 'ok' : imgTask.status === 'failed' ? 'bad' : 'info'}>
-                        {t('aiProxy.s535')} {imgTask.status}
+                        {t('aiProxy.s535')} · {workbenchStatusLabel(imgTask.status)}
                       </Badge>
                       <Mono>{imgTask.id}</Mono>
                     </div>
@@ -1965,7 +1966,7 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                     <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
                       <div className="hstack" style={{ gap: 6 }}>
                         <Badge tone={vidTask.status === 'completed' ? 'ok' : vidTask.status === 'failed' ? 'bad' : 'info'}>
-                          {vidTask.status}
+                          {workbenchStatusLabel(vidTask.status)}
                         </Badge>
                         <Mono>{vidTask.id}</Mono>
                       </div>
@@ -2026,9 +2027,9 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                     }}
                   >
                     <div className="hstack" style={{ gap: 8 }}>
-                      <Badge tone={taskItem.status === 'completed' ? 'ok' : taskItem.status === 'failed' ? 'bad' : 'info'}>{taskItem.status}</Badge>
+                      <Badge tone={taskItem.status === 'completed' ? 'ok' : taskItem.status === 'failed' ? 'bad' : 'info'}>{workbenchStatusLabel(taskItem.status)}</Badge>
                       <Mono>{taskItem.id}</Mono>
-                      <span className="muted">{taskItem.model || taskItem.kind || ''}</span>
+                      <span className="muted">{taskItem.model || (taskItem.kind === 'image' ? t('workbenchUi.task.image') : taskItem.kind === 'video' ? t('workbenchUi.task.video') : taskItem.kind || '')}</span>
                       <span className="clamp-1" style={{ maxWidth: 320 }}>
                         {String((taskItem.request as Record<string, unknown> | undefined)?.prompt || '')}
                       </span>
@@ -2114,11 +2115,11 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
                           <strong>{a.label || a.id}</strong>
                           <Mono>{a.id}</Mono>
                           <Badge tone={a.status === 'active' && a.enabled ? 'ok' : a.status === 'invalid' ? 'bad' : 'warn'}>
-                            {!a.enabled ? t('aiProxy.s130') : a.status || 'active'}
+                            {!a.enabled ? t('aiProxy.s130') : workbenchStatusLabel(a.status || 'active')}
                           </Badge>
                           {q?.plan && <Badge tone="info">{q.plan}{q.weekly_pct != null ? t('aiProxy.tpl.usedPct', { pct: q.weekly_pct }) : ''}</Badge>}
                           <span className="muted" style={{ fontSize: 12 }}>
-                            Cookie {a.cookie_names?.length ?? 0} {t('aiProxy.s556')}
+                            {t('workbenchUi.label.cookieCount', { count: a.cookie_names?.length ?? 0 })}
                           </span>
                         </div>
                         <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
@@ -2164,14 +2165,14 @@ export default function MuseProxyWorkbench(props: { embedded?: boolean }) {
           >
             <Stack gap={10}>
               <div className="hstack" style={{ gap: 8, flexWrap: 'wrap', fontSize: 13 }}>
-                <span className="muted">Base URL：</span>
+                <span className="muted">{t('workbenchUi.endpoint.baseUrl')}</span>
                 <Mono>{status?.openai_base_url || 'http://127.0.0.1:18610/v1'}</Mono>
                 <CopyButton text={status?.openai_base_url || 'http://127.0.0.1:18610/v1'} label={t('aiProxy.s113')} />
               </div>
               <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.7 }}>
-                {t('aiProxy.s563')}<Mono>muse-chat</Mono>{t('aiProxy.s564')} <Mono>gpt-4o</Mono>）<br />
-                {t('aiProxy.s565')}<Mono>muse-image</Mono>{t('aiProxy.s564')} <Mono>dall-e-3</Mono> / <Mono>gpt-image-1</Mono>）<br />
-                {t('aiProxy.s566')}<Mono>muse-video</Mono>{t('aiProxy.s564')} <Mono>sora</Mono>）
+                {t('aiProxy.s563')}<Mono>muse-chat</Mono> · {t('workbenchUi.label.protocolAlias', { aliases: 'gpt-4o' })}<br />
+                {t('aiProxy.s565')}<Mono>muse-image</Mono> · {t('workbenchUi.label.protocolAlias', { aliases: 'dall-e-3 / gpt-image-1' })}<br />
+                {t('aiProxy.s566')}<Mono>muse-video</Mono> · {t('workbenchUi.label.protocolAlias', { aliases: 'sora' })}
               </div>
             </Stack>
           </Card>

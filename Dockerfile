@@ -49,7 +49,8 @@ RUN if [ "$INSTALL_CHROMIUM" = "1" ]; then \
         && rm -rf /var/lib/apt/lists/*; \
     fi
 
-# 拷贝核心代码与多阶段构建的前端产物
+# 拷贝核心代码、第三方开源许可声明与多阶段构建的前端产物
+COPY THIRD_PARTY_NOTICES.md ./THIRD_PARTY_NOTICES.md
 COPY console/ ./console/
 COPY protocol/ ./protocol/
 COPY --from=web-builder /src/console/static ./console/static
@@ -68,6 +69,10 @@ USER appuser
 ENV DY_CONSOLE_HOST=0.0.0.0
 ENV DY_CONSOLE_PORT=1635
 ENV PYTHONUNBUFFERED=1
+
+LABEL org.opencontainers.image.title="Douyin Console" \
+      org.opencontainers.image.licenses="Proprietary AND GPL-3.0-or-later (ffmpeg subprocess binary; see /app/THIRD_PARTY_NOTICES.md)" \
+      org.opencontainers.image.documentation="/app/THIRD_PARTY_NOTICES.md"
 
 EXPOSE 1635
 

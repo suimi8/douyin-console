@@ -417,7 +417,10 @@ class DouyinClient:
     def search(self, kw, offset=0, n=20):
         return self.request("search", {"keyword": kw, "offset": offset, "count": n,
                                        "search_source": "normal_search",
-                                       "query_correct_type": 1, "is_filter_search": 0})
+                                       "search_channel": "aweme_general",
+                                       "enable_history": 1,
+                                       "query_correct_type": 1, "is_filter_search": 0},
+                            host=HOST_MAIN)
 
     def hot_search(self):
         return self.request("hot_search", {"detail_list": "1"})
@@ -486,7 +489,7 @@ class DouyinClient:
         """短链 -> 详情"""
         final, _ = resolve_short_url(short_url)
         import re
-        m = re.search(r"/(?:video|note)/(\d{15,22})", final)
+        m = re.search(r"/(?:video|note|slides|article)/(\d{15,22})", final)
         if not m:
             m = re.search(r"[?&](?:modal_id|aweme_id)=(\d{15,22})", final)
         if not m:

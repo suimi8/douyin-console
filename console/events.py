@@ -327,14 +327,25 @@ class Subscription:
 
 
 # ====================================================================== 总线
+class CursorError(ValueError):
+    """事件游标过期或超前异常（明确报错而非静默丢事件）。"""
+
+    def __init__(self, code: str, message: str, *, earliest: int = 0, latest: int = 0):
+        super().__init__(message)
+        self.code = code
+        self.earliest = earliest
+        self.latest = latest
+
+
 class EventBus:
-    """异步事件总线 (同步分发 + 异常隔离 + 环形缓冲)。"""
+    """异步事件总线 (同步分发 + 异常隔离 + 环形缓冲 + 单调递增游标)。"""
 
     def __init__(self, maxlen: int = 500, record_unwatched: bool = False,
                  on_handler_error: Optional[Callable[[Subscription, Event,
                                                       BaseException], Any]] = None):
         self._subs: Dict[str, List[Subscription]] = {}
         self._recent: Deque[Dict[str, Any]] = deque(maxlen=max(1, int(maxlen)))
+        self._seq: int = 0
         self._pending: Set[asyncio.Task] = set()
         # SEC-53: 异步处理最大任务上限，防止慢速 handler 造成任务无限堆积
         self.max_pending: int = int(os.environ.get("EVENT_BUS_MAX_PENDING", 500))
@@ -456,7 +467,10 @@ class EventBus:
         return n
 
     def _buffer(self, ev: Event) -> None:
-        self._recent.append(ev.to_dict())
+        self._seq += 1
+        row = ev.to_dict()
+        row["sequence"] = self._seq
+        self._recent.append(row)
         self.stats["buffered"] = len(self._recent)
 
     def _note_error(self, sub: Subscription, ev: Event, exc: BaseException) -> None:
@@ -518,7 +532,44 @@ class EventBus:
             return -1
         return len(pend)
 
-    # ------------------------------------------------------------ 环形缓冲
+    # ------------------------------------------------------------ 环形缓冲 & 游标快照
+    def snapshot(
+        self,
+        cursor: Optional[int] = None,
+        limit: int = 200,
+        name: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """按单调游标返回增量事件快照；游标过期或超前时抛 CursorError。"""
+        latest = self._seq
+        rows = list(self._recent)
+        earliest = int(rows[0]["sequence"]) if rows else latest
+        if cursor is not None:
+            cur = int(cursor)
+            if cur < 0 or cur > latest:
+                raise CursorError(
+                    "cursor_future",
+                    f"事件游标超前或无效: cursor={cur}, latest={latest}",
+                    earliest=earliest,
+                    latest=latest,
+                )
+            if rows and cur < earliest - 1:
+                raise CursorError(
+                    "cursor_expired",
+                    f"事件游标已过期（缓冲最早序号为 {earliest}）: cursor={cur}",
+                    earliest=earliest,
+                    latest=latest,
+                )
+            rows = [r for r in rows if int(r.get("sequence") or 0) > cur]
+        if name:
+            rows = [r for r in rows if r.get("name") == name]
+        sliced = rows[: max(1, int(limit))]
+        next_cursor = int(sliced[-1]["sequence"]) if sliced else (int(cursor) if cursor is not None else latest)
+        return {
+            "cursor": next_cursor,
+            "latest": latest,
+            "events": sliced,
+        }
+
     def recent(self, limit: int = 50, name: Optional[str] = None) -> List[Dict[str, Any]]:
         rows = list(self._recent)
         if name:

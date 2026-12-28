@@ -4,11 +4,12 @@ import { api, useQuery } from '../api'
 import { useAccount } from '../AccountContext'
 import { usePageActive } from '../app/PageActivityContext'
 import { useAuth } from '../AuthContext'
-import { usePlatform } from '../PlatformContext'
+import { platformDisplayDesc, platformDisplayName, usePlatform } from '../PlatformContext'
 import { usePermissions } from '../hooks/usePermissions'
 import { useViewMode } from '../hooks/useViewMode'
 import { openCommandPalette } from '../components/CommandPalette'
 import { t , useLang } from '../i18n'
+import { localizeVipBadge } from '../lib/vipI18n'
 import type { Json } from '../types'
 import PageSettings from '../components/settings/PageSettings'
 import {
@@ -146,6 +147,8 @@ export default function Dashboard() {
   const isAllPlatforms = activePlatform === 'all'
   const isDouyin = activePlatform === 'douyin'
   const isXhs = activePlatform === 'xiaohongshu'
+  const activePlatformLabel = platformDisplayName(activePlatformMeta) || activePlatform
+  const activePlatformDescription = platformDisplayDesc(activePlatformMeta)
   const isDouyinScope = isAllPlatforms || isDouyin
   const isUnlimited = user?.quota_daily_limit === -1 || isAdmin
   const limit = user?.quota_daily_limit ?? 20
@@ -287,7 +290,7 @@ export default function Dashboard() {
       : allAccounts.filter((a) => String(a.platform || 'douyin').toLowerCase() === activePlatform).length
 
     if (scopedAccountCount === 0) {
-      const targetName = isAllPlatforms ? t('dash2.act.first_platform') : (activePlatformMeta?.name || activePlatform)
+      const targetName = isAllPlatforms ? t('dash2.act.first_platform') : (activePlatformLabel)
       list.push({
         id: 'bind-account',
         title: t('dash2.act.bind_title', { name: targetName }),
@@ -360,15 +363,15 @@ export default function Dashboard() {
       list.push(
         {
           id: 'sub-hub',
-          title: t('dash2.act.sub_hub_title', { name: activePlatformMeta.name }),
-          desc: activePlatformMeta.description || t('dash2.act.sub_hub_desc', { name: activePlatformMeta.name }),
+          title: t('dash2.act.sub_hub_title', { name: activePlatformLabel }),
+          desc: activePlatformDescription || t('dash2.act.sub_hub_desc', { name: activePlatformLabel }),
           cta: t('dash2.act.sub_hub_cta'),
           to: '/platform-hub',
           badge: t('dash2.act.badge_dedicated'),
         },
         {
           id: 'sub-plugins',
-          title: t('dash2.act.sub_plugins_title', { name: activePlatformMeta.name }),
+          title: t('dash2.act.sub_plugins_title', { name: activePlatformLabel }),
           desc: t('dash2.act.sub_plugins_desc'),
           cta: t('dash2.act.sub_plugins_cta'),
           to: '/plugins',
@@ -383,6 +386,8 @@ export default function Dashboard() {
     allAccounts,
     activePlatform,
     activePlatformMeta,
+    activePlatformLabel,
+    activePlatformDescription,
     isUnlimited,
     quotaPercent,
     used,
@@ -396,7 +401,7 @@ export default function Dashboard() {
 
   const pageTitle = isAllPlatforms
     ? t('dash.title')
-    : `${activePlatformMeta?.icon || ''} ${t('dash2.title.platform', { name: activePlatformMeta?.name || activePlatform })}`.trim()
+    : `${activePlatformMeta?.icon || ''} ${t('dash2.title.platform', { name: activePlatformLabel })}`.trim()
 
   const pageDesc = isAllPlatforms
     ? t('dash2.desc.all')
@@ -404,7 +409,7 @@ export default function Dashboard() {
       ? t('dash.desc')
       : isXhs
         ? t('dash2.desc.xhs')
-        : activePlatformMeta?.description || t('dash2.desc.platform_fallback', { name: activePlatformMeta?.name || activePlatform })
+        : activePlatformDescription || t('dash2.desc.platform_fallback', { name: activePlatformLabel })
 
   return (
     <>
@@ -414,7 +419,7 @@ export default function Dashboard() {
             <span>{pageTitle}</span>
             <HelpTipPopover
               size="md"
-              title={isAllPlatforms ? t('dash2.help.all') : t('dash2.help.platform', { name: activePlatformMeta?.name || activePlatform })}
+              title={isAllPlatforms ? t('dash2.help.all') : t('dash2.help.platform', { name: activePlatformLabel })}
               content={pageDesc}
             />
           </span>
@@ -430,7 +435,7 @@ export default function Dashboard() {
               {isDouyinScope && <PageSettings prefixes={['scheduler.', 'retention.']} buttonKind="default" />}
               {!isDouyinScope && (
                 <Button size="sm" kind="primary" onClick={() => nav('/platform-hub')}>
-                  {t('dash2.action.enter_hub', { name: activePlatformMeta?.name || activePlatform })}
+                  {t('dash2.action.enter_hub', { name: activePlatformLabel })}
                 </Button>
               )}
             </div>
@@ -516,7 +521,7 @@ export default function Dashboard() {
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span style={{ fontSize: 16, fontWeight: 800, color: 'var(--fg)' }}>
-                  {isAdmin ? t('dash2.vip.admin_role') : user?.vip_badge || t('dash2.vip.tier_member', { tier })}
+                  {isAdmin ? t('dash2.vip.admin_role') : localizeVipBadge(tier, user?.vip_badge, isAdmin)}
                 </span>
                 <span
                   style={{
@@ -592,7 +597,7 @@ export default function Dashboard() {
         {/* 零账号隔离演示沙箱入口（严格按当前平台隔离，无账号或演示态显示） */}
         <DemoSandboxBanner
           activePlatform={activePlatform}
-          platformName={activePlatformMeta?.name}
+          platformName={activePlatformLabel}
           scopedAccountCount={scopedAccountCount}
           onSandboxChanged={() => overview.reload()}
         />
@@ -604,9 +609,11 @@ export default function Dashboard() {
               <span>
                 {isAllPlatforms
                   ? t('dash2.l1.title_all')
-                  : t('dash2.l1.title_plat', { name: activePlatformMeta?.name || activePlatform })}
+                  : t('dash2.l1.title_plat', { name: activePlatformLabel })}
               </span>
-              <Badge tone="info">{overview.data?.platform_label || (isAllPlatforms ? t('dash2.l1.badge_all') : activePlatformMeta?.name || activePlatform)}</Badge>
+              <Badge tone="info">{isAllPlatforms
+                ? overview.data?.platform_label || t('dash2.l1.badge_all')
+                : platformDisplayName({ platform_id: overview.data?.platform || activePlatform, name: overview.data?.platform_label || activePlatformMeta?.name }) || activePlatformLabel}</Badge>
             </span>
           }
           actions={
@@ -629,7 +636,7 @@ export default function Dashboard() {
         >
           <div className="grid equal-4 dense" style={{ gap: 10 }}>
             <StatTile
-              label={isAllPlatforms ? t('dash2.l1.acct_all') : t('dash2.l1.acct_plat', { name: activePlatformMeta?.name || activePlatform })}
+              label={isAllPlatforms ? t('dash2.l1.acct_all') : t('dash2.l1.acct_plat', { name: activePlatformLabel })}
               value={`${fmtNum(ovSummary?.accounts_enabled ?? 0)} / ${fmtNum(ovSummary?.accounts_total ?? scopedAccountCount)}`}
               hint={isAllPlatforms ? t('dash2.l1.acct_hint_all') : t('dash2.l1.acct_hint_plat')}
             />
@@ -660,7 +667,7 @@ export default function Dashboard() {
           <div style={{ display: compilerOpen ? 'block' : 'none' }}>
             <ManifestCompilerCard
               activePlatform={activePlatform}
-              platformName={activePlatformMeta?.name}
+              platformName={activePlatformLabel}
               onQueued={() => overview.reload()}
             />
           </div>
@@ -674,7 +681,7 @@ export default function Dashboard() {
                 <span aria-hidden="true">🧭</span>
                 <span>{t('dash2.smart.title')}</span>
                 <Badge tone="info">
-                  {isAllPlatforms ? t('dash2.smart.badge_all') : t('dash2.smart.badge_plat', { name: activePlatformMeta?.name || activePlatform })}
+                  {isAllPlatforms ? t('dash2.smart.badge_all') : t('dash2.smart.badge_plat', { name: activePlatformLabel })}
                 </Badge>
                 <HelpTipPopover
                   size="sm"
@@ -767,14 +774,14 @@ export default function Dashboard() {
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                     <span style={{ fontWeight: 700, fontSize: 14, color: 'var(--fg)' }}>
-                      {pl.icon} {pl.name}
+                      {pl.icon} {platformDisplayName(pl)}
                     </span>
                     <Badge tone={pl.status === 'active' ? 'ok' : pl.status === 'beta' ? 'info' : 'neutral'}>
                       {pl.status === 'active' ? t('dash2.matrix.status_active') : pl.status === 'beta' ? t('dash2.matrix.status_beta') : t('dash2.matrix.status_planned')}
                     </Badge>
                   </div>
                   <div className="muted hint clamp-2" style={{ fontSize: 12 }}>
-                    {pl.description}
+                    {platformDisplayDesc(pl)}
                   </div>
                   <div className="hstack" style={{ justifyContent: 'space-between', fontSize: 11.5, marginTop: 'auto', paddingTop: 4 }}>
                     <span className="muted">{t('dash2.matrix.accounts')} <strong>{pl.account_count ?? 0}</strong></span>
@@ -854,7 +861,7 @@ export default function Dashboard() {
                   {t('dash2.xhs.btn_parse')}
                 </Button>
                 <Button size="sm" kind="ghost" onClick={() => nav('/plugins')}>
-                  <span style={{ whiteSpace: 'nowrap' }}>{t('dash2.xhs.btn_plugins')}</span>
+                  {t('dash2.xhs.btn_plugins')}
                 </Button>
               </div>
             </Card>
@@ -866,7 +873,7 @@ export default function Dashboard() {
           <>
             <StatRow>
               <StatTile
-                label={t('dash2.sub.stat_accounts', { name: activePlatformMeta.name })}
+                label={t('dash2.sub.stat_accounts', { name: activePlatformLabel })}
                 value={fmtNum(activePlatformMeta.account_count ?? 0)}
                 hint={t('dash2.sub.stat_accounts_hint')}
               />
@@ -884,24 +891,24 @@ export default function Dashboard() {
             <Card
               title={
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <span>{t('dash2.sub.wf_title', { icon: activePlatformMeta.icon, name: activePlatformMeta.name })}</span>
+                  <span>{t('dash2.sub.wf_title', { icon: activePlatformMeta.icon, name: activePlatformLabel })}</span>
                   <HelpTipPopover
                     size="sm"
-                    title={t('dash2.sub.wf_help_title', { name: activePlatformMeta.name })}
-                    content={activePlatformMeta.description || t('dash2.sub.wf_help_fallback', { name: activePlatformMeta.name })}
+                    title={t('dash2.sub.wf_help_title', { name: activePlatformLabel })}
+                    content={platformDisplayDesc(activePlatformMeta) || t('dash2.sub.wf_help_fallback', { name: activePlatformLabel })}
                   />
                 </span>
               }
             >
               <div className="hstack" style={{ flexWrap: 'wrap', gap: 8 }}>
                 <Button size="sm" kind="primary" onClick={() => nav('/platform-hub')}>
-                  {t('dash2.sub.btn_hub', { name: activePlatformMeta.name })}
+                  {t('dash2.sub.btn_hub', { name: activePlatformLabel })}
                 </Button>
                 <Button size="sm" onClick={() => nav('/plugins')}>
-                  {t('dash2.sub.btn_plugins', { name: activePlatformMeta.name })}
+                  {t('dash2.sub.btn_plugins', { name: activePlatformLabel })}
                 </Button>
                 <Button size="sm" onClick={() => nav(`/user/accounts/${encodeURIComponent(activePlatformMeta.platform_id)}`)}>
-                  {t('dash2.sub.btn_accounts', { name: activePlatformMeta.name })}
+                  {t('dash2.sub.btn_accounts', { name: activePlatformLabel })}
                 </Button>
               </div>
             </Card>
@@ -913,13 +920,13 @@ export default function Dashboard() {
           <Card
             title={
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <span>{t('dash2.planned.title', { icon: activePlatformMeta.icon, name: activePlatformMeta.name })}</span>
+                <span>{t('dash2.planned.title', { icon: activePlatformMeta.icon, name: activePlatformLabel })}</span>
                 <HelpTipPopover
                   size="sm"
-                  title={t('dash2.planned.help_title', { name: activePlatformMeta.name })}
+                  title={t('dash2.planned.help_title', { name: activePlatformLabel })}
                   items={[
                     t('dash2.planned.help_item1', { id: activePlatformMeta.platform_id }),
-                    t('dash2.planned.help_item2', { desc: activePlatformMeta.description ?? '', name: activePlatformMeta.name }),
+                    t('dash2.planned.help_item2', { desc: platformDisplayDesc(activePlatformMeta) || '', name: activePlatformLabel }),
                   ]}
                 />
               </span>
@@ -927,13 +934,13 @@ export default function Dashboard() {
           >
             <div className="hstack" style={{ flexWrap: 'wrap', gap: 8 }}>
               <Button size="sm" kind="primary" onClick={() => nav('/platform-hub')}>
-                {t('dash2.planned.btn_guide', { name: activePlatformMeta.name })}
+                {t('dash2.planned.btn_guide', { name: activePlatformLabel })}
               </Button>
               <Button size="sm" onClick={() => nav('/plugins')}>
-                {t('dash2.planned.btn_plugins', { name: activePlatformMeta.name })}
+                {t('dash2.planned.btn_plugins', { name: activePlatformLabel })}
               </Button>
               <Button size="sm" onClick={() => nav(`/user/accounts/${encodeURIComponent(activePlatformMeta.platform_id)}`)}>
-                {t('dash2.planned.btn_accounts', { name: activePlatformMeta.name })}
+                {t('dash2.planned.btn_accounts', { name: activePlatformLabel })}
               </Button>
             </div>
           </Card>

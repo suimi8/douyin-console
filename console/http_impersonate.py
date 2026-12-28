@@ -3,12 +3,36 @@
 from __future__ import annotations
 
 import json as _json
+import os as _os
+import shutil as _shutil
 import ssl
+import tempfile as _tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Optional
+
+_ASCII_CA_BUNDLE: Optional[str] = None
+
+
+def _get_ascii_ca_bundle() -> Optional[str]:
+    """Windows 下中文目录会导致 libcurl (77) 无法加载 certifi 证书，自动复制到 ASCII 临时路径。"""
+    global _ASCII_CA_BUNDLE
+    if _ASCII_CA_BUNDLE and _os.path.exists(_ASCII_CA_BUNDLE):
+        return _ASCII_CA_BUNDLE
+    try:
+        import certifi
+        src = certifi.where()
+        if src and not src.isascii():
+            dst = _os.path.join(_tempfile.gettempdir(), "douyin_console_cacert.pem")
+            if not _os.path.exists(dst) or _os.path.getsize(dst) != _os.path.getsize(src):
+                _shutil.copyfile(src, dst)
+            _ASCII_CA_BUNDLE = dst
+            return dst
+    except Exception:
+        pass
+    return None
 
 try:
     from curl_cffi import requests as _curl_requests
@@ -148,6 +172,9 @@ def sync_request(
             "trust_env": bool(trust_env),
             "allow_redirects": bool(follow_redirects),
         }
+        ca_bundle = _get_ascii_ca_bundle()
+        if ca_bundle:
+            sess_kw["verify"] = ca_bundle
         if proxy:
             sess_kw["proxy"] = proxy
         with _curl_requests.Session(**sess_kw) as sess:

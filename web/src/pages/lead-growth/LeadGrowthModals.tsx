@@ -122,7 +122,7 @@ export function LeadGrowthModals({ ctx }: { ctx: LeadGrowthController }) {
                 </span>
                 <div className="hstack" style={{ gap: 6, flexWrap: 'wrap' }}>
                   <Badge tone={gates.allow_write ? 'ok' : 'neutral'}>
-                    allow_write: {gates.allow_write ? 'ON' : 'OFF'}
+                    {t('growthUi.gate.writeState', { state: gates.allow_write ? t('growthUi.common.enabled') : t('growthUi.common.disabled') })}
                   </Badge>
                   <Badge tone={!gates.comment_ai_dry_run ? 'ok' : 'warn'}>
                     {!gates.comment_ai_dry_run ? t('leadG.modal.commentLiveOn') : t('leadG.modal.commentLiveLock')}

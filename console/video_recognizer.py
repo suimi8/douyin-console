@@ -42,7 +42,7 @@ _DOUYIN_URL_RE = re.compile(
 )
 _PURE_AWEME_ID_RE = re.compile(r"^\d{15,22}$")
 _INLINE_VIDEO_ID_RE = re.compile(
-    r"(?:/(?:video|note|slides)/|(?:modal_id|aweme_id|vid)=)(\d{15,22})",
+    r"(?:/(?:video|note|slides|article)/|(?:modal_id|aweme_id|vid)=)(\d{15,22})",
     re.I,
 )
 _HASHTAG_RE = re.compile(r"#([^\s#@，。！？、；：,.!?;:]{1,24})")

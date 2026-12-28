@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, useAction, useQuery } from '../api'
+import { api, localizeApiError, useAction, useQuery } from '../api'
 import { useAccount } from '../AccountContext'
 import { useAuth } from '../AuthContext'
 import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
@@ -410,7 +410,7 @@ export default function IM(props?: { embedded?: boolean }) {
     if (sessionWarnedRef.current === key) return
     sessionWarnedRef.current = key
     toast.warn(
-      sessionHealth.reason || t('opsEx.im.sessionExpiredBody'),
+      localizeApiError(sessionHealth.reason) || t('opsEx.im.sessionExpiredBody'),
       { title: t('opsEx.im.sessionCircuitTitle') },
     )
   }, [effAccount, sessionHealth?.tripped, sessionHealth?.tripped_at, sessionHealth?.reason])
@@ -1054,7 +1054,7 @@ export default function IM(props?: { embedded?: boolean }) {
                     {sync.error && <ErrorBox error={sync.error} onRetry={sync.clear} />}
                     {sync.result && (sync.result.ok === false ? (
                       <div className="im-sync-note is-warn">
-                        <span>{sync.result.hint || sync.result.error || t('im.sync.sessionInvalid')}</span>
+                        <span>{localizeApiError(sync.result.hint || sync.result.error || t('im.sync.sessionInvalid'))}</span>
                         <Button
                           size="sm"
                           kind="ghost"
@@ -1386,7 +1386,7 @@ export default function IM(props?: { embedded?: boolean }) {
                 <div className="im-sync-note is-warn">
                   <span>
                     {showDetails
-                      ? `⚠ ${sessionHealth.reason || t('opsEx.im.expiredPro')}`
+                      ? `⚠ ${localizeApiError(sessionHealth.reason) || t('opsEx.im.expiredPro')}`
                       : `⚠ ${t('opsEx.im.expiredSimple')}`}
                   </span>
                   <Button
@@ -1404,7 +1404,7 @@ export default function IM(props?: { embedded?: boolean }) {
               {showDetails && syncConv.result && (syncConv.result.ok === false ? (
                 <div className="im-sync-note is-warn">
                   <span>
-                    {syncConv.result.hint || syncConv.result.error || t('im.sync.sessionInvalid')}
+                    {localizeApiError(syncConv.result.hint || syncConv.result.error || t('im.sync.sessionInvalid'))}
                   </span>
                   <Button
                     size="sm"
@@ -1680,7 +1680,7 @@ export default function IM(props?: { embedded?: boolean }) {
                 {sessionHealth?.tripped ? (
                   <div className="im-sync-note is-warn">
                     <span>
-                      ⚠ {sessionHealth.reason || t('opsEx.im.expiredPro')}
+                      ⚠ {localizeApiError(sessionHealth.reason) || t('opsEx.im.expiredPro')}
                     </span>
                     <Button
                       size="sm"

@@ -48,7 +48,7 @@ function normalizeDiagnosticText(text: string | undefined | null): string {
 }
 
 export default function Capability() {
-  const lang = useLang()
+  const [lang] = useLang()
 
   const liveQ = useQuery<LiveCapabilityResp>(
     () => api.get<LiveCapabilityResp>('/api/capability/live'),

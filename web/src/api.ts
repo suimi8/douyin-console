@@ -63,6 +63,7 @@ const ERROR_MSG_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/用户名或密码错误|密码错误|账号或密码/, 'apiErr.msg.invalidCredentials'],
   [/账号已被禁用|账号已冻结|用户已被禁用/, 'apiErr.msg.accountDisabled'],
   [/账号已离线|登录态已失效|登录态失效|Cookie\s*已失效|cookie\s*无效/i, 'apiErr.msg.cookieExpired'],
+  [/网页登录\s*(态)?\s*已失效|网页登录已失效/i, 'apiErr.msg.cookieExpired'],
   [/无权操作其他租户/, 'apiErr.code.ACCOUNT_FORBIDDEN'],
   [/无权访问|权限不足|没有权限/, 'apiErr.code.FORBIDDEN'],
   [/访问太频繁|请求过于频繁|操作过于频繁|触发限流|超出.*rate_limit/i, 'apiErr.code.RATE_LIMITED'],
@@ -117,7 +118,7 @@ function extractErrorCode(detail: unknown): string | undefined {
  * - 英文模式优先按 error_code 映射，其次匹配高频后端中文报错模式；
  * - 未命中时保留原文不丢失排障信息。
  */
-export function localizeApiError(detail: string, code?: string, status?: number): string {
+export function localizeApiError(detail: string | undefined | null, code?: string, status?: number): string {
   const raw = typeof detail === 'string' ? detail : String(detail ?? '')
   if (getLang() === 'zh') return raw
 

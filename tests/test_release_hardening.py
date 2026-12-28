@@ -105,3 +105,74 @@ def test_scoped_pat_forbids_llm_key_reveal_and_mutation():
     ):
         ok, _, code = auth_mod._verify_pat_scope(user_info, method, path)
         assert ok is False and code == "PAT_ENDPOINT_FORBIDDEN", (method, path)
+
+
+def test_alerts_webhook_env_fallback(monkeypatch):
+    from console.routes import alerts_ext
+
+    monkeypatch.setattr(alerts_ext, "get_alerter", lambda: None)
+    monkeypatch.setitem(api._state, "alerter", None)
+    monkeypatch.setitem(api._state, "settings", None)
+    monkeypatch.setenv("DY_ALERTS_WEBHOOK_URL", "https://open.feishu.cn/open-apis/bot/v2/hook/demo")
+    _, url = alerts_ext._resolve_alerter_and_default_url()
+    assert url == "https://open.feishu.cn/open-apis/bot/v2/hook/demo"
+
+
+def test_auto_edit_capabilities_ttl_cache(monkeypatch):
+    from console.routes import auto_edit as ae
+
+    calls = {"enc": 0}
+
+    def fake_enc():
+        calls["enc"] += 1
+        return {"encoders": {"libx264": True}, "preferred": "libx264"}
+
+    monkeypatch.setattr(ae.ff_utils, "find_ffmpeg", lambda: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(ae.ff_utils, "find_ffprobe", lambda: "/usr/bin/ffprobe")
+    monkeypatch.setattr(ae.ff_utils, "detect_video_encoders", fake_enc)
+    monkeypatch.setattr(ae.ff_utils, "find_cjk_font", lambda: "")
+    monkeypatch.setattr(ae, "_CAPS_STATIC_CACHE", None)
+    monkeypatch.setattr(ae, "_CAPS_CACHE_TS", 0.0)
+
+    first = ae._probe_static_caps(force_refresh=False)
+    second = ae._probe_static_caps(force_refresh=False)
+    refreshed = ae._probe_static_caps(force_refresh=True)
+    assert first["preferred_encoder"] == "libx264" and second["ok"] is True and refreshed["ok"] is True
+    assert calls["enc"] == 2
+
+
+def test_reset_prod_safe_gates_script_and_gpl_notices(tmp_path):
+    import json
+    from pathlib import Path
+    from scripts.reset_prod_safe_gates import PROD_SAFE_GATES, inspect_and_reset
+
+    db_file = tmp_path / "prod_copy.db"
+    st = Store(str(db_file))
+    try:
+        for k, v in (
+            ("cfg.security.allow_write", True),
+            ("cfg.im.kill_switch", False),
+            ("cfg.im.mode", "auto_full"),
+            ("cfg.im.auto_reply_dry_run", False),
+            ("cfg.comment_ai.dry_run", False),
+        ):
+            st._conn.execute(
+                "INSERT INTO settings(key, value, updated_at, updated_by) VALUES(?, ?, 1.0, 'test')",
+                (k, json.dumps(v)),
+            )
+        st._conn.commit()
+    finally:
+        st._conn.close()
+
+    dry = inspect_and_reset(db_file, apply=False)
+    assert dry["changed_count"] == 11 and dry["changes"]["cfg.security.allow_write"]["before"] is True
+    assert dry["integrity_check"] == "ok"
+    applied = inspect_and_reset(db_file, apply=True)
+    assert applied["changed_count"] == 11 and applied["integrity_check"] == "ok"
+    recheck = inspect_and_reset(db_file, apply=False)
+    assert recheck["changed_count"] == 0 and len(PROD_SAFE_GATES) == 11
+
+    notices = Path("THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
+    assert "GPL-3.0-or-later" in notices and "ffmpeg" in notices.lower()
+    assert "THIRD_PARTY_NOTICES.md" in dockerfile

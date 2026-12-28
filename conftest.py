@@ -205,9 +205,52 @@ def offline_guard(request, monkeypatch):
     _guard_websockets(monkeypatch)
 
 
+def normalize_lexical_path(raw: Any) -> str:
+    """纯字符串路径规范化（防 \\\\?\\ 前缀、.. 跳转与 8.3 ~ 短名绕过红线校验）。"""
+    text = str(raw or "").strip().replace("/", "\\")
+    for prefix in ("\\\\?\\", "\\\\.\\", "\\??\\"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    if os.name == "nt":
+        if len(text) < 3 or not text[0].isalpha() or text[1:3] != ":\\":
+            text = os.path.abspath(text)
+        drive = text[0].upper()
+        parts = []
+        for part in text[3:].split("\\"):
+            if not part or part == ".":
+                continue
+            if part == "..":
+                if parts:
+                    parts.pop()
+                continue
+            if "~" in part:
+                raise RuntimeError(f"测试路径含 8.3 短名符号 '~'，无法做红线判定: {raw}")
+            cleaned = part.rstrip(". ")
+            if cleaned:
+                parts.append(cleaned)
+        return f"{drive}:\\" + "\\".join(parts).upper()
+    return os.path.normpath(os.path.abspath(text))
+
+
+def assert_not_production_data_path(raw: Any) -> None:
+    """红线守卫：拒绝任何测试环境变量指向仓库真实生产数据目录 console/data。"""
+    if not raw:
+        return
+    repo_root = os.path.dirname(os.path.abspath(__file__))
+    prod_root = normalize_lexical_path(os.path.join(repo_root, "console", "data"))
+    cand = normalize_lexical_path(raw)
+    sep = "\\" if os.name == "nt" else "/"
+    if cand == prod_root or cand.startswith(prod_root + sep):
+        raise RuntimeError(f"拒绝在测试中访问仓库生产数据目录: {raw}")
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _isolate_default_data_dir(tmp_path_factory):
     """默认将 SQLite 数据库隔离到临时目录，防止未手动 mock DB 的测试污染生产库。"""
+    for env_key in ("DY_CONSOLE_DB", "DY_DATA_DIR"):
+        if os.environ.get(env_key):
+            assert_not_production_data_path(os.environ.get(env_key))
     if os.environ.get("DY_CONSOLE_DB"):
         yield
         return

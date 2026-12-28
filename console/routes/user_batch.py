@@ -14,6 +14,18 @@ from pydantic import BaseModel, Field
 router = APIRouter()
 
 
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
+
 def _h():
     """Run-time host module lookup so monkeypatch on console.api stays effective."""
     from .. import api as _api
@@ -522,6 +534,31 @@ async def user_batch_tasks_upsert(b: UbTasksIn,
         got = await asyncio.to_thread(st.user_batch_task_get, tid)
         if got:
             out_rows.append(_ub_out(got))
+    term_rows = [r for r in out_rows if r.get("state") in _UB_TERMINAL]
+    if term_rows and written > 0:
+        done_cnt = sum(1 for r in term_rows if r.get("state") == "done")
+        partial_cnt = sum(1 for r in term_rows if r.get("state") == "partial")
+        failed_cnt = sum(1 for r in term_rows if r.get("state") == "failed")
+        try:
+            owner_id = str(_h()._tenant_scope()[0] or "")
+        except Exception:
+            owner_id = ""
+        if failed_cnt > 0 and done_cnt == 0 and partial_cnt == 0:
+            lvl, title = "error", "用户批量采集任务失败"
+        elif failed_cnt > 0 or partial_cnt > 0:
+            lvl, title = "warn", "用户批量采集完成（含部分/失败）"
+        else:
+            lvl, title = "success", "用户批量采集任务完成"
+        _notify(
+            owner_id,
+            lvl,
+            "parse_collect",
+            title,
+            "上报终态 %d 条：完成 %d，部分 %d，失败 %d" % (
+                len(term_rows), done_cnt, partial_cnt, failed_cnt),
+            payload={"account_id": acc, "written": written,
+                     "done": done_cnt, "partial": partial_cnt, "failed": failed_cnt},
+        )
     return {"ok": True, "written": written, "conflicts": conflicts,
             "skipped": skipped, "tasks": out_rows}
 

@@ -27,7 +27,7 @@ import {
   fmtNum,
   fmtTime,
 } from '../ui'
-import type { Dict } from './shared'
+import { llmStateLabel, type Dict } from './shared'
 import LlmChatTester from './LlmChatTester'
 
 interface LlmProviderRow {
@@ -172,6 +172,16 @@ function num(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0
 }
 
+const LLM_MODE_LABEL: Record<string, string> = {
+  serial: 'pageUi.llm.mode.serial',
+  parallel: 'pageUi.llm.mode.parallel',
+}
+
+function llmModeLabel(mode: string | undefined): string {
+  const key = mode && Object.prototype.hasOwnProperty.call(LLM_MODE_LABEL, mode) ? LLM_MODE_LABEL[mode] : undefined
+  return key ? t(key) : mode ?? '—'
+}
+
 export function LlmSection() {
   useLang()
   const providersQ = useQuery<LlmProvidersResp>(
@@ -296,11 +306,11 @@ export function LlmSection() {
               <StatTile label={t('llm.keySwitch')} value={fmtNum(num(h.stats?.key_switch))} />
               <StatTile label={t('llm.breaker')} value={fmtNum(num(h.stats?.breaker_tripped))} />
               <StatTile label={t('llm.budgetBlocked')} value={fmtNum(num(h.stats?.budget_blocked))} />
-              <StatTile label={t('llm.fallbackMode')} value={h.mode ?? '—'} />
+              <StatTile label={t('llm.fallbackMode')} value={llmModeLabel(h.mode)} />
             </Row>
             <div className="row" style={{ gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
               <Badge tone="neutral">
-                provider {num(h.registry?.providers_enabled)}/{num(h.registry?.providers)}{' '}
+                {t('pageUi.llm.provider')} {num(h.registry?.providers_enabled)}/{num(h.registry?.providers)}{' '}
                 {t('llm.enabled')}
               </Badge>
               <Badge tone="neutral">
@@ -308,7 +318,7 @@ export function LlmSection() {
                 {t('llm.selected')}
               </Badge>
               <Badge tone="neutral">
-                key {num(h.registry?.credentials_active)}/{num(h.registry?.credentials)}{' '}
+                {t('pageUi.llm.key')} {num(h.registry?.credentials_active)}/{num(h.registry?.credentials)}{' '}
                 {t('llm.available')}
               </Badge>
               <Badge tone="neutral">
@@ -367,7 +377,7 @@ export function LlmSection() {
                 },
                 {
                   key: 'base_url',
-                  label: 'base_url',
+                  label: t('pageUi.llm.baseUrl'),
                   render: (r) => (
                     <div>
                       <Mono>{r.base_url}</Mono>
@@ -381,7 +391,7 @@ export function LlmSection() {
                   render: (r) => (
                     <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
                       <Badge tone={PROVIDER_STATE_TONE[r.state ?? 'unknown'] ?? 'neutral'}>
-                        {r.state ?? 'unknown'}
+                        {llmStateLabel(r.state, 'unknown')}
                       </Badge>
                       {r.cooldown_active ? <Badge tone="warn">{t('llm.breakerOpen')}</Badge> : null}
                       {r.fail_streak ? (
@@ -412,7 +422,7 @@ export function LlmSection() {
                           return `${r.name} ${t(v ? 'llm.enabled' : 'llm.disabled')}`
                         })
                       }
-                      label={String(r.enabled === true)}
+                      label={t(r.enabled === true ? 'llm.enabled' : 'llm.disabled')}
                     />
                   ),
                 },
@@ -494,7 +504,7 @@ export function LlmSection() {
                   label: t('outb.llm.colParams'),
                   render: (r) => (
                     <span className="muted">
-                      priority {r.priority} · max_tokens {r.max_tokens} · temp {r.temperature}
+                      {t('pageUi.llm.priority')} {r.priority} · {t('pageUi.llm.maxTokens')} {r.max_tokens} · {t('pageUi.llm.temperature')} {r.temperature}
                     </span>
                   ),
                 },
@@ -503,7 +513,7 @@ export function LlmSection() {
                   label: t('llm.usage'),
                   render: (r) => (
                     <span className="muted">
-                      {t('llm.calls')} {r.total_calls ?? 0} · token {fmtNum(r.total_tokens ?? 0)} ·{' '}
+                      {t('llm.calls')} {r.total_calls ?? 0} · {t('pageUi.llm.tokens')} {fmtNum(r.total_tokens ?? 0)} ·{' '}
                       {t('llm.failed')} {r.fail_count ?? 0}
                     </span>
                   ),
@@ -521,7 +531,7 @@ export function LlmSection() {
                           return `${r.model_name} ${t(v ? 'llm.chainIn' : 'llm.chainOut')}`
                         })
                       }
-                      label={String(r.enabled === true)}
+                      label={t(r.enabled === true ? 'llm.enabled' : 'llm.disabled')}
                       hint={t('llm.chainHint')}
                     />
                   ),
@@ -567,7 +577,7 @@ export function LlmSection() {
                   render: (r) => (
                     <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
                       <Badge tone={CRED_STATE_TONE[r.state ?? 'active'] ?? 'neutral'}>
-                        {r.state ?? 'active'}
+                        {llmStateLabel(r.state, 'active')}
                       </Badge>
                       {r.cooldown_active ? <Badge tone="warn">{t('llm.cooling')}</Badge> : null}
                       {r.fail_count ? (
@@ -662,7 +672,7 @@ export function LlmSection() {
           {(c) => (
             <>
               <div className="row" style={{ gap: 6, marginBottom: 6 }}>
-                <Badge tone="info">{t('llm.mode')} {c.mode ?? '—'}</Badge>
+                <Badge tone="info">{t('llm.mode')} {llmModeLabel(c.mode)}</Badge>
                 <Badge tone="neutral">{t('llm.chainLen')} {Array.isArray(c.chain) ? c.chain.length : 0}</Badge>
               </div>
               <Table<ChainPreviewRow>
@@ -677,7 +687,7 @@ export function LlmSection() {
                       <>
                         <div>{r.display_name || r.model_name}</div>
                         <div className="muted hint">
-                          {r.provider_name} · priority {r.priority}
+                          {r.provider_name} · {t('pageUi.llm.priority')} {r.priority}
                         </div>
                       </>
                     ),
@@ -855,7 +865,7 @@ function ProbeLog(props: { log: Dict[]; onCleared: () => void }) {
             width: 120,
             render: (r) => (
               <Row gap={4}>
-                <Badge tone={r.ok ? 'ok' : 'bad'}>{r.ok ? 'ok' : 'fail'}</Badge>
+                <Badge tone={r.ok ? 'ok' : 'bad'}>{t(r.ok ? 'pageUi.llm.result.ok' : 'pageUi.llm.result.fail')}</Badge>
                 {r.http_status ? <Badge tone="neutral">{String(r.http_status)}</Badge> : null}
                 {r.latency_ms ? <span className="muted hint">{String(r.latency_ms)}ms</span> : null}
               </Row>
@@ -1018,7 +1028,7 @@ function ProviderModal(props: {
       <Field label={t('llm.nameField')}>
         <Input value={name} onChange={setName} disabled={props.busy} />
       </Field>
-      <Field label="kind">
+      <Field label={t('pageUi.llm.kind')}>
         <Select
           value={kind}
           onChange={setKind}
@@ -1030,7 +1040,7 @@ function ProviderModal(props: {
         />
       </Field>
       <Field
-        label="base_url"
+        label={t('pageUi.llm.baseUrl')}
         hint={t('llm.baseUrlHint')}
       >
         <Input
@@ -1066,22 +1076,22 @@ function ProviderModal(props: {
         <Textarea value={headers} onChange={setHeaders} rows={3} disabled={props.busy} />
       </Field>
       <div className="grid" style={{ ['--grid-min' as string]: '160px' }}>
-        <Field label="probe_mode">
+        <Field label={t('pageUi.llm.probeMode')}>
           <Select
             value={probeMode}
             onChange={setProbeMode}
             options={[
-              { value: 'auto', label: 'auto' },
-              { value: 'models', label: 'models' },
-              { value: 'chat', label: 'chat' },
+              { value: 'auto', label: t('pageUi.llm.probeAuto') },
+              { value: 'models', label: t('pageUi.llm.probeModels') },
+              { value: 'chat', label: t('pageUi.llm.probeChat') },
             ]}
             disabled={props.busy}
           />
         </Field>
-        <Field label="probe_interval_s (10~86400)">
+        <Field label={t('pageUi.llm.probeInterval')} hint={t('growthUi.common.secondsRange', { min: 10, max: 86400 })}>
           <Input type="number" value={interval} onChange={setIntervalV} disabled={props.busy} />
         </Field>
-        <Field label="probe_timeout_s (3~300)">
+        <Field label={t('pageUi.llm.probeTimeout')} hint={t('growthUi.common.secondsRange', { min: 3, max: 300 })}>
           <Input type="number" value={timeout} onChange={setTimeoutV} disabled={props.busy} />
         </Field>
       </div>
@@ -1151,7 +1161,7 @@ function ModelModal(props: {
         </>
       }
     >
-      <Field label="model_name" hint={t('llm.modelNameHint')}>
+      <Field label={t('pageUi.llm.modelName')} hint={t('llm.modelNameHint')}>
         <Input value={name} onChange={setName} disabled={props.busy} placeholder="deepseek-chat" />
       </Field>
       <Field label={t('llm.displayNameField')}>
@@ -1168,10 +1178,10 @@ function ModelModal(props: {
         <Field label={t('llm.priorityField')}>
           <Input type="number" value={priority} onChange={setPriority} disabled={props.busy} />
         </Field>
-        <Field label="max_tokens">
+        <Field label={t('pageUi.llm.maxTokens')}>
           <Input type="number" value={maxTokens} onChange={setMaxTokens} disabled={props.busy} />
         </Field>
-        <Field label="temperature">
+        <Field label={t('pageUi.llm.temperature')}>
           <Input type="number" value={temp} onChange={setTemp} disabled={props.busy} />
         </Field>
       </div>

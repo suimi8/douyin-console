@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Union
 from console import media_library as ml_mod
 from console import store as store_mod
 from .ai_pipeline import analyze_project_media
+from .process_guard import attach_to_kill_job, ensure_disk_headroom
 from .renderer import render_edl_project
 
 _log = logging.getLogger("console.auto_edit.manager")
@@ -26,6 +27,18 @@ _SAFE_SEG_RE = re.compile(r"[^a-zA-Z0-9._-]")
 def _safe_seg(raw: str, fallback: str = "anon") -> str:
     s = _SAFE_SEG_RE.sub("_", str(raw or "").strip())[:64]
     return s or fallback
+
+
+def _notify(owner_id: str, level: str, category: str, title: str, message: str, payload: Optional[Dict[str, Any]] = None, dedup_key: str = "") -> None:
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
 
 
 class AutoEditJobManager:
@@ -79,6 +92,10 @@ class AutoEditJobManager:
     def is_running(self, job_id: str) -> bool:
         t = self._tasks.get(str(job_id or "").strip())
         return t is not None and not t.done()
+
+    def attach_subprocess(self, proc: Any) -> Optional[int]:
+        """将任务直接拉起的子进程挂载到 Windows Kill Job Object 进程树。"""
+        return attach_to_kill_job(proc)
 
     async def submit_analyze_job(
         self,
@@ -183,6 +200,15 @@ class AutoEditJobManager:
                             "timeline": timeline,
                         },
                     )
+                    _notify(
+                        owner_id,
+                        "success",
+                        "auto_edit",
+                        f"自动剪辑 AI 分析完成（{mode}）",
+                        f"工程 {project_id or job_id} 已完成 AI 分析与编排",
+                        payload={"job_id": job_id, "project_id": project_id, "mode": mode, "elapsed_s": res.get("elapsed_s")},
+                        dedup_key=f"auto_edit:analyze:done:{job_id}",
+                    )
             except Exception as exc:
                 if cancel_ev.is_set():
                     st.update_auto_edit_job(
@@ -198,6 +224,15 @@ class AutoEditJobManager:
                         message=f"分析失败: {str(exc)[:200]}",
                         error=str(exc)[:1500],
                         detail_json={"mode": mode, "timeline": timeline, "error": str(exc)[:1500]},
+                    )
+                    _notify(
+                        owner_id,
+                        "error",
+                        "auto_edit",
+                        f"自动剪辑 AI 分析失败（{project_id or job_id}）",
+                        str(exc)[:200],
+                        payload={"job_id": job_id, "project_id": project_id, "mode": mode, "error": str(exc)[:300]},
+                        dedup_key=f"auto_edit:analyze:err:{job_id}",
                     )
             finally:
                 self._cancel_events.pop(job_id, None)
@@ -277,6 +312,7 @@ class AutoEditJobManager:
                         )
                         return
 
+                    ensure_disk_headroom(target_out, min_mb=512)
                     st.update_auto_edit_job(
                         job_id, status="running", stage="normalize", progress=0.01, message="启动渲染引擎"
                     )
@@ -298,23 +334,87 @@ class AutoEditJobManager:
 
                     rendered_path = Path(str(res.get("output_path") or target_out))
                     output_asset_id = ""
+                    cover_asset_id = ""
+                    cover_signed_url = ""
 
                     if is_master and rendered_path.is_file():
+                        # 若使用 Concat GPU 且配置了 BGM，用无损 -c:v copy 补齐循环 BGM + 侧链人声闪避 + -16 LUFS 母带响度
+                        bgm_cfg = edl.get("bgm") if isinstance(edl.get("bgm"), dict) else {}
+                        bgm_path_str = str(bgm_cfg.get("path") or "").strip()
+                        if bgm_cfg.get("enabled") and bgm_path_str and Path(bgm_path_str).is_file() and str(res.get("encoder") or "") == "concat_gpu":
+                            try:
+                                from .audio_master import mix_bgm_with_sidechain_ducking
+                                mastered_out = rendered_path.with_name(f"{rendered_path.stem}_mastered.mp4")
+                                m_res = await asyncio.to_thread(
+                                    mix_bgm_with_sidechain_ducking,
+                                    rendered_path,
+                                    Path(bgm_path_str),
+                                    mastered_out,
+                                    bgm_volume=float(bgm_cfg.get("volume") or 0.18),
+                                )
+                                if m_res.get("ok") and mastered_out.is_file():
+                                    rendered_path = mastered_out
+                            except Exception as exc:
+                                _log.warning("[auto_edit.manager] sidechain BGM mastering skipped: %s", exc)
+
+                        # 全自动爆款封面生成：优先从干净无字幕的原始视频高潮帧抽帧，绝不叠旧字幕
+                        try:
+                            from .cover_gen import auto_generate_and_archive_cover
+                            bn = edl.get("banner") if isinstance(edl.get("banner"), dict) else {}
+                            pm = edl.get("publish_meta") if isinstance(edl.get("publish_meta"), dict) else {}
+                            cov_title = str(pm.get("title") or bn.get("title") or edl.get("title") or "").strip()
+                            raw_tags = pm.get("hashtags") if isinstance(pm.get("hashtags"), list) else []
+                            cov_sub = " · ".join(f"#{str(x).lstrip('#')}" for x in raw_tags[:3] if str(x).strip())
+                            if not cov_sub:
+                                cov_sub = str(pm.get("desc") or "").strip()[:24]
+                            clean_src = None
+                            seek_t = 2.0
+                            raw_clips = edl.get("clips") or []
+                            if raw_clips and isinstance(raw_clips[0], dict):
+                                best_c = next((c for c in raw_clips if str(c.get("role") or "") == "climax"), raw_clips[0])
+                                sp = str(best_c.get("path") or best_c.get("source") or "").strip()
+                                if sp and Path(sp).is_file():
+                                    clean_src = Path(sp)
+                                    st_c = float(best_c.get("trim_start", best_c.get("start", 0.0)) or 0.0)
+                                    en_c = float(best_c.get("trim_end", best_c.get("end", st_c + 4.0)) or (st_c + 4.0))
+                                    seek_t = max(0.5, st_c + (en_c - st_c) * 0.45)
+                            cover_asset_id, cover_signed_url = await auto_generate_and_archive_cover(
+                                owner_id,
+                                rendered_path,
+                                title=cov_title,
+                                subtitle=cov_sub,
+                                platform=str(edl.get("platform") or "douyin"),
+                                project_id=project_id,
+                                clean_source_path=clean_src,
+                                seek_s=seek_t,
+                            )
+                        except Exception as exc:
+                            _log.warning("[auto_edit.manager] auto cover generation skipped: %s", exc)
+
+                        # 同步原子写出同名 UTF-8 BOM 标准 .srt 外挂字幕文件（参考 AIXKOM quick_cut）
+                        try:
+                            from .liveclip_engine import write_srt_atomic
+                            if edl.get("subtitles"):
+                                write_srt_atomic(rendered_path.with_suffix(".srt"), edl.get("subtitles") or [])
+                        except Exception as exc:
+                            _log.debug("[auto_edit.manager] srt sidecar skipped: %s", exc)
+
                         timeline.append({"stage": "save_asset", "ts": round(time.time(), 3)})
                         st.update_auto_edit_job(
                             job_id,
                             status="running",
                             stage="save_asset",
                             progress=0.96,
-                            message="正在将成品入库至全站素材库",
-                            detail_json={"quality": q, "timeline": timeline},
+                            message="正在将成品与自动封面入库至全站素材库",
+                            detail_json={"quality": q, "timeline": timeline, "cover_asset_id": cover_asset_id},
                         )
                         tmp_copy = rendered_path.with_name(
                             f"{rendered_path.stem}.ingest_{uuid.uuid4().hex[:6]}.mp4"
                         )
                         try:
                             await asyncio.to_thread(shutil.copy2, str(rendered_path), str(tmp_copy))
-                            title = str(edl.get("title") or f"自动剪辑成品 {project_id[-6:]}").strip()
+                            pm = edl.get("publish_meta") if isinstance(edl.get("publish_meta"), dict) else {}
+                            title = str(pm.get("title") or edl.get("title") or f"自动剪辑成品 {project_id[-6:]}").strip()
                             saved_asset = await ml_mod.save_media_asset_from_file(
                                 owner_id,
                                 tmp_copy,
@@ -329,6 +429,9 @@ class AutoEditJobManager:
                                     "quality": q,
                                     "encoder": res.get("encoder"),
                                     "reframe_mode": res.get("reframe_mode"),
+                                    "cover_asset_id": cover_asset_id,
+                                    "cover_signed_url": cover_signed_url,
+                                    "publish_meta": pm,
                                 },
                                 max_bytes=ml_mod.MAX_LOCAL_ARCHIVE_VIDEO_BYTES,
                             )
@@ -381,6 +484,15 @@ class AutoEditJobManager:
                             "timeline": timeline,
                         },
                     )
+                    _notify(
+                        owner_id,
+                        "success",
+                        "auto_edit",
+                        f"自动剪辑渲染完成（{q}）",
+                        f"工程 {project_id or job_id} 已完成 {q} 渲染" + ("并已入库素材库" if output_asset_id else ""),
+                        payload={"job_id": job_id, "project_id": project_id, "quality": q, "profile": kind, "output_asset_id": output_asset_id, "duration_s": res.get("duration_s")},
+                        dedup_key=f"auto_edit:render:done:{job_id}",
+                    )
             except Exception as exc:
                 if cancel_ev.is_set():
                     st.update_auto_edit_job(
@@ -404,6 +516,15 @@ class AutoEditJobManager:
                             )
                         except Exception:
                             pass
+                    _notify(
+                        owner_id,
+                        "error",
+                        "auto_edit",
+                        f"自动剪辑渲染失败（{q}）",
+                        str(exc)[:200],
+                        payload={"job_id": job_id, "project_id": project_id, "quality": q, "profile": kind, "error": str(exc)[:300]},
+                        dedup_key=f"auto_edit:render:err:{job_id}",
+                    )
             finally:
                 self._cancel_events.pop(job_id, None)
                 self._tasks.pop(job_id, None)

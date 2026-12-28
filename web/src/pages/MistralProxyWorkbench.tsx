@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { t, useLang } from '../i18n'
+import { workbenchStatusLabel } from '../i18n/workbenchUi'
 import { api, getConsoleToken } from '../api'
 import { useAuth } from '../AuthContext'
 import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
@@ -127,6 +128,19 @@ function summarizeMistralError(raw?: string): string {
 function errMsg(e: unknown): string {
   if (e instanceof Error) return e.message
   return String(e)
+}
+
+function cliActionLabel(action: string): string {
+  switch (action) {
+    case 'batch': return t('aiProxy.s778')
+    case 'pipeline': return t('aiProxy.s779')
+    case 'login': return t('aiProxy.s780')
+    case 'procheck': return t('aiProxy.s781')
+    case 'inspect': return t('aiProxy.s782')
+    case 'retest': return t('aiProxy.s783')
+    case 'vibelogin': return t('aiProxy.s784')
+    default: return action
+  }
 }
 
 export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
@@ -1261,12 +1275,12 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
           </div>
           <div className="aip-endpoints" style={{ gap: 6, minWidth: 0 }}>
             <span className="aip-endpoint-chip" style={{ padding: '2px 8px', fontSize: 11.5, maxWidth: '100%', overflowWrap: 'anywhere' }}>
-              OpenAI: {status?.base_url || `http://127.0.0.1:${proxyPortInput}/v1`}
+              {t('workbenchUi.endpoint.openai')}{status?.base_url || `http://127.0.0.1:${proxyPortInput}/v1`}
               <CopyButton text={status?.base_url || `http://127.0.0.1:${proxyPortInput}/v1`} label={t('aiProxy.s128')} />
             </span>
             {isAdmin && proxyKey && (
               <span className="aip-endpoint-chip" style={{ padding: '2px 8px', fontSize: 11.5, maxWidth: '100%', overflowWrap: 'anywhere' }}>
-                Key: {proxyKey.slice(0, 14)}…{proxyKey.slice(-4)}
+                {t('workbenchUi.label.apiKey')}{proxyKey.slice(0, 14)}…{proxyKey.slice(-4)}
                 <CopyButton text={proxyKey} label={t('aiProxy.s128')} />
               </span>
             )}
@@ -1865,7 +1879,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                     <table className="aip-table">
                       <thead>
                         <tr>
-                          <th>Job ID</th>
+                          <th>{t('workbenchUi.label.jobId')}</th>
                           <th>{t('aiProxy.s127')}</th>
                           <th>{t('aiProxy.s773')}</th>
                           <th>{t('aiProxy.s200')}</th>
@@ -1877,7 +1891,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                           return (
                             <tr key={jid}>
                               <td><code>{jid}</code></td>
-                              <td><Badge tone={j.status === 'running' ? 'info' : j.status === 'done' ? 'ok' : 'warn'}>{String(j.status || '-')}</Badge></td>
+                              <td><Badge tone={j.status === 'running' ? 'info' : j.status === 'done' ? 'ok' : 'warn'}>{workbenchStatusLabel(j.status)}</Badge></td>
                               <td>{fmtNum(j.succeeded ?? j.success ?? 0)} / {fmtNum(j.failed ?? 0)}</td>
                               <td>
                                 {j.status === 'running' && (
@@ -1979,12 +1993,12 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                       {tasks.map((taskItem) => (
                         <tr key={taskItem.id}>
                           <td>
-                            <strong>{taskItem.action}</strong>
+                            <strong>{cliActionLabel(taskItem.action)}</strong>
                             <div className="muted" style={{ fontSize: 11 }}>{taskItem.id}</div>
                           </td>
                           <td>
                             <Badge tone={taskItem.status === 'running' ? 'info' : taskItem.status === 'done' ? 'ok' : 'bad'}>
-                              {taskItem.status}{taskItem.exitCode != null ? ` (${taskItem.exitCode})` : ''}
+                              {workbenchStatusLabel(taskItem.status)}{taskItem.exitCode != null ? ` (${taskItem.exitCode})` : ''}
                             </Badge>
                           </td>
                           <td className="muted" style={{ fontSize: 12 }}>{fmtTime(taskItem.startedAt)}</td>
@@ -2004,7 +2018,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
               )}
             </Card>
 
-            <Card title={t('aiProxy.tpl.sseLogTerm', { info: streamTaskId ? `(${streamTaskId} · ${streamStatus})` : '' })}>
+            <Card title={t('aiProxy.tpl.sseLogTerm', { info: streamTaskId ? `(${streamTaskId} · ${workbenchStatusLabel(streamStatus)})` : '' })}>
               <div className="aip-terminal">
                 {streamLines.length ? streamLines.join('\n') : t('aiProxy.s803')}
               </div>
@@ -2030,17 +2044,17 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
                   />
                 </Field>
                 <div className="aip-grid-3">
-                  <Field label="First Name"><Input value={cfgFirst} onChange={setCfgFirst} /></Field>
-                  <Field label="Last Name"><Input value={cfgLast} onChange={setCfgLast} /></Field>
-                  <Field label="Promo Code"><Input value={cfgPromo} onChange={setCfgPromo} /></Field>
+                  <Field label={t('workbenchUi.label.firstName')}><Input value={cfgFirst} onChange={setCfgFirst} /></Field>
+                  <Field label={t('workbenchUi.label.lastName')}><Input value={cfgLast} onChange={setCfgLast} /></Field>
+                  <Field label={t('workbenchUi.label.promoCode')}><Input value={cfgPromo} onChange={setCfgPromo} /></Field>
                 </div>
                 <div className="aip-grid-2">
                   <Field label={t('aiProxy.s807')}><Input value={cfgCardNum} onChange={setCfgCardNum} placeholder={t('aiProxy.s808')} /></Field>
                   <Field label={t('aiProxy.s809')}>
                     <div style={{ display: 'flex', gap: 6 }}>
-                      <Input value={cfgCardMonth} onChange={setCfgCardMonth} placeholder="MM" />
-                      <Input value={cfgCardYear} onChange={setCfgCardYear} placeholder="YY" />
-                      <Input value={cfgCardCvc} onChange={setCfgCardCvc} placeholder="CVC" />
+                      <Input value={cfgCardMonth} onChange={setCfgCardMonth} placeholder="MM" aria-label={t('workbenchUi.label.month')} />
+                      <Input value={cfgCardYear} onChange={setCfgCardYear} placeholder="YY" aria-label={t('workbenchUi.label.year')} />
+                      <Input value={cfgCardCvc} onChange={setCfgCardCvc} placeholder="CVC" aria-label={t('workbenchUi.label.cvc')} />
                     </div>
                   </Field>
                 </div>
@@ -2051,7 +2065,7 @@ export default function MistralProxyWorkbench(props: { embedded?: boolean }) {
               <Stack gap={10}>
                 {batchResults && (
                   <div className="aip-code">
-                    {t('aiProxy.s811')} {String(batchResults.success ?? 0)} {t('aiProxy.s812')} {String(batchResults.failed ?? 0)}{t('aiProxy.s813')} {String(batchResults.started_at || '-')}）
+                    {t('workbenchUi.label.batchSummary', { success: String(batchResults.success ?? 0), failed: String(batchResults.failed ?? 0), started: String(batchResults.started_at || '-') })}
                   </div>
                 )}
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>

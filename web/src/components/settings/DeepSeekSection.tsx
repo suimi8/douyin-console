@@ -27,6 +27,7 @@ import {
   ago,
 } from '../ui'
 import type { TableColumn } from '../ui'
+import { llmStateLabel } from './shared'
 
 interface DsCredential {
   id?: string
@@ -251,7 +252,7 @@ export function DeepSeekSection(props: { providerId?: string }) {
       shrink: true,
       render: (r) => (
         <Badge tone={r.enabled === false ? 'neutral' : r.state === 'ok' ? 'ok' : 'info'}>
-          {r.state || (r.enabled === false ? 'disabled' : '—')}
+          {llmStateLabel(r.state || undefined, r.enabled === false ? 'disabled' : '—')}
         </Badge>
       ),
     },
@@ -378,7 +379,7 @@ export function DeepSeekSection(props: { providerId?: string }) {
           {t('dsw.token.hint')}
         </div>
         <div className="form-grid">
-          <Field label="Token">
+          <Field label={t('pageUi.deepseekToken')}>
             <Input
               type="password"
               value={token}

@@ -18,8 +18,9 @@ that MP3 as the background-music URL.
 """
 from __future__ import annotations
 
+import json
 import math
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from . import play_candidates as play_candidates_mod
@@ -337,4 +338,52 @@ def slim_aweme(aw: Any) -> Dict[str, Any]:
         "music": music,
         # Keep the field-name list for diagnostics (the UI should not use it).
         "video_keys": sorted(vid.keys())[:20],
+    }
+
+
+ARTICLE_MAX_CHARS = 300_000
+
+
+def article_of(aweme: Any) -> Optional[Dict[str, Any]]:
+    """长文作品（``aweme_type`` 163）的标题与正文；不是长文时返回 ``None``。
+
+    Web 详情接口把正文放在 ``article_info.article_content``，实测（2026-12-25）它是一段
+    JSON 字符串 ``{"long_article_abstract": 摘要, "markdown": 正文}``；别的版本可能直接给
+    纯文本，两种都当作 markdown 正文。只保留渲染需要的字段，正文超长时截断并标记。
+    """
+    if not isinstance(aweme, dict):
+        return None
+    a = aweme.get("aweme_detail") or aweme.get("aweme") or aweme
+    info = a.get("article_info") if isinstance(a, dict) else None
+    if not isinstance(info, dict):
+        return None
+    abstract = ""
+    body = ""
+    raw = info.get("article_content")
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text[:1] in "{[":
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                abstract = str(parsed.get("long_article_abstract") or "")
+                body = str(parsed.get("markdown") or parsed.get("content") or "")
+            else:
+                body = text
+        else:
+            body = text
+    elif isinstance(raw, dict):
+        body = str(raw.get("markdown") or raw.get("content") or "")
+    title = str(info.get("article_title") or "").strip()
+    if not title and not body:
+        return None
+    return {
+        "article_id": str(info.get("article_id") or a.get("aweme_id") or ""),
+        "title": title[:300],
+        "abstract": abstract[:2000],
+        "markdown": body[:ARTICLE_MAX_CHARS],
+        "truncated": len(body) > ARTICLE_MAX_CHARS,
+        "read_time": info.get("read_time"),
     }

@@ -9,6 +9,7 @@ import { useNavigate } from 'react-router-dom'
 import { ApiError, api, getConsoleToken } from '../api'
 import { useAuth } from '../AuthContext'
 import { t, useLang } from '../i18n'
+import { workbenchStageLabel } from '../i18n/workbenchUi'
 import { useMediaUpload } from '../MediaUploadContext'
 import { useBackgroundTasks } from '../lib/backgroundTaskStore'
 import { Badge, Button } from './ui'
@@ -151,7 +152,7 @@ function displayJobTitle(job: RenderJobItem): string {
 }
 
 function displayJobStage(job: RenderJobItem): string {
-  return job.stage || defaultStageText(job.kind, job.status)
+  return job.stage ? workbenchStageLabel(job.stage) : defaultStageText(job.kind, job.status)
 }
 
 function normalizeJob(raw: RawAutoEditJob): RenderJobItem | null {
@@ -929,6 +930,7 @@ export default function BackgroundRenderTray() {
                         padding: '1px 4px',
                       }}
                       title={t('chrome.renderTray.dismissItemTitle')}
+                      aria-label={t('chrome.renderTray.dismissItemTitle')}
                     >
                       ✕
                     </button>

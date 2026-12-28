@@ -150,7 +150,7 @@ export default function SliderVerifyModal({
         bottom: 0,
         backgroundColor: 'rgba(0, 0, 0, 0.65)',
         backdropFilter: 'blur(4px)',
-        zIndex: 9999,
+        zIndex: 'var(--z-modal)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',

@@ -29,7 +29,7 @@
   /* 文字层级 (高对比、清晰字重) */
   --fg: #f8fafc;
   --fg2: #94a3b8;
-  --fg3: #64748b;
+  --fg3: #7f8ea3;
 
   /* 语义与状态色 (Emerald / Amber / Rose / Sky) */
   --ok: #10b981;
@@ -89,6 +89,7 @@
   --z-drawer: 70;
   --z-popover: 1200;
   --z-modal: 1300;
+  --z-tooltip: 1350;
   --z-toast: 1400;
 
   color-scheme: dark;
@@ -137,7 +138,7 @@
 
   --fg: #0f172a;
   --fg2: #475569;
-  --fg3: #94a3b8;
+  --fg3: #64748b;
 
   --ok: #059669;
   --ok-bg: #ecfdf5;

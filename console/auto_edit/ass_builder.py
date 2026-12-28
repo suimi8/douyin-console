@@ -7,6 +7,22 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
+_EMPHASIS_YELLOW = "&H0000E6FF"
+_EMPHASIS_RED = "&H00303BFF"
+
+
+def _apply_keyword_emphasis(text: str, emphasis: Sequence[str], red_words: Sequence[str]) -> str:
+    """对字幕中的关键数字/核心结论词注入 ASS 变色与 1.18x/1.22x 放大高亮标签（兼容逐字 {\\kf} 标签）。"""
+    out = text
+    tag_gap = r"(?:\\N|\{[^}]*\})*"
+    for kws, tag in ((red_words, f"{{\\1c{_EMPHASIS_RED}\\fscx122\\fscy122}}"),
+                     (emphasis, f"{{\\1c{_EMPHASIS_YELLOW}\\fscx118\\fscy118}}")):
+        for kw in sorted({str(k).strip() for k in (kws or ()) if str(k).strip()}, key=len, reverse=True):
+            pat = tag_gap.join(re.escape(_escape_ass_text(ch)) for ch in kw)
+            if pat:
+                out = re.sub(pat, lambda m, t=tag: f"{t}{m.group(0)}{{\\r}}", out)
+    return out
+
 from console.ffmpeg_utils import find_cjk_font
 
 # 各平台在 1920px 竖屏高度下的默认底部安全区 MarginV
@@ -332,16 +348,26 @@ def generate_ass_file(
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
 
-    for seg in (subtitles or []):
-        if not isinstance(seg, dict):
-            continue
-        if seg.get("deleted") or seg.get("enabled") is False:
-            continue
+    # 先按时间排序并严格截断重叠区间，杜绝同屏双字幕叠字
+    ordered_subs = [
+        s for s in (subtitles or [])
+        if isinstance(s, dict) and not s.get("deleted") and s.get("enabled") is not False
+    ]
+    ordered_subs.sort(key=lambda s: float(s.get("start", 0.0) or 0.0))
+
+    for idx_seg, seg in enumerate(ordered_subs):
         try:
             start = max(0.0, float(seg.get("start", 0.0)))
             end = float(seg.get("end", start + 1.0))
         except (TypeError, ValueError):
             continue
+        if idx_seg + 1 < len(ordered_subs):
+            try:
+                nxt_st = max(0.0, float(ordered_subs[idx_seg + 1].get("start", 0.0)))
+                if end > nxt_st - 0.02:
+                    end = max(start + 0.10, nxt_st - 0.02)
+            except (TypeError, ValueError):
+                pass
         if end <= start:
             end = start + 0.1
         is_hook = bool(seg.get("is_hook"))
@@ -358,11 +384,32 @@ def generate_ass_file(
         )
         if not body:
             continue
+        emp = seg.get("emphasis") or style_cfg.get("emphasis") or ()
+        reds = seg.get("red_words") or style_cfg.get("red_words") or ()
+        if emp or reds:
+            body = _apply_keyword_emphasis(body, emp, reds)
         if is_hook:
             body = r"{\fscx84\fscy84\t(0,110,\fscx108\fscy108)\t(110,200,\fscx100\fscy100)}" + body
+        else:
+            body = r"{\fscx94\fscy94\t(0,75,\fscx100\fscy100)}" + body
         lines.append(
             f"Dialogue: 0,{_fmt_ass_time(start)},{_fmt_ass_time(end)},{use_style},,0,0,0,,{body}"
         )
+
+    # 服务端无头渲染章节标签支持（左上角平滑淡入，不挡中心与顶部贴片）
+    chapters = style_cfg.get("chapters") or ()
+    for ch in chapters:
+        if not isinstance(ch, dict):
+            continue
+        c_txt = str(ch.get("text") or "").strip()
+        c_st = max(0.0, float(ch.get("start") or 0.0))
+        c_en = max(c_st + 0.5, float(ch.get("end") or (c_st + 2.2)))
+        if c_txt:
+            ch_x = 44 if height > width else 72
+            ch_y = int(round(height * 0.305)) if height > width else 148
+            ch_fs = 38 if height > width else 44
+            ch_body = f"{{\\an7\\pos({ch_x},{ch_y})\\fs{ch_fs}\\b1\\c&H0033E0FF&\\3c&H00000000&\\bord4\\shad2\\fad(180,220)}}" + _escape_ass_text(c_txt)
+            lines.append(f"Dialogue: 1,{_fmt_ass_time(c_st)},{_fmt_ass_time(c_en)},Default,,0,0,0,,{ch_body}")
 
     out_p = Path(output_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)

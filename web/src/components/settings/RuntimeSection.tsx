@@ -4,6 +4,7 @@
 import { ApiError, api, useQuery } from '../../api'
 import { t, useLang } from '../../i18n'
 import { Badge, Button, Card, ErrorBox, Mono, Row, StatTile, Table, fmtNum } from '../ui'
+import { settingOptionLabel } from './shared'
 import type { Dict } from './shared'
 
 interface Probe<T> {
@@ -46,6 +47,14 @@ type LimitersResp = Record<string, { qps?: number; tokens?: number; granted?: nu
 function num(v: unknown): number {
   const n = typeof v === 'number' ? v : Number(v)
   return Number.isFinite(n) ? n : 0
+}
+
+const TASK_STATE_LABEL: Record<string, string> = {
+  running: 'pageUi.runtime.state.running',
+  error: 'pageUi.runtime.state.error',
+  starting: 'pageUi.runtime.state.starting',
+  stopped: 'pageUi.runtime.state.stopped',
+  idle: 'pageUi.runtime.state.idle',
 }
 
 export function RuntimeSection() {
@@ -92,7 +101,7 @@ export function RuntimeSection() {
                 <StatTile
                   label={t('rtm.queueDepth')}
                   value={`${q.data.queue.data.size ?? 0} / ${q.data.queue.data.maxsize ?? 0}`}
-                  hint={`${t('rtm.overflowPolicy')} ${q.data.queue.data.overflow ?? '—'}`}
+                  hint={`${t('rtm.overflowPolicy')} ${settingOptionLabel('scheduler.queue_overflow', q.data.queue.data.overflow ?? '—')}`}
                 />
                 <StatTile label={t('rtm.pushed')} value={fmtNum(q.data.queue.data.pushed ?? 0)} />
                 <StatTile
@@ -126,8 +135,8 @@ export function RuntimeSection() {
                 empty={<div className="muted hint">{t('rtm.noLimiters')}</div>}
                 columns={[
                   { key: 'name', label: t('rtm.key'), render: (r) => <Mono>{r.name}</Mono> },
-                  { key: 'qps', label: 'qps', render: (r) => String(r.v?.qps ?? '—') },
-                  { key: 'tokens', label: 'tokens', render: (r) => String(r.v?.tokens ?? '—') },
+                  { key: 'qps', label: t('pageUi.runtime.qps'), render: (r) => String(r.v?.qps ?? '—') },
+                  { key: 'tokens', label: t('pageUi.runtime.tokens'), render: (r) => String(r.v?.tokens ?? '—') },
                   { key: 'granted', label: t('rtm.granted'), render: (r) => fmtNum(r.v?.granted ?? 0) },
                   {
                     key: 'waited',
@@ -196,7 +205,7 @@ export function RuntimeSection() {
                         const s = String(r.state)
                         return (
                           <Badge tone={s === 'running' ? 'ok' : s === 'error' ? 'bad' : 'neutral'}>
-                            {s}
+                            {TASK_STATE_LABEL[s] ? t(TASK_STATE_LABEL[s]) : s}
                           </Badge>
                         )
                       },

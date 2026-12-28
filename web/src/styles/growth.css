@@ -1047,7 +1047,7 @@
 /* 相关视频候选池网格与卡片 */
 .growth-video-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
   gap: 10px;
   max-height: 460px;
   overflow-y: auto;

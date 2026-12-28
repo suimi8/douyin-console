@@ -24,6 +24,14 @@ from .concat_bridge import (
     render_edl_with_concat,
     resolve_output_dimensions,
 )
+from .process_guard import (
+    compute_segment_fingerprint,
+    detect_leading_picture_gap,
+    ensure_disk_headroom,
+    find_reusable_segment,
+    safe_local_input_flags,
+    verify_rendered_mp4,
+)
 
 _log = logging.getLogger("console.auto_edit.renderer")
 
@@ -125,20 +133,16 @@ def _build_reframe_vfilter(
             f"setsar=1,fps={fps_s}{post_fx},format=yuv420p[vout]"
         )
     if m == "three_stage":
-        # 三段式横转竖：深色模糊衬底 + 中部主体居中（支持高光 zoom 推镜聚焦战场中心）
-        mid_max_h = _even(max(64, int(round(height * 0.56))))
-        if z > 1.02:
-            zw, zh = _even(int(round(width * z))), _even(int(round(mid_max_h * z)))
-            fg_chain = (
-                f"[fg]scale={zw}:{zh}:force_original_aspect_ratio=increase,"
-                f"crop={width}:{mid_max_h},setsar=1[fg_out];"
-            )
-        else:
-            fg_chain = f"[fg]scale={width}:{mid_max_h}:force_original_aspect_ratio=decrease,setsar=1[fg_out];"
+        # 爆款 9:16 竖屏三段式：高级深色毛玻璃模糊背景 + 中间 100% 完整原画（绝不裁切）+ 精致暗金微边框
+        mid_max_h = _even(max(64, int(round(height * 0.44))))
+        fg_chain = (
+            f"[fg]scale={width - 16}:{mid_max_h}:force_original_aspect_ratio=decrease,"
+            f"eq=contrast=1.05:saturation=1.10,pad=iw+8:ih+8:4:4:color=0xffd84d@0.65,setsar=1[fg_out];"
+        )
         return (
             f"[0:v]{pre}split=2[bg][fg];"
             f"[bg]scale={width}:{height}:force_original_aspect_ratio=increase,"
-            f"crop={width}:{height},gblur=sigma=30,eq=brightness=-0.38:saturation=0.75,setsar=1[bg_out];"
+            f"crop={width}:{height},gblur=sigma=32,eq=brightness=-0.34:saturation=0.82,setsar=1[bg_out];"
             f"{fg_chain}"
             f"[bg_out][fg_out]overlay=(W-w)/2:(H-h)/2,fps={fps_s}{post_fx},format=yuv420p[vout]"
         )
@@ -179,6 +183,14 @@ def _normalize_single_clip(
     trim_end = _safe_float(raw_end, 0.0)
     if trim_end <= trim_start or trim_end > src_dur + 0.05:
         trim_end = src_dur
+
+    gap_start = detect_leading_picture_gap(src_path, trim_start)
+    if gap_start is not None and gap_start > trim_start and gap_start < trim_end - 0.1:
+        _log.info(
+            "[auto_edit.renderer] clip #%d leading picture gap: shift %.3fs -> %.3fs",
+            idx + 1, trim_start, gap_start,
+        )
+        trim_start = gap_start
     clip_dur = max(0.1, trim_end - trim_start)
 
     reframe_mode = str(clip.get("reframe_mode") or default_reframe or "blur_bg").strip().lower()
@@ -192,9 +204,20 @@ def _normalize_single_clip(
         reframe_mode, width, height, fps,
         zoom=zoom, speed=speed, transition_in=transition_in,
     )
-    out_clip = tmp_dir / f"norm_{idx:03d}.mp4"
+    out_clip = tmp_dir / f"norm_{idx:03d}.mov"
+    seg_fp = compute_segment_fingerprint(
+        src_path,
+        trim_start,
+        trim_end,
+        f"{width}x{height}@{fps:.3f}|{reframe_mode}|v={volume:.3f}|z={zoom:.3f}|s={speed:.3f}|{transition_in}|{sfx}|pcm48k",
+    )
+    reusable = find_reusable_segment(out_clip, seg_fp)
+    if reusable is not None:
+        norm_info = probe_media(reusable)
+        actual_dur = float(norm_info.get("duration_s") or (clip_dur / speed))
+        return reusable, max(0.1, actual_dur)
 
-    cmd: List[str] = ["-y"]
+    cmd: List[str] = ["-y", *safe_local_input_flags()]
     if trim_start > 0.001:
         cmd.extend(["-ss", f"{trim_start:.3f}"])
     cmd.extend(["-t", f"{clip_dur:.3f}", "-i", str(src_path)])
@@ -203,8 +226,8 @@ def _normalize_single_clip(
     has_audio = bool(info.get("has_audio"))
     if has_audio:
         afilter = (
-            "[0:a]aresample=44100:async=1:first_pts=0,"
-            "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo"
+            "[0:a]aresample=48000:async=1:first_pts=0,"
+            "aformat=sample_fmts=s16:sample_rates=48000:channel_layouts=stereo"
         )
         if abs(speed - 1.0) > 0.01:
             afilter += f",atempo={speed:.4f}"
@@ -218,9 +241,9 @@ def _normalize_single_clip(
         cmd.extend([
             "-f", "lavfi",
             "-t", f"{eff_dur:.3f}",
-            "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+            "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
         ])
-        afilter = "[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[abase]"
+        afilter = "[1:a]aformat=sample_fmts=s16:sample_rates=48000:channel_layouts=stereo[abase]"
         sfx_base_idx = 2
 
     if sfx in ("impact", "ding", "whoosh"):
@@ -230,9 +253,9 @@ def _normalize_single_clip(
             expr = "0.22*(random(0)*2-1)*sin(PI*t/0.25)*exp(-4*t)"
         else:
             expr = "0.38*sin(2*PI*(120-70*t)*t)*exp(-9*t)+0.16*sin(2*PI*660*t)*exp(-16*t)"
-        cmd.extend(["-f", "lavfi", "-t", "0.32", "-i", f"aevalsrc={expr}:s=44100:c=stereo"])
+        cmd.extend(["-f", "lavfi", "-t", "0.32", "-i", f"aevalsrc={expr}:s=48000:c=stereo"])
         afilter += (
-            f";[{sfx_base_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[asfx];"
+            f";[{sfx_base_idx}:a]aformat=sample_fmts=s16:sample_rates=48000:channel_layouts=stereo[asfx];"
             "[abase][asfx]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]"
         )
     else:
@@ -248,10 +271,10 @@ def _normalize_single_clip(
         "-preset", "ultrafast",
         "-crf", "18",
         "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-ar", "44100",
+        "-c:a", "pcm_s16le",
+        "-ar", "48000",
         "-ac", "2",
-        "-b:a", "192k",
+        "-metadata", f"comment={seg_fp}",
         "-shortest",
         str(out_clip),
     ])
@@ -313,6 +336,8 @@ def render_edl_project(
     ]
     if not clips:
         raise ValueError("EDL 中没有保留的有效片段（请至少保留 1 个视频片段）")
+
+    ensure_disk_headroom(output_path, min_mb=512)
 
     q = str(quality or edl.get("quality") or "proxy").strip().lower()
     is_proxy = q in ("proxy", "proxy_540p", "540p", "low")
@@ -414,9 +439,22 @@ def render_edl_project(
             if isinstance(s, dict) and not s.get("deleted") and s.get("enabled") is not False
         ] if isinstance(raw_subtitles, list) else []
         ass_rel_name: Optional[str] = None
-        if subtitles:
+        chapter_items: List[Dict[str, Any]] = []
+        _ch_cur = 0.0
+        for _c in clips:
+            _cs = float(_c.get("trim_start", _c.get("start", 0.0)) or 0.0)
+            _ce = float(_c.get("trim_end", _c.get("end", _cs)) or _cs)
+            _cd = max(0.1, _ce - _cs)
+            _ct = str(_c.get("callout") or "").strip()
+            if _ct:
+                chapter_items.append({"start": round(_ch_cur + 0.08, 2), "end": round(_ch_cur + min(2.2, _cd * 0.7), 2), "text": _ct})
+            _ch_cur += _cd
+        if subtitles or chapter_items:
             ass_path = tmp_dir / "subtitles.ass"
-            sub_style = edl.get("subtitle_style") or edl.get("style")
+            sub_style = dict(edl.get("subtitle_style_cfg") or {}) if isinstance(edl.get("subtitle_style_cfg"), dict) else {}
+            sub_style.setdefault("style", str(edl.get("subtitle_style") or edl.get("style") or "viral_yellow"))
+            if chapter_items:
+                sub_style["chapters"] = chapter_items
             generate_ass_file(
                 subtitles,
                 ass_path,
@@ -497,7 +535,7 @@ def render_edl_project(
         fc_parts: List[str] = []
         v_cur = "[0:v]"
         if banner_idx is not None:
-            top_y = max(12, int(round(height * 0.055)))
+            top_y = max(12, int(round(height * (0.085 if default_reframe == "three_stage" else 0.055))))
             en_expr = "" if default_reframe == "three_stage" else ":enable='between(t,0,4.2)'"
             fc_parts.append(f"{v_cur}[{banner_idx}:v]overlay=(W-w)/2:{top_y}:format=auto{en_expr}[v_ban]")
             v_cur = "[v_ban]"
@@ -513,8 +551,8 @@ def render_edl_project(
             tts_vol = max(0.0, min(4.0, _safe_float(tts_cfg.get("volume", 1.0), 1.0)))
             tts_start_ms = max(0, int(round(_safe_float(tts_cfg.get("start", 0.0), 0.0) * 1000.0)))
             tts_chain = (
-                f"[{tts_idx}:a]aresample=44100:async=1:first_pts=0,"
-                f"aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
+                f"[{tts_idx}:a]aresample=48000:async=1:first_pts=0,"
+                f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
                 f"volume={tts_vol:.3f}"
             )
             if tts_start_ms > 0:
@@ -533,8 +571,8 @@ def render_edl_project(
             ducking = bgm_cfg.get("ducking", True) is not False
             fc_parts.append(
                 f"[{bgm_idx}:a]atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
-                f"aresample=44100:async=1:first_pts=0,"
-                f"aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
+                f"aresample=48000:async=1:first_pts=0,"
+                f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
                 f"volume={bgm_vol:.3f},afade=t=out:st={fade_st:.3f}:d={fade_out:.3f}[a_bgm_pre]"
             )
             if ducking:
@@ -550,7 +588,7 @@ def render_edl_project(
                     f"{a_voice}[a_bgm_pre]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[afinal]"
                 )
         else:
-            fc_parts.append(f"{a_voice}anull[afinal]")
+            fc_parts.append(f"{a_voice}loudnorm=I=-16:TP=-1.5:LRA=11[afinal]")
 
         filter_complex_final = ";".join(fc_parts)
 
@@ -560,6 +598,13 @@ def render_edl_project(
             enc_info = detect_video_encoders()
             preferred = str(enc_info.get("preferred") or "libx264")
             candidate_encoders = [preferred] if preferred == "libx264" else [preferred, "libx264"]
+
+        final_fp = compute_segment_fingerprint(
+            norm_clips[0],
+            0.0,
+            total_dur,
+            f"final|{len(norm_clips)}|{width}x{height}@{fps:.3f}|{q}|{bool(ass_rel_name)}|{bool(banner_path)}|{bool(bgm_idx)}|{bool(tts_idx)}",
+        )
 
         last_err = ""
         last_rc = -1
@@ -582,9 +627,10 @@ def render_edl_project(
                 *_encoder_args(enc, q),
                 "-pix_fmt", "yuv420p",
                 "-c:a", "aac",
-                "-ar", "44100",
+                "-ar", "48000",
                 "-ac", "2",
                 "-b:a", "128k" if q == "proxy" else "192k",
+                "-metadata", f"comment={final_fp}",
                 "-movflags", "+faststart",
                 str(part_p),
             ]
@@ -602,10 +648,18 @@ def render_edl_project(
             )
             last_rc, last_err = rc, err
             if rc == 0 and part_p.is_file() and part_p.stat().st_size > 0:
-                used_encoder = enc
-                if attempt_idx > 0:
-                    fallback_used = True
-                break
+                ok_v, reason_v = verify_rendered_mp4(part_p)
+                if ok_v:
+                    used_encoder = enc
+                    if attempt_idx > 0:
+                        fallback_used = True
+                    break
+                last_rc, last_err = -1, f"成品解码验真失败 ({enc}): {reason_v}"
+                _log.warning(
+                    "[auto_edit.renderer] %s output failed decode verification (%s), fallback=%s",
+                    enc, reason_v, attempt_idx + 1 < len(candidate_encoders),
+                )
+                continue
             if cancel_event is not None and cancel_event.is_set():
                 raise RuntimeError("任务已取消")
             _log.warning("[auto_edit.renderer] encoder %s failed (rc=%s), fallback=%s: %s",

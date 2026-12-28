@@ -18,6 +18,18 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 DEFAULT_HANDOFF_TTL_S = 600.0
 
 
+def _notify(owner_id: str, level: str, category: str, title: str, message: str, payload: Optional[Dict[str, Any]] = None, dedup_key: str = "") -> None:
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
+
 @dataclass
 class _HandoffEntry:
     handoff_id: str
@@ -179,6 +191,16 @@ def cleanup_expired_handoffs(now: Optional[float] = None) -> List[str]:
         expired = _pop_expired_locked(ts)
     for entry in expired:
         _run_entry_close_sync(entry)
+        if entry.owner_id:
+            _notify(
+                entry.owner_id,
+                "error",
+                "publish",
+                f"人工接管会话已超时（{entry.platform}）",
+                f"账号 {entry.account_id} 的人工接管会话 {entry.handoff_id} 已超时自动回收",
+                payload={"account_id": entry.account_id, "platform": entry.platform, "reason": entry.reason, "session_id": entry.handoff_id, "status": "expired"},
+                dedup_key=f"handoff:expired:{entry.handoff_id}",
+            )
     return [e.handoff_id for e in expired]
 
 
@@ -189,6 +211,16 @@ async def acleanup_expired_handoffs(now: Optional[float] = None) -> List[str]:
         expired = _pop_expired_locked(ts)
     for entry in expired:
         await _arun_entry_close(entry)
+        if entry.owner_id:
+            _notify(
+                entry.owner_id,
+                "error",
+                "publish",
+                f"人工接管会话已超时（{entry.platform}）",
+                f"账号 {entry.account_id} 的人工接管会话 {entry.handoff_id} 已超时自动回收",
+                payload={"account_id": entry.account_id, "platform": entry.platform, "reason": entry.reason, "session_id": entry.handoff_id, "status": "expired"},
+                dedup_key=f"handoff:expired:{entry.handoff_id}",
+            )
     return [e.handoff_id for e in expired]
 
 
@@ -243,6 +275,24 @@ def register_handoff(
         _KEY_INDEX[key] = handoff_id
     for old_entry in to_close:
         _run_entry_close_sync(old_entry)
+    reason_low = entry.reason.lower()
+    if entry.owner_id and any(k in reason_low for k in ("verify", "captcha", "sms", "slider", "risk")):
+        _notify(
+            entry.owner_id,
+            "warn",
+            "risk_control",
+            f"发布触发风控验证需人工接管（{entry.platform}）",
+            entry.detail[:200] or f"账号 {entry.account_id} 触发 {entry.reason}，请在 {int(ttl)}s 内完成验证",
+            payload={
+                "account_id": entry.account_id,
+                "platform": entry.platform,
+                "reason": entry.reason,
+                "session_id": entry.handoff_id,
+                "handoff_id": entry.handoff_id,
+                "page_url": entry.page_url,
+            },
+            dedup_key=f"handoff:create:{entry.handoff_id}",
+        )
     return entry.to_public_dict(now=now)
 
 
@@ -268,6 +318,21 @@ def get_handoff(
         return entry.to_public_dict(now=now)
 
 
+def get_handoff_page(
+    handoff_id: str,
+    owner_id: str,
+    is_admin: bool = False,
+) -> Tuple[Optional[Dict[str, Any]], Any]:
+    """返回指定活跃接管会话的公开信息与实时 Playwright page 对象。"""
+    cleanup_expired_handoffs()
+    now = time.time()
+    with _LOCK:
+        entry = _ENTRIES.get(str(handoff_id or "").strip())
+        if entry is None or entry.closed or not _can_access(entry, owner_id, is_admin):
+            return None, None
+        return entry.to_public_dict(now=now), entry.page
+
+
 def list_handoffs(
     owner_id: str,
     is_admin: bool = False,
@@ -287,6 +352,36 @@ def list_handoffs(
     return items
 
 
+def has_pending_handoff(
+    account_id: str,
+    *,
+    owner_id: str = "",
+    platform: str = "",
+) -> Optional[str]:
+    """若指定账号存在未关闭且未过期的 need_verify 接管会话，返回其 handoff_id，否则返回 None。"""
+    aid = str(account_id or "").strip()
+    if not aid:
+        return None
+    cleanup_expired_handoffs()
+    oid = str(owner_id or "").strip()
+    plat = str(platform or "").strip().lower()
+    with _LOCK:
+        matched = [
+            e
+            for e in _ENTRIES.values()
+            if not e.closed
+            and e.account_id == aid
+            and e.reason == "need_verify"
+            and e.status not in ("closed", "expired", "replaced")
+            and (not oid or e.owner_id == oid)
+            and (not plat or e.platform == plat)
+        ]
+    if not matched:
+        return None
+    matched.sort(key=lambda e: e.created_at, reverse=True)
+    return matched[0].handoff_id
+
+
 def _pop_for_close_locked(handoff_id: str, owner_id: str, is_admin: bool) -> Optional[_HandoffEntry]:
     hid = str(handoff_id or "").strip()
     entry = _ENTRIES.get(hid)
@@ -300,10 +395,38 @@ def _pop_for_close_locked(handoff_id: str, owner_id: str, is_admin: bool) -> Opt
     return entry
 
 
+def _notify_handoff_finish(entry: _HandoffEntry, outcome: str) -> None:
+    oc = str(outcome or "").strip().lower()
+    if not entry.owner_id or oc not in ("done", "failed"):
+        return
+    if oc == "done":
+        _notify(
+            entry.owner_id,
+            "success",
+            "publish",
+            f"人工接管验证已完成（{entry.platform}）",
+            f"账号 {entry.account_id} 的接管会话 {entry.handoff_id} 已完成并继续发布",
+            payload={"account_id": entry.account_id, "platform": entry.platform, "reason": entry.reason, "session_id": entry.handoff_id, "status": "done"},
+            dedup_key=f"handoff:done:{entry.handoff_id}",
+        )
+    else:
+        _notify(
+            entry.owner_id,
+            "error",
+            "publish",
+            f"人工接管验证失败（{entry.platform}）",
+            f"账号 {entry.account_id} 的接管会话 {entry.handoff_id} 未完成验证已终止",
+            payload={"account_id": entry.account_id, "platform": entry.platform, "reason": entry.reason, "session_id": entry.handoff_id, "status": "failed"},
+            dedup_key=f"handoff:failed:{entry.handoff_id}",
+        )
+
+
 def close_handoff(
     handoff_id: str,
     owner_id: str,
     is_admin: bool = False,
+    *,
+    outcome: str = "",
 ) -> Dict[str, Any]:
     """关闭并回收指定接管会话（严格租户隔离 + CDP Target.closeTarget / 安全关闭回调）。"""
     cleanup_expired_handoffs()
@@ -312,6 +435,7 @@ def close_handoff(
     if entry is None:
         return {"ok": False, "error": "not_found", "handoff_id": str(handoff_id or "")}
     _run_entry_close_sync(entry)
+    _notify_handoff_finish(entry, outcome)
     return {"ok": True, "handoff_id": entry.handoff_id, "status": "closed"}
 
 
@@ -319,6 +443,8 @@ async def aclose_handoff(
     handoff_id: str,
     owner_id: str,
     is_admin: bool = False,
+    *,
+    outcome: str = "",
 ) -> Dict[str, Any]:
     """异步关闭并回收指定接管会话（完整 await 浏览器清理回调）。"""
     await acleanup_expired_handoffs()
@@ -327,6 +453,7 @@ async def aclose_handoff(
     if entry is None:
         return {"ok": False, "error": "not_found", "handoff_id": str(handoff_id or "")}
     await _arun_entry_close(entry)
+    _notify_handoff_finish(entry, outcome)
     return {"ok": True, "handoff_id": entry.handoff_id, "status": "closed"}
 
 

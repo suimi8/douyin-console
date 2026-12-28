@@ -56,7 +56,7 @@ _DETAIL_MAX = 40
 
 _USER_PATH_RE = re.compile(r"/user/(MS4wLjAB[A-Za-z0-9_\-]{32,})")
 _BARE_SEC_RE = re.compile(r"(?<![A-Za-z0-9_\-])(MS4wLjAB[A-Za-z0-9_\-]{32,})")
-_AWEME_PATH_RE = re.compile(r"/(?:video|note|slides)/(\d{15,22})(?!\d)")
+_AWEME_PATH_RE = re.compile(r"/(?:video|note|slides|article)/(\d{15,22})(?!\d)")
 _MODAL_RE = re.compile(r"[?&](?P<k>modal_id|aweme_id)=(?P<v>\d{15,22})(?!\d)")
 _VID_RE = re.compile(r"[?&]vid=(\d{15,22})(?!\d)")
 _PLAIN_RE = re.compile(r"^\d{15,22}$")

@@ -19,6 +19,18 @@ router = APIRouter(prefix="/api/outbound", tags=["outbound"])
 logger = logging.getLogger("console.api")
 
 
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
+
 def _h():
     """运行期取宿主模块：确保测试 monkeypatch console.api 全局名时生效。"""
     from .. import api as _api
@@ -451,7 +463,7 @@ async def outbound_campaigns_dispatch(
     owner_id, is_admin = _actor(request)
     body = b or CampaignDispatchIn()
     try:
-        return await _h()._outbound_bot().dispatch_campaign(
+        res = await _h()._outbound_bot().dispatch_campaign(
             owner_id,
             is_admin,
             cid,
@@ -460,7 +472,27 @@ async def outbound_campaigns_dispatch(
             dry_run=body.dry_run,
         )
     except Exception as exc:
+        _notify(
+            owner_id,
+            "error",
+            "growth_outbound",
+            "AI 外呼批量派发失败",
+            "外呼活动 %s 派发异常：%s" % (cid, str(exc)[:140]),
+            payload={"campaign_id": cid, "dry_run": body.dry_run, "error": str(exc)[:200]},
+        )
         _raise_service_err(exc)
+    if isinstance(res, dict) and not body.dry_run:
+        dispatched = int(res.get("dispatched") or res.get("created") or res.get("count") or 0)
+        failed = int(res.get("failed") or res.get("errors_count") or len(res.get("errors") or []) or 0)
+        _notify(
+            owner_id,
+            "warn" if failed > 0 else "success",
+            "growth_outbound",
+            "AI 外呼批量派发完成（含失败）" if failed > 0 else "AI 外呼批量派发完成",
+            "活动 %s：派发 %d 通，失败 %d 通" % (cid, dispatched, failed),
+            payload={"campaign_id": cid, "dispatched": dispatched, "failed": failed},
+        )
+    return res
 
 
 # ------------------------------------------------------------------ 模拟器 & Webhook

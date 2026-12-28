@@ -1,8 +1,8 @@
 import { useEffect, useState, useCallback, useMemo } from 'react'
-import { api, ApiError } from '../api'
+import { api, ApiError, localizeApiError } from '../api'
 import type { SaaSUser } from '../types'
 import { useAuth } from '../AuthContext'
-import { usePlatform } from '../PlatformContext'
+import { platformDisplayName, usePlatform } from '../PlatformContext'
 import { toast } from '../components/Toast'
 import { getLocaleTag, t, useLang } from '../i18n'
 
@@ -92,7 +92,7 @@ export default function AdminAccounts() {
           ok: res.ok,
           hint: res.ok
             ? t('acctOps.adminAccts.loginValid', { name: res.nickname || t('acctOps.adminAccts.verified') })
-            : (res.hint || t('acctOps.adminAccts.loginInvalid')),
+            : (res.hint ? localizeApiError(res.hint) : t('acctOps.adminAccts.loginInvalid')),
           busy: false,
         },
       }))
@@ -156,7 +156,7 @@ export default function AdminAccounts() {
             <option value="all">{t('acctOps.adminAccts.allPlatforms', { n: accounts.length })}</option>
             {platforms.map((pl) => (
               <option key={pl.platform_id} value={pl.platform_id}>
-                {pl.icon} {pl.name} ({accounts.filter((a) => String(a.platform || 'douyin').toLowerCase() === pl.platform_id).length})
+                {pl.icon} {platformDisplayName(pl)} ({accounts.filter((a) => String(a.platform || 'douyin').toLowerCase() === pl.platform_id).length})
               </option>
             ))}
           </select>
@@ -244,7 +244,7 @@ export default function AdminAccounts() {
                               background: 'var(--bg3)',
                               color: 'var(--fg2)',
                             }}>
-                              {pm ? `${pm.icon} ${pm.name}` : (a.platform || 'douyin')}
+                              {pm ? `${pm.icon} ${platformDisplayName(pm)}` : (a.platform || 'douyin')}
                             </span>
                           </div>
                         )

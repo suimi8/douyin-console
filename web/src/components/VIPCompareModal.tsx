@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { api } from '../api'
 import { useAuth } from '../AuthContext'
 import { t, useLang } from '../i18n'
+import { localizeVipDesc, localizeVipName } from '../lib/vipI18n'
 import type { UserVIPProfile, VIPTierConfig } from '../types'
 import { toast } from './Toast'
 
@@ -89,7 +90,7 @@ export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VI
         bottom: 0,
         background: 'rgba(15, 23, 42, 0.65)',
         backdropFilter: 'blur(6px)',
-        zIndex: 999999,
+        zIndex: 'var(--z-modal)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -200,10 +201,10 @@ export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VI
                 )}
 
                 <div style={{ fontSize: 16, fontWeight: 800, marginBottom: 4 }}>
-                  {tierItem.name}
+                  {localizeVipName(tierItem.tier, tierItem.name)}
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 16, minHeight: 36 }}>
-                  {tierItem.desc}
+                  {localizeVipDesc(tierItem.tier, tierItem.desc)}
                 </div>
 
                 <div
@@ -344,7 +345,7 @@ export default function VIPCompareModal({ isOpen, onClose, currentTier = 0 }: VI
                     <button
                       type="button"
                       onClick={() =>
-                        toast.info(t('outb.vip.upgradeToast', { name: tierItem.name }), {
+                        toast.info(t('outb.vip.upgradeToast', { name: localizeVipName(tierItem.tier, tierItem.name) }), {
                           title: t('outb.vip.upgradeTitle'),
                         })
                       }

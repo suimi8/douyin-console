@@ -29,6 +29,18 @@ from ..ai_proxy_manager import get_ai_proxy_manager
 
 router = APIRouter(prefix="/api/media_assets", tags=["media_assets"])
 
+
+def _notify(owner_id: str, level: str, category: str, title: str, message: str, payload: Optional[Dict[str, Any]] = None, dedup_key: str = "") -> None:
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
 _MUSE_MEDIA_NAME_RE = re.compile(r"^(?:/api/ai_proxies/muse/v1/media/|/v1/media/)?([A-Za-z0-9._-]{1,128})$")
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 _MAX_RANGE_BYTES = 4 * 1024 * 1024  # 4 MB per HTTP Range slice
@@ -231,9 +243,26 @@ async def media_assets_upload(body: AssetUploadRequest, request: Request) -> Dic
                 prompt=item.prompt,
             )
         except ValueError as exc:
+            _notify(
+                owner_id,
+                "error",
+                "media_assets",
+                "素材上传失败",
+                str(exc)[:200],
+                payload={"filename": item.filename, "error": str(exc)[:300]},
+            )
             raise HTTPException(status_code=400, detail=str(exc))
         saved.append(ml_mod.attach_signed_urls(meta, owner_id))
     dedup_cnt = sum(1 for x in saved if x.get("deduplicated"))
+    if len(saved) > 1:
+        _notify(
+            owner_id,
+            "success",
+            "media_assets",
+            f"批量素材上传完成（共 {len(saved)} 项）",
+            f"成功入库 {len(saved)} 项素材（其中去重复用 {dedup_cnt} 项）",
+            payload={"total": len(saved), "deduplicated_count": dedup_cnt},
+        )
     return {
         "ok": True,
         "items": saved,
@@ -275,9 +304,11 @@ async def media_assets_upload_raw(
                 break
             total_size += len(chunk)
             if total_size > max_total:
+                msg = f"文件大小超过上限（最大 {max_total // (1024 * 1024)} MB）"
+                _notify(owner_id, "error", "media_assets", "大文件素材上传失败", msg, payload={"filename": file.filename or "", "size_bytes": total_size})
                 raise HTTPException(
                     status_code=413,
-                    detail=f"文件大小超过上限（最大 {max_total // (1024 * 1024)} MB）",
+                    detail=msg,
                 )
             hasher.update(chunk)
             await asyncio.to_thread(tmp_fp.write, chunk)
@@ -304,6 +335,14 @@ async def media_assets_upload_raw(
                 prompt=prompt,
             )
         except ValueError as exc:
+            _notify(
+                owner_id,
+                "error",
+                "media_assets",
+                "大文件素材上传失败",
+                str(exc)[:200],
+                payload={"filename": file.filename or "", "error": str(exc)[:300]},
+            )
             raise HTTPException(status_code=400, detail=str(exc))
         meta = ml_mod.attach_signed_urls(meta, owner_id)
         return {
@@ -388,7 +427,17 @@ async def media_assets_import_from_muse(
             meta={"origin_media_url": body.media_url.strip()},
         )
     except ValueError as exc:
+        _notify(owner_id, "error", "media_assets", "Muse 素材归档失败", str(exc)[:200], payload={"media_url": body.media_url.strip(), "error": str(exc)[:300]})
         raise HTTPException(status_code=400, detail=str(exc))
+    _notify(
+        owner_id,
+        "success",
+        "media_assets",
+        f"Muse 素材归档完成：{auto_title[:30]}",
+        f"已将 Muse {kind} 素材永久存入统一素材库",
+        payload={"asset_id": str(meta.get("id") or ""), "kind": kind, "source": src_tag},
+        dedup_key=f"media:muse_import:{meta.get('id', '')}",
+    )
     return {"ok": True, "item": ml_mod.attach_signed_urls(meta, owner_id)}
 
 

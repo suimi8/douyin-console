@@ -556,7 +556,7 @@ function useReset() {
         `/api/settings/reset/${encodeURIComponent(cat)}`,
       )
       if (r.ok === false)
-        throw new ApiError(200, r.error ?? t('set.reset_failed'), [r.error ?? 'unknown'])
+        throw new ApiError(200, r.error ?? t('set.reset_failed'), [r.error ?? t('common.unknown')])
       return r
     } catch (e) {
       setErr(e instanceof ApiError ? e : new ApiError(0, String(e)))

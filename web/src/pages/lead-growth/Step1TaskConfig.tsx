@@ -137,7 +137,7 @@ export function Step1TaskConfig({ ctx }: { ctx: LeadGrowthController }) {
                             <div className="growth-quota-cell span-2">
                               <span className="growth-quota-lb">{t('leadG.s1.randInterval')}</span>
                               <span className="growth-quota-val">
-                                {riskConfig.min_interval_s}s ~ {riskConfig.max_interval_s}s
+                                {t('growthUi.common.secondsRange', { min: riskConfig.min_interval_s, max: riskConfig.max_interval_s })}
                               </span>
                             </div>
                           </div>

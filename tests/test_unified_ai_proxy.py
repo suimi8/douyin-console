@@ -346,3 +346,57 @@ def test_unified_start_all_skips_zero_account_pools(monkeypatch):
     assert r_part["muse"]["ok"] is True
     assert started == ["muse"]
 
+
+def test_llm_router_diversifies_ai_proxy_hub_chain(monkeypatch, tmp_path):
+    """When max_models=3, router skips duplicate Claude models so Mistral is reachable."""
+    asyncio.run(_run_llm_router_diversifies_ai_proxy_hub_chain(monkeypatch, tmp_path))
+
+
+async def _run_llm_router_diversifies_ai_proxy_hub_chain(monkeypatch, tmp_path):
+    fake_claude = _FakeClaudeSidecar(
+        running=True,
+        accounts=5,
+        chat_code=429,
+        chat_resp={"error": {"type": "rate_limit_error", "message": "exceeded_limit"}},
+    )
+    fake_mistral = _FakeMistralSidecar(running=True, accounts=5)
+    fake_mgr = SimpleNamespace(claude=fake_claude, mistral=fake_mistral)
+    monkeypatch.setattr(unified, "get_ai_proxy_manager", lambda: fake_mgr)
+    monkeypatch.setattr(unified, "_probe_deepseek_proxy", AsyncMock(return_value=(False, [], "[http://127.0.0.1:8761/v1](http://127.0.0.1:8761/v1)")))
+
+    store = Store(str(tmp_path / "div.db"))
+    await store.start()
+    try:
+        reg = LLMRegistry(store, key_path=str(tmp_path / "kdiv.key"))
+        await reg.add_provider(
+            "Unified",
+            unified.UNIFIED_BASE_URL,
+            kind=unified.UNIFIED_PROVIDER_KIND,
+            provider_id=unified.UNIFIED_PROVIDER_ID,
+            enabled=True,
+        )
+        await reg.add_credential(
+            unified.UNIFIED_PROVIDER_ID,
+            unified.UNIFIED_INTERNAL_SECRET,
+            label=unified.UNIFIED_INTERNAL_CRED_LABEL,
+        )
+        # Populate chain matching production priority order: auto -> multiple claude -> mistral
+        await reg.add_model(unified.UNIFIED_PROVIDER_ID, "auto", enabled=True, priority=10)
+        await reg.add_model(unified.UNIFIED_PROVIDER_ID, "claude-sonnet-5-5", enabled=True, priority=15)
+        await reg.add_model(unified.UNIFIED_PROVIDER_ID, "claude-haiku-5-5", enabled=True, priority=17)
+        await reg.add_model(unified.UNIFIED_PROVIDER_ID, "mistral-large-4-0", enabled=True, priority=25)
+
+        router = LLMRouter(reg, max_models=3)
+        # Force auto to fail with 429 so router must traverse fallback nodes
+        orig_auto = unified.resolve_auto_candidates
+        monkeypatch.setattr(unified, "resolve_auto_candidates", AsyncMock(return_value=[("claude", "claude-sonnet-5-5")]))
+        res = await router.chat([{"role": "user", "content": "copy test"}])
+        monkeypatch.setattr(unified, "resolve_auto_candidates", orig_auto)
+
+        assert res["ok"] is True
+        assert res["unified_provider"] == "mistral"
+        assert res["unified_model"] == "mistral-large-4-0"
+    finally:
+        await store.close()
+
+

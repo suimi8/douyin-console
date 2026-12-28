@@ -6,7 +6,8 @@
 //     只声明 manifest.json 的 ui 面板即可自动通过 PanelViewer 零代码上线；
 //     如需定制复杂交互页面，只需在此注册表登记 canonicalId 与元数据即可。
 
-import { getLang, t } from '../i18n'
+import { t } from '../i18n'
+import { pluginDisplayName } from './pluginI18n'
 
 export interface LegacyRouteResolution {
   canonicalId: string
@@ -68,6 +69,18 @@ export const PLUGIN_NAV_META: Record<string, PluginNavMeta> = {
     icon: '🎬',
     fallbackLabelKey: 'chrome.plugin.meta.videoAutoEditor',
     defaultPlatform: 'global',
+  },
+  'media.image.toolkit': {
+    canonicalId: 'media.image.toolkit',
+    icon: '🖼️',
+    fallbackLabelKey: 'chrome.plugin.meta.imageToolkit',
+    defaultPlatform: 'global',
+  },
+  'douyin.ecommerce.suite': {
+    canonicalId: 'douyin.ecommerce.suite',
+    icon: '🛍️',
+    fallbackLabelKey: 'chrome.plugin.meta.douyinEcommerce',
+    defaultPlatform: 'douyin',
   },
 }
 
@@ -142,6 +155,14 @@ export const LEGACY_ALIAS_MAP: Record<string, LegacyRouteResolution> = {
   'video.auto.editor': { canonicalId: 'video.auto.editor', defaultTab: 'studio' },
   'video-auto-editor': { canonicalId: 'video.auto.editor', defaultTab: 'studio' },
   'auto.edit.studio': { canonicalId: 'video.auto.editor', defaultTab: 'studio' },
+
+  // 9. 全平台商品图片批处理工坊 (Global)
+  'media.image.toolkit': { canonicalId: 'media.image.toolkit', defaultTab: 'studio' },
+  'media-image-toolkit': { canonicalId: 'media.image.toolkit', defaultTab: 'studio' },
+
+  // 10. 抖音抖店与千川投流套件 (Douyin)
+  'douyin.ecommerce.suite': { canonicalId: 'douyin.ecommerce.suite', defaultTab: 'doudian' },
+  'douyin-ecommerce-suite': { canonicalId: 'douyin.ecommerce.suite', defaultTab: 'doudian' },
 }
 
 export function resolvePluginRoute(id: string): LegacyRouteResolution {
@@ -238,11 +259,9 @@ export function formatPluginSidebarLabel(p: {
   const pid = String(p.plugin_id || '').toLowerCase()
   const canonicalId = LEGACY_ALIAS_MAP[pid]?.canonicalId || pid
   const meta = PLUGIN_NAV_META[pid] || PLUGIN_NAV_META[canonicalId]
-  const resolvedName = meta
-    ? getLang() === 'en'
-      ? t(meta.fallbackLabelKey)
-      : p.name || t(meta.fallbackLabelKey)
-    : p.name || p.plugin_id
+  const resolvedName = p.name
+    ? pluginDisplayName({ ...p, plugin_id: canonicalId })
+    : meta ? t(meta.fallbackLabelKey) : pluginDisplayName(p)
   let label = meta ? `${meta.icon} ${resolvedName}` : `🔌 ${resolvedName}`
   if (p.blocked_by_admin) {
     label += t('chrome.plugin.blockedSuffix')

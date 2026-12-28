@@ -37,6 +37,18 @@ _FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
 router = APIRouter(prefix="/api/ai_proxies", tags=["ai_proxies"])
 _log = logging.getLogger("console.api")
 
+
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
 _CLAUDE_ADMIN_ACTIONS = {"cfverify", "cf-verify", "open-web"}
 _SAFE_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
 
@@ -2865,9 +2877,15 @@ async def muse_images_generations(request: Request) -> Response:
             upstream_task_id=up_tid,
             error_detail="" if code < 400 else _extract_error_text(content, f"HTTP {code}"),
         )
+        if not is_async_pending:
+            if code < 400:
+                _notify(uid, "success", "ai_proxy", "Muse 文生图生成完成", f"模型 {model} 图片生成已完成", payload={"task_id": tid, "model": model})
+            else:
+                _notify(uid, "error", "ai_proxy", "Muse 文生图生成失败", _extract_error_text(content, f"HTTP {code}")[:200], payload={"task_id": tid, "http_status": code})
         return _build_muse_json_response(code, headers, content, is_admin=is_admin)
     except Exception as exc:
         await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=str(exc))
+        _notify(uid, "error", "ai_proxy", "Muse 文生图请求异常", str(exc)[:200], payload={"task_id": tid})
         raise _safe_proxy_err(exc) from None
 
 
@@ -2890,6 +2908,11 @@ async def muse_images_task(task_id: str, request: Request) -> Response:
             response_payload=prev,
             error_detail=err_txt,
         )
+        st_l = up_status.lower()
+        if code < 400 and st_l in ("completed", "succeeded", "done"):
+            _notify(uid, "success", "ai_proxy", "Muse 异步文生图已完成", f"任务 {tid} 已渲染完成", payload={"task_id": tid}, dedup_key=f"muse_img_done:{tid}")
+        elif code >= 400 or st_l in ("failed", "error"):
+            _notify(uid, "error", "ai_proxy", "Muse 异步文生图失败", (err_txt or f"HTTP {code}")[:200], payload={"task_id": tid}, dedup_key=f"muse_img_err:{tid}")
         return _build_muse_json_response(code, headers, content, is_admin=is_admin)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None
@@ -2930,9 +2953,15 @@ async def muse_videos_create(request: Request) -> Response:
             error_detail="" if code < 400 else _extract_error_text(content, f"HTTP {code}"),
             step_message=f"已创建上游异步视频任务 {up_tid}，等待渲染轮询" if is_async_pending else "",
         )
+        if not is_async_pending:
+            if code < 400:
+                _notify(uid, "success", "ai_proxy", "Muse 文生视频生成完成", f"模型 {model} 视频生成已完成", payload={"task_id": tid, "model": model})
+            else:
+                _notify(uid, "error", "ai_proxy", "Muse 文生视频生成失败", _extract_error_text(content, f"HTTP {code}")[:200], payload={"task_id": tid, "http_status": code})
         return _build_muse_json_response(code, headers, content, is_admin=is_admin)
     except Exception as exc:
         await ptasks.finish_task(tid, status="failed", http_status=502, error_detail=str(exc))
+        _notify(uid, "error", "ai_proxy", "Muse 文生视频请求异常", str(exc)[:200], payload={"task_id": tid})
         raise _safe_proxy_err(exc) from None
 
 
@@ -2955,6 +2984,11 @@ async def muse_videos_task(task_id: str, request: Request) -> Response:
             response_payload=prev,
             error_detail=err_txt,
         )
+        st_l = up_status.lower()
+        if code < 400 and st_l in ("completed", "succeeded", "done"):
+            _notify(uid, "success", "ai_proxy", "Muse 异步文生视频已完成", f"视频任务 {tid} 已渲染完成", payload={"task_id": tid}, dedup_key=f"muse_vid_done:{tid}")
+        elif code >= 400 or st_l in ("failed", "error"):
+            _notify(uid, "error", "ai_proxy", "Muse 异步文生视频失败", (err_txt or f"HTTP {code}")[:200], payload={"task_id": tid}, dedup_key=f"muse_vid_err:{tid}")
         return _build_muse_json_response(code, headers, content, is_admin=is_admin)
     except Exception as exc:
         raise _safe_proxy_err(exc) from None

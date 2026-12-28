@@ -220,7 +220,7 @@ export default function AutoEditStepEdit(props: AutoEditStepEditProps) {
           subtitle={t('liveStd.k0722')}
           actions={
             <div className="ae-doc-toolbar">
-              <Badge tone="info">{t('liveStd.k0708')} {activeSubs.length}/{subtitles.length} {t('liveStd.k0592')}</Badge>
+              <Badge tone="info">{t('workbenchUi.autoEdit.retainedLines', { kept: activeSubs.length, total: subtitles.length })}</Badge>
               <Button size="sm" kind="ghost" onClick={cleanFillerSubtitles}>{t('liveStd.k0721')}</Button>
               <Button size="sm" kind="ghost" onClick={restoreAllSubtitles} disabled={activeSubs.length === subtitles.length}>{t('liveStd.k0720')}</Button>
               <Button size="sm" onClick={addSubtitleRow}>{t('liveStd.k0719')}</Button>
@@ -279,7 +279,7 @@ export default function AutoEditStepEdit(props: AutoEditStepEditProps) {
           subtitle={t('liveStd.k0709')}
           actions={
             <div className="ae-stat-strip">
-              <Badge tone="ok">{t('liveStd.k0708')} {activeClips.length}/{clips.length} {t('liveStd.k0707')}</Badge>
+              <Badge tone="ok">{t('workbenchUi.autoEdit.retainedClips', { kept: activeClips.length, total: clips.length })}</Badge>
               <Badge tone="neutral">{t('liveStd.k0706')} {fmtSec(totalDuration)}</Badge>
             </div>
           }
@@ -312,7 +312,7 @@ export default function AutoEditStepEdit(props: AutoEditStepEditProps) {
               <div className="ae-field">
                 <span className="ae-field-label">{t('liveStd.k0705')}</span>
                 <div className="ae-nudge-group">
-                  <button type="button" className="ae-nudge-btn" onClick={() => nudgeClipEdge(safeIdx, 'trim_start', -0.5)}>-0.5s</button>
+                  <button type="button" className="ae-nudge-btn" aria-label={t('workbenchUi.autoEdit.earlierStart')} onClick={() => nudgeClipEdge(safeIdx, 'trim_start', -0.5)}>-0.5s</button>
                   <input
                     className="ae-num-input"
                     type="number"
@@ -321,13 +321,13 @@ export default function AutoEditStepEdit(props: AutoEditStepEditProps) {
                     value={selectedClip.trim_start}
                     onChange={(e) => updateClip(safeIdx, { trim_start: Math.max(0, Number(e.target.value) || 0) })}
                   />
-                  <button type="button" className="ae-nudge-btn" onClick={() => nudgeClipEdge(safeIdx, 'trim_start', 0.5)}>+0.5s</button>
+                  <button type="button" className="ae-nudge-btn" aria-label={t('workbenchUi.autoEdit.laterStart')} onClick={() => nudgeClipEdge(safeIdx, 'trim_start', 0.5)}>+0.5s</button>
                 </div>
               </div>
               <div className="ae-field">
                 <span className="ae-field-label">{t('liveStd.k0704')}</span>
                 <div className="ae-nudge-group">
-                  <button type="button" className="ae-nudge-btn" onClick={() => nudgeClipEdge(safeIdx, 'trim_end', -0.5)}>-0.5s</button>
+                  <button type="button" className="ae-nudge-btn" aria-label={t('workbenchUi.autoEdit.earlierEnd')} onClick={() => nudgeClipEdge(safeIdx, 'trim_end', -0.5)}>-0.5s</button>
                   <input
                     className="ae-num-input"
                     type="number"
@@ -336,11 +336,11 @@ export default function AutoEditStepEdit(props: AutoEditStepEditProps) {
                     value={selectedClip.trim_end}
                     onChange={(e) => updateClip(safeIdx, { trim_end: Math.max(selectedClip.trim_start + 0.2, Number(e.target.value) || 0.5) })}
                   />
-                  <button type="button" className="ae-nudge-btn" onClick={() => nudgeClipEdge(safeIdx, 'trim_end', 0.5)}>+0.5s</button>
+                  <button type="button" className="ae-nudge-btn" aria-label={t('workbenchUi.autoEdit.laterEnd')} onClick={() => nudgeClipEdge(safeIdx, 'trim_end', 0.5)}>+0.5s</button>
                 </div>
               </div>
               <div className="ae-field">
-                <span className="ae-field-label">{t('liveStd.k0703')}{Math.round(selectedClip.volume * 100)}%)</span>
+                <span className="ae-field-label">{t('workbenchUi.autoEdit.sourceVolume', { value: Math.round(selectedClip.volume * 100) })}</span>
                 <div className="ae-slider-row">
                   <input
                     type="range"
@@ -361,7 +361,7 @@ export default function AutoEditStepEdit(props: AutoEditStepEditProps) {
                 />
               </div>
               <div className="ae-field">
-                <span className="ae-field-label">{t('liveStd.k0701')}{Number(selectedClip.zoom || 1).toFixed(2)}x)</span>
+                <span className="ae-field-label">{t('workbenchUi.autoEdit.zoom', { value: Number(selectedClip.zoom || 1).toFixed(2) })}</span>
                 <div className="ae-slider-row">
                   <input
                     type="range"
@@ -374,7 +374,7 @@ export default function AutoEditStepEdit(props: AutoEditStepEditProps) {
                 </div>
               </div>
               <div className="ae-field">
-                <span className="ae-field-label">{t('liveStd.k0700')}{Number(selectedClip.speed || 1).toFixed(2)}x)</span>
+                <span className="ae-field-label">{t('workbenchUi.autoEdit.speed', { value: Number(selectedClip.speed || 1).toFixed(2) })}</span>
                 <div className="ae-slider-row">
                   <input
                     type="range"
@@ -531,7 +531,7 @@ export default function AutoEditStepEdit(props: AutoEditStepEditProps) {
                   background: 'rgba(255,204,51,0.08)', fontSize: 9, color: '#FFD966',
                   display: 'flex', alignItems: 'center', justifyContent: 'center', writingMode: 'vertical-rl',
                 }}>
-                  {platformDisplayName(platform)}{t('liveStd.k0674')}
+                  {t('workbenchUi.autoEdit.uiZone', { platform: platformDisplayName(platform) })}
                 </div>
                 <div style={{
                   position: 'absolute', left: 8, right: 48, bottom: 38, height: 42,
@@ -549,7 +549,7 @@ export default function AutoEditStepEdit(props: AutoEditStepEditProps) {
             <Button size="sm" kind="ghost" busy={saving} onClick={onSaveDraft}>{t('liveStd.k0672')}</Button>
             {proxyBusy ? (
               <Button size="sm" kind="danger" onClick={onCancelProxy}>
-                {t('liveStd.k0671')}{Math.round((proxyJob?.progress || 0) * 100)}%)
+                {t('workbenchUi.autoEdit.cancelProxy', { value: Math.round((proxyJob?.progress || 0) * 100) })}
               </Button>
             ) : (
               <Button size="sm" kind="primary" disabled={activeClips.length === 0} onClick={onRenderProxy}>
@@ -637,7 +637,7 @@ export default function AutoEditStepEdit(props: AutoEditStepEditProps) {
                   />
                 </div>
                 <div className="ae-field">
-                  <span className="ae-field-label">{t('liveStd.k0655')}{Math.round(bgm.volume * 100)}%)</span>
+                  <span className="ae-field-label">{t('workbenchUi.autoEdit.bgmVolume', { value: Math.round(bgm.volume * 100) })}</span>
                   <div className="ae-slider-row">
                     <input type="range" min={0} max={1} step={0.02} value={bgm.volume} onChange={(e) => onChangeBgm({ ...bgm, volume: Number(e.target.value) })} />
                   </div>

@@ -430,41 +430,68 @@ class TtsPayload(BaseModel):
     rate: str = "+0%"
 
 
+_CAPS_CACHE_LOCK = threading.Lock()
+_CAPS_CACHE_TS: float = 0.0
+_CAPS_STATIC_CACHE: Optional[Dict[str, Any]] = None
+_CAPS_CACHE_TTL_SEC: float = 300.0
+
+
+def _probe_static_caps(force_refresh: bool = False) -> Dict[str, Any]:
+    """探测宿主机 FFmpeg/编码器/ASR/TTS/字体能力，带进程内 300s TTL 缓存。"""
+    global _CAPS_CACHE_TS, _CAPS_STATIC_CACHE
+    now = time.monotonic()
+    if not force_refresh:
+        with _CAPS_CACHE_LOCK:
+            if _CAPS_STATIC_CACHE is not None and (now - _CAPS_CACHE_TS) < _CAPS_CACHE_TTL_SEC:
+                return dict(_CAPS_STATIC_CACHE)
+
+    ffmpeg_bin = ff_utils.find_ffmpeg()
+    ffprobe_bin = ff_utils.find_ffprobe()
+    enc_info = ff_utils.detect_video_encoders()
+    cjk_font = ff_utils.find_cjk_font()
+    asr_ok = importlib.util.find_spec("faster_whisper") is not None
+    tts_ok = importlib.util.find_spec("edge_tts") is not None
+    static_caps: Dict[str, Any] = {
+        "ok": True,
+        "ffmpeg": bool(ffmpeg_bin),
+        "ffmpeg_available": bool(ffmpeg_bin),
+        "ffprobe": bool(ffprobe_bin),
+        "encoders": dict(enc_info.get("encoders") or {}),
+        "preferred_encoder": str(enc_info.get("preferred") or "libx264"),
+        "asr_available": asr_ok,
+        "tts_available": tts_ok,
+        "cjk_font": bool(cjk_font),
+        "cjk_font_name": Path(cjk_font).name if cjk_font else "",
+        "modes": ["highlight", "oral_cut", "mashup", "three_stage"],
+        "reframe_modes": ["auto", "crop_fill", "blur_bg", "three_stage", "fit_black"],
+        "aspect_ratios": ["auto", "9:16", "16:9", "3:4", "1:1"],
+        "platforms": ["douyin", "xiaohongshu", "bilibili", "kuaishou", "wechat_channels"],
+    }
+    with _CAPS_CACHE_LOCK:
+        _CAPS_STATIC_CACHE = static_caps
+        _CAPS_CACHE_TS = time.monotonic()
+    return dict(static_caps)
+
+
 @router.get("/capabilities")
-async def auto_edit_capabilities(request: Request) -> Dict[str, Any]:
-    """探测本机自动剪辑运行能力（FFmpeg/编码器/ASR/TTS/中文字体）。"""
+async def auto_edit_capabilities(request: Request, refresh: bool = False) -> Dict[str, Any]:
+    """探测本机自动剪辑运行能力（FFmpeg/编码器/ASR/TTS/中文字体，静态项 300s TTL 缓存）。"""
     _require_owner(request)
 
     def _probe_caps() -> Dict[str, Any]:
         from ..auto_edit.concat_bridge import get_concat_sidecar
 
-        ffmpeg_bin = ff_utils.find_ffmpeg()
-        ffprobe_bin = ff_utils.find_ffprobe()
-        enc_info = ff_utils.detect_video_encoders()
-        cjk_font = ff_utils.find_cjk_font()
-        asr_ok = importlib.util.find_spec("faster_whisper") is not None
-        tts_ok = importlib.util.find_spec("edge_tts") is not None
+        data = _probe_static_caps(force_refresh=bool(refresh))
         concat_st = get_concat_sidecar().status(probe=False)
-        return {
-            "ok": True,
-            "ffmpeg": bool(ffmpeg_bin),
-            "ffmpeg_available": bool(ffmpeg_bin),
-            "ffprobe": bool(ffprobe_bin),
-            "encoders": enc_info.get("encoders") or {},
-            "preferred_encoder": str(enc_info.get("preferred") or "libx264"),
-            "asr_available": asr_ok,
-            "tts_available": tts_ok,
-            "cjk_font": bool(cjk_font),
-            "cjk_font_name": Path(cjk_font).name if cjk_font else "",
-            "concat_available": bool(concat_st.get("available")),
-            "concat_running": bool(concat_st.get("running")),
-            "concat_version": str(concat_st.get("version") or ""),
-            "concat_packages": int(concat_st.get("total_packages") or 0),
-            "modes": ["highlight", "oral_cut", "mashup", "three_stage"],
-            "reframe_modes": ["auto", "crop_fill", "blur_bg", "three_stage", "fit_black"],
-            "aspect_ratios": ["auto", "9:16", "16:9", "3:4", "1:1"],
-            "platforms": ["douyin", "xiaohongshu", "bilibili", "kuaishou", "wechat_channels"],
-        }
+        data.update(
+            {
+                "concat_available": bool(concat_st.get("available")),
+                "concat_running": bool(concat_st.get("running")),
+                "concat_version": str(concat_st.get("version") or ""),
+                "concat_packages": int(concat_st.get("total_packages") or 0),
+            }
+        )
+        return data
 
     return await asyncio.to_thread(_probe_caps)
 
@@ -941,6 +968,12 @@ class AutopilotConfigPayload(BaseModel):
     banner_style: Optional[str] = None
     bgm_asset_id: Optional[str] = None
     bgm_volume: Optional[float] = None
+    auto_bgm: Optional[bool] = None
+    auto_cover: Optional[bool] = None
+    watch_dir: Optional[str] = None
+    auto_queue_publish: Optional[bool] = None
+    publish_account_id: Optional[str] = None
+    publish_delay_minutes: Optional[int] = None
     min_segment_s: Optional[float] = None
     min_speech_ratio: Optional[float] = None
     min_speech_chars: Optional[int] = None
@@ -952,6 +985,14 @@ class AutopilotTriggerPayload(BaseModel):
     asset_id: str = ""
     anchor: str = ""
     room_id: str = ""
+
+
+class AutopilotBatchTriggerPayload(BaseModel):
+    items: List[AutopilotTriggerPayload] = Field(default_factory=list)
+
+
+class AutopilotRetryPayload(BaseModel):
+    force_software: Optional[bool] = None
 
 
 @router.get("/autopilot/config")
@@ -987,7 +1028,17 @@ async def list_autopilot_runs(request: Request, limit: int = 50) -> Dict[str, An
     items: List[Dict[str, Any]] = []
     for r in rows:
         item = dict(r)
-        item["detail"] = _parse_json_field(item.get("detail_json"), {})
+        detail = _parse_json_field(item.get("detail_json"), {})
+        if not isinstance(detail, dict):
+            detail = {}
+        jid = str(detail.get("job_id") or "").strip()
+        if jid:
+            jrow = st.get_auto_edit_job(jid, owner_id=owner_id)
+            if jrow:
+                item["job_progress"] = float(jrow.get("progress") or 0.0)
+                item["job_stage"] = str(jrow.get("stage") or "")
+                item["job_message"] = str(jrow.get("message") or "")
+        item["detail"] = detail
         out_aid = str(item.get("output_asset_id") or "").strip()
         signed_url = ""
         if out_aid:
@@ -1026,3 +1077,130 @@ async def trigger_autopilot_once(payload: AutopilotTriggerPayload, request: Requ
     if not run_id:
         raise HTTPException(status_code=409, detail="该分段当前已在自动剪辑队列中处理中")
     return {"ok": True, "run_id": run_id, "segment_id": sid}
+
+
+@router.post("/autopilot/batch_trigger")
+async def batch_trigger_autopilot(payload: AutopilotBatchTriggerPayload, request: Request) -> Dict[str, Any]:
+    """批量将多个素材/录播分段一键投递到全自动 AI 剪辑流水线（免手动逐个操作）。"""
+    owner_id, _ = _require_owner(request)
+    if not payload.items:
+        raise HTTPException(status_code=400, detail="请至少选择一个视频素材或录播分段")
+    from ..auto_edit import get_autopilot
+    ap = get_autopilot()
+    ap.bind_loop(asyncio.get_running_loop())
+    queued: List[Dict[str, Any]] = []
+    skipped: List[Dict[str, Any]] = []
+    for it in payload.items[:20]:
+        try:
+            fp, meta = _resolve_owner_source_path(owner_id, asset_id=it.asset_id, segment_id=it.segment_id)
+            sid = it.segment_id or it.asset_id or f"batch_{int(time.time())}"
+            m = meta.get("meta") if isinstance(meta.get("meta"), dict) else {}
+            anchor = it.anchor or str(m.get("anchor") or m.get("title") or fp.stem)
+            room_id = it.room_id or str(m.get("room_id") or "")
+            rid = ap.schedule_segment(
+                owner_id, segment_id=sid, file_path=str(fp),
+                room_id=room_id, anchor=anchor, force=True,
+            )
+            if rid:
+                queued.append({"run_id": rid, "segment_id": sid, "anchor": anchor})
+            else:
+                skipped.append({"segment_id": sid, "reason": "已在队列处理中"})
+        except Exception as exc:
+            skipped.append({"segment_id": it.segment_id or it.asset_id, "reason": str(exc)[:120]})
+    return {"ok": True, "queued": queued, "skipped": skipped, "queued_count": len(queued)}
+
+
+@router.post("/autopilot/scan_now")
+async def scan_autopilot_now(request: Request) -> Dict[str, Any]:
+    """立即执行一次全盘巡检（未处理录播分段 + 监控目录新视频 + 失败任务自动重试）。"""
+    owner_id, _ = _require_owner(request)
+    from ..auto_edit import get_autopilot
+    ap = get_autopilot()
+    ap.bind_loop(asyncio.get_running_loop())
+    summary = await ap.scan_once(only_owner_id=owner_id)
+    return {"ok": True, **summary}
+
+
+@router.post("/autopilot/runs/{run_id}/retry")
+async def retry_autopilot_run(
+    run_id: str,
+    request: Request,
+    payload: Optional[AutopilotRetryPayload] = None,
+) -> Dict[str, Any]:
+    """一键重试失败或跳过的全自动剪辑流水线任务。"""
+    owner_id, _ = _require_owner(request)
+    st = store_mod.get_store()
+    row = st.get_autopilot_run(run_id, owner_id=owner_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="未找到该自动流水线记录")
+    src_path = str(row.get("source_path") or "").strip()
+    if not src_path or not Path(src_path).is_file():
+        raise HTTPException(status_code=400, detail="原始视频文件已不存在，无法重试")
+    if payload and payload.force_software is not None:
+        st.upsert_autopilot_rule(owner_id, {"force_software": bool(payload.force_software)})
+    from ..auto_edit import get_autopilot
+    ap = get_autopilot()
+    ap.bind_loop(asyncio.get_running_loop())
+    new_rid = ap.schedule_segment(
+        owner_id,
+        segment_id=str(row.get("segment_id") or f"retry_{run_id[-6:]}"),
+        file_path=src_path,
+        room_id=str(row.get("room_id") or ""),
+        anchor=str(row.get("anchor") or Path(src_path).stem),
+        force=True,
+    )
+    if not new_rid:
+        raise HTTPException(status_code=409, detail="该视频当前已在自动剪辑队列中处理中")
+    return {"ok": True, "run_id": new_rid, "retried_from": run_id}
+
+
+class PushProjectToPublishPayload(BaseModel):
+    account_id: str = ""
+    platform: str = "douyin"
+    sku_code: str = ""
+    title_override: str = ""
+    topics: Optional[List[str]] = None
+
+
+@router.get("/lanes/status")
+async def get_auto_edit_lanes_status(request: Request) -> Dict[str, Any]:
+    """查询 5 泳道 SQLite 租约调度器状态与常驻 Whisper ASR 模型池统计。"""
+    owner_id, is_admin = _require_owner(request)
+    from ..auto_edit import asr_pool as asr_pool_mod
+    from ..auto_edit import lane_scheduler as lane_mod
+
+    scope_owner = None if is_admin else owner_id
+    return {
+        "ok": True,
+        "lanes": lane_mod.lanes_summary(owner_id=scope_owner),
+        "asr_pool": asr_pool_mod.pool_stats(),
+    }
+
+
+@router.post("/projects/{project_id}/push_to_publish")
+async def push_project_to_publish(
+    project_id: str,
+    payload: PushProjectToPublishPayload,
+    request: Request,
+) -> Dict[str, Any]:
+    """将已渲染成片的自动剪辑工程一键推送至发布队列（附带标题、话题标签与可选商品 SKU）。"""
+    owner_id, _ = _require_owner(request)
+    from ..auto_edit import clip_publish_bridge as bridge_mod
+
+    try:
+        res = bridge_mod.push_project_to_publish_queue(
+            owner_id=owner_id,
+            project_id=project_id,
+            account_id=payload.account_id,
+            platform=payload.platform,
+            sku_code=payload.sku_code,
+            title_override=payload.title_override,
+            topics=payload.topics,
+        )
+        return res
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))

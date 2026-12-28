@@ -931,8 +931,8 @@ export default function Rooms() {
           </>
         }
       >
-        <Field label="room_id" hint={t('rooms.modal.room_id_hint')}>
-          <Input value={roomId} onChange={setRoomId} placeholder="room_id" />
+        <Field label={t('pageUi.roomId')} hint={t('rooms.modal.room_id_hint')}>
+          <Input value={roomId} onChange={setRoomId} placeholder={t('pageUi.roomId')} />
         </Field>
         <Field
           label={t('rooms.modal.title_field')}

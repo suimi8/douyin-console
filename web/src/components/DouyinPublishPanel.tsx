@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, KeyboardEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ApiError, api } from '../api'
+import { ApiError, api, localizeApiError } from '../api'
 import { t, useLang } from '../i18n'
 import { useAccount } from '../AccountContext'
 import { useAuth } from '../AuthContext'
@@ -409,9 +409,12 @@ export default function DouyinPublishPanel() {
   const [coverMakerOpen, setCoverMakerOpen] = useState(false)
   const { enqueueUploads, activeCount: bgUploadCount, setTrayOpen, setTrayMinimized } = useMediaUpload()
   const [submitBusy, setSubmitBusy] = useState(false)
+  const [resumeBusy, setResumeBusy] = useState(false)
   const [lastResult, setLastResult] = useState<{
     ok: boolean
     need_verify?: boolean
+    handoff_id?: string
+    browser_opened?: boolean
     aweme_id?: string
     share_link?: string
     detail: string
@@ -516,21 +519,34 @@ export default function DouyinPublishPanel() {
     try {
       const r = await api.post<{
         ok: boolean
-        parsed?: { title?: string; content?: string; tags?: string[]; hook_tip?: string }
-        compliance?: ComplianceReport
+        used_llm?: boolean
+        error?: string
+        error_kind?: string
+        parsed?: { title?: string; content?: string; tags?: string[]; hook_tip?: string } | null
+        compliance?: ComplianceReport | null
         warn?: string
       }>(
         '/api/platforms/douyin/publish/ai_copy',
-        { topic: topicTrim, publish_type: publishType, style: aiStyle, extra: aiExtra.trim() },
+        {
+          topic: topicTrim,
+          publish_type: publishType,
+          style: aiStyle,
+          extra: aiExtra.trim(),
+          media_asset_ids: selectedMedia.map((m) => m.id),
+        },
         undefined,
         60000,
       )
-      if (r.parsed) {
-        setTitle(r.parsed.title || '')
-        setContent(r.parsed.content || '')
-        if (Array.isArray(r.parsed.tags)) setTags(r.parsed.tags.slice(0, 10))
-        setHookTip(r.parsed.hook_tip || '')
+      if (!r.ok || !r.used_llm || !r.parsed) {
+        const msg = r.error || r.warn || t('pubHub.dy.llmUnavailable')
+        setErr(new ApiError(503, msg, [msg], 'server'))
+        toast.error(msg)
+        return
       }
+      setTitle(r.parsed.title || '')
+      setContent(r.parsed.content || '')
+      if (Array.isArray(r.parsed.tags)) setTags(r.parsed.tags.slice(0, 10))
+      setHookTip(r.parsed.hook_tip || '')
       if (r.compliance) setCompliance(r.compliance)
       if (r.warn) toast.info(r.warn)
       else toast.success(t('pubHub.dy.copyGenerated'))
@@ -550,14 +566,26 @@ export default function DouyinPublishPanel() {
     setTitlesBusy(true)
     setErr(null)
     try {
-      const r = await api.post<{ ok: boolean; titles?: TitleVariant[] }>(
+      const r = await api.post<{
+        ok: boolean
+        used_llm?: boolean
+        error?: string
+        warn?: string
+        titles?: TitleVariant[]
+      }>(
         '/api/platforms/douyin/publish/titles',
         { topic: seed, publish_type: publishType, current_title: title.trim(), content: content.trim(), count: 5 },
         undefined,
         45000,
       )
-      setTitleVariants(Array.isArray(r.titles) ? r.titles : [])
-      toast.success(t('pubHub.dy.titlesGenerated', { n: r.titles?.length || 0 }))
+      if (!r.ok || !r.used_llm || !Array.isArray(r.titles) || r.titles.length === 0) {
+        const msg = r.error || r.warn || t('pubHub.dy.llmUnavailableTitles')
+        setErr(new ApiError(503, msg, [msg], 'server'))
+        toast.error(msg)
+        return
+      }
+      setTitleVariants(r.titles)
+      toast.success(t('pubHub.dy.titlesGenerated', { n: r.titles.length }))
     } catch (e) {
       setErr(toErr(e, t('pubHub.dy.titlesFailed')))
     } finally {
@@ -573,14 +601,28 @@ export default function DouyinPublishPanel() {
     setRewriteBusy(mode)
     setErr(null)
     try {
-      const r = await api.post<{ ok: boolean; title?: string; content?: string; compliance?: ComplianceReport }>(
+      const r = await api.post<{
+        ok: boolean
+        used_llm?: boolean
+        error?: string
+        warn?: string
+        title?: string
+        content?: string
+        compliance?: ComplianceReport | null
+      }>(
         '/api/platforms/douyin/publish/rewrite',
         { title: title.trim(), content: content.trim(), mode, publish_type: publishType },
         undefined,
         60000,
       )
+      if (!r.ok || !r.used_llm || !r.content) {
+        const msg = r.error || r.warn || t('pubHub.dy.llmUnavailableRewrite')
+        setErr(new ApiError(503, msg, [msg], 'server'))
+        toast.error(msg)
+        return
+      }
       if (r.title) setTitle(r.title)
-      if (r.content) setContent(r.content)
+      setContent(r.content)
       if (r.compliance) setCompliance(r.compliance)
       toast.success(t('pubHub.dy.rewriteDone'))
     } catch (e) {
@@ -832,6 +874,8 @@ export default function DouyinPublishPanel() {
       const r = await api.post<{
         ok: boolean
         need_verify?: boolean
+        handoff_id?: string
+        browser_opened?: boolean
         aweme_id?: string
         share_link?: string
         detail: string
@@ -857,14 +901,48 @@ export default function DouyinPublishPanel() {
         180000,
       )
       setLastResult(r)
-      if (r.ok) toast.success(r.detail || t('pubHub.dy.submittedCreator'))
+      if (r.ok) toast.success(localizeApiError(r.detail) || t('pubHub.dy.submittedCreator'))
       else if (r.need_verify) toast.warn(r.detail, { title: t('pubHub.dy.needSelfVerify') })
-      else toast.warn(r.detail || t('pubHub.dy.unconfirmedSubmit'))
+      else toast.warn(localizeApiError(r.detail) || t('pubHub.dy.unconfirmedSubmit'))
       void loadHistory(historyFilter)
     } catch (e) {
       setErr(toErr(e, t('pubHub.dy.submitFailed')))
     } finally {
       setSubmitBusy(false)
+    }
+  }
+
+  const handleResumeVerify = async () => {
+    const hid = String(lastResult?.handoff_id || '').trim()
+    if (!hid) return
+    setResumeBusy(true)
+    setErr(null)
+    try {
+      const r = await api.post<{
+        ok: boolean
+        need_verify?: boolean
+        handoff_id?: string
+        browser_opened?: boolean
+        aweme_id?: string
+        share_link?: string
+        detail: string
+      }>('/api/platforms/douyin/publish/resume_verify', {
+        handoff_id: hid,
+        account_id: accountId,
+      })
+      setLastResult(r)
+      if (r.ok) {
+        toast.success(r.detail || t('pubHub.dy.submittedCreator'))
+        void loadHistory(historyFilter)
+      } else if (r.need_verify) {
+        toast.warn(r.detail, { title: t('pubHub.dy.needSelfVerify') })
+      } else {
+        toast.warn(r.detail || t('pubHub.dy.unconfirmedSubmit'))
+      }
+    } catch (e) {
+      setErr(toErr(e, t('pubHub.dy.submitFailed')))
+    } finally {
+      setResumeBusy(false)
     }
   }
 
@@ -1925,9 +2003,24 @@ export default function DouyinPublishPanel() {
                     <Badge tone={lastResult.ok ? 'ok' : lastResult.need_verify ? 'warn' : 'bad'}>
                       {lastResult.ok ? t('pubHub.dy.resSubmitted') : lastResult.need_verify ? t('pubHub.dy.resVerify') : t('pubHub.dy.resCheck')}
                     </Badge>
+                    {lastResult.browser_opened && lastResult.need_verify && (
+                      <Badge tone="info">{t('pubHub.dy.browserOpenedTag')}</Badge>
+                    )}
                     {lastResult.aweme_id && <Mono>{lastResult.aweme_id}</Mono>}
                   </div>
                   <div style={{ color: 'var(--fg2)', lineHeight: 1.5 }}>{lastResult.detail}</div>
+                  {lastResult.need_verify && lastResult.handoff_id && (
+                    <div className="hstack" style={{ gap: 8, marginTop: 4 }}>
+                      <Button
+                        size="sm"
+                        kind="primary"
+                        busy={resumeBusy}
+                        onClick={() => void handleResumeVerify()}
+                      >
+                        {resumeBusy ? t('pubHub.dy.resumeVerifyBusy') : t('pubHub.dy.resumeVerifyBtn')}
+                      </Button>
+                    </div>
+                  )}
                   {safeHttpUrl(lastResult.share_link) && (
                     <a
                       href={safeHttpUrl(lastResult.share_link)}

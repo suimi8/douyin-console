@@ -301,3 +301,60 @@ def inspect_image_dimensions(path: str, platform: str = "") -> Dict[str, Any]:
         "advice": plat_advice.get(plat_key) if plat_key else None,
         "reason": "ok",
     }
+
+
+
+def estimate_compression_size(
+    path: str,
+    *,
+    target_height: Optional[int] = None,
+    crf: int = 23,
+    audio_kbps: int = 128,
+    image_quality: int = 82,
+) -> Dict[str, Any]:
+    """在真正转码前轻量预估视频或图片的压缩目标体积与空间节省比例。"""
+    fp = Path(path)
+    if not fp.is_file():
+        return {"ok": False, "reason": "文件不存在"}
+    orig_bytes = fp.stat().st_size
+    ext = fp.suffix.lower()
+    if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
+        q = max(30, min(95, int(image_quality)))
+        factor = 0.35 if ext in (".png", ".bmp") else (0.55 + (q - 50) * 0.008)
+        est = max(4096, int(orig_bytes * max(0.15, min(0.98, factor))))
+        return {
+            "ok": True,
+            "media_type": "image",
+            "original_bytes": orig_bytes,
+            "estimated_bytes": est,
+            "saving_ratio": round(max(0.0, 1.0 - est / max(1, orig_bytes)), 3),
+            "strategy": f"webp/jpeg q={q}",
+        }
+
+    info = ffmpeg_utils.probe_media(fp)
+    if not info.get("ok"):
+        return {"ok": False, "original_bytes": orig_bytes, "reason": "媒体探测失败"}
+    dur = max(0.1, float(info.get("duration_s") or 0.0))
+    src_w = int(info.get("width") or 0)
+    src_h = int(info.get("height") or 0)
+    fps = float(info.get("fps") or 30.0) or 30.0
+    out_h = min(src_h, int(target_height)) if (target_height and src_h > 0) else (src_h or 1080)
+    out_w = int(round(src_w * (out_h / src_h))) if (src_w > 0 and src_h > 0) else int(round(out_h * 16 / 9))
+    crf_clamped = max(16, min(32, int(crf)))
+    # 经验 BPP 模型：CRF=23 约 0.085 bpp，每增加 6 约减半码率
+    bpp = 0.085 * (0.5 ** ((crf_clamped - 23.0) / 6.0))
+    video_kbps = max(250.0, (out_w * out_h * min(60.0, fps) * bpp) / 1000.0)
+    total_kbps = video_kbps + (max(32, int(audio_kbps)) if info.get("has_audio", True) else 0)
+    est_bytes = max(16384, int((total_kbps * 1000.0 / 8.0) * dur))
+    # 若原片本就高度压缩，预估不高于原体积 1.05 倍
+    est_bytes = min(est_bytes, int(orig_bytes * 1.05))
+    return {
+        "ok": True,
+        "media_type": "video",
+        "original_bytes": orig_bytes,
+        "estimated_bytes": est_bytes,
+        "saving_ratio": round(max(0.0, 1.0 - est_bytes / max(1, orig_bytes)), 3),
+        "target_resolution": f"{out_w}x{out_h}",
+        "estimated_video_kbps": round(video_kbps, 1),
+        "strategy": f"h264 crf={crf_clamped} audio={audio_kbps}k",
+    }

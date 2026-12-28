@@ -50,6 +50,7 @@ const i18nStub = {
 }
 const registry = loadSource('lib/pluginRegistry.ts', {
   '../i18n': i18nStub,
+  './pluginI18n': { pluginDisplayName: (meta) => meta?.name || meta?.plugin_id || '' },
 })
 const navigation = loadSource('app/navigation.tsx', {
   'react-router-dom': { Navigate },

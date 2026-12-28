@@ -31,10 +31,12 @@ import { ApiError, api, useAction, useQuery } from '../api'
 import { useAuth } from '../AuthContext'
 import {
   formatPlatformBadge,
+  platformDisplayName,
   pluginMatchesPlatform,
   usePlatform,
 } from '../PlatformContext'
 import { t, useLang } from '../i18n'
+import { localizePluginPanel, pluginDisplayDescription, pluginDisplayName, pluginMetadataId, pluginPanelTitle, pluginStatusText, pluginUiText } from '../lib/pluginI18n'
 import { Markdown } from '../components/Markdown'
 import { HelpTipPopover } from '../components/HelpTip'
 import PluginWizard from '../components/PluginWizard'
@@ -367,7 +369,7 @@ const CRASH_LOOP_HINT = 5
 
 function stateOf(p: InstalledPlugin): { tone: Tone; text: string } {
   const s = p.state ?? 'unknown'
-  return { tone: STATE_TONE[s] ?? 'neutral', text: s }
+  return { tone: STATE_TONE[s] ?? 'neutral', text: pluginStatusText(s) }
 }
 
 /** 权限元数据只来自 /api/plugins/catalog, 不在前端硬编码。 */
@@ -587,7 +589,7 @@ export default function Plugins() {
                 kind={effectivePlatformFilter === pl.platform_id ? 'primary' : 'ghost'}
                 onClick={() => setPlatformFilter(pl.platform_id)}
               >
-                {pl.icon} {pl.name}
+                {pl.icon} {platformDisplayName(pl)}
                 {pl.status === 'planned' ? t('liveStd.k0516') : ''}
               </Button>
             ))}
@@ -599,7 +601,7 @@ export default function Plugins() {
               kind={effectivePlatformFilter === activePlatform ? 'primary' : 'ghost'}
               onClick={() => setPlatformFilter(activePlatform)}
             >
-              {activePlatformMeta?.icon || '🧩'} {activePlatformMeta?.name || activePlatform}
+              {activePlatformMeta?.icon || '🧩'} {activePlatformMeta ? platformDisplayName(activePlatformMeta) : activePlatform}
               {activePlatformMeta?.status === 'planned' ? t('liveStd.k0516') : ''}
             </Button>
             <Button
@@ -963,10 +965,11 @@ function InstalledTab(props: {
                     label: t('plugin.col.name'),
                     render: (p) => {
                       const pb = formatPlatformBadge(p.platform, platforms, p.platforms)
+                      const displayName = pluginDisplayName(p)
                       return (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 3, maxWidth: 180, minWidth: 140 }}>
-                          <span className="clamp-1" style={{ fontWeight: 600 }} title={p.name || p.plugin_id}>
-                            {p.name || p.plugin_id}
+                          <span className="clamp-1" style={{ fontWeight: 600 }} title={displayName}>
+                            {displayName}
                           </span>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                             <Badge tone={pb.tone}>
@@ -994,7 +997,7 @@ function InstalledTab(props: {
                     key: 'description',
                     label: t('plugin.col.desc'),
                     render: (p) => {
-                      const desc = p.description || t('plugin.no_desc')
+                      const desc = pluginDisplayDescription(p) || t('plugin.no_desc')
                       return (
                         <div
                           className="muted"
@@ -1185,7 +1188,7 @@ function InstalledTab(props: {
                 left: rowMenu.left,
                 transform: rowMenu.openUp ? 'translateY(-100%)' : undefined,
                 width: 156,
-                zIndex: 99999,
+                zIndex: 'var(--z-popover)',
                 background: 'var(--bg2)',
                 border: '1px solid var(--line-strong, var(--line))',
                 borderRadius: 8,
@@ -1326,7 +1329,7 @@ function InstalledTab(props: {
               </>
             ) : (
               <p>
-                {t('liveStd.k0500')} <strong>{uninstallTarget?.name || uninstallTarget?.plugin_id}</strong>{t('liveStd.k0499')}
+                {t('liveStd.k0500')} <strong>{uninstallTarget ? pluginDisplayName(uninstallTarget) : ''}</strong>{t('liveStd.k0499')}
               </p>
             )}
             {(uninstallTarget?.permissions ?? []).length > 0 && (
@@ -1369,11 +1372,13 @@ function PluginDetail(props: {
   const dangerous = perms.filter((n) => isDangerous(props.catalog, n))
   const unknown = perms.filter((n) => !findPerm(props.catalog, n))
   const panels = p.ui_panels ?? []
+  const displayName = pluginDisplayName(p)
+  const displayDescription = pluginDisplayDescription(p)
   const loops = h?.restarts ?? 0
 
   return (
     <Card
-      title={`${p.name || p.plugin_id} · v${p.version ?? '—'}`}
+      title={`${displayName} · v${p.version ?? '—'}`}
       subtitle={t('plugin.detail.subtitle', { author: p.author || t('plugin.unknown_author'), id: p.plugin_id })}
       actions={
         <Button size="sm" kind="ghost" onClick={props.onClose}>
@@ -1382,13 +1387,13 @@ function PluginDetail(props: {
       }
     >
       <div className="muted" style={{ fontSize: 13 }}>
-        {p.description || t('plugin.no_desc')}
+        {displayDescription || t('plugin.no_desc')}
       </div>
 
       <Row gap={6}>
         <Badge tone={stateOf(p).tone}>{stateOf(p).text}</Badge>
-        <Badge tone="neutral">{p.kind ?? 'unknown'}</Badge>
-        <Badge tone="neutral">source={p.source ?? '—'}</Badge>
+        <Badge tone="neutral">{pluginStatusText(p.kind ?? 'unknown')}</Badge>
+        <Badge tone="neutral">source={pluginStatusText(p.source ?? '—')}</Badge>
         <Badge tone="neutral">
           {t('plugin.detail.subs', { n: p.subscriptions ?? 0 })}
         </Badge>
@@ -1410,7 +1415,7 @@ function PluginDetail(props: {
       {p.last_error && (
         <div className="errbox" style={{ marginTop: 8 }} role="alert">
           <div className="errbox-hd">
-            <strong>last_error</strong>
+            <strong>{t('pluginUi.common.lastError')}</strong>
             <span className="muted hint">{ago(p.last_error_at ?? null)}</span>
           </div>
           <ul>
@@ -1483,8 +1488,8 @@ function PluginDetail(props: {
         ) : (
           <>
             <Row gap={6}>
-              <Badge tone={h.healthy ? 'ok' : 'bad'}>{h.healthy ? 'healthy' : 'not healthy'}</Badge>
-              <Badge tone="neutral">task={h.task_state ?? '—'}</Badge>
+              <Badge tone={h.healthy ? 'ok' : 'bad'}>{pluginStatusText(h.healthy ? 'healthy' : 'not healthy')}</Badge>
+              <Badge tone="neutral">task={pluginStatusText(h.task_state ?? '—')}</Badge>
               <Badge tone={(h.handler_errors ?? 0) > 0 ? 'warn' : 'neutral'}>
                 {t('plugin.detail.handler_errors', { n: h.handler_errors ?? 0 })}
               </Badge>
@@ -1558,7 +1563,7 @@ function PluginDetail(props: {
                   kind={panelKey === k ? 'primary' : 'default'}
                   onClick={() => setPanelKey((cur) => (cur === k ? null : k))}
                 >
-                  {k}
+                  {pluginPanelTitle(p.plugin_id, k)}
                 </Button>
               ))}
             </Row>
@@ -1611,7 +1616,8 @@ export function PanelViewer(props: { pluginId: string; panelKey: string }) {
               />
             )
           }
-          const panel = (d.panels ?? []).find((x) => x.panel_key === props.panelKey)
+          const rawPanel = (d.panels ?? []).find((x) => x.panel_key === props.panelKey)
+          const panel = rawPanel ? localizePluginPanel(props.pluginId, rawPanel) : undefined
           if (!panel) {
             return (
               <Empty
@@ -1664,7 +1670,7 @@ export function PanelViewer(props: { pluginId: string; panelKey: string }) {
                     style={{ fontSize: 15, fontWeight: 700, color: 'var(--fg)', lineHeight: 1.3 }}
                     title={panelDebugMeta}
                   >
-                    {panel.title || panel.panel_key}
+                    {pluginPanelTitle(props.pluginId, panel.panel_key || '', panel.title || panel.panel_key)}
                   </div>
                   {panel.description && (
                     <div className="muted" style={{ fontSize: 12.5, marginTop: 3 }}>
@@ -1996,7 +2002,7 @@ function MiniChart(props: { data: unknown; chartType?: string | null }) {
       <div className="muted hint" style={{ display: 'flex', justifyContent: 'space-between' }}>
         <span>{labels[0] ?? ''}</span>
         <span>
-          {series[0]?.name ?? 'value'} · max {max}
+          {t('pluginUi.common.chartMaximum', { name: series[0]?.name ?? t('pluginUi.common.chartValue'), max })}
           {series.length > 1
             ? t('plugin.ui.first_series_only', { n: series.length })
             : ''}
@@ -2309,7 +2315,7 @@ function MarketTab(props: {
   }, [props.installed])
 
   const canonicalIdOf = (e: MarketEntry): string =>
-    e.manifest_plugin_id || String(e.manifest?.plugin_id || e.plugin_id)
+    pluginMetadataId(e) || e.plugin_id
 
   const installedRecordOf = (e: MarketEntry): InstalledPlugin | undefined => {
     const cid = canonicalIdOf(e)
@@ -2356,7 +2362,7 @@ function MarketTab(props: {
         id: 'select',
         title: t('liveStd.k0494'),
         desc: s1Done
-          ? `${entry?.name || sid} · v${entry?.version ?? '—'}${dangerCount > 0 ? t('liveStd.k0493', { v0: dangerCount }) : ''}`
+          ? `${entry ? pluginDisplayName(entry) : sid} · v${entry?.version ?? '—'}${dangerCount > 0 ? t('liveStd.k0493', { v0: dangerCount }) : ''}`
           : t('liveStd.k0492'),
         done: s1Done,
         unlocked: true,
@@ -2723,6 +2729,8 @@ function MarketTab(props: {
                 <div className="stack-sm">
                   {entries.map((e) => {
                     const cid = canonicalIdOf(e)
+                    const displayName = pluginDisplayName(e)
+                    const displayDescription = pluginDisplayDescription(e)
                     const installed = isInstalled(e)
                     const enabled = isEnabledEntry(e)
                     const blockedByAdmin = !props.isAdmin && Boolean(e.blocked_by_admin)
@@ -2750,7 +2758,7 @@ function MarketTab(props: {
                         {/* 头部: id + 所属平台 + 版本 + 作者 + 状态 + 管理员策略 */}
                         <div className="hstack" style={{ flexWrap: 'wrap', gap: 6 }}>
                           <strong style={{ minWidth: 0 }} className="clamp-1">
-                            {e.name || e.plugin_id}
+                            {displayName}
                           </strong>
                           <Badge tone={pb.tone}>
                             {pb.icon} {pb.label}
@@ -2785,14 +2793,14 @@ function MarketTab(props: {
                           <div className="hstack" style={{ marginTop: 6, gap: 4, flexWrap: 'wrap' }}>
                             {tags.map((tg) => (
                               <Badge key={tg} tone="neutral">
-                                {tg}
+                                {pluginUiText(pluginMetadataId(e), tg)}
                               </Badge>
                             ))}
                           </div>
                         )}
 
                         <div className="muted hint clamp-2" style={{ marginTop: 6, fontSize: 12.5 }}>
-                          {e.description ||
+                          {displayDescription ||
                             (e.valid === false
                               ? t('plugin.market.manifest_unreadable', {
                                   err: e.error ?? t('plugin.unknown_reason'),
@@ -3122,7 +3130,7 @@ function InstallConfirmBody(props: {
 
       <p>
         {t('plugin.market.confirm.copy_before')}{' '}
-        <strong>{props.entry.name || props.entry.plugin_id}</strong>{' '}
+        <strong>{pluginDisplayName(props.entry)}</strong>{' '}
         {t('plugin.market.confirm.copy_after')}{' '}
         <Mono>plugins.install_dir</Mono>{' '}
         {t('plugin.market.confirm.not_auto_enable')}
@@ -3296,7 +3304,7 @@ function MarketInspect(props: {
       <Stack gap={12}>
         <div className="hstack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
           <div className="hstack" style={{ flexWrap: 'wrap', gap: 6 }}>
-            <strong>🧭 {e.name || e.plugin_id}</strong>
+            <strong>🧭 {pluginDisplayName(e)}</strong>
             <Badge tone={props.platformBadge.tone}>
               {props.platformBadge.icon} {props.platformBadge.label}
             </Badge>
@@ -3336,9 +3344,9 @@ function MarketInspect(props: {
         {/* ==================== 第 1 步：选择插件与权限检视 ==================== */}
         {props.activeStep === 'select' && (
           <div className="wiz-panel-stage">
-            {e.description && (
+            {pluginDisplayDescription(e) && (
               <div className="muted" style={{ fontSize: 13 }}>
-                {e.description}
+                {pluginDisplayDescription(e)}
               </div>
             )}
 
@@ -3352,7 +3360,7 @@ function MarketInspect(props: {
               {e.sha256 && <CopyButton text={e.sha256} label={t('plugin.btn.copy_sha')} />}
               {tags.map((tg) => (
                 <Badge key={tg} tone="neutral">
-                  {tg}
+                  {pluginUiText(pluginMetadataId(e), tg)}
                 </Badge>
               ))}
             </div>
@@ -3448,7 +3456,7 @@ function MarketInspect(props: {
                   <Badge tone={c.ok ? 'ok' : 'bad'}>
                     {c.ok ? t('plugin.review.static_pass') : t('plugin.review.static_fail')}
                   </Badge>
-                  <Badge tone="neutral">{c.kind ?? 'unknown'}</Badge>
+                  <Badge tone="neutral">{c.kind || t('common.unknown')}</Badge>
                   <Badge tone="neutral">
                     sha256 <Mono>{shortSha(c.sha256)}</Mono>
                   </Badge>
@@ -3457,7 +3465,7 @@ function MarketInspect(props: {
                 {(c.errors ?? []).length > 0 && (
                   <div className="errbox" style={{ marginTop: 6 }} role="alert">
                     <div className="errbox-hd">
-                      <strong>errors ({(c.errors ?? []).length})</strong>
+                      <strong>{t('pluginUi.common.errorsCount', { n: (c.errors ?? []).length })}</strong>
                     </div>
                     <ul>
                       {(c.errors ?? []).map((x, i) => (
@@ -3572,7 +3580,7 @@ function MarketInspect(props: {
                   />
                   <StatTile label={t('plugin.review.concerns')} value={concerns.length} />
                   <StatTile
-                    label="advisory"
+                    label={t('plugin.review.advisory')}
                     value={String(props.review?.advisory ?? false)}
                     hint={t('plugin.review.advisory_hint')}
                   />
@@ -3841,7 +3849,7 @@ function EventLogSection() {
                         },
                         {
                           key: 'payload',
-                          label: 'payload',
+                          label: t('plugin.events.col.payload'),
                           render: (e) => {
                             // payload 是外部数据, 只当纯文本展示, 不拼 HTML。
                             const text = JSON.stringify(e.payload ?? {})

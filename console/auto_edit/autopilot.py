@@ -47,7 +47,7 @@ def evaluate_highlight_value(
 
     if active_dur < 4.0:
         return False, 10.0, f"去静音后有效画面仅 {active_dur:.1f}s，不足最低成片时长，自动跳过", ""
-    if speech_ratio < min_ratio:
+    if speech_ratio < min_ratio and active_dur < 12.0:
         return False, 18.0, f"有效人声/画面占比仅 {speech_ratio * 100:.0f}%（低于阈值 {min_ratio * 100:.0f}%），判定为冷场/静音段并跳过", ""
     if asr_used and speech_chars < min_chars:
         return False, 25.0, f"语音仅识别到 {speech_chars} 字（低于阈值 {min_chars} 字），判定无口播干货并跳过", ""
@@ -124,8 +124,15 @@ class LiveAutoEditAutopilot:
         rule = st.get_autopilot_rule(oid)
         if not force and (not rule.get("enabled") or not rule.get("auto_edit_on_segment", True)):
             return None
-        if not force and st.get_autopilot_run_by_segment(oid, sid):
-            return None
+        if not force:
+            prev_run = st.get_autopilot_run_by_segment(oid, sid)
+            if prev_run:
+                prev_st = str(prev_run.get("status") or "")
+                prev_rsn = str(prev_run.get("decision_reason") or "")
+                # 若之前是因未封尾/损坏跳过或重启中断，允许重新调度；否则去重拦截
+                recoverable = prev_st == "failed" or ("损坏" in prev_rsn) or ("中断" in prev_rsn)
+                if not recoverable:
+                    return None
 
         key = f"{oid}:{sid}"
         with self._lock:
@@ -232,22 +239,7 @@ class LiveAutoEditAutopilot:
                     },
                 }
 
-                # 附加可选 BGM
-                bgm_aid = str(rule.get("bgm_asset_id") or "").strip()
-                if bgm_aid:
-                    try:
-                        _m, bgm_fp = ml_mod.resolve_asset_path(owner_id, bgm_aid)
-                        init_edl["bgm"] = {
-                            "enabled": True,
-                            "asset_id": bgm_aid,
-                            "path": str(bgm_fp),
-                            "volume": float(rule.get("bgm_volume", 0.18) or 0.18),
-                            "ducking": True,
-                            "fade_out": 1.5,
-                        }
-                    except Exception:
-                        pass
-
+                # AI 分析完成后再根据题材 genre 自动匹配/合成免版权 BGM（零人工找歌）
                 proj = st.upsert_auto_edit_project(
                     owner_id=owner_id, title=proj_title, mode=mode, status="analyzing",
                     edl_json=init_edl, source_summary=f"直播自动切片 · {label} ({orig_dur:.0f}s)",
@@ -268,56 +260,232 @@ class LiveAutoEditAutopilot:
                     llm_used=bool(an_res.get("llm_used")),
                     rule=rule,
                 )
+                ai_ana = edl_out.get("ai_analysis") if isinstance(edl_out.get("ai_analysis"), dict) else {}
+                ai_metrics = ai_ana.get("metrics") if isinstance(ai_ana.get("metrics"), dict) else {}
+                base_detail: Dict[str, Any] = {
+                    "asr_used": bool(an_res.get("asr_used")),
+                    "llm_used": bool(an_res.get("llm_used")),
+                    "llm_engine": str(ai_metrics.get("llm_engine") or ("llm" if an_res.get("llm_used") else "local_rules")),
+                    "fallback_reason": str(an_res.get("fallback_reason") or ""),
+                    "genre": str(ai_ana.get("genre") or ""),
+                    "summary": str(ai_ana.get("summary") or "")[:240],
+                    "edit_strategy": str(ai_ana.get("edit_strategy") or "")[:240],
+                    "orig_duration_s": round(orig_dur, 1),
+                    "edited_duration_s": float(ai_metrics.get("edited_duration_s") or 0.0),
+                    "cut_saved_s": float(ai_metrics.get("cut_saved_s") or 0.0),
+                    "cuts_count": len(curated_clips),
+                    "publish_meta": edl_out.get("publish_meta") or ai_ana.get("publish_meta") or {},
+                }
                 if not approved:
                     st.upsert_auto_edit_project(owner_id, project_id=pid, status="draft", edl_json=edl_out, error=reason)
                     st.update_autopilot_run(
                         run_id, status="skipped", score=score, decision_reason=reason,
-                        duration_s=orig_dur, subtitles_count=len(subtitles),
+                        duration_s=orig_dur, subtitles_count=len(subtitles), detail_json=base_detail,
                     )
                     return
 
-                if auto_title and isinstance(edl_out.get("banner"), dict):
-                    edl_out["banner"]["title"] = auto_title
-                st.upsert_auto_edit_project(owner_id, project_id=pid, status="rendering", edl_json=edl_out, error="")
-                st.update_autopilot_run(
-                    run_id, status="rendering", score=score, decision_reason=reason,
-                    subtitles_count=len(subtitles),
-                )
-
-                # 提交 1080p 成片渲染并等待自动归档素材库
-                mgr = get_auto_edit_manager()
-                render_job = await mgr.submit_render_job(
-                    owner_id, pid, edl_out,
-                    quality="master_1080p",
-                    force_software=bool(rule.get("force_software")),
-                )
-                jid = str(render_job["id"])
-                while True:
-                    await asyncio.sleep(1.0)
-                    jrow = st.get_auto_edit_job(jid, owner_id=owner_id) or {}
-                    jst = str(jrow.get("status") or "")
-                    if jst in ("done", "completed", "succeeded"):
-                        out_aid = str(jrow.get("output_asset_id") or "")
-                        proj_final = st.get_auto_edit_project(pid, owner_id=owner_id) or {}
-                        st.update_autopilot_run(
-                            run_id, status="done", score=score, decision_reason=reason,
-                            output_asset_id=out_aid,
-                            duration_s=float(proj_final.get("duration_s") or orig_dur),
-                            subtitles_count=len(subtitles),
-                            detail_json={"job_id": jid, "asr_used": bool(an_res.get("asr_used"))},
+                pm_title = str((edl_out.get("publish_meta") or {}).get("title") or "").strip() if isinstance(edl_out.get("publish_meta"), dict) else ""
+                best_banner_title = pm_title or auto_title
+                if best_banner_title and isinstance(edl_out.get("banner"), dict):
+                    edl_out["banner"]["title"] = best_banner_title[:24]
+                # 零人工情绪配乐：仅在明确启用 auto_bgm 或指定真实 bgm_asset_id 时混音（默认保持纯净人声）
+                if bool(rule.get("auto_bgm", False)) or str(rule.get("bgm_asset_id") or "").strip():
+                    try:
+                        from .bgm_synth import resolve_or_auto_bgm
+                        bgm_aid, bgm_fp = await resolve_or_auto_bgm(
+                            owner_id,
+                            genre=str(ai_ana.get("genre") or ""),
+                            preferred_asset_id=str(rule.get("bgm_asset_id") or "").strip(),
                         )
-                        _log.info("[auto_edit.autopilot] DONE run=%s project=%s asset=%s score=%.1f", run_id, pid, out_aid, score)
+                        if bgm_fp and Path(bgm_fp).is_file():
+                            edl_out["bgm"] = {
+                                "enabled": True,
+                                "asset_id": bgm_aid,
+                                "path": str(bgm_fp),
+                                "volume": float(rule.get("bgm_volume", 0.18) or 0.18),
+                                "ducking": True,
+                                "fade_out": 1.5,
+                            }
+                            base_detail["bgm_asset_id"] = bgm_aid
+                    except Exception as bgm_exc:
+                        _log.debug("[auto_edit.autopilot] auto_bgm skipped: %s", bgm_exc)
+                st.upsert_auto_edit_project(owner_id, project_id=pid, status="rendering", edl_json=edl_out, error="")
+
+                # 提交 1080p 成片渲染（若硬编/GPU失败则自动软编重试 1 次，最大限度保证无人值守自动出片）
+                mgr = get_auto_edit_manager()
+                force_sw = bool(rule.get("force_software"))
+                attempts = [force_sw] if force_sw else [False, True]
+                for attempt_idx, use_sw in enumerate(attempts):
+                    render_job = await mgr.submit_render_job(
+                        owner_id, pid, edl_out,
+                        quality="master_1080p",
+                        force_software=use_sw,
+                    )
+                    jid = str(render_job["id"])
+                    run_detail = {**base_detail, "job_id": jid, "force_software": use_sw, "attempt": attempt_idx + 1}
+                    st.update_autopilot_run(
+                        run_id, status="rendering", score=score,
+                        decision_reason=(f"{reason}（软编自动重试）" if attempt_idx > 0 else reason),
+                        subtitles_count=len(subtitles), detail_json=run_detail,
+                    )
+                    final_ok = False
+                    last_err = ""
+                    while True:
+                        await asyncio.sleep(1.0)
+                        jrow = st.get_auto_edit_job(jid, owner_id=owner_id) or {}
+                        jst = str(jrow.get("status") or "")
+                        if jst in ("done", "completed", "succeeded"):
+                            out_aid = str(jrow.get("output_asset_id") or "")
+                            proj_final = st.get_auto_edit_project(pid, owner_id=owner_id) or {}
+                            out_asset = st.media_asset_get(owner_id, out_aid) if out_aid else None
+                            out_meta = (out_asset or {}).get("meta") if isinstance((out_asset or {}).get("meta"), dict) else {}
+                            cov_aid = str(out_meta.get("cover_asset_id") or "")
+                            cov_url = str(out_meta.get("cover_signed_url") or "")
+                            pub_batch_id = ""
+                            if out_aid and bool(rule.get("auto_queue_publish")) and str(rule.get("publish_account_id") or "").strip():
+                                try:
+                                    from console.publish_jobs import TZ_CN, create_publish_batch
+                                    delay_min = max(0, int(rule.get("publish_delay_minutes") or 15))
+                                    sched_iso = (dt.datetime.now(TZ_CN) + dt.timedelta(minutes=delay_min)).isoformat(timespec="seconds")
+                                    pm = base_detail.get("publish_meta") if isinstance(base_detail.get("publish_meta"), dict) else {}
+                                    pub_title = str(pm.get("title") or auto_title or proj_title)[:40]
+                                    pb = create_publish_batch(
+                                        owner_id,
+                                        title=pub_title,
+                                        schedule_at=sched_iso,
+                                        jobs_spec=[{
+                                            "platform": platform,
+                                            "account_id": str(rule.get("publish_account_id")).strip(),
+                                            "scheduled_at": sched_iso,
+                                            "state": "planned",
+                                            "payload": {
+                                                "title": pub_title,
+                                                "desc": str(pm.get("desc") or base_detail.get("summary") or "")[:180],
+                                                "tags": pm.get("hashtags") or [],
+                                                "media_asset_ids": [out_aid],
+                                                "cover_asset_id": cov_aid,
+                                                "media_type": "video",
+                                                "source": "auto_edit_autopilot",
+                                            },
+                                        }],
+                                    )
+                                    pub_batch_id = str(pb.get("batch_id") or "")
+                                except Exception as pb_exc:
+                                    _log.warning("[auto_edit.autopilot] auto_queue_publish skipped: %s", pb_exc)
+                            done_detail = {**run_detail, "cover_asset_id": cov_aid, "cover_signed_url": cov_url, "publish_batch_id": pub_batch_id}
+                            st.update_autopilot_run(
+                                run_id, status="done", score=score, decision_reason=reason,
+                                output_asset_id=out_aid,
+                                duration_s=float(proj_final.get("duration_s") or orig_dur),
+                                subtitles_count=len(subtitles),
+                                detail_json=done_detail,
+                            )
+                            _log.info("[auto_edit.autopilot] DONE run=%s project=%s asset=%s cover=%s pub=%s score=%.1f", run_id, pid, out_aid, cov_aid, pub_batch_id, score)
+                            final_ok = True
+                            break
+                        if jst in ("failed", "error", "cancelled", "canceled"):
+                            last_err = str(jrow.get("error") or jrow.get("message") or "渲染失败")
+                            break
+                    if final_ok:
                         break
-                    if jst in ("failed", "error", "cancelled", "canceled"):
-                        err = str(jrow.get("error") or jrow.get("message") or "渲染失败")
-                        st.update_autopilot_run(run_id, status="failed", score=score, decision_reason=f"渲染失败: {err[:200]}")
-                        break
+                    if attempt_idx == len(attempts) - 1:
+                        st.update_autopilot_run(
+                            run_id, status="failed", score=score,
+                            decision_reason=f"渲染失败: {last_err[:200]}",
+                            detail_json=run_detail,
+                        )
         except Exception as exc:
             _log.exception("[auto_edit.autopilot] run %s failed", run_id)
             st.update_autopilot_run(run_id, status="failed", decision_reason=f"自动流水线异常: {str(exc)[:200]}")
         finally:
             with self._lock:
                 self._inflight.discard(inflight_key)
+
+    def start_daemon(self, interval_s: float = 45.0) -> None:
+        """启动后台零人工守护巡检协程（自动补扫录播分段、监控目录新视频、失败任务自动退避重试）。"""
+        if getattr(self, "_daemon_task", None) is not None and not self._daemon_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+            self._loop = loop
+            self._daemon_task = loop.create_task(self._daemon_loop(max(15.0, float(interval_s))), name="ae-autopilot-daemon")
+        except RuntimeError:
+            pass
+
+    async def _daemon_loop(self, interval_s: float) -> None:
+        await asyncio.sleep(12.0)
+        while True:
+            try:
+                await self.scan_once()
+            except Exception as exc:
+                _log.debug("[auto_edit.autopilot] daemon scan error: %s", exc)
+            await asyncio.sleep(interval_s)
+
+    async def scan_once(self, only_owner_id: str = "") -> Dict[str, Any]:
+        """执行一次全盘巡检：未处理封闭录播分段 + 监控目录新视频 + 失败任务自动重试。"""
+        st = store_mod.get_store()
+        rules = [st.get_autopilot_rule(only_owner_id)] if only_owner_id else st.list_enabled_autopilot_rules()
+        now = time.time()
+        queued_seg, queued_watch, retried = 0, 0, 0
+        for rule in rules:
+            oid = str(rule.get("owner_id") or "").strip()
+            if not oid or not rule.get("enabled"):
+                continue
+            # 1) 补扫近 24 小时已封闭但未处理的录播分段
+            if rule.get("auto_edit_on_segment", True):
+                try:
+                    segs = st.query(
+                        "SELECT id, file_path, room_id, anchor, ended_at FROM recording_segments "
+                        "WHERE owner_id=? AND duration_s >= ? AND ended_at >= ? ORDER BY ended_at DESC LIMIT 8",
+                        (oid, float(rule.get("min_segment_s") or 12.0), now - 86400.0),
+                    )
+                    for seg in segs:
+                        fp = Path(str(seg.get("file_path") or ""))
+                        if not fp.is_file() or (now - fp.stat().st_mtime) < 15.0:
+                            continue
+                        if self.schedule_segment(
+                            oid, segment_id=str(seg["id"]), file_path=str(fp),
+                            room_id=str(seg.get("room_id") or ""), anchor=str(seg.get("anchor") or fp.stem),
+                        ):
+                            queued_seg += 1
+                except Exception:
+                    pass
+            # 2) 扫描可选本地监控目录 watch_dir（用户丢入视频即自动剪辑）
+            wdir = str(rule.get("watch_dir") or "").strip()
+            if wdir and Path(wdir).is_dir():
+                for ext in ("*.mp4", "*.mov", "*.mkv"):
+                    for vp in list(Path(wdir).glob(ext))[:10]:
+                        try:
+                            stat = vp.stat()
+                            if (now - stat.st_mtime) < 10.0 or stat.st_size < 100_000:
+                                continue
+                            sid = f"watch_{abs(hash((str(vp.resolve()), stat.st_size))) % 10**12}"
+                            if self.schedule_segment(oid, segment_id=sid, file_path=str(vp.resolve()), anchor=vp.stem):
+                                queued_watch += 1
+                        except Exception:
+                            continue
+            # 3) 瞬时失败任务自动重试（距上次更新 90s~1800s 且同分段总失败 <=2 次）
+            try:
+                failed_runs = st.query(
+                    "SELECT id, segment_id, source_path, room_id, anchor, updated_at FROM auto_edit_autopilot_runs "
+                    "WHERE owner_id=? AND status='failed' AND updated_at BETWEEN ? AND ? ORDER BY updated_at DESC LIMIT 3",
+                    (oid, now - 1800.0, now - 90.0),
+                )
+                for fr in failed_runs:
+                    sid = str(fr.get("segment_id") or "")
+                    cnt_row = st.query_one(
+                        "SELECT COUNT(*) AS c FROM auto_edit_autopilot_runs WHERE owner_id=? AND segment_id=? AND status='failed'",
+                        (oid, sid),
+                    ) or {}
+                    if int(cnt_row.get("c") or 0) <= 2 and Path(str(fr.get("source_path") or "")).is_file():
+                        if self.schedule_segment(
+                            oid, segment_id=sid, file_path=str(fr["source_path"]),
+                            room_id=str(fr.get("room_id") or ""), anchor=str(fr.get("anchor") or ""), force=True,
+                        ):
+                            retried += 1
+            except Exception:
+                pass
+        return {"queued_segments": queued_seg, "queued_watch": queued_watch, "auto_retried": retried}
 
 
 _autopilot_singleton: Optional[LiveAutoEditAutopilot] = None

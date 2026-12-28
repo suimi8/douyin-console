@@ -18,6 +18,7 @@ import { api } from './api'
 import { useAuth } from './AuthContext'
 import { getLang, t, useLang, type Lang } from './i18n'
 import type { PlatformSpec } from './types'
+import { knownPlatformDescription, knownPlatformName } from './lib/pluginI18n'
 
 const STORAGE_PREFIX = 'console.activePlatform'
 
@@ -86,6 +87,8 @@ export function platformDisplayName(
   lang: Lang = getLang(),
 ): string {
   if (!meta) return ''
+  const known = knownPlatformName(meta.platform_id, lang)
+  if (known) return known
   if (lang === 'en') {
     return (meta.name_en || meta.name || meta.platform_id || '').trim()
   }
@@ -93,12 +96,14 @@ export function platformDisplayName(
 }
 
 export function platformDisplayDesc(
-  meta: { description?: string; description_en?: string } | null | undefined,
+  meta: { description?: string; description_en?: string; platform_id?: string } | null | undefined,
   lang: Lang = getLang(),
 ): string {
   if (!meta) return ''
+  const known = knownPlatformDescription(meta.platform_id, lang)
+  if (known) return known
   if (lang === 'en') {
-    return (meta.description_en || '').trim()
+    return (meta.description_en || meta.description || '').trim()
   }
   return (meta.description || meta.description_en || '').trim()
 }

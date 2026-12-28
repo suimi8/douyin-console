@@ -11,7 +11,16 @@ import AdProductManageModal, {
 import TgContactModal from '../components/TgContactModal'
 import { safeExternalUrl } from '../lib/safeUrl'
 import { t, useLang } from '../i18n'
-import { ACCOUNT_OPS_DICT } from '../i18n/accountOps'
+import { ACCOUNT_OPS_DICT, PROMOTE_TEXT_KEY, normalizePromoteKey } from '../i18n/accountOps'
+
+/** Display-level mapping for known backend/seed product copy (sales copy goes through salesPrefix); unknown text passes through unchanged. */
+function mapPromoteText(raw?: string | null): string | undefined {
+  if (!raw) return undefined
+  const sold = raw.trim().match(/^\u5df2\u552e\s*(.+?)\s*\u4ef6$/)
+  if (sold) return t('acctOps.promote.salesPrefix', { n: sold[1] })
+  const key = PROMOTE_TEXT_KEY[normalizePromoteKey(raw)]
+  return key ? t(key) : raw
+}
 
 const CATEGORIES = [
   { id: 'all', key: 'acctOps.promote.catAll' },
@@ -619,7 +628,7 @@ export default function PromoteCenter() {
                         maxWidth: '100%',
                       }}
                     >
-                      {isPinned ? t('acctOps.promote.pinnedTag', { tag: prod.tier_tag || t('acctOps.promote.defaultSelfShort') }) : (prod.tier_tag || t('acctOps.promote.defaultSelfTag'))}
+                      {isPinned ? t('acctOps.promote.pinnedTag', { tag: mapPromoteText(prod.tier_tag) || t('acctOps.promote.defaultSelfShort') }) : (mapPromoteText(prod.tier_tag) || t('acctOps.promote.defaultSelfTag'))}
                     </span>
                   </div>
 
@@ -639,7 +648,7 @@ export default function PromoteCenter() {
                         fontWeight: 600,
                       }}
                     >
-                      🔥 {prod.sales_text}
+                      🔥 {mapPromoteText(prod.sales_text)}
                     </div>
                   )}
                 </div>
@@ -670,7 +679,7 @@ export default function PromoteCenter() {
                         color: isEnabled ? '#059669' : 'var(--fg2)',
                       }}
                     >
-                      {prod.stock_state || t('acctOps.promote.defaultStock')}
+                      {mapPromoteText(prod.stock_state) || t('acctOps.promote.defaultStock')}
                     </span>
                     <span
                       style={{
@@ -688,10 +697,10 @@ export default function PromoteCenter() {
                   {/* 分类与店铺 */}
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                     <span style={{ fontSize: 11, color: 'var(--primary)', fontWeight: 700 }}>
-                      🏷️ {prod.category || t('acctOps.promote.defaultCategory')}
+                      🏷️ {mapPromoteText(prod.category) || t('acctOps.promote.defaultCategory')}
                     </span>
                     <span style={{ fontSize: 11, color: 'var(--fg2)', maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {prod.shop_name || t('acctOps.promote.defaultShop')}
+                      {mapPromoteText(prod.shop_name) || t('acctOps.promote.defaultShop')}
                     </span>
                   </div>
 
@@ -711,7 +720,7 @@ export default function PromoteCenter() {
                     }}
                     title={prod.title}
                   >
-                    {prod.title}
+                    {mapPromoteText(prod.title)}
                   </h4>
 
                   {/* 亮点卖点 */}
@@ -728,7 +737,7 @@ export default function PromoteCenter() {
                       overflow: 'hidden',
                     }}
                   >
-                    {prod.highlight || t('acctOps.promote.defaultHighlight')}
+                    {mapPromoteText(prod.highlight) || t('acctOps.promote.defaultHighlight')}
                   </p>
 
                   {/* 发货交付提示条 */}
@@ -748,7 +757,7 @@ export default function PromoteCenter() {
                       }}
                       title={prod.delivery_note}
                     >
-                      {t('acctOps.promote.deliveryPrefix', { note: prod.delivery_note })}
+                      {t('acctOps.promote.deliveryPrefix', { note: mapPromoteText(prod.delivery_note) || prod.delivery_note })}
                     </div>
                   )}
 
@@ -984,7 +993,7 @@ export default function PromoteCenter() {
             </div>
 
             <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--fg)', marginBottom: 4 }}>
-              {qrModalItem.title}
+              {mapPromoteText(qrModalItem.title)}
             </div>
             <div style={{ fontSize: 16, color: '#ef4444', fontWeight: 800, marginBottom: 8 }}>
               {t('acctOps.promote.promoPrice', { price: Number(qrModalItem.price_yuan).toFixed(2) })}
@@ -992,7 +1001,7 @@ export default function PromoteCenter() {
 
             {qrModalItem.delivery_note && (
               <div style={{ fontSize: 12, color: '#0284c7', marginBottom: 14 }}>
-                {t('acctOps.promote.shipNotePrefix', { note: qrModalItem.delivery_note })}
+                {t('acctOps.promote.shipNotePrefix', { note: mapPromoteText(qrModalItem.delivery_note) || qrModalItem.delivery_note })}
               </div>
             )}
 
@@ -1102,20 +1111,20 @@ export default function PromoteCenter() {
                 <div style={{ flex: 1, minWidth: 200 }}>
                   <div style={{ display: 'flex', gap: 6, marginBottom: 6, flexWrap: 'wrap' }}>
                     <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, background: 'rgba(59, 130, 246, 0.15)', color: 'var(--primary)', fontWeight: 700 }}>
-                      {detailItem.tier_tag || t('acctOps.promote.defaultSelfTag')}
+                      {mapPromoteText(detailItem.tier_tag) || t('acctOps.promote.defaultSelfTag')}
                     </span>
                     <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, background: 'rgba(14, 165, 233, 0.15)', color: '#0284c7', fontWeight: 700 }}>
                       {DELIVERY_TYPES.find((d) => d.id === detailItem.delivery_type)?.name || detailItem.delivery_type || t('acctOps.promote.defaultDeliveryName')}
                     </span>
                     <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, background: 'rgba(34, 197, 94, 0.15)', color: '#16a34a', fontWeight: 600 }}>
-                      {detailItem.stock_state || t('acctOps.promote.defaultStock')}
+                      {mapPromoteText(detailItem.stock_state) || t('acctOps.promote.defaultStock')}
                     </span>
                   </div>
                   <h4 style={{ margin: '0 0 6px', fontSize: 16, fontWeight: 800, color: 'var(--fg)' }}>
-                    {detailItem.title}
+                    {mapPromoteText(detailItem.title)}
                   </h4>
                   <div style={{ fontSize: 12, color: 'var(--fg2)', marginBottom: 8 }}>
-                    {t('acctOps.promote.shopAndPlatform', { shop: detailItem.shop_name || '', platform: detailItem.platform || t('acctOps.promote.defaultPlatform') })}
+                    {t('acctOps.promote.shopAndPlatform', { shop: mapPromoteText(detailItem.shop_name) || detailItem.shop_name || '', platform: detailItem.platform || t('acctOps.promote.defaultPlatform') })}
                   </div>
                   <div style={{ fontSize: 22, color: '#ef4444', fontWeight: 900 }}>
                     ¥{Number(detailItem.price_yuan).toFixed(2)}
@@ -1135,7 +1144,7 @@ export default function PromoteCenter() {
                 </div>
                 <div style={{ padding: 12, borderRadius: 10, background: 'rgba(14, 165, 233, 0.06)', border: '1px solid rgba(14, 165, 233, 0.2)', fontSize: 13, color: 'var(--fg)', lineHeight: 1.6 }}>
                   <div><strong>{t('acctOps.promote.currDelivery')}</strong> {DELIVERY_TYPES.find((d) => d.id === detailItem.delivery_type)?.name || detailItem.delivery_type || t('acctOps.promote.defaultDeliveryName')}</div>
-                  <div style={{ marginTop: 4 }}><strong>{t('acctOps.promote.afterSalesLabel')}</strong> {detailItem.delivery_note || t('acctOps.promote.defaultAfterSales')}</div>
+                  <div style={{ marginTop: 4 }}><strong>{t('acctOps.promote.afterSalesLabel')}</strong> {mapPromoteText(detailItem.delivery_note) || t('acctOps.promote.defaultAfterSales')}</div>
                   <div style={{ marginTop: 4 }}><strong>{t('acctOps.promote.contactLabel')}</strong> Telegram: <strong style={{ color: '#0ea5e9' }}>{detailItem.contact_tg || mallConfig.contact_tg}</strong></div>
                 </div>
               </div>
@@ -1146,7 +1155,7 @@ export default function PromoteCenter() {
                   {t('acctOps.promote.highlightSection')}
                 </div>
                 <div style={{ padding: 12, borderRadius: 10, background: 'var(--bg2)', fontSize: 13, color: 'var(--fg)', lineHeight: 1.6 }}>
-                  {detailItem.highlight || t('acctOps.promote.defaultDetailHighlight')}
+                  {mapPromoteText(detailItem.highlight) || t('acctOps.promote.defaultDetailHighlight')}
                 </div>
               </div>
 

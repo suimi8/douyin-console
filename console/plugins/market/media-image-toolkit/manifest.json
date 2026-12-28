@@ -1,0 +1,70 @@
+{
+  "plugin_id": "media.image.toolkit",
+  "name": "全局图片批处理工坊",
+  "version": "1.0.0",
+  "author": "Douyin Console Suite",
+  "description": "全平台本地图片批处理插件：无缝对接统一媒体素材库，支持批量体积预估与目标 KB 二分压缩、单点与满屏平铺防盗水印、商业级色温/对比度/饱和度/锐度微调，处理结果自动按 SHA-256 去重归档回素材库。",
+  "entrypoint": "plugin:MediaImageToolkitPlugin",
+  "platform": "global",
+  "platforms": [
+    "*"
+  ],
+  "permissions": [
+    "read:store",
+    "settings:read",
+    "ui:panel"
+  ],
+  "event_subscriptions": [],
+  "config": {
+    "default_format": "JPEG",
+    "default_quality": 82,
+    "default_watermark_mode": "single"
+  },
+  "requires": {
+    "platform": "1.0.0"
+  },
+  "tags": [
+    "图片压缩",
+    "批量水印",
+    "调色滤镜",
+    "素材库",
+    "本地处理"
+  ],
+  "ui": [
+    {
+      "key": "overview",
+      "title": "全局图片批处理工坊总览",
+      "description": "统一素材库图片资产规模、本机 Pillow 渲染引擎能力与批处理工作流说明",
+      "refresh_interval_s": 30,
+      "components": [
+        {
+          "key": "kpi_assets",
+          "type": "card",
+          "title": "素材库图片资产",
+          "data_source": "kpi_assets",
+          "refresh_interval_s": 30,
+          "props": {
+            "label": "图片素材数"
+          }
+        },
+        {
+          "key": "kpi_capabilities",
+          "type": "card",
+          "title": "本地图片引擎",
+          "data_source": "kpi_capabilities",
+          "refresh_interval_s": 60,
+          "props": {
+            "label": "Pillow 状态"
+          }
+        },
+        {
+          "key": "guide_markdown",
+          "type": "markdown",
+          "title": "功能与操作指南",
+          "data_source": "guide_markdown",
+          "refresh_interval_s": 0
+        }
+      ]
+    }
+  ]
+}

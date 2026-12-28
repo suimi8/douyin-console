@@ -7,6 +7,7 @@ import { useAuth } from '../AuthContext'
 import PageSettings from '../components/settings/PageSettings'
 import { toast } from '../components/Toast'
 import { getLocaleTag, t, useLang } from '../i18n'
+import { localizeVipBadge } from '../lib/vipI18n'
 
 export default function UserManagement() {
   useLang()
@@ -653,7 +654,7 @@ export default function UserManagement() {
               {filteredUsers.map((u) => {
                 const isMainAdmin = u.username === 'admin' || u.id === 'admin'
                 const vipLvl = u.vip_level ?? 0
-                const badge = u.vip_badge || (u.role === 'admin' ? t('acctOps.users.adminBadgeShort') : t('acctOps.pc.vip0Trial'))
+                const badge = localizeVipBadge(vipLvl, u.vip_badge, u.role === 'admin')
                 const isUnlimitedQuota = u.quota_daily_limit === -1 || u.role === 'admin'
                 const isSelected = selectedUserIds.has(u.id)
 

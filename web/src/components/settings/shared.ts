@@ -4,7 +4,7 @@
 // 枚举取值只存在于 console/settings.py 的 ENUMS(仅写入时校验), 所以下拉在前端补。
 // 那些选项不是权威来源, 以后端为准。
 
-import { getLang } from '../../i18n'
+import { getLang, t } from '../../i18n'
 import type { SettingsPanelField } from '../SecuritySwitches'
 
 export type Dict = Record<string, unknown>
@@ -22,6 +22,62 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   'record.resolution': ['FULL_HD1', 'HD1', 'SD1', 'SD2'],
   'scheduler.queue_overflow': ['drop_oldest', 'block'],
   'guest.anti_abuse_level': ['strict', 'standard', 'loose'],
+}
+
+/** Display labels only: option values sent to the backend remain unchanged. */
+const ENUM_LABEL_KEYS: Record<string, Record<string, string>> = {
+  'ai.failover_mode': {
+    serial: 'pageUi.llm.mode.serial',
+    parallel: 'pageUi.llm.mode.parallel',
+  },
+  'ai.schedule_task': {
+    full: 'ai.task.full', live: 'ai.task.live', works: 'ai.task.works',
+    users: 'ai.task.users', im: 'ai.task.im', alerts: 'ai.task.alerts',
+  },
+  'ai.schedule_output_format': { text: 'ai.fmt.text' },
+  'im.mode': {
+    draft: 'pageUi.enum.draft', auto_whitelist: 'pageUi.enum.whitelist', auto_full: 'pageUi.enum.autoFull',
+  },
+  'im.auto_reply_engine': { ai: 'pageUi.enum.ai', template: 'pageUi.enum.template' },
+  'plugins.trust_source': {
+    official: 'pageUi.enum.official', community: 'pageUi.enum.community', any: 'pageUi.enum.any',
+  },
+  'record.resolution': {
+    FULL_HD1: 'pageUi.enum.original', HD1: 'pageUi.enum.hd', SD1: 'pageUi.enum.sd', SD2: 'pageUi.enum.sdLow',
+  },
+  'scheduler.queue_overflow': { drop_oldest: 'pageUi.enum.dropOldest', block: 'pageUi.enum.block' },
+  'guest.anti_abuse_level': {
+    strict: 'pageUi.enum.strict', standard: 'pageUi.enum.standard', loose: 'pageUi.enum.loose',
+  },
+}
+
+export function settingOptionLabel(path: string, value: string): string {
+  const labels = Object.prototype.hasOwnProperty.call(ENUM_LABEL_KEYS, path) ? ENUM_LABEL_KEYS[path] : undefined
+  const key = labels && Object.prototype.hasOwnProperty.call(labels, value) ? labels[value] : undefined
+  if (key) return t(key)
+  if (path === 'ai.schedule_output_format') {
+    if (value === 'html') return 'HTML'
+    if (value === 'markdown') return 'Markdown'
+  }
+  if (path === 'websearch.provider' && value === 'duckduckgo') return 'DuckDuckGo'
+  return value
+}
+
+const LLM_STATE_LABEL_KEYS: Record<string, string> = {
+  ok: 'pageUi.llm.state.ok',
+  unknown: 'pageUi.llm.state.unknown',
+  cooldown: 'pageUi.llm.state.cooldown',
+  open: 'pageUi.llm.state.open',
+  active: 'pageUi.llm.state.active',
+  revoked: 'pageUi.llm.state.revoked',
+  disabled: 'pageUi.llm.state.disabled',
+}
+
+/** Known status labels only; preserve custom backend states verbatim. */
+export function llmStateLabel(state: string | undefined, fallback = '—'): string {
+  const value = state ?? fallback
+  const key = Object.prototype.hasOwnProperty.call(LLM_STATE_LABEL_KEYS, value) ? LLM_STATE_LABEL_KEYS[value] : undefined
+  return key ? t(key) : value
 }
 
 /** 全量 177 项设置字段的中文悬浮说明：解释修改该参数后系统的实际变化。 */

@@ -1,6 +1,6 @@
 // 极简 i18n：默认中文，可切 English。
 // 字典按模块拆分到 ./i18n/*.ts，页面之间不抢同一个文件。
-import { useEffect, useState } from 'react'
+import { useSyncExternalStore } from 'react'
 
 import { PARSE_DICT } from './i18n/parse'
 import { IM_DICT } from './i18n/im'
@@ -23,12 +23,24 @@ import { OPS_EXTRA_DICT } from './i18n/opsExtra'
 import { AI_PROXY_DICT } from './i18n/aiProxy'
 import { LEAD_GROWTH_DICT } from './i18n/leadGrowth'
 import { OUTBOUND_DICT } from './i18n/outbound'
+import { PLUGIN_UI_DICT } from './i18n/pluginUi'
+import { PAGE_UI_DICT } from './i18n/pageUi'
+import { WORKBENCH_UI_DICT } from './i18n/workbenchUi'
+import { GROWTH_UI_DICT } from './i18n/growthUi'
+import { IMAGE_TOOLKIT_DICT } from './i18n/imageToolkit'
+import { SELF_TEST_DICT } from './i18n/selfTest'
+import { ECOMMERCE_SUITE_ZH, ECOMMERCE_SUITE_EN } from './i18n/ecommerceSuite'
+import { NOTIFY_OVERNIGHT_ZH, NOTIFY_OVERNIGHT_EN } from './i18n/notifyOvernight'
 
 export type Lang = 'zh' | 'en'
 export type Dict = Record<Lang, Record<string, string>>
 
 const KEY = 'console.lang'
-const listeners = new Set<(l: Lang) => void>()
+const listeners = new Set<() => void>()
+const subscribeLang = (listener: () => void): (() => void) => {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
 
 /** 缺键占位：key 原文只用于诊断，绝不作为可见文案（ADR-2）。 */
 const MISSING: Record<Lang, string> = {
@@ -104,7 +116,7 @@ export function setLang(l: Lang): void {
     // 忽略无痕/受限存储环境异常
   }
   syncDocumentLang(l)
-  for (const fn of listeners) fn(l)
+  for (const fn of listeners) fn()
 }
 
 /** 翻译：命中判断走自有属性（避免原型链误命中），缺键返回 fallback 或占位文案而非 key 原文。 */
@@ -127,22 +139,20 @@ export function t(
     report(key)
   }
   if (vars) {
-    for (const [k, v] of Object.entries(vars)) {
-      s = s.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v ?? ''))
-    }
+    // Replace once and literally: user values may contain "$&" or another
+    // placeholder and must never be treated as replacement syntax/templates.
+    s = s.replace(/\{(\w+)\}/g, (placeholder, key: string) =>
+      Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key] ?? '') : placeholder,
+    )
   }
   return s
 }
 
 export function useLang(): [Lang, (l: Lang) => void] {
-  const [lang, setL] = useState<Lang>(current)
-  useEffect(() => {
-    const fn = (l: Lang) => setL(l)
-    listeners.add(fn)
-    return () => {
-      listeners.delete(fn)
-    }
-  }, [])
+  // React rechecks the snapshot when subscribing, including a language change
+  // between render and commit. An effect-backed state mirror can miss that
+  // change and leave a newly mounted/kept-alive panel in the previous language.
+  const lang = useSyncExternalStore(subscribeLang, getLang, getLang)
   return [lang, setLang]
 }
 
@@ -177,6 +187,14 @@ export const MERGED: Record<Lang, Record<string, string>> = (() => {
     AI_PROXY_DICT,
     LEAD_GROWTH_DICT,
     OUTBOUND_DICT,
+    PLUGIN_UI_DICT,
+    PAGE_UI_DICT,
+    WORKBENCH_UI_DICT,
+    GROWTH_UI_DICT,
+    IMAGE_TOOLKIT_DICT,
+    SELF_TEST_DICT,
+    { zh: ECOMMERCE_SUITE_ZH, en: ECOMMERCE_SUITE_EN },
+    { zh: NOTIFY_OVERNIGHT_ZH, en: NOTIFY_OVERNIGHT_EN },
   ] as Dict[]) {
     Object.assign(zh, d.zh)
     Object.assign(en, d.en)

@@ -15,6 +15,18 @@ def _h():
     from .. import api as _api
     return _api
 
+
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
 __all__ = [
     "get_mall_config",
     "set_mall_config",
@@ -335,6 +347,14 @@ async def test_16688_connection(body: Optional[Dict[str, Any]] = None) -> Dict[s
 
     client = _get_16688_client(override_cfg=body)
     res = client.test_connection()
+    if isinstance(res, dict) and not res.get("ok"):
+        _notify(
+            str(u.get("id") or "admin"), "error", "ecommerce",
+            "16688 商家网关连通性测试失败",
+            str(res.get("error") or res.get("message") or "无法连接 16688 开放平台网关")[:200],
+            payload={"res": res},
+            dedup_key="16688_conn_err",
+        )
     return res
 
 
@@ -346,7 +366,32 @@ async def get_16688_balance() -> Dict[str, Any]:
         raise HTTPException(status_code=403, detail="仅系统管理员有权查询商户余额")
 
     client = _get_16688_client()
-    return client.get_balance()
+    res = client.get_balance()
+    uid = str(u.get("id") or "admin")
+    if isinstance(res, dict):
+        if not res.get("ok"):
+            _notify(
+                uid, "error", "ecommerce",
+                "16688 商户余额查询失败",
+                str(res.get("error") or res.get("message") or "查询 16688 钱包余额失败")[:200],
+                dedup_key="16688_balance_err",
+            )
+        else:
+            data_obj = res.get("data") if isinstance(res.get("data"), dict) else res
+            raw_bal = data_obj.get("balance") if data_obj.get("balance") is not None else data_obj.get("available_balance")
+            try:
+                if raw_bal is not None and float(raw_bal) < 100.0:
+                    bal_val = float(raw_bal)
+                    _notify(
+                        uid, "warn", "ecommerce",
+                        "16688 商户钱包余额不足预警",
+                        f"当前可用余额 ¥{bal_val:.2f}，低于 ¥100.00 预警线，请及时充值以免自动发卡中断",
+                        payload={"balance": bal_val},
+                        dedup_key="16688_low_balance",
+                    )
+            except (TypeError, ValueError):
+                pass
+    return res
 
 
 @router.get("/api/merchant/16688/goods")
@@ -362,7 +407,15 @@ async def get_16688_goods(
         raise HTTPException(status_code=403, detail="仅系统管理员有权检索商家商品")
 
     client = _get_16688_client()
-    return client.get_goods_list(page_no=page_no, page_size=page_size, keywords=keywords, source=source)
+    res = client.get_goods_list(page_no=page_no, page_size=page_size, keywords=keywords, source=source)
+    if isinstance(res, dict) and res.get("ok") is False:
+        _notify(
+            str(u.get("id") or "admin"), "error", "ecommerce",
+            "16688 供货商品检索异常",
+            str(res.get("error") or res.get("message") or "拉取 16688 商品列表失败")[:200],
+            dedup_key="16688_goods_err",
+        )
+    return res
 
 
 @router.post("/api/merchant/16688/sync_to_mall")

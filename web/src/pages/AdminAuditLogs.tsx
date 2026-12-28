@@ -3,6 +3,7 @@ import { api, ApiError } from '../api'
 import { exportAuditCsv } from '../utils/download'
 import type { AuditLogItem, AuditStats, SaaSUser } from '../types'
 import { getLocaleTag, t, useLang } from '../i18n'
+import { localizeVipBadge } from '../lib/vipI18n'
 
 export default function AdminAuditLogs() {
   useLang()
@@ -207,7 +208,7 @@ export default function AdminAuditLogs() {
             <option value="">{t('acctOps.auditLog.allUsers')}</option>
             {users.map((u) => (
               <option key={u.id} value={u.id}>
-                {u.username} ({u.role === 'admin' ? t('acctOps.auditLog.roleAdmin') : u.vip_badge || t('acctOps.auditLog.roleMember')})
+                {u.username} ({u.role === 'admin' ? t('acctOps.auditLog.roleAdmin') : localizeVipBadge(u.vip_level, u.vip_badge, false)})
               </option>
             ))}
           </select>

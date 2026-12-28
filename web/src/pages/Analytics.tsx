@@ -584,7 +584,7 @@ export default function Analytics() {
                 rowKey={(g, i) => g.token ?? String(i)}
                 columns={[
                   { key: 'gift_name', label: t('ana.gifts.col.gift'), render: (g) => g.gift_name || <Mono>{g.token ?? '?'}</Mono> },
-                  { key: 'token', label: 'token', width: 150, render: (g) => <Mono>{g.token ?? '?'}</Mono> },
+                  { key: 'token', label: t('pageUi.giftId'), width: 150, render: (g) => <Mono>{g.token ?? '?'}</Mono> },
                   { key: 'count', label: t('ana.gifts.col.count'), width: 80, render: (g) => <span className="num">{fmtNum(g.count ?? 0)}</span> },
                   {
                     key: 'diamond_unit',
@@ -641,7 +641,7 @@ export default function Analytics() {
                 rows={d.items ?? []}
                 rowKey={(g, i) => g.aweme_id ?? String(i)}
                 columns={[
-                  { key: 'aweme_id', label: 'aweme_id', render: (g) => <Mono>{g.aweme_id ?? '?'}</Mono> },
+                  { key: 'aweme_id', label: t('pageUi.workId'), render: (g) => <Mono>{g.aweme_id ?? '?'}</Mono> },
                   { key: 'digg', label: t('ana.growth.col.digg'), width: 90, render: (g) => <span className="num">{fmtNum(g.digg ?? 0)}</span> },
                   { key: 'collect', label: t('ana.growth.col.collect'), width: 90, render: (g) => <span className="num">{fmtNum(g.collect ?? 0)}</span> },
                   { key: 'comment', label: t('ana.growth.col.comment'), width: 90, render: (g) => <span className="num">{fmtNum(g.comment ?? 0)}</span> },
@@ -680,7 +680,7 @@ function RankList(props: { title: string; rows: RankUser[]; showFrom: boolean })
         empty={<span className="muted">{t('ana.ranklist.none')}</span>}
         columns={[
           { key: 'nickname', label: t('ana.speakers.col.nickname'), render: (r) => r.nickname || <span className="muted">{t('ana.speakers.anon')}</span> },
-          { key: 'user_id', label: 'user_id', render: (r) => <Mono>{r.user_id ?? '?'}</Mono> },
+          { key: 'user_id', label: t('pageUi.userId'), render: (r) => <Mono>{r.user_id ?? '?'}</Mono> },
           ...(props.showFrom
             ? [
                 {

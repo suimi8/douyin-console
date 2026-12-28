@@ -19,6 +19,34 @@ router = APIRouter()
 logger = logging.getLogger("console.api")
 
 
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
+
+def _im_owner_id(account_id: Optional[str] = None) -> str:
+    try:
+        owner_id = str(_h()._tenant_scope()[0] or "")
+        if owner_id:
+            return owner_id
+    except Exception:
+        pass
+    if account_id:
+        try:
+            acct = _h().store().get(account_id)
+            return str(getattr(acct, "owner_id", "") or "")
+        except Exception:
+            pass
+    return ""
+
+
 async def _persist_im(write: Awaitable[int]) -> int:
     """不能确认完整提交时停止后续清理和事件派发，不泄漏数据库错误细节。"""
     try:
@@ -885,10 +913,21 @@ async def im_auto_reply_run(b: AutoReplyRunIn) -> Dict[str, Any]:
     ar = _auto_replier()
     decisions = await ar.run_recent(aid, limit=max(1, min(int(b.limit or 3), 20)))
     st = _h()._store()
+    sent_cnt = sum(1 for d in decisions if d.get("ok"))
     await st.log_event("im.auto_reply.run", {
         "account_id": aid, "limit": int(b.limit or 3),
         "handled": len(decisions),
-        "sent": sum(1 for d in decisions if d.get("ok"))})
+        "sent": sent_cnt})
+    if decisions:
+        _notify(
+            _im_owner_id(aid),
+            "success",
+            "engagement",
+            "私信自动回复执行完成",
+            "账号 %s 共处理 %d 条会话，成功发送 %d 条" % (aid, len(decisions), sent_cnt),
+            payload={"account_id": aid, "handled": len(decisions), "sent": sent_cnt,
+                     "mode": ar.cfg(aid)["mode"]},
+        )
     return {"account_id": aid, "decisions": decisions,
             "mode": ar.cfg(aid)["mode"], "engine": ar.cfg(aid)["engine"]}
 
@@ -1085,6 +1124,16 @@ async def im_send(body: Dict[str, Any]) -> Dict[str, Any]:
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except SendBlocked as e:
+        _notify(
+            _im_owner_id(audit_account["id"] or account_id),
+            "warn",
+            "engagement",
+            "私信发送被安全闸门拦截",
+            "拦截层：%s，原因：%s" % (getattr(e, "layer", "") or "gate", str(getattr(e, "reason", e))[:120]),
+            payload={"account_id": audit_account["id"] or str(account_id or ""),
+                     "layer": getattr(e, "layer", ""), "reason": str(getattr(e, "reason", e))[:200]},
+            dedup_key="im_blocked:%s:%s" % (audit_account["id"] or str(account_id or ""), getattr(e, "layer", "")),
+        )
         raise HTTPException(status_code=403, detail=e.to_dict())
     except SendError as e:
         raise HTTPException(status_code=502, detail={"error": str(e)})
@@ -1276,6 +1325,16 @@ async def im_send_to_uid(body: Dict[str, Any]) -> Dict[str, Any]:
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except SendBlocked as e:
+        _notify(
+            _im_owner_id(audit_account["id"] or account_id),
+            "warn",
+            "engagement",
+            "私信发送被安全闸门拦截",
+            "拦截层：%s，原因：%s" % (getattr(e, "layer", "") or "gate", str(getattr(e, "reason", e))[:120]),
+            payload={"account_id": audit_account["id"] or str(account_id or ""),
+                     "layer": getattr(e, "layer", ""), "reason": str(getattr(e, "reason", e))[:200]},
+            dedup_key="im_blocked:%s:%s" % (audit_account["id"] or str(account_id or ""), getattr(e, "layer", "")),
+        )
         raise HTTPException(status_code=403, detail=e.to_dict())
     except SendError as e:
         raise HTTPException(status_code=502, detail={"error": str(e)})
@@ -1587,6 +1646,16 @@ async def im_send_bulk(b: BulkSendIn) -> Dict[str, Any]:
     try:
         gate_st = gate.check(dry_run=dry_run, confirm=confirm)
     except SendBlocked as e:
+        _notify(
+            _im_owner_id(aid),
+            "warn",
+            "engagement",
+            "批量私信被安全闸门拦截",
+            "拦截层：%s，原因：%s" % (getattr(e, "layer", "") or "gate", str(getattr(e, "reason", e))[:120]),
+            payload={"account_id": aid, "batch_id": batch_id,
+                     "layer": getattr(e, "layer", ""), "reason": str(getattr(e, "reason", e))[:200]},
+            dedup_key="im_bulk_blocked:%s:%s" % (aid, getattr(e, "layer", "")),
+        )
         raise HTTPException(status_code=403, detail=e.to_dict())
 
     _audit("im.bulk.start", True,
@@ -1683,6 +1752,25 @@ async def im_send_bulk(b: BulkSendIn) -> Dict[str, Any]:
                {"batch_id": batch_id, "counts": counts,
                 "excluded": len(excluded)})
         await _flush_audit()
+
+    if (not dry_run) or counts["blocked"] > 0:
+        if counts["blocked"] > 0:
+            lvl, title = "warn", "批量私信触发安全闸门拦截"
+        elif counts["failed"] > 0:
+            lvl, title = "warn", "批量私信完成（含失败项）"
+        else:
+            lvl, title = "success", "批量私信发送完成"
+        _notify(
+            _im_owner_id(aid),
+            lvl,
+            "engagement",
+            title,
+            "账号 %s：目标 %d，已发 %d，拦截 %d，失败 %d，未建会话 %d" % (
+                aid, len(targets), counts["sent"], counts["blocked"],
+                counts["failed"], counts["unresolved"]),
+            payload={"account_id": aid, "batch_id": batch_id,
+                     "dry_run": dry_run, "counts": counts},
+        )
 
     return {
         "ok": counts["failed"] == 0 and counts["blocked"] == 0,

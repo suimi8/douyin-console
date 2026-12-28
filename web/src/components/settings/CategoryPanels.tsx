@@ -18,7 +18,7 @@ import {
 } from '../ui'
 import { HelpTip, riskOf } from '../SecuritySwitches'
 import type { SettingsPanelCategory, SettingsPanelField } from '../SecuritySwitches'
-import { ENUM_OPTIONS, fieldLabel, fieldTooltip, isStringList, kindOf, toText } from './shared'
+import { ENUM_OPTIONS, fieldLabel, fieldTooltip, isStringList, kindOf, settingOptionLabel, toText } from './shared'
 import type { SettingValue } from './shared'
 
 /** 值特别长的字符串字段跨整行, 避免输入框被压成一两个字宽。 */
@@ -38,7 +38,6 @@ export function SettingHelpTip(props: {
 }) {
   useLang()
   const f = props.field
-  const en = getLang() === 'en'
   const label = fieldLabel(f.path, f.key)
   const hint = props.hint || fieldTooltip(f.path) || (t('liveStd.k0061'))
   const enumVals = ENUM_OPTIONS[f.path]
@@ -46,10 +45,10 @@ export function SettingHelpTip(props: {
 
   const metaParts: string[] = [f.path, `type=${f.type ?? kindOf(f)}`]
   if (hasRange) {
-    metaParts.push(en ? `range: ${f.min} ~ ${f.max ?? '∞'}` : t('liveStd.k0059', { v0: f.min, v1: f.max ?? t('liveStd.k0060') }))
+    metaParts.push(t('liveStd.k0059', { v0: f.min, v1: f.max ?? t('liveStd.k0060') }))
   }
   if (enumVals?.length) {
-    metaParts.push(en ? `values: ${enumVals.join(' | ')}` : t('liveStd.k0058', { v0: enumVals.join(' | ') }))
+    metaParts.push(t('liveStd.k0058', { v0: enumVals.join(' | ') }))
   }
 
   return (
@@ -134,14 +133,11 @@ export function FieldEditor(props: {
 }) {
   useLang()
   const f = props.field
-  const en = getLang() === 'en'
   const kind = kindOf(f)
   const hint = fieldTooltip(f.path)
   const range =
     f.min !== null && f.min !== undefined
-      ? en
-        ? `Range ${f.min} ~ ${f.max ?? '?'}`
-        : t('liveStd.k0056', { v0: f.min, v1: f.max ?? '?' })
+      ? t('liveStd.k0056', { v0: f.min, v1: f.max ?? '?' })
       : undefined
 
   // 仅底层 4 道核心安全边界 (allow_write / allow_order / full_trust / kill_switch) 锁定到上方 SecuritySwitches;
@@ -165,7 +161,7 @@ export function FieldEditor(props: {
     <Select
       value={toText(props.value)}
       onChange={props.onChange}
-      options={(ENUM_OPTIONS[f.path] ?? [toText(props.value)]).map((v) => ({ value: v, label: v }))}
+      options={(ENUM_OPTIONS[f.path] ?? [toText(props.value)]).map((v) => ({ value: v, label: settingOptionLabel(f.path, v) }))}
     />
   ) : kind === 'int' || kind === 'float' ? (
     // 数值输入定宽: 否则在 form-grid 里会被拉成整列宽, 一行只放得下一个字段。

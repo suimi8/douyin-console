@@ -3,9 +3,31 @@
 .ui-input:focus-visible,
 .ui-modal .btn:focus-visible,
 .errbox .btn:focus-visible,
-.ui-tablewrap:focus-visible {
+.ui-tablewrap:focus-visible,
+.btn:focus-visible,
+.tab:focus-visible,
+.subnav button:focus-visible,
+.studio-tab:focus-visible,
+.topbar-btn:focus-visible,
+.topbar-menu-toggle:focus-visible,
+.topbar-viewmode-btn:focus-visible,
+.theme-seg button:focus-visible,
+.lang-switch:focus-visible,
+.account-switch-single:focus-visible,
+.account-switch-empty:focus-visible,
+.user-nav-pill-trigger:focus-visible,
+.side-workspace-tab:focus-visible,
+.wiz-shell button:focus-visible,
+.wiz-footer button:focus-visible {
   outline: 2px solid var(--accent, currentColor);
   outline-offset: 2px;
+}
+
+/* Keep navigation focus inside the scrollable sidebar's edges. */
+.side .nav:focus-visible,
+.nav-close:focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: -2px;
 }
 
 /* Existing toggle CSS hides the native checkbox with display:none. Keep it in
@@ -46,9 +68,22 @@
 @media (prefers-reduced-motion: reduce) {
   .ui-modal-mask,
   .ui-modal-mask .ui-modal,
+  .modal-mask,
+  .modal,
+  .nav-backdrop,
+  .toast-card,
+  .toast-progress,
+  .skeleton,
+  .skeleton-bar,
+  .badge-indicator.pulse,
+  .spin,
+  .wiz-panel-stage,
+  .outbound-call-status .outbound-status-dot,
+  .growth-continuous-dot,
   .ui-button .spin {
     animation: none;
   }
+  .whale-drawer,
   .ui-toggle .toggle-track,
   .ui-toggle .toggle-thumb {
     transition: none;

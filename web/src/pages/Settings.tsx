@@ -35,6 +35,7 @@ import {
 import { LlmSection } from '../components/settings/LlmSection'
 import { DOMAIN_META, DOMAIN_ROUTES } from '../components/settings/PageSettings'
 import { RuntimeSection } from '../components/settings/RuntimeSection'
+import SystemSelfTestCard from '../components/SystemSelfTestCard'
 import { TokenSection } from '../components/settings/TokenSection'
 import {
   FIELD_HINTS,
@@ -295,7 +296,7 @@ export default function Settings() {
     const label =
       catKey === 'guest'
         ? (t('liveStd.k0158'))
-        : (en ? `Open ${meta?.toolName ?? 'Tool Page'} →` : t('liveStd.k0157'))
+        : t('liveStd.k0157')
     return { route, label, toolName: meta?.toolName ?? route }
   }
 
@@ -335,7 +336,7 @@ export default function Settings() {
               <Link
                 to={jump.route}
                 className="set-nav-jump"
-                title={en ? `Jump to ${jump.toolName}` : t('liveStd.k0151', { v0: jump.toolName })}
+                title={t('liveStd.k0151', { v0: jump.toolName })}
                 aria-label={jump.toolName}
               >
                 ↗
@@ -389,7 +390,7 @@ export default function Settings() {
       }
       actions={
         <div className="hstack" style={{ gap: 8 }}>
-          <Badge tone="neutral">revision {panelQ.data?.revision ?? '—'}</Badge>
+          <Badge tone="neutral">{t('pageUi.revision')} {panelQ.data?.revision ?? '—'}</Badge>
           {changedPaths.length > 0 && (
             <Badge tone="warn">{t('set.pending', { n: changedPaths.length })}</Badge>
           )}
@@ -543,16 +544,12 @@ export default function Settings() {
                     className="set-search-input"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder={
-                      en
-                        ? `Search all ${totalFieldCount || 177} parameters (Chinese/English label or path, e.g. qps, dry_run, record)...`
-                        : t('liveStd.k0146', { v0: totalFieldCount || 177 })
-                    }
+                    placeholder={t('liveStd.k0146', { v0: totalFieldCount || 177 })}
                   />
                   {searchQuery && (
                     <>
                       <Badge tone={searchHitCount > 0 ? 'info' : 'warn'}>
-                        {en ? `${searchHitCount} hits` : t('liveStd.k0145', { v0: searchHitCount })}
+                        {t('liveStd.k0145', { v0: searchHitCount })}
                       </Badge>
                       <button
                         type="button"
@@ -570,11 +567,7 @@ export default function Settings() {
                 {searchQuery ? (
                   searchResults.length === 0 ? (
                     <div className="set-search-empty">
-                      <strong>
-                        {en
-                          ? `No parameters match "${search.trim()}"`
-                          : t('liveStd.k0144', { v0: search.trim() })}
-                      </strong>
+                      <strong>{t('liveStd.k0144', { v0: search.trim() })}</strong>
                       <span className="muted hint">
                         {t('liveStd.k0143')}
                       </span>
@@ -594,7 +587,7 @@ export default function Settings() {
                               <span className="hstack" style={{ gap: 8 }}>
                                 <span>{catLabel(cat)}</span>
                                 <Badge tone="info">
-                                  {en ? `${fields.length} matched` : t('liveStd.k0141', { v0: fields.length })}
+                                  {t('liveStd.k0141', { v0: fields.length })}
                                 </Badge>
                               </span>
                             }
@@ -765,7 +758,8 @@ export default function Settings() {
 
         {/* ==================== Tab 4: 运行监控（按需挂载） ==================== */}
         {section === 'runtime' && (
-          <div className="settings-runtime-scope">
+          <div className="settings-runtime-scope" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <SystemSelfTestCard />
             <RuntimeSection />
           </div>
         )}

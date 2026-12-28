@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { t, useLang } from '../i18n'
+import { workbenchStatusLabel } from '../i18n/workbenchUi'
 import { api, getConsoleToken } from '../api'
 import { useAuth } from '../AuthContext'
 import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
@@ -1055,7 +1056,7 @@ export default function DeepSeekProxyWorkbench(props: { embedded?: boolean }) {
                         </td>
                         <td><code>{c.secret_masked || `****${c.secret_tail || ''}`}</code></td>
                         <td>
-                          <Badge tone={c.state === 'active' ? 'ok' : 'warn'}>{c.state || 'active'}</Badge>
+                          <Badge tone={c.state === 'active' ? 'ok' : 'warn'}>{workbenchStatusLabel(c.state || 'active')}</Badge>
                         </td>
                         <td className="muted" style={{ fontSize: 12 }}>
                           {c.last_used_at ? ago(c.last_used_at) : t('aiProxy.s949')}
@@ -1100,7 +1101,7 @@ export default function DeepSeekProxyWorkbench(props: { embedded?: boolean }) {
                           <th>{t('aiProxy.s960')}</th>
                           <th>{t('aiProxy.s127')}</th>
                           <th>{t('aiProxy.s961')}</th>
-                          <th>Tokens</th>
+                          <th>{t('workbenchUi.label.tokens')}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1108,7 +1109,7 @@ export default function DeepSeekProxyWorkbench(props: { embedded?: boolean }) {
                           <tr key={m.id || m.model_name}>
                             <td><code>{m.model_name}</code></td>
                             <td>{m.display_name || '-'}</td>
-                            <td><Badge tone={m.enabled === false ? 'neutral' : 'ok'}>{m.state || (m.enabled === false ? t('aiProxy.s273') : t('aiProxy.s213'))}</Badge></td>
+                            <td><Badge tone={m.enabled === false ? 'neutral' : 'ok'}>{workbenchStatusLabel(m.state || (m.enabled === false ? 'disabled' : 'active'))}</Badge></td>
                             <td>{fmtNum(m.calls ?? 0)} / {fmtNum(m.ok ?? 0)} / {fmtNum(m.failed ?? 0)}</td>
                             <td>{fmtNum(m.tokens ?? 0)}</td>
                           </tr>

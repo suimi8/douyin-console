@@ -30,6 +30,18 @@ from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 from . import ffmpeg_utils
 from . import live as livemod
 
+
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _BAD_NAME = re.compile(r'[\\/:*?"<>|()\[\]%\r\n\t]+')
 _FFMPEG_ENV = "DY_FFMPEG"
@@ -75,13 +87,16 @@ def _room_pattern(anchor: str, room_id: str) -> str:
 _STREAM_URL_RE = re.compile(r"^(https?|rtmps?)://", re.IGNORECASE)
 
 
+from .live_stream_quality import (
+    collect_stream_candidates,
+    select_best_stream,
+    validate_live_stream_url,
+)
+
+
 def check_stream_url(url: str) -> str:
-    """校验拉流 URL 必须是 http/https/rtmp/rtmps, 否则抛 RuntimeError。"""
-    u = str(url or "").strip()
-    if not _STREAM_URL_RE.match(u):
-        raise RuntimeError(
-            "拉流地址协议不允许 (仅 http/https/rtmp/rtmps): %s" % u[:80])
-    return u
+    """校验拉流 URL 必须是安全的 http/https/rtmp/rtmps，防 SSRF/凭据注入/CRLF。"""
+    return validate_live_stream_url(url, enforce_cdn_whitelist=False)
 
 
 def find_ffmpeg() -> str:
@@ -646,9 +661,10 @@ class LiveRecorder:
         su = data.get("stream_url") or {}
         flv_map = su.get("flv_pull_url") or {}
         hls_map = su.get("hls_pull_url_map") or {}
+        candidates = collect_stream_candidates(su, enforce_cdn_whitelist=False)
         want = (quality or str(self._cfg("resolution", "FULL_HD1"))
                 or "FULL_HD1")
-        order = [want] + [x for x in ("FULL_HD1", "HD1", "SD1", "SD2")
+        order = [want] + [x for x in ("4K", "ORIGIN", "FULL_HD1", "HD1", "SD1", "SD2")
                          if x != want]
         flv = ""
         hls = ""
@@ -659,6 +675,34 @@ class LiveRecorder:
                 picked = res
             if not hls and hls_map.get(res):
                 hls = str(hls_map[res])
+        if not flv:
+            for c in candidates:
+                if c.kind == "flv":
+                    flv, picked = c.url, picked or c.quality
+                    break
+        if not hls:
+            for c in candidates:
+                if c.kind == "hls":
+                    hls = c.url
+                    if not picked:
+                        picked = c.quality
+                    break
+        quality_metrics = None
+        if candidates and bool(self._cfg("probe_quality", False)):
+            best_cand, best_meas = select_best_stream(candidates)
+            if best_cand is not None:
+                if best_cand.kind == "flv":
+                    flv = best_cand.url
+                else:
+                    hls = best_cand.url
+                picked = best_cand.quality
+                if best_meas is not None:
+                    quality_metrics = {
+                        "width": best_meas.width,
+                        "height": best_meas.height,
+                        "fps": best_meas.fps,
+                        "kbps": round(best_meas.kbps, 1),
+                    }
         owner = data.get("owner") or {}
         out = {
             "ok": bool(flv or hls),
@@ -671,11 +715,24 @@ class LiveRecorder:
             "quality": picked or want,
             "flv": flv,
             "hls": hls,
+            "candidates_count": len(candidates),
+            "quality_metrics": quality_metrics,
         }
         if not out["ok"]:
             out["error"] = "room_info 未返回拉流地址 (status=%s)" % status
         self._stream_cache[key] = (now, out)
         return out
+
+    def _owner_for_account(self, account_id: Optional[str]) -> str:
+        if not account_id:
+            return ""
+        try:
+            mapped = self._account_dir_map().get(str(account_id))
+            if mapped and mapped[1]:
+                return str(mapped[1])
+        except Exception:                                # noqa: BLE001
+            pass
+        return ""
 
     # ------------------------------------------------------------- 启动/停止
     async def start_rooms(self, room_ids: List[str],
@@ -824,6 +881,16 @@ class LiveRecorder:
                          "source": source, "quality": info.get("quality"),
                          "anchor": anchor, "out_dir": str(out_dir),
                          "pid": session.pid})
+        _notify(
+            self._owner_for_account(aid),
+            "info",
+            "live",
+            "直播录制已开始 · %s" % anchor,
+            "房间 %s（画质 %s）已启动录制" % (room_id, info.get("quality") or "-"),
+            payload={"room_id": room_id, "account_id": aid, "anchor": anchor,
+                     "quality": info.get("quality"), "source": source},
+            dedup_key="live_rec_start:%s:%s" % (aid, room_id),
+        )
         return {"ok": True, "room_id": room_id, "key": key,
                 "status": "recording", "pid": session.pid,
                 "out_dir": str(out_dir), "quality": info.get("quality")}
@@ -856,6 +923,28 @@ class LiveRecorder:
                                  "account_id": session.account_id,
                                  "reason": reason,
                                  "source": session.source})
+                if reason == "disk_low":
+                    _notify(
+                        self._owner_for_account(session.account_id),
+                        "error",
+                        "live",
+                        "磁盘不足，直播录制已停止 · %s" % session.anchor_name,
+                        "房间 %s 因磁盘空间低于阈值已自动停录" % session.room_id,
+                        payload={"room_id": session.room_id, "account_id": session.account_id,
+                                 "anchor": session.anchor_name, "reason": reason},
+                        dedup_key="live_rec_disk_low:%s:%s" % (session.account_id, session.room_id),
+                    )
+                elif reason != "shutdown":
+                    _notify(
+                        self._owner_for_account(session.account_id),
+                        "success",
+                        "live",
+                        "直播录制已完成 · %s" % session.anchor_name,
+                        "房间 %s 录制已结束（原因：%s）" % (session.room_id, reason),
+                        payload={"room_id": session.room_id, "account_id": session.account_id,
+                                 "anchor": session.anchor_name, "reason": reason,
+                                 "source": session.source},
+                    )
             return {"ok": True, "stopped": len(targets),
                     "running": self._running_count()}
 
@@ -986,6 +1075,27 @@ class LiveRecorder:
                     account_id=session.account_id,
                     context={"anchor": session.anchor_name,
                              "error": session.error[:200]})
+                _notify(
+                    self._owner_for_account(session.account_id),
+                    "error",
+                    "live",
+                    "直播录制异常中断 · %s" % session.anchor_name,
+                    "房间 %s 录制断流或退出 (code=%s): %s" % (session.room_id, code, session.error[:120]),
+                    payload={"room_id": session.room_id, "account_id": session.account_id,
+                             "anchor": session.anchor_name, "code": code,
+                             "error": session.error[:200]},
+                    dedup_key="live_rec_err:%s:%s" % (session.account_id, session.room_id),
+                )
+            else:
+                _notify(
+                    self._owner_for_account(session.account_id),
+                    "success",
+                    "live",
+                    "直播录制已完成 · %s" % session.anchor_name,
+                    "房间 %s 录制流已正常结束" % session.room_id,
+                    payload={"room_id": session.room_id, "account_id": session.account_id,
+                             "anchor": session.anchor_name, "code": code},
+                )
             # 异常退出不重启：只告警并移出会话表（REQ-3.5a）。
             self.sessions.pop(key, None)
             try:
@@ -1009,7 +1119,10 @@ class LiveRecorder:
                 if session.source not in ("auto", "library"):
                     continue
                 info = monitored.get(session.room_id)
-                if info is None or info.get("offline"):
+                # info is None 只表示「采集器未在监控该房间」，不代表已下播；
+                # 仅当采集器明确判定 offline（连续多轮 room_info 均非直播中）
+                # 才按「下播」停止，避免无人值守录制被 10s tick 误杀后反复拉起。
+                if info is not None and info.get("offline"):
                     to_stop.append(session.room_id)
             if to_stop:
                 await self.stop_rooms(to_stop, reason="offline")
@@ -1328,9 +1441,15 @@ class LiveRecorder:
         try:
             if not session.out_dir.is_dir():
                 return 0
-            for path in session.out_dir.glob("*.mp4"):
-                if prefix and not path.name.startswith(prefix):
-                    continue
+            cand_paths = [
+                p for p in session.out_dir.glob("*.mp4")
+                if not prefix or p.name.startswith(prefix)
+            ]
+            # 会话仍在录制时，按 mtime 排除最新 1 个正在写入的分片，避免未封尾 mp4 被提前投递给 Autopilot 导致永久跳过
+            if session.running() and cand_paths:
+                cand_paths.sort(key=lambda p: p.stat().st_mtime if p.is_file() else 0.0)
+                cand_paths = cand_paths[:-1]
+            for path in cand_paths:
                 if self._index_segment_file(
                     path,
                     owner_id=owner_id,

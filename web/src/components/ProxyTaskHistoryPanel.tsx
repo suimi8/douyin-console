@@ -25,6 +25,7 @@ import {
   fmtTime,
 } from './ui'
 import { t, useLang } from '../i18n'
+import { workbenchStageLabel, workbenchStatusLabel } from '../i18n/workbenchUi'
 
 export type ProxyProviderKey = 'all' | 'unified' | 'claude' | 'mistral' | 'deepseek' | 'muse'
 
@@ -74,8 +75,8 @@ function providerMeta(prov: string): { label: string; icon: string } {
 
 function typeLabel(taskType: string): string {
   if (taskType === 'chat') return t('maitian.proxy.type.chat')
-  if (taskType === 'responses') return 'Responses'
-  if (taskType === 'messages') return 'Messages'
+  if (taskType === 'responses') return t('workbenchUi.task.responses')
+  if (taskType === 'messages') return t('workbenchUi.task.messages')
   if (taskType === 'image') return t('maitian.proxy.type.image')
   if (taskType === 'video') return t('maitian.proxy.type.video')
   if (taskType === 'search') return t('maitian.proxy.type.search')
@@ -88,7 +89,9 @@ function typeLabel(taskType: string): string {
 function statusBadge(st: string) {
   if (st === 'completed') return <Badge tone="ok">{t('maitian.proxy.status.completed')}</Badge>
   if (st === 'failed') return <Badge tone="bad">{t('maitian.proxy.status.failed')}</Badge>
-  return <Badge tone="info">{t('maitian.proxy.status.running')}</Badge>
+  const status = st.trim().toLowerCase()
+  const tone = ['cancelled', 'canceled', 'interrupted', 'expired', 'stopped'].includes(status) ? 'warn' : 'info'
+  return <Badge tone={tone}>{workbenchStatusLabel(st)}</Badge>
 }
 
 function stepTone(st: string): 'ok' | 'bad' | 'info' | 'neutral' {
@@ -313,8 +316,8 @@ export default function ProxyTaskHistoryPanel(props: {
                   { value: 'video', label: t('maitian.proxy.type.video') },
                   { value: 'muse_oneclick_image', label: t('maitian.proxy.type.muse_oneclick_image') },
                   { value: 'muse_oneclick_video', label: t('maitian.proxy.type.muse_oneclick_video') },
-                  { value: 'responses', label: 'Responses' },
-                  { value: 'messages', label: 'Messages' },
+                  { value: 'responses', label: t('workbenchUi.task.responses') },
+                  { value: 'messages', label: t('workbenchUi.task.messages') },
                   { value: 'search', label: t('maitian.proxy.type.search') },
                   { value: 'fetch', label: t('maitian.proxy.type.fetch') },
                 ]}
@@ -393,7 +396,7 @@ export default function ProxyTaskHistoryPanel(props: {
 
                     {it.last_step?.message && (
                       <div className="muted" style={{ fontSize: 12, wordBreak: 'break-word' }}>
-                        {t('maitian.proxy.latest_stage', { stage: it.last_step.stage, msg: it.last_step.message })}
+                        {t('maitian.proxy.latest_stage', { stage: workbenchStageLabel(it.last_step.stage), msg: it.last_step.message })}
                       </div>
                     )}
 
@@ -534,7 +537,7 @@ export default function ProxyTaskHistoryPanel(props: {
                     >
                       <div className="hstack" style={{ gap: 6, flexWrap: 'wrap', fontSize: 12 }}>
                         <Badge tone={stepTone(st.status)}>
-                          #{idx + 1} {st.stage}
+                          #{idx + 1} {workbenchStageLabel(st.stage)}
                         </Badge>
                         {typeof st.elapsed_ms === 'number' && (
                           <span className="muted">+{fmtMs(st.elapsed_ms)}</span>

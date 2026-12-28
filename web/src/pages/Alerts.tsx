@@ -104,6 +104,19 @@ const CMP: Record<string, string> = {
   lt: '<',
   pct_change: 'alert.rule.cmp_pct',
 }
+const SEV_LABEL: Record<string, string> = {
+  critical: 'pageUi.alert.severity.critical',
+  bad: 'pageUi.alert.severity.bad',
+  error: 'pageUi.alert.severity.error',
+  warn: 'pageUi.alert.severity.warn',
+  info: 'pageUi.alert.severity.info',
+  ok: 'pageUi.alert.severity.ok',
+}
+
+function sevLabel(s: unknown): string {
+  const value = String(s ?? 'info')
+  return SEV_LABEL[value] ? t(SEV_LABEL[value]) : value
+}
 
 function sevTone(s: unknown): Tone {
   return SEV_TONE[String(s ?? '').toLowerCase()] ?? 'neutral'
@@ -242,7 +255,7 @@ export default function Alerts() {
     >
       <Stack>
       <StatRow min={150}>
-        <Tile label={t('alert.k.sent')} v={fmtNum(statusQ.data?.sent ?? 0)} hint="sent" />
+        <Tile label={t('alert.k.sent')} v={fmtNum(statusQ.data?.sent ?? 0)} hint={t('alert.k.sent_hint')} />
         <Tile label={t('alert.k.suppressed')} v={fmtNum(statusQ.data?.suppressed ?? 0)} hint={t('alert.k.suppressed_hint')} />
         <Tile label={t('alert.k.errors')} v={fmtNum(statusQ.data?.errors ?? 0)} hint={t('alert.k.errors_hint')} />
         <Tile
@@ -480,7 +493,7 @@ export default function Alerts() {
                 label: t('alert.rule.col.severity'),
                 width: 84,
                 shrink: true,
-                render: (r) => <Badge tone={sevTone(r.severity)}>{r.severity}</Badge>,
+                render: (r) => <Badge tone={sevTone(r.severity)}>{sevLabel(r.severity)}</Badge>,
               },
               {
                 key: 'metric',
@@ -556,7 +569,7 @@ export default function Alerts() {
                   label: t('alert.rule.col.severity'),
                   width: 78,
                   shrink: true,
-                  render: (r) => <Badge tone={sevTone(r.severity)}>{String(r.severity ?? 'info')}</Badge>,
+                  render: (r) => <Badge tone={sevTone(r.severity)}>{sevLabel(r.severity)}</Badge>,
                 },
                 {
                   key: 'label',

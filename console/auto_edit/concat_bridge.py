@@ -474,24 +474,24 @@ def _build_caption_look(style_name: str, *, is_landscape: bool, platform: str) -
         color, stroke = "#ff4d4f", "#ffffff"
     else:
         color, stroke = "#ffe033", "#000000"
-    font_size = 0.050 if is_landscape else 0.042
-    offset_y = 0.40 if is_landscape else (0.33 if platform == "douyin" else 0.36)
+    font_size = 0.044 if is_landscape else 0.042
+    # 横屏上移至 0.34 避开游戏技能栏；竖屏保留抖音底部安全区。纯透背景+加粗描边，彻底去除全屏丑陋灰底大长条
+    offset_y = 0.34 if is_landscape else (0.31 if platform == "douyin" else 0.34)
     return {
         "offsetY": offset_y,
         "style": {
             "content": "",
             "fontFamily": "Microsoft YaHei",
             "fontSize": font_size,
-            "fontWeight": 800.0,
+            "fontWeight": 900.0,
             "color": color,
             "opacity": 1.0,
             "align": "center",
             "lineHeight": 1.22,
-            "maxWidth": 0.86,
+            "maxWidth": 0.78 if is_landscape else 0.86,
             "strokeColor": stroke,
-            "strokeWidth": 0.005,
+            "strokeWidth": 0.0056,
             "shadow": True,
-            "background": "",
         },
     }
 
@@ -509,24 +509,20 @@ def _resolve_audio_ref(cfg: Any) -> Optional[Path]:
 
 
 def _build_banner_text_style(title: str, subtitle: str, *, is_landscape: bool) -> Dict[str, Any]:
-    content = f"{title}\n{subtitle}" if subtitle else title
+    content = title
     return {
         "content": content,
         "fontFamily": "Microsoft YaHei",
-        "fontSize": 0.032 if is_landscape else 0.030,
-        "fontWeight": 800.0,
-        "color": "#ffd659",
+        "fontSize": 0.028 if is_landscape else 0.028,
+        "fontWeight": 900.0,
+        "color": "#ffe033",
         "opacity": 1.0,
         "align": "center",
-        "lineHeight": 1.28,
-        "maxWidth": 0.78,
+        "lineHeight": 1.22,
+        "maxWidth": 0.56 if is_landscape else 0.74,
         "strokeColor": "#000000",
-        "strokeWidth": 0.0028,
+        "strokeWidth": 0.0044,
         "shadow": True,
-        "background": "#0f172acc",
-        "backgroundPaddingX": 0.018,
-        "backgroundPaddingY": 0.008,
-        "backgroundRadius": 0.010,
     }
 
 
@@ -534,20 +530,16 @@ def _build_callout_text_style(text: str, *, is_landscape: bool, is_hook: bool = 
     return {
         "content": text,
         "fontFamily": "Microsoft YaHei",
-        "fontSize": (0.042 if is_hook else 0.036) if is_landscape else (0.038 if is_hook else 0.032),
+        "fontSize": (0.044 if is_hook else 0.038) if is_landscape else (0.042 if is_hook else 0.036),
         "fontWeight": 900.0,
-        "color": "#ffffff",
+        "color": "#ff4d4f" if is_hook else "#ffe033",
         "opacity": 1.0,
         "align": "center",
-        "lineHeight": 1.18,
-        "maxWidth": 0.72,
+        "lineHeight": 1.16,
+        "maxWidth": 0.40 if is_landscape else 0.62,
         "strokeColor": "#000000",
-        "strokeWidth": 0.0032,
+        "strokeWidth": 0.0060,
         "shadow": True,
-        "background": "#dc2626dd" if is_hook else "#f59e0bdd",
-        "backgroundPaddingX": 0.022,
-        "backgroundPaddingY": 0.009,
-        "backgroundRadius": 0.014,
     }
 
 
@@ -722,9 +714,10 @@ def render_edl_with_concat(
                     cmds.append({"op": "trimClip", "clipId": cid, "edge": "end", "delta": -tail_cut})
 
                 clip_reframe = str(clip.get("reframe_mode") or resolved_reframe).strip().lower()
-                framing = "fill" if clip_reframe == "crop_fill" else "fit"
+                framing = "fit" if is_landscape else ("fill" if clip_reframe == "crop_fill" else "fit")
                 cmds.append({"op": "frameClip", "clipId": cid, "framing": framing})
-                zoom = max(1.0, min(1.6, _safe_float(clip.get("zoom", 1.0), 1.0)))
+                # 横屏界面强制保持 1.0 完整画面，杜绝任何放大裁切顶部贴片/技能栏/小地图/主播人脸
+                zoom = 1.0 if is_landscape else max(1.0, min(1.12, _safe_float(clip.get("zoom", 1.0), 1.0)))
                 if zoom > 1.01:
                     cmds.append({"op": "setClipTransform", "clipId": cid, "scale": zoom})
 
@@ -767,9 +760,9 @@ def render_edl_with_concat(
 
             total_dur = max(0.1, cursor_t)
 
-            # 字幕轨（自动按 maxWidth=0.86 安全折行，杜绝超边）
+            # 字幕轨（按时间排序并严格截断重叠区间，杜绝同屏双字幕叠加）
             raw_subs = edl.get("subtitles") or []
-            sub_cues: List[Dict[str, Any]] = []
+            parsed_subs: List[Tuple[float, float, str]] = []
             for s in raw_subs:
                 if not isinstance(s, dict) or s.get("deleted") or s.get("enabled") is False:
                     continue
@@ -778,7 +771,15 @@ def render_edl_with_concat(
                     continue
                 st_s = max(0.0, _safe_float(s.get("start"), 0.0))
                 en_s = max(st_s + 0.15, _safe_float(s.get("end"), st_s + 1.2))
-                sub_cues.append({"start": round(st_s, 3), "duration": round(en_s - st_s, 3), "text": txt})
+                parsed_subs.append((st_s, en_s, txt))
+            parsed_subs.sort(key=lambda x: x[0])
+            sub_cues: List[Dict[str, Any]] = []
+            for idx_s, (st_s, en_s, txt) in enumerate(parsed_subs):
+                if idx_s + 1 < len(parsed_subs):
+                    nxt_st = parsed_subs[idx_s + 1][0]
+                    if en_s > nxt_st - 0.03:
+                        en_s = max(st_s + 0.12, nxt_st - 0.03)
+                sub_cues.append({"start": round(st_s, 3), "duration": round(max(0.12, en_s - st_s), 3), "text": txt})
             if sub_cues:
                 look = _build_caption_look(
                     str(edl.get("subtitle_style") or edl.get("style") or "viral_yellow"),
@@ -790,13 +791,15 @@ def render_edl_with_concat(
                     "command": {"op": "placeCaptions", "look": look, "cues": sub_cues},
                 }, timeout=30.0)
 
-            # 顶部爆款标题横幅（三段式全片常驻；全屏画面自动做前 4.2s 开场标题卡，不遮挡后续画面）
+            # 顶部爆款标题横幅（仅三段式竖屏常驻；全屏横屏游戏/直播画面自带顶部贴片，默认不叠加防止压字）
             banner_cfg = edl.get("banner") if isinstance(edl.get("banner"), dict) else {}
-            if bool(banner_cfg.get("enabled")):
+            banner_end_t = 0.0
+            if bool(banner_cfg.get("enabled")) and (resolved_reframe == "three_stage" or not is_landscape):
                 b_title = str(banner_cfg.get("title") or edl.get("title") or "").strip()
                 b_sub = str(banner_cfg.get("subtitle") or "").strip()
                 if b_title:
-                    b_dur = total_dur if resolved_reframe == "three_stage" else min(total_dur, 4.2)
+                    b_dur = total_dur if resolved_reframe == "three_stage" else min(total_dur, 2.6)
+                    banner_end_t = b_dur
                     cli.call("edit.apply", {
                         "path": proj_path,
                         "command": {
@@ -804,13 +807,16 @@ def render_edl_with_concat(
                             "start": 0.0,
                             "duration": max(0.5, b_dur),
                             "above": True,
-                            "offsetY": -0.40 if not is_landscape else -0.31,
+                            "offsetY": -0.42 if not is_landscape else -0.42,
                             "style": _build_banner_text_style(b_title, b_sub, is_landscape=is_landscape),
                         },
                     }, timeout=30.0)
 
-            # 导演分段动态花字（🔥 高能预警 / ⚡ 高潮爆发 / 💡 核心干货）
-            for c_st, c_dur, c_txt, c_hook in callout_events[:10]:
+            # 导演分段动态花字（严格与顶部横幅时间错峰，杜绝同屏文字重叠）
+            last_callout_end = banner_end_t + 0.35 if (banner_end_t > 0.0 and resolved_reframe != "three_stage") else 0.0
+            for c_st, c_dur, c_txt, c_hook in callout_events[:8]:
+                if c_st < last_callout_end:
+                    continue
                 try:
                     cli.call("edit.apply", {
                         "path": proj_path,
@@ -819,10 +825,12 @@ def render_edl_with_concat(
                             "start": c_st,
                             "duration": c_dur,
                             "above": True,
-                            "offsetY": -0.24 if not is_landscape else -0.28,
+                            "offsetX": -0.33 if is_landscape else 0.0,
+                            "offsetY": -0.22 if not is_landscape else -0.30,
                             "style": _build_callout_text_style(c_txt, is_landscape=is_landscape, is_hook=c_hook),
                         },
                     }, timeout=20.0)
+                    last_callout_end = c_st + c_dur + 0.5
                 except Exception:
                     pass
 

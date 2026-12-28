@@ -1887,7 +1887,7 @@ export default function LiveCartRanker(props: { initialRoomId?: string }) {
           right: 0,
           bottom: 0,
           background: 'rgba(0, 0, 0, 0.65)',
-          zIndex: 9999,
+          zIndex: 'var(--z-modal)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',

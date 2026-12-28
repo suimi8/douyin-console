@@ -3,6 +3,14 @@ import { api } from '../api'
 import { usePermissions } from '../hooks/usePermissions'
 import { safeExternalUrl, safeHashRoute } from '../lib/safeUrl'
 import { t, useLang } from '../i18n'
+import { PROMOTE_TEXT_KEY, normalizePromoteKey } from '../i18n/accountOps'
+
+/** Display-level mapping for known backend ad copy; unknown text passes through unchanged. */
+function mapPromoteText(raw?: string | null): string | undefined {
+  if (!raw) return undefined
+  const key = PROMOTE_TEXT_KEY[normalizePromoteKey(raw)]
+  return key ? t(key) : raw
+}
 
 export interface AdSlot {
   slot_id: string
@@ -171,7 +179,7 @@ export default function AdBanner({
               textTransform: 'uppercase',
             }}
           >
-            {slot.badge || t('acctOps.adBanner.defaultBadge')}
+            {mapPromoteText(slot.badge) || t('acctOps.adBanner.defaultBadge')}
           </span>
           <span style={{ fontSize: 11, opacity: 0.7 }}>{t('acctOps.adBanner.officialPick')}</span>
         </div>
@@ -186,7 +194,7 @@ export default function AdBanner({
             textShadow: '0 1px 2px rgba(0,0,0,0.4)',
           }}
         >
-          {slot.title}
+          {mapPromoteText(slot.title)}
         </h3>
 
         {slot.subtitle && (
@@ -199,7 +207,7 @@ export default function AdBanner({
               maxWidth: 720,
             }}
           >
-            {slot.subtitle}
+            {mapPromoteText(slot.subtitle)}
           </p>
         )}
       </div>
@@ -227,7 +235,7 @@ export default function AdBanner({
             onMouseEnter={(e) => (e.currentTarget.style.transform = 'translateY(-1px)')}
             onMouseLeave={(e) => (e.currentTarget.style.transform = 'translateY(0)')}
           >
-            {slot.button_text || t('acctOps.adBanner.defaultCta')}
+            {mapPromoteText(slot.button_text) || t('acctOps.adBanner.defaultCta')}
           </button>
         )}
 

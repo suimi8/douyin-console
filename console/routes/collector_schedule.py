@@ -12,6 +12,18 @@ from pydantic import BaseModel
 router = APIRouter()
 
 
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
+
 def _h():
     """Run-time host module lookup so monkeypatch on console.api stays effective."""
     from .. import api as _api
@@ -278,11 +290,36 @@ async def schedule_set(b: ScheduleIn,
 async def schedule_run_now(account_id: Optional[str] = None) -> Dict[str, Any]:
     a = _h()._account_or_409(account_id)
     cfg = _schedule_cfg(a.account_id)
-    res = await _follow_feed_once(cfg["follow_limit"], a.account_id)
+    owner_id = str(getattr(a, "owner_id", "") or "")
+    try:
+        res = await _follow_feed_once(cfg["follow_limit"], a.account_id)
+    except Exception as exc:                              # noqa: BLE001
+        _notify(
+            owner_id,
+            "error",
+            "parse_collect",
+            "定时采集立即执行失败",
+            "账号 %s 执行异常：%s: %s" % (a.account_id, type(exc).__name__, str(exc)[:120]),
+            payload={"account_id": a.account_id, "error": str(exc)[:200]},
+            dedup_key="sched_run_err:%s" % a.account_id,
+        )
+        raise
     rt = _sched_runtime(a.account_id)
     rt["last_run"] = time.time()
     rt["last_result"] = {"ts": time.time(), **res}
     rt["last_error"] = None
+    errs = res.get("errors") or []
+    _notify(
+        owner_id,
+        "warn" if errs else "success",
+        "parse_collect",
+        "定时采集执行完成（含异常）" if errs else "定时采集执行完成",
+        "账号 %s 候选 %d 个，成功挂载 %d 个，异常 %d 个" % (
+            a.account_id, int(res.get("candidates") or 0),
+            int(res.get("added") or 0), len(errs)),
+        payload={"account_id": a.account_id, "candidates": res.get("candidates"),
+                 "added": res.get("added"), "errors_count": len(errs)},
+    )
     return {"ok": True, **res}
 
 
@@ -362,7 +399,29 @@ async def _schedule_loop() -> None:
                 rt["last_error"] = None
                 await _h()._store().log_event("schedule.follow", res,
                                          source="schedule")
+                errs = res.get("errors") or []
+                _notify(
+                    str(getattr(acct, "owner_id", "") or ""),
+                    "warn" if errs else "success",
+                    "parse_collect",
+                    "定时采集任务完成（含异常）" if errs else "定时采集任务完成",
+                    "账号 %s 候选 %d 个，成功挂载 %d 个，异常 %d 个" % (
+                        acct.account_id, int(res.get("candidates") or 0),
+                        int(res.get("added") or 0), len(errs)),
+                    payload={"account_id": acct.account_id, "candidates": res.get("candidates"),
+                             "added": res.get("added"), "errors_count": len(errs)},
+                    dedup_key="sched_loop_ok:%s:%d" % (acct.account_id, int(time.time() // 60)),
+                )
             except Exception as e:                          # noqa: BLE001
                 _sched_runtime(acct.account_id)["last_error"] = \
                     "%s: %s" % (type(e).__name__, e)
+                _notify(
+                    str(getattr(acct, "owner_id", "") or ""),
+                    "error",
+                    "parse_collect",
+                    "定时采集任务执行失败",
+                    "账号 %s 定时采集异常：%s: %s" % (acct.account_id, type(e).__name__, str(e)[:120]),
+                    payload={"account_id": acct.account_id, "error": str(e)[:200]},
+                    dedup_key="sched_loop_err:%s" % acct.account_id,
+                )
 

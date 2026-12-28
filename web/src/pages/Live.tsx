@@ -3524,7 +3524,7 @@ function PeerPanel(props: {
         },
       )
       if (r?.ok) setSentOk(t('live.peer.sent_ok'))
-      else setErr(r?.detail || r?.error || `HTTP-gated (${String(r?.status ?? '?')})`)
+      else setErr(r?.detail || r?.error || t('live.eng.httpGated', { v: String(r?.status ?? '?') }))
     } catch (e) {
       setErr(String((e as Error).message || e))
     } finally {

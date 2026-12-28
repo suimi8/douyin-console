@@ -78,7 +78,7 @@ type ReportMode = 'preset' | 'custom'
 
 export default function AIReports() {
   // 订阅语言切换：让 t() 的文案随中/EN 切换重渲染
-  const lang = useLang()
+  const [lang] = useLang()
   const { activeAccountId: accountId } = useAccount()
   const [step, setStep] = useState<ReportStepId>('mode')
   const [reportMode, setReportMode] = useState<ReportMode>('preset')
@@ -170,10 +170,10 @@ export default function AIReports() {
     [allRows, formatFilter],
   )
 
-  const llm = useMemo(() => llmSummary(llmQ.data, llmQ.error), [llmQ.data, llmQ.error])
+  const llm = useMemo(() => llmSummary(llmQ.data, llmQ.error), [llmQ.data, llmQ.error, lang])
   const taskItems = useMemo(
     () => normalizeTasks(tasksQ.data?.tasks, llm),
-    [tasksQ.data, llm],
+    [tasksQ.data, llm, lang],
   )
   const formats = useMemo(() => normalizeFormats(tasksQ.data?.output_formats), [tasksQ.data])
   const scheduler = tasksQ.data?.scheduler ?? statsQ.data?.scheduler ?? null

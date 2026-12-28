@@ -101,6 +101,8 @@ class DouyinAICopyRequest(BaseModel):
     style: str = "爆款短视频钩子"
     extra: str = ""
     model: str = ""
+    media_asset_ids: List[str] = Field(default_factory=list)
+    media_context: str = ""
 
 
 class DouyinTitleVariantsRequest(BaseModel):
@@ -213,6 +215,58 @@ async def douyin_publish_status(
     }
 
 
+def _build_media_context(owner_id: str, media_asset_ids: List[str], extra_ctx: str = "") -> str:
+    """按当前租户严格读取关联媒体素材元数据并拼装为 LLM 上下文（只读，忽略缺失/越权素材）。"""
+    blocks: List[str] = []
+    raw_ctx = (extra_ctx or "").strip()
+    if raw_ctx:
+        blocks.append(raw_ctx)
+
+    st = store_mod.get_store()
+    seen = set()
+    for raw_id in (media_asset_ids or [])[:8]:
+        aid = str(raw_id or "").strip()
+        if not aid or aid in seen:
+            continue
+        seen.add(aid)
+        try:
+            meta_row = st.media_asset_get(owner_id, aid)
+        except Exception:
+            meta_row = None
+        if not isinstance(meta_row, dict):
+            continue
+
+        lines: List[str] = []
+        kind = str(meta_row.get("kind") or "").strip()
+        title = str(meta_row.get("title") or "").strip()
+        if title:
+            lines.append(f"素材标题（{kind or 'media'}）：{title}")
+        tags = meta_row.get("tags") or []
+        if isinstance(tags, list) and tags:
+            tag_str = "、".join(str(t).strip() for t in tags if str(t).strip())
+            if tag_str:
+                lines.append(f"素材标签：{tag_str}")
+        prompt_txt = str(meta_row.get("prompt") or "").strip()
+        if prompt_txt:
+            lines.append(f"素材提示词：{prompt_txt[:300]}")
+
+        sub_meta = meta_row.get("meta") if isinstance(meta_row.get("meta"), dict) else {}
+        evening_summary = str(sub_meta.get("evening_summary") or "").strip()
+        if evening_summary:
+            lines.append(f"整晚复盘摘要：{evening_summary[:600]}")
+        summary = str(sub_meta.get("summary") or "").strip()
+        if summary and summary != evening_summary:
+            lines.append(f"内容摘要：{summary[:600]}")
+        transcript = str(sub_meta.get("transcript") or "").strip()
+        if transcript:
+            lines.append(f"字幕/口播摘录：{transcript[:900]}")
+
+        if lines:
+            blocks.append("\n".join(lines))
+
+    return "\n\n".join(blocks)[:3000]
+
+
 @router.post("/ai_copy")
 async def douyin_publish_ai_copy(
     body: DouyinAICopyRequest, request: Request
@@ -220,6 +274,7 @@ async def douyin_publish_ai_copy(
     """AI 一键生成抖音视频/图文/日常标题、正文文案、话题标签与违禁词体检。"""
     owner_id, is_admin, actor_user = _require_actor(request)
     _check_user_quota(actor_user, is_admin, cost=1)
+    media_ctx = _build_media_context(owner_id, body.media_asset_ids, body.media_context)
     try:
         return await dy_pub.generate_douyin_copy(
             owner_id,
@@ -228,6 +283,7 @@ async def douyin_publish_ai_copy(
             style=body.style,
             extra=body.extra,
             model=body.model,
+            media_context=media_ctx,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -279,7 +335,11 @@ def douyin_publish_compliance(
     """抖音文案广告法极限词 / 导流限流词本地合规体检。"""
     _require_actor(request)
     return xhs_studio.check_xhs_compliance(
-        body.title, body.content, tags=body.tags
+        body.title,
+        body.content,
+        tags=body.tags,
+        max_title_len=30,
+        platform_name="抖音",
     )
 
 
@@ -385,7 +445,7 @@ async def douyin_publish_submit(
     try:
         _check_user_quota(actor_user, is_admin, cost=1)
         try:
-            res = await dy_pub.publish_to_douyin_creator(
+            res = await dy_pub.publish_to_douyin_creator_interactive(
                 cookies=dict(getattr(acct, "cookies", None) or {}),
                 publish_type=ptype,
                 title=body.title.strip(),
@@ -401,6 +461,9 @@ async def douyin_publish_submit(
                 allow_comment=bool(body.allow_comment),
                 allow_save=bool(body.allow_save),
                 proxy_url=acct.get_proxy_url() if hasattr(acct, "get_proxy_url") else None,
+                owner_id=owner_id,
+                account_id=acct.account_id,
+                interactive_on_verify=True,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
@@ -461,6 +524,8 @@ async def douyin_publish_submit(
     return {
         "ok": bool(res.get("ok")),
         "need_verify": bool(res.get("need_verify")),
+        "handoff_id": str(res.get("handoff_id") or ""),
+        "browser_opened": bool(res.get("browser_opened")),
         "aweme_id": str(res.get("aweme_id") or ""),
         "share_link": str(res.get("share_link") or ""),
         "detail": str(res.get("detail") or ""),
@@ -480,6 +545,38 @@ def douyin_publish_history(
     if pt:
         items = [it for it in items if str(it.get("publish_type") or "").lower() == pt]
     return {"ok": True, "items": items, "total": len(items)}
+
+
+class DouyinResumeVerifyRequest(BaseModel):
+    handoff_id: str = Field(..., min_length=1, max_length=128)
+    account_id: str = Field("", max_length=128)
+
+
+@router.post("/resume_verify")
+async def douyin_publish_resume_verify(
+    body: DouyinResumeVerifyRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    """用户在弹出的可见浏览器完成短信/滑块验证后，同步最新 Cookie 并继续完成发布。"""
+    owner_id, is_admin, _u = _require_actor(request)
+    res = await dy_pub.resume_douyin_verify_handoff(
+        body.handoff_id.strip(),
+        owner_id=owner_id,
+        is_admin=is_admin,
+    )
+    fresh_cookies = res.pop("fresh_cookies", None)
+    if isinstance(fresh_cookies, dict) and fresh_cookies and body.account_id.strip():
+        try:
+            acct_st = acc_mod.store()
+            acct = acct_st.get(body.account_id.strip())
+            if acct is not None and (is_admin or str(getattr(acct, "owner_id", "")) == owner_id):
+                merged = {**(getattr(acct, "cookies", None) or {}), **fresh_cookies}
+                acct.cookies = merged
+                if hasattr(acct_st, "save"):
+                    acct_st.save()
+        except Exception:
+            pass
+    return res
 
 
 @router.get("/drafts")

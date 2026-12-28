@@ -266,7 +266,9 @@ async def lifespan(app: FastAPI):
                 "[auto_edit] 启动自愈：已将 %d 个上次中断的剪辑任务标记为失败", _recovered_ae
             )
         from .auto_edit import get_autopilot
-        get_autopilot().bind_loop(asyncio.get_running_loop())
+        _ap = get_autopilot()
+        _ap.bind_loop(asyncio.get_running_loop())
+        _ap.start_daemon()
     except Exception as exc:
         logging.getLogger(__name__).warning("[auto_edit] 启动自愈失败(不阻断启动): %s", exc)
     sg = Settings(st).load()
@@ -304,7 +306,11 @@ async def lifespan(app: FastAPI):
     # 每个启用账号各自绑定采集器并恢复该账号未停止的任务。
     set_manager(None)
     al = Alerter(st, sg)
-    al.webhook_url = sg.get("alerts.webhook_url") or None
+    al.webhook_url = (
+        str(sg.get("alerts.webhook_url") or "").strip()
+        or os.environ.get("DY_ALERTS_WEBHOOK_URL", "").strip()
+        or None
+    )
     # 规则落库: 重启后仍生效 (此前只在内存, 重启回默认)
     try:
         saved_rules = sg.get("alerts.rules")

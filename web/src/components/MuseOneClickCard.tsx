@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ApiError, api } from '../api'
 import { t, useLang } from '../i18n'
+import { workbenchDriverLabel, workbenchStageLabel } from '../i18n/workbenchUi'
 import { useKeepAlivePin } from '../app/keepAlivePin'
 import { useAuth } from '../AuthContext'
 import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
@@ -81,12 +82,19 @@ export interface MuseVideoBundle {
   warnings?: string[]
 }
 
+interface LocalizedMessage {
+  key: string
+  vars?: Record<string, string | number>
+}
+
 interface ActiveMuseJobState {
   taskId: string
   status: string
   progress: number
   stageMessage?: string
+  stageFallback?: LocalizedMessage
   error?: string
+  errorFallback?: LocalizedMessage
   upstreamReply?: string
   errorCode?: string
 }
@@ -215,7 +223,8 @@ export default function MuseOneClickCard(props: {
   const [readiness, setReadiness] = useState<MuseReadiness | null>(null)
   const [readinessLoading, setReadinessLoading] = useState(false)
   const [err, setErr] = useState<ApiError | null>(null)
-  const [lastDoneMsg, setLastDoneMsg] = useState('')
+  const [lastDoneMessage, setLastDoneMessage] = useState<LocalizedMessage | null>(null)
+  const lastDoneMsg = lastDoneMessage ? t(lastDoneMessage.key, lastDoneMessage.vars) : ''
   const [lastWarnings, setLastWarnings] = useState<string[]>([])
   const [busyElapsedSec, setBusyElapsedSec] = useState(0)
   const [pollBusy, setPollBusy] = useState(false)
@@ -334,7 +343,7 @@ export default function MuseOneClickCard(props: {
       })
       if (res.status === 'completed' && res.asset) {
         onVideoReadyRef.current(res.asset)
-        setLastDoneMsg(t('pubHub.muse.vidDoneMsg'))
+        setLastDoneMessage({ key: 'pubHub.muse.vidDoneMsg' })
         updateBackgroundTask(`muse-vid:${tid}`, {
           status: 'done',
           detail: t('pubHub.muse.vidDoneTaskDetail'),
@@ -358,7 +367,14 @@ export default function MuseOneClickCard(props: {
         const goneMsg = t('pubHub.muse.jobExpired')
         setActiveJob((prev) =>
           prev && prev.taskId === tid
-            ? { ...prev, status: 'failed', error: goneMsg, stageMessage: goneMsg }
+            ? {
+                ...prev,
+                status: 'failed',
+                error: undefined,
+                stageMessage: undefined,
+                errorFallback: { key: 'pubHub.muse.jobExpired' },
+                stageFallback: { key: 'pubHub.muse.jobExpired' },
+              }
             : prev,
         )
         updateBackgroundTask(`muse-vid:${tid}`, { status: 'error', detail: goneMsg })
@@ -366,7 +382,11 @@ export default function MuseOneClickCard(props: {
       } else if (manual || pollFailCountRef.current >= 3) {
         setActiveJob((prev) =>
           prev && prev.taskId === tid
-            ? { ...prev, stageMessage: t('pubHub.muse.pollRetry', { msg: errObj.message }) }
+            ? {
+                ...prev,
+                stageMessage: undefined,
+                stageFallback: { key: 'pubHub.muse.pollRetry', vars: { msg: errObj.message } },
+              }
             : prev,
         )
       }
@@ -391,8 +411,10 @@ export default function MuseOneClickCard(props: {
           ? {
               ...prev,
               status: res.status || 'cancelled',
-              stageMessage: res.stage_message || t('pubHub.muse.cancelStage'),
-              error: res.error || t('pubHub.muse.cancelDetail'),
+              stageMessage: res.stage_message,
+              stageFallback: { key: 'pubHub.muse.cancelStage' },
+              error: res.error,
+              errorFallback: { key: 'pubHub.muse.cancelDetail' },
             }
           : prev,
       )
@@ -435,7 +457,7 @@ export default function MuseOneClickCard(props: {
     }
     setImgBusy(true)
     setErr(null)
-    setLastDoneMsg('')
+    setLastDoneMessage(null)
     setLastWarnings([])
     const bgId = `muse-img:${Date.now()}`
     const targetRoute = platform === 'douyin' ? '/content?tab=publish' : '/platform-hub?tab=editor'
@@ -467,7 +489,7 @@ export default function MuseOneClickCard(props: {
       )
       onImageTextReady(res)
       const doneText = t('pubHub.muse.imgDoneMsg', { n: res.assets?.length || 0 })
-      setLastDoneMsg(doneText)
+      setLastDoneMessage({ key: 'pubHub.muse.imgDoneMsg', vars: { n: res.assets?.length || 0 } })
       updateBackgroundTask(bgId, { status: 'done', detail: doneText })
       toast.success(
         t('pubHub.muse.imgDoneToast', { n: res.assets?.length || 0 }),
@@ -498,7 +520,7 @@ export default function MuseOneClickCard(props: {
     }
     setVidBusy(true)
     setErr(null)
-    setLastDoneMsg('')
+    setLastDoneMessage(null)
     setLastWarnings([])
     const targetRoute = platform === 'douyin' ? '/content?tab=publish' : '/platform-hub?tab=editor'
     const submitBgId = `muse-vid-submit:${Date.now()}`
@@ -542,10 +564,11 @@ export default function MuseOneClickCard(props: {
           taskId: res.task_id,
           status: 'completed',
           progress: 1,
-          stageMessage: res.stage_message || t('pubHub.muse.vidSyncStage'),
+          stageMessage: res.stage_message,
+          stageFallback: { key: 'pubHub.muse.vidSyncStage' },
         })
         onVideoReady(res.video_asset)
-        setLastDoneMsg(t('pubHub.muse.vidSyncDoneMsg'))
+        setLastDoneMessage({ key: 'pubHub.muse.vidSyncDoneMsg' })
         updateBackgroundTask(submitBgId, {
           status: 'done',
           detail: t('pubHub.muse.vidSyncTaskDetail'),
@@ -557,7 +580,8 @@ export default function MuseOneClickCard(props: {
           taskId: res.task_id,
           status: res.status || 'queued',
           progress: normProg,
-          stageMessage: res.stage_message || t('pubHub.muse.vidSubmittedStage', { id: res.task_id }),
+          stageMessage: res.stage_message,
+          stageFallback: { key: 'pubHub.muse.vidSubmittedStage', vars: { id: res.task_id } },
         })
         updateBackgroundTask(submitBgId, {
           status: 'done',
@@ -602,6 +626,13 @@ export default function MuseOneClickCard(props: {
   const imgRatioLabel = imgRatioOptions.find((o) => o.value === imgSize)?.label || imgSize
   const vidRatioLabel = vidRatioOptions.find((o) => o.value === vidSize)?.label || vidSize
   const renderPct = Math.max(0, Math.min(100, Math.round((activeJob?.progress || 0) * 100)))
+  // Store local fallback keys, not translated sentences, so an active/saved job
+  // follows language changes without altering upstream messages or task state.
+  const activeStageMessage = activeJob?.stageMessage
+    ? workbenchStageLabel(activeJob.stageMessage)
+    : activeJob?.stageFallback ? t(activeJob.stageFallback.key, activeJob.stageFallback.vars) : ''
+  const activeError = activeJob?.error || (activeJob?.errorFallback
+    ? t(activeJob.errorFallback.key, activeJob.errorFallback.vars) : '')
 
   const handleSelectMode = (nextMode: 'image_text' | 'video') => {
     setMode(nextMode)
@@ -814,7 +845,7 @@ export default function MuseOneClickCard(props: {
                       </span>
                       {readiness.driver && (
                         <span className="muted">
-                          {t('pubHub.muse.driverLabel')}<Mono>{readiness.driver}</Mono>
+                          {t('pubHub.muse.driverLabel')}<Mono>{workbenchDriverLabel(readiness.driver)}</Mono>
                         </span>
                       )}
                     </>
@@ -1294,15 +1325,15 @@ export default function MuseOneClickCard(props: {
                       </Button>
                     </div>
                   </div>
-                  {activeJob.stageMessage && !activeJob.error && (
+                  {activeStageMessage && !activeError && (
                     <div className="muted" style={{ fontSize: 12 }}>
-                      {activeJob.stageMessage}
+                      {activeStageMessage}
                     </div>
                   )}
-                  {activeJob.error && (
+                  {activeError && (
                     <div style={{ color: '#dc2626', fontSize: 12.5, lineHeight: 1.55 }}>
                       <strong>{t('pubHub.muse.reasonLabel')}</strong>
-                      {activeJob.error}
+                      {activeError}
                     </div>
                   )}
                   {activeJob.upstreamReply && (

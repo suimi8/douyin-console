@@ -214,13 +214,19 @@ def _extract_json_dict(raw: str) -> Optional[Dict[str, Any]]:
     s = (raw or "").strip()
     if not s:
         return None
+    if s.startswith("<think>") and "</think>" in s:
+        s = s.split("</think>", 1)[1].strip()
     m = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", s)
     cand = m.group(1) if m else s
     if not cand.startswith("{"):
         i, j = cand.find("{"), cand.rfind("}")
         if i >= 0 and j > i:
             cand = cand[i : j + 1]
-    for c in (cand, re.sub(r"(?<!\\)\r?\n", " ", cand)):
+    for c in (
+        cand,
+        re.sub(r",\s*([}\]])", r"\1", cand),
+        re.sub(r"(?<!\\)\r?\n", " ", re.sub(r",\s*([}\]])", r"\1", cand)),
+    ):
         try:
             obj = json.loads(c)
             if isinstance(obj, dict):
@@ -244,30 +250,42 @@ def _build_director_prompt(
 ) -> Tuple[str, str]:
     sys_prompt = (
         "你是顶级抖音/小红书短视频总导演与剪辑指导。不要只给原视频加字幕——你必须真正看懂素材发生了什么，"
-        "剔除废话和冷场，设计有起承转合、倒叙钩子、推镜特写、变速节奏、转场与音效的导演级精剪方案。"
+        "剔除废话、发呆冷场、无意义寒暄以及任何带货广告（严禁把卖牙膏/下单/发货/30天退货/售后/优惠券等带货口播剪入游戏高光或直播切片中），"
+        "只保留真正高能、有趣、连贯的精彩片段。banner_title 和 publish_title 必须是通顺自然的中文短标题，严禁直接照搬带有明显错别字或不通顺的 ASR 口播原句。"
         "严格只输出一个合法 JSON 对象，字段如下：\n"
         '{"genre":"题材(如游戏高光/口播干货/带货种草/视觉Vlog)",'
         '"summary":"用2句话说明你从画面节奏与台词里看懂了什么具体事件",'
         '"edit_strategy":"说明为什么这样剪（删了什么、钩子放哪、高潮怎么强调）",'
         '"banner_title":"不超过14字的强钩子主标题",'
         '"banner_subtitle":"不超过16字的副标题",'
+        '"publish_title":"不超过30字的爆款发布标题",'
+        '"publish_desc":"不超过80字的发布简介",'
+        '"hashtags":["标签1","标签2","标签3"],'
         '"color_filter":"concat.contrast-pop|concat.clean|concat.classic-chrome|concat.fresh|concat.film",'
         '"segments":[{"start":0.0,"end":5.0,"role":"hook|setup|buildup|climax|punchline|ending",'
         '"reason":"为什么保留这一段","zoom":1.0,"speed":1.0,'
         '"transition_in":"none|flash|glitch|dissolve|light-leak-flash|blur",'
-        '"sfx":"none|impact|whoosh|ding","callout":"不超过7字的屏幕弹出花字(非高潮可空)"}],'
-        '"hook_quotes":["从台词中挑1-3句最炸的金句原文片段"]}'
+        '"sfx":"none|impact|whoosh|ding","callout":"不超过6字的屏幕弹出花字(开场hook和普通段留空,仅高潮段填写)"}],'
+        '"hook_quotes":["从台词中挑1-3句最炸的金句原文片段"],'
+        '"subtitle_fixes":{"1":"仅列出ASR有明显同音错别字的台词编号与修正后干净短句(去掉句末逗号句号)"}}'
     )
-    t_lines = [f"[{s['start']:.1f}-{s['end']:.1f}s] {s['text']}" for s in transcript[:120]]
+    if len(transcript) <= 120:
+        sampled_t = list(enumerate(transcript))
+    else:
+        step = max(1, len(transcript) // 110)
+        sampled_t = [(i, transcript[i]) for i in range(0, len(transcript), step)][:120]
+    t_lines = [f"[#{i + 1} {s['start']:.1f}-{s['end']:.1f}s] {s['text']}" for i, s in sampled_t]
     ap_str = ", ".join(f"{p['t']:.1f}s(z={p['z']})" for p in audio_peaks[:10]) or "无明显音量爆发"
     sc_str = ", ".join(f"{t:.1f}s" for t in scene_cuts[:14]) or "无明显硬切镜"
     mp_str = ", ".join(f"{p['t']:.1f}s(z={p['z']})" for p in motion_peaks[:10]) or "画面平稳"
     dm_str = ", ".join(f"{t:.1f}s" for t in danmaku_peaks[:10]) or "无弹幕数据"
     target_hint = (
-        "请编排 4~6 段（总时长控制在 25~50s），按时间正序连贯推进，保持完整画面窗口（zoom=1.0 不裁切游戏或直播四周 HUD），"
-        "转场优先使用柔顺 dissolve（避免生硬闪白/故障转场与突兀音效）。"
+        "核心目标：把整个视频真正发生的事儿完整讲清楚，或找出真正完整的高光事件！"
+        "按事件逻辑（起因 → 关键推进 → 高潮爆发 → 结果收尾）精选 3~6 个**语义完整、事件闭环**的片段（总时长 30~65s）。"
+        "严禁为了凑节奏把一句完整的话或一场完整团战拦腰切碎，严禁放大裁切画面（全部 zoom=1.0 保持画面 100% 完整），"
+        "转场保持干净克制（硬切或轻微 dissolve），只删掉发呆冷场、无意义重复和带货广告。"
         if total_dur > 24.0
-        else "素材较短，请按画面切镜与能量峰值拆成 3~4 个有推镜/变速/转场节奏的精剪切片，绝不要只输出一整段。"
+        else "核心目标：完整呈现这个视频发生的核心事件与高光时刻，全部保持 zoom=1.0 完整画面，不要切碎。"
     )
     user_prompt = (
         f"目标平台：{platform} | 剪辑模式：{mode} | 原始时长：{total_dur:.1f}s | 标题：{title or '未命名'}\n"
@@ -303,7 +321,44 @@ async def call_director_llm(
     )
     errs: List[str] = []
 
-    # 1) 优先尝试全局 LLMRouter（若配置了健康模型）
+    # 1) 优先直连内置统一 AI 反代出口（先 auto，首轮失败自动切健康 Mistral 池二次重试，避免偶发失效会话导致降级）
+    from console.ai_proxy_unified import unified_chat_non_stream
+    for try_model in ("auto", "mistral-large-4-0"):
+        try:
+            u_res = await asyncio.wait_for(
+                unified_chat_non_stream(
+                    {
+                        "model": try_model,
+                        "messages": [{"role": "system", "content": sys_p}, {"role": "user", "content": user_p}],
+                        "temperature": 0.3,
+                        "max_tokens": 1500,
+                        "thinking": False,
+                    },
+                    uid=owner_id or "admin",
+                    is_admin=True,
+                    timeout=50.0,
+                ),
+                timeout=55.0,
+            )
+            if isinstance(u_res, dict) and u_res.get("ok"):
+                payload = (
+                    u_res.get("data")
+                    if isinstance(u_res.get("data"), dict)
+                    else (u_res.get("payload") if isinstance(u_res.get("payload"), dict) else u_res)
+                )
+                txt = str(((payload.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+                parsed = _extract_json_dict(txt)
+                if isinstance(parsed, dict) and (parsed.get("segments") or parsed.get("summary")):
+                    prov_name = str(u_res.get("provider") or payload.get("unified_provider") or "unified_ai")
+                    mdl_name = str(u_res.get("model") or payload.get("unified_model") or try_model)
+                    return parsed, f"unified:{prov_name}/{mdl_name}", ""
+                errs.append(f"UnifiedAI({try_model}): 返回非有效导演JSON")
+            else:
+                errs.append(f"UnifiedAI({try_model}): {(u_res or {}).get('error') or 'unavailable'}")
+        except Exception as exc:
+            errs.append(f"UnifiedAI({try_model}): {type(exc).__name__}")
+
+    # 2) 回退全局 LLMRouter（若配置了其他健康外部模型）
     try:
         from console.llm_router import get_router
         router = get_router()
@@ -312,11 +367,11 @@ async def call_director_llm(
                 router.chat_json(
                     [{"role": "system", "content": sys_p}, {"role": "user", "content": user_p}],
                     user_key=f"auto_edit:{owner_id}:{project_id}",
-                    max_tokens=1100,
+                    max_tokens=1400,
                     temperature=0.35,
-                    total_timeout_s=22.0,
+                    total_timeout_s=42.0,
                 ),
-                timeout=24.0,
+                timeout=45.0,
             )
             if isinstance(res, dict) and (res.get("segments") or res.get("summary")):
                 return res, "llm_router", ""
@@ -511,6 +566,8 @@ def choreograph_director_edl(
     det_genre, det_filter, det_tr, enhance_voice = detect_genre_and_look(title, transcript)
     genre = str((llm_plan or {}).get("genre") or det_genre).strip() or det_genre
     color_filter = str((llm_plan or {}).get("color_filter") or det_filter).strip() or det_filter
+    if "游戏" in genre and color_filter == "concat.clean":
+        color_filter = "concat.contrast-pop"
 
     raw_beats: List[Dict[str, Any]] = []
     if isinstance(llm_plan, dict) and isinstance(llm_plan.get("segments"), list):
@@ -525,59 +582,56 @@ def choreograph_director_edl(
             if en - st >= 0.6:
                 raw_beats.append({**seg, "start": round(st, 3), "end": round(en, 3)})
 
-    # 若 LLM 未产出有效多段，或把长视频原样只给了一整段，则走本地五维导演切分
+    # 若 LLM 选段总时长超 75s，按角色优先级保留至 <=60s，避免整份丢弃真实 AI 方案
     raw_total = sum(max(0.0, float(b["end"]) - float(b["start"])) for b in raw_beats)
-    if not raw_beats or (len(raw_beats) == 1 and max_dur > 8.0) or (mode == "highlight" and raw_total > 75.0):
+    if mode == "highlight" and raw_beats and raw_total > 75.0:
+        prio = {"hook": 5, "climax": 4, "punchline": 3, "buildup": 2, "setup": 1, "ending": 1}
+        ranked_b = sorted(
+            enumerate(raw_beats),
+            key=lambda kv: prio.get(str(kv[1].get("role") or "").lower(), 1),
+            reverse=True,
+        )
+        kept_idx, acc = set(), 0.0
+        for bi, bv in ranked_b:
+            d = max(0.0, float(bv["end"]) - float(bv["start"]))
+            if acc + d <= 60.0 or not kept_idx:
+                kept_idx.add(bi)
+                acc += d
+        raw_beats = [b for i, b in enumerate(raw_beats) if i in kept_idx]
+        raw_total = acc
+    if not raw_beats or (len(raw_beats) == 1 and max_dur > 8.0):
         raw_beats = _build_local_beat_plan(
             max_dur, mode, genre, transcript, silences,
             audio_peaks, scene_cuts, motion_peaks, danmaku_pts, excite_words,
         )
 
-    # 长视频在高光/三段式模式下，若首段不是倒叙钩子，自动从最高潮处切 2.8s 倒叙高能开场
-    has_hook = bool(raw_beats and str(raw_beats[0].get("role") or "").lower() == "hook")
-    if mode in ("highlight", "three_stage") and max_dur > 24.0 and not has_hook and len(raw_beats) >= 2:
-        climax_b = next((b for b in raw_beats if str(b.get("role") or "").lower() == "climax"), raw_beats[-1])
-        c_st, c_en = float(climax_b["start"]), float(climax_b["end"])
-        c_mid = (c_st + c_en) * 0.5
-        h_st = round(max(c_st, c_mid - 1.4), 3)
-        h_en = round(min(c_en, h_st + 2.8), 3)
-        if h_en - h_st >= 1.5:
-            raw_beats.insert(0, {
-                "start": h_st,
-                "end": h_en,
-                "role": "hook",
-                "reason": "倒叙提取全片最炸高潮 2.8s 抢先吸睛（前 3 秒黄金完播钩子）",
-                "zoom": 1.0,
-                "speed": 1.0,
-                "transition_in": "none",
-                "sfx": "none",
-                "callout": "🔥 高能预警",
-            })
-
+    # 按完整事件时间顺序编排，不再强行从高潮腰斩 2.8s 碎片硬塞第 0 秒破坏完整叙事
+    _ROLE_STYLE = {
+        "hook": (1.0, "none", "none"),
+        "setup": (1.0, "none", "none"),
+        "buildup": (1.0, "dissolve", "none"),
+        "climax": (1.0, "dissolve", "impact"),
+        "punchline": (1.0, "dissolve", "ding"),
+        "ending": (1.0, "dissolve", "none"),
+    }
     clips_out: List[Dict[str, Any]] = []
     highlights_meta: List[Dict[str, Any]] = []
     default_callouts = {
-        "hook": "🔥 高能预警",
-        "climax": "⚡ 高潮爆发" if "游戏" in genre else "💡 核心干货",
-        "punchline": "🎯 关键反转",
+        "climax": "高光时刻" if "游戏" in genre else "核心重点",
     }
     for idx, b in enumerate(raw_beats):
         role = str(b.get("role") or ("climax" if idx == len(raw_beats) // 2 else "buildup")).strip().lower()
         if role not in _ROLE_LABELS:
             role = "buildup"
         st, en = round(float(b["start"]), 3), round(float(b["end"]), 3)
-        # 按角色赋予真实的剪辑动作（推镜/转场/音效/花字；保持原速 1.0 确保 Concat GPU 稳定渲染与音画精准同步）
-        default_zoom = 1.0
-        default_speed = 1.0
-        default_tr = "none" if idx == 0 else "dissolve"
-        default_sfx = "none"
-        zoom = round(max(1.0, min(1.35, float(b.get("zoom") or default_zoom))), 2)
-        speed = round(max(0.75, min(1.35, float(b.get("speed") or default_speed))), 2)
-        tr_in = str(b.get("transition_in") or default_tr).strip().lower()
-        if idx == 0:
-            tr_in = "none"
-        sfx = str(b.get("sfx") or default_sfx).strip().lower()
-        callout = str(b.get("callout") or default_callouts.get(role) or "").strip()[:12]
+        # 严格锁定 zoom=1.0 保证视频界面 100% 完整，绝不裁切 HUD/贴片/主播人脸；转场干净克制
+        _dz, default_tr, default_sfx = _ROLE_STYLE.get(role, (1.0, "dissolve", "none"))
+        zoom = 1.0
+        speed = 1.0
+        tr_in = "none" if idx == 0 else (default_tr if str(b.get("transition_in") or "").lower() not in ("flash", "glitch", "light-leak-flash", "zoom") else "dissolve")
+        raw_sfx = str(b.get("sfx") or "").strip().lower()
+        sfx = raw_sfx if raw_sfx in ("impact", "ding") else default_sfx
+        callout = str(b.get("callout") or default_callouts.get(role) or "").strip()[:10]
         reason = str(b.get("reason") or _ROLE_LABELS[role]).strip()
 
         c = dict(base_clip)
@@ -621,6 +675,15 @@ def choreograph_director_edl(
     banner_title = str((llm_plan or {}).get("banner_title") or title or f"{genre}精华直击")[:20]
     banner_sub = str((llm_plan or {}).get("banner_subtitle") or f"{len(clips_out)}段节奏精剪 · 推镜转场音效")[:26]
     hook_quotes = [str(x).strip() for x in ((llm_plan or {}).get("hook_quotes") or []) if str(x).strip()]
+    raw_tags = (llm_plan or {}).get("hashtags") if isinstance(llm_plan, dict) else None
+    hashtags = [str(x).strip().lstrip("#") for x in (raw_tags or []) if str(x).strip()][:5]
+    if not hashtags:
+        hashtags = [genre.replace("/", ""), "AI自动剪辑", "高光集锦"]
+    publish_meta = {
+        "title": str((llm_plan or {}).get("publish_title") or banner_title)[:40],
+        "desc": str((llm_plan or {}).get("publish_desc") or default_summary)[:160],
+        "hashtags": hashtags,
+    }
 
     return {
         "clips": clips_out,
@@ -630,10 +693,12 @@ def choreograph_director_edl(
         "default_transition": det_tr,
         "enhance_voice": enhance_voice,
         "hook_quotes": hook_quotes,
+        "publish_meta": publish_meta,
         "ai_analysis": {
             "genre": genre,
             "summary": str((llm_plan or {}).get("summary") or default_summary)[:360],
             "edit_strategy": str((llm_plan or {}).get("edit_strategy") or default_strategy)[:360],
+            "publish_meta": publish_meta,
             "highlights": highlights_meta,
             "metrics": {
                 "orig_duration_s": round(max_dur, 2),

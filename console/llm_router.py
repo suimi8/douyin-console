@@ -125,6 +125,61 @@ def _extract_tenant_id(user_key: Optional[str]) -> str:
     return ""
 
 
+def _model_route_bucket(node: Dict[str, Any]) -> Tuple[str, str]:
+    """Return a (provider_id, family) bucket used to diversify fallback chains."""
+    pid = str(node.get("provider_id") or "")
+    if node.get("kind") != "ai_proxy_hub":
+        return (pid, "default")
+    name = str(node.get("model_name") or "").strip().lower()
+    if name == "auto":
+        return (pid, "auto")
+    if "/" in name:
+        head = name.split("/", 1)[0].strip()
+        if head in ("claude", "mistral", "deepseek", "muse"):
+            return (pid, head)
+    if name.startswith("muse"):
+        return (pid, "muse")
+    if name.startswith("claude"):
+        return (pid, "claude")
+    if name in ("default", "expert", "vision", "deepseek-chat", "deepseek-reasoner", "deepseek-r1"):
+        return (pid, "deepseek")
+    if name.startswith((
+        "mistral", "ministral", "magistral", "codestral", "pixtral",
+        "devstral", "open-mistral", "open-mixtral", "mixtral",
+        "zai-glm", "glm-", "deepseek-v4",
+    )):
+        return (pid, "mistral")
+    if name.startswith("deepseek"):
+        return (pid, "deepseek")
+    return (pid, name or "other")
+
+
+def _select_diverse_chain(
+    chain: List[Dict[str, Any]],
+    cap: int,
+    only_model_ids: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Cap the fallback chain while preferring distinct providers/model families."""
+    limit = max(1, int(cap))
+    if only_model_ids or len(chain) <= limit:
+        return chain[:limit]
+    selected: List[Dict[str, Any]] = []
+    deferred: List[Dict[str, Any]] = []
+    seen_buckets = set()
+    for node in chain:
+        bucket = _model_route_bucket(node)
+        if bucket not in seen_buckets:
+            seen_buckets.add(bucket)
+            selected.append(node)
+            if len(selected) >= limit:
+                return selected
+        else:
+            deferred.append(node)
+    if len(selected) < limit:
+        selected.extend(deferred[:limit - len(selected)])
+    return selected
+
+
 def timeline_entry(node: Dict[str, Any], cred: Dict[str, Any], idx: int,
                    ms: float, ok: bool, kind: Optional[str] = None
                    ) -> Dict[str, Any]:
@@ -1042,7 +1097,7 @@ class LLMRouter:
                 "没有可用的模型。请检查: provider 是否启用 / 模型是否勾选 / "
                 "key 是否全部被封禁或冷却", "no_chain")
         cap = max_models or self.max_models
-        chain = chain[:max(1, cap)]
+        chain = _select_diverse_chain(chain, cap, only_model_ids)
 
         self.stats["calls"] += 1
         timeline: List[Dict[str, Any]] = []

@@ -184,6 +184,20 @@ function intOf(val: string, fallback: number): number {
   return Number.isNaN(n) ? fallback : n
 }
 
+const COMMENT_STATUS_LABEL: Record<string, string> = {
+  sent: 'pageUi.comment.status.sent',
+  draft: 'pageUi.comment.status.draft',
+  pending: 'pageUi.comment.status.pending',
+  failed: 'pageUi.comment.status.failed',
+  skipped: 'pageUi.comment.status.skipped',
+}
+
+function statusLabel(s?: string): string {
+  if (!s) return '—'
+  const key = COMMENT_STATUS_LABEL[s]
+  return key ? t(key) : s
+}
+
 function statusTone(s?: string): Tone {
   switch (s) {
     case 'sent':
@@ -271,7 +285,7 @@ function JobTable(props: {
       label: t('cai.col.status'),
       width: 80,
       shrink: true,
-      render: (r) => <Badge tone={statusTone(r.status)}>{r.status || '—'}</Badge>,
+      render: (r) => <Badge tone={statusTone(r.status)}>{statusLabel(r.status)}</Badge>,
     },
     {
       key: 'model',
@@ -373,7 +387,7 @@ function RecentTable(props: { rows: CaiJob[]; simple?: boolean }) {
       label: t('cai.col.status'),
       width: 80,
       shrink: true,
-      render: (r) => <Badge tone={statusTone(r.status)}>{r.status || '—'}</Badge>,
+      render: (r) => <Badge tone={statusTone(r.status)}>{statusLabel(r.status)}</Badge>,
     },
     {
       key: 'reason',
@@ -1333,7 +1347,7 @@ export default function CommentAI(props?: { embedded?: boolean }) {
                     {recognizedVideo.cover && (
                       <img
                         src={recognizedVideo.cover}
-                        alt="cover"
+                        alt={t('pageUi.coverAlt')}
                         referrerPolicy="no-referrer"
                         style={{
                           width: 56,

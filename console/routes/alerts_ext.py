@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -21,6 +22,18 @@ from ..alerting import Alerter, get_alerter
 from ..platforms import get_platform_registry, normalize_platform_id
 
 router = APIRouter(tags=["alerts-doctor-ext"])
+
+
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
 
 _DOCTOR_STATE: Dict[str, Dict[str, Any]] = {}
 _DOCTOR_CONCURRENCY = 4
@@ -88,16 +101,29 @@ def _resolve_alerter_and_default_url() -> Tuple[Alerter, str]:
         al = Alerter(store=None, settings=None)  # type: ignore[arg-type]
     if not default_url and getattr(al, "webhook_url", None):
         default_url = str(al.webhook_url).strip()
+    if not default_url:
+        default_url = os.environ.get("DY_ALERTS_WEBHOOK_URL", "").strip()
     return al, default_url
 
 
 @router.post("/api/alerts/test-webhook")
 async def alerts_test_webhook(body: TestWebhookIn, request: Request) -> Dict[str, Any]:
     """测试告警 Webhook 连通性（强制登录鉴权 + netguard SSRF 校验）。"""
-    _require_actor(request)
+    owner_id, _is_admin = _require_actor(request)
     al, default_url = _resolve_alerter_and_default_url()
     target_url = (body.url or "").strip() or default_url
-    return await al.test_webhook(url=target_url, title=body.title, content=body.content)
+    res = await al.test_webhook(url=target_url, title=body.title, content=body.content)
+    ok_flag = bool(res.get("ok")) if isinstance(res, dict) else False
+    _notify(
+        owner_id,
+        "warn",
+        "live",
+        (body.title or "").strip() or "告警 Webhook 测试触发",
+        (body.content or "").strip()
+        or ("告警测试推送%s" % ("成功" if ok_flag else "失败")),
+        payload={"ok": ok_flag, "has_url": bool(target_url)},
+    )
+    return res
 
 
 def _update_doctor_state(account_id: str, status: str, checked_at: float) -> Optional[float]:

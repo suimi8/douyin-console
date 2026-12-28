@@ -15,6 +15,18 @@ from .. import publish_jobs as pj_mod
 router = APIRouter(prefix="/api/publish", tags=["publish-jobs"])
 
 
+def _notify(owner_id: str, level: str, category: str, title: str, message: str, payload: Optional[Dict[str, Any]] = None, dedup_key: str = "") -> None:
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
+
 def _require_actor(request: Request) -> Tuple[str, bool]:
     """Fail-closed 身份提取：未登录或缺少租户 ID 一律返回 HTTP 401。"""
     u = auth_mod.current_user_var.get()
@@ -88,7 +100,7 @@ def create_publish_jobs_route(
             single["idempotency_key"] = body.idempotency_key
         jobs_spec = [single]
     try:
-        return pj_mod.create_publish_batch(
+        batch = pj_mod.create_publish_batch(
             owner_id=owner_id,
             title=body.title,
             jobs_spec=jobs_spec,
@@ -97,7 +109,20 @@ def create_publish_jobs_route(
             force=body.force,
         )
     except ValueError as exc:
+        _notify(owner_id, "error", "publish", "批量发布作业创建失败", str(exc)[:200], payload={"title": body.title, "count": len(jobs_spec)})
         raise HTTPException(status_code=400, detail=str(exc))
+    jobs_out = batch.get("jobs") or []
+    if len(jobs_out) > 1:
+        _notify(
+            owner_id,
+            "info",
+            "publish",
+            f"批量发布批次已创建（{len(jobs_out)} 条作业）",
+            f"批次 {batch.get('batch_id', '')} 已入队，涉及 {len({j.get('platform', '') for j in jobs_out})} 个平台",
+            payload={"batch_id": batch.get("batch_id", ""), "count": len(jobs_out)},
+            dedup_key=f"publish:batch:create:{batch.get('batch_id', '')}",
+        )
+    return batch
 
 
 @router.get("/jobs")
@@ -195,9 +220,19 @@ async def confirm_publish_job_route(
         drift_alert = bool(ver["drift_alert"])
     if job.get("handoff_id"):
         try:
-            await hoff_mod.aclose_handoff(str(job["handoff_id"]), owner_id=owner_id, is_admin=is_admin)
+            await hoff_mod.aclose_handoff(str(job["handoff_id"]), owner_id=owner_id, is_admin=is_admin, outcome="done")
         except Exception:
             pass
+    if target in ("published", "scheduled"):
+        _notify(
+            str(job.get("owner_id") or owner_id),
+            "success",
+            "publish",
+            f"发布作业已人工确认完成（{job.get('platform', '')}）",
+            f"作业 {job_id} 状态已流转至 {target}",
+            payload={"job_id": job_id, "platform": job.get("platform", ""), "state": target, "remote_id": req.remote_id},
+            dedup_key=f"publish:confirm:{job_id}:{target}",
+        )
     return {"ok": True, "job": job, "drift_seconds": drift_seconds, "drift_alert": drift_alert}
 
 

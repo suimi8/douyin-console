@@ -277,7 +277,7 @@ class AutoEditMixin:
             return deleted
 
     async def recover_stale_auto_edit_jobs(self) -> int:
-        """服务启动时将遗留的 queued/running 自动剪辑任务标记为失败中断。"""
+        """服务启动时将遗留的 queued/running 自动剪辑任务与僵尸 Autopilot 流水线标记为可重试中断态。"""
         now = time.time()
         with self._lock:
             cur = self._conn.execute(
@@ -290,6 +290,15 @@ class AutoEditMixin:
                 (now, now),
             )
             recovered = int(cur.rowcount or 0)
+            cur_ap = self._conn.execute(
+                "UPDATE auto_edit_autopilot_runs "
+                "SET status='failed', "
+                "    decision_reason='服务重启导致自动流水线中断，可一键重试', "
+                "    updated_at=? "
+                "WHERE status IN ('queued', 'judging', 'analyzing', 'rendering')",
+                (now,),
+            )
+            recovered += int(cur_ap.rowcount or 0)
             self._conn.commit()
             return recovered
 
@@ -489,14 +498,20 @@ class AutoEditMixin:
             "auto_edit_on_segment": True,
             "mode": "highlight",
             "platform": "douyin",
-            "aspect_ratio": "auto",
-            "reframe_mode": "auto",
-            "engine": "auto",
+            "aspect_ratio": "9:16",
+            "reframe_mode": "three_stage",
+            "engine": "ffmpeg",
             "subtitle_style": "viral_yellow",
             "banner_enabled": True,
             "banner_style": "viral_gold",
             "bgm_asset_id": "",
             "bgm_volume": 0.18,
+            "auto_bgm": False,
+            "auto_cover": True,
+            "watch_dir": "",
+            "auto_queue_publish": False,
+            "publish_account_id": "",
+            "publish_delay_minutes": 15,
             "min_segment_s": 12.0,
             "min_speech_ratio": 0.15,
             "min_speech_chars": 10,
@@ -540,6 +555,17 @@ class AutoEditMixin:
             )
             self._conn.commit()
         return self.get_autopilot_rule(oid)
+
+    def get_autopilot_run(self, run_id: str, owner_id: str = "") -> Optional[Dict[str, Any]]:
+        rid = str(run_id or "").strip()
+        if not rid:
+            return None
+        if owner_id:
+            return self.query_one(
+                "SELECT * FROM auto_edit_autopilot_runs WHERE id=? AND owner_id=?",
+                (rid, str(owner_id).strip()),
+            )
+        return self.query_one("SELECT * FROM auto_edit_autopilot_runs WHERE id=?", (rid,))
 
     def get_autopilot_run_by_segment(self, owner_id: str, segment_id: str) -> Optional[Dict[str, Any]]:
         oid = str(owner_id or "").strip()
@@ -589,6 +615,10 @@ class AutoEditMixin:
             self._conn.execute(f"UPDATE auto_edit_autopilot_runs SET {', '.join(sets)} WHERE id=?", tuple(args))
             self._conn.commit()
         return self.query_one("SELECT * FROM auto_edit_autopilot_runs WHERE id=?", (str(run_id or ""),))
+
+    def list_enabled_autopilot_rules(self) -> List[Dict[str, Any]]:
+        rows = self.query("SELECT owner_id FROM auto_edit_autopilot_rules WHERE enabled=1")
+        return [self.get_autopilot_rule(str(r.get("owner_id") or "")) for r in rows if r.get("owner_id")]
 
     def list_autopilot_runs(self, owner_id: str, limit: int = 50) -> List[Dict[str, Any]]:
         oid = str(owner_id or "").strip()

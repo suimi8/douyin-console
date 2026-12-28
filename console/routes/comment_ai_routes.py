@@ -16,6 +16,18 @@ def _bool_parser_optional(field: str):
 router = APIRouter()
 
 
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
+
 def _h():
     """Run-time host module lookup so monkeypatch on console.api stays effective."""
     from .. import api as _api
@@ -231,9 +243,35 @@ async def comment_ai_scan(request: Request,
                     target_aweme_id = str(resolved)
             except Exception:
                 pass
-    return await _h()._comment_ai().scan(
-        a.account_id, manual=True, force=force, target_aweme_id=target_aweme_id
-    )
+    owner_id = str(getattr(a, "owner_id", "") or "")
+    try:
+        res = await _h()._comment_ai().scan(
+            a.account_id, manual=True, force=force, target_aweme_id=target_aweme_id
+        )
+    except Exception as exc:                              # noqa: BLE001
+        _notify(
+            owner_id,
+            "error",
+            "engagement",
+            "评论 AI 扫描回复失败",
+            "账号 %s 扫描异常：%s: %s" % (a.account_id, type(exc).__name__, str(exc)[:120]),
+            payload={"account_id": a.account_id, "error": str(exc)[:200]},
+        )
+        raise
+    if isinstance(res, dict):
+        ok_flag = res.get("ok") is not False
+        replied = int(res.get("replied") or res.get("sent") or 0)
+        queued = int(res.get("queued") or res.get("pending") or 0)
+        _notify(
+            owner_id,
+            "success" if ok_flag else "error",
+            "engagement",
+            "评论 AI 扫描完成" if ok_flag else "评论 AI 扫描异常",
+            ("账号 %s 扫描完成：已回复 %d 条，待审核 %d 条" % (a.account_id, replied, queued))
+            if ok_flag else str(res.get("error") or "扫描返回失败")[:160],
+            payload={"account_id": a.account_id, "replied": replied, "queued": queued, "ok": ok_flag},
+        )
+    return res
 
 
 @router.post("/api/comment_ai/discover")
@@ -344,13 +382,46 @@ async def comment_ai_other_videos_publish_batch(b: OtherVideoPublishBatchIn,
     """独立流程「评论他人视频」：通过写闸门安全批量发表一级公开评论。"""
     _h()._require_feature("ai_copywriting", request=request)
     a = _h()._account_or_409(b.account_id)
-    return await _h()._comment_ai().publish_other_videos_batch(
-        a.account_id,
-        b.items,
-        confirm=bool(b.confirm),
-        min_interval_s=b.min_interval_s,
-        max_interval_s=b.max_interval_s,
-    )
+    owner_id = str(getattr(a, "owner_id", "") or "")
+    try:
+        res = await _h()._comment_ai().publish_other_videos_batch(
+            a.account_id,
+            b.items,
+            confirm=bool(b.confirm),
+            min_interval_s=b.min_interval_s,
+            max_interval_s=b.max_interval_s,
+        )
+    except Exception as exc:                              # noqa: BLE001
+        _notify(
+            owner_id,
+            "error",
+            "engagement",
+            "批量评论他人视频执行失败",
+            "账号 %s 批量发评异常：%s: %s" % (a.account_id, type(exc).__name__, str(exc)[:120]),
+            payload={"account_id": a.account_id, "error": str(exc)[:200]},
+        )
+        raise
+    if isinstance(res, dict):
+        sent = int(res.get("sent") or res.get("published") or res.get("ok_count") or 0)
+        failed = int(res.get("failed") or res.get("failed_count") or 0)
+        blocked = bool(res.get("blocked"))
+        if blocked:
+            lvl, title = "warn", "批量评论他人视频被安全闸门拦截"
+        elif res.get("ok") is False or (failed > 0 and sent == 0):
+            lvl, title = "error", "批量评论他人视频失败"
+        elif failed > 0:
+            lvl, title = "warn", "批量评论他人视频部分失败"
+        else:
+            lvl, title = "success", "批量评论他人视频完成"
+        _notify(
+            owner_id,
+            lvl,
+            "engagement",
+            title,
+            str(res.get("error") or ("账号 %s：成功 %d 条，失败 %d 条" % (a.account_id, sent, failed)))[:180],
+            payload={"account_id": a.account_id, "sent": sent, "failed": failed, "blocked": blocked},
+        )
+    return res
 
 
 @router.post("/api/comment_ai/preview")

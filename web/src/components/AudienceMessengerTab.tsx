@@ -338,13 +338,13 @@ export default function AudienceMessengerTab() {
     const found = accounts.find((a) => a.account_id === selectedAccountId)
     if (!found) return selectedAccountId || t('opsEx.aud.noAccSelected')
     return found.alias ? `${found.alias} (${found.account_id})` : found.account_id
-  }, [accounts, selectedAccountId])
+  }, [accounts, selectedAccountId, lang])
 
   const selectedAccountSimpleLabel = useMemo(() => {
     const found = accounts.find((a) => a.account_id === selectedAccountId)
     if (!found) return selectedAccountId || t('opsEx.aud.noAccBound')
     return String(found.alias || found.account_id || '')
-  }, [accounts, selectedAccountId])
+  }, [accounts, selectedAccountId, lang])
 
   // 预览第一位选中用户的宏替换结果
   const sampleSelectedUser = useMemo(() => {
@@ -363,7 +363,7 @@ export default function AudienceMessengerTab() {
       .replace('{\u7c89\u4e1d\u56e2}', sampleSelectedUser.fans_club_name || t('opsEx.aud.fansClub'))
       .replace('{rank}', String(sampleSelectedUser.rank))
       .replace('{\u699c\u5355\u6392\u540d}', String(sampleSelectedUser.rank))
-  }, [template, sampleSelectedUser])
+  }, [template, sampleSelectedUser, lang])
 
   const wizardSteps = useMemo<WizardStepDef<AudStep>[]>(
     () =>
@@ -645,7 +645,7 @@ export default function AudienceMessengerTab() {
               {roomInfo.cover ? (
                 <img
                   src={roomInfo.cover}
-                  alt="cover"
+                  alt={t('growthUi.audience.coverAlt')}
                   style={{ width: 52, height: 52, borderRadius: 8, objectFit: 'cover' }}
                 />
               ) : (
@@ -745,8 +745,7 @@ export default function AudienceMessengerTab() {
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <span style={{ fontWeight: 600, fontSize: '0.95rem' }}>
-                    {t('opsEx.aud.selectedPrefix')}<span style={{ color: '#6366f1', fontSize: '1.1rem' }}>{selectedUserIds.size}</span> /{' '}
-                    {filteredUsers.length} {t('opsEx.aud.unitPerson')}
+                    {t('growthUi.audience.selectedCount', { selected: selectedUserIds.size, total: filteredUsers.length })}
                   </span>
                   <Badge tone="neutral">{showDetails ? t('opsEx.aud.totalExtracted', { n: audienceList.length }) : t('opsEx.aud.totalSimple', { n: audienceList.length })}</Badge>
                   <Badge tone="warn">{t('opsEx.aud.highValBadge', { n: audienceList.filter((u) => u.pay_level >= 10).length })}</Badge>
@@ -906,7 +905,7 @@ export default function AudienceMessengerTab() {
                                 {u.avatar_thumb ? (
                                   <img
                                     src={u.avatar_thumb}
-                                    alt="avatar"
+                                    alt={t('growthUi.audience.avatarAlt', { name: u.nickname })}
                                     style={{ width: 32, height: 32, borderRadius: '50%', objectFit: 'cover' }}
                                   />
                                 ) : (
@@ -929,7 +928,7 @@ export default function AudienceMessengerTab() {
                                   <div style={{ fontWeight: 600 }}>{u.nickname}</div>
                                   {showDetails && (
                                     <div style={{ fontSize: '0.75rem', color: 'var(--text-muted, var(--fg3))' }}>
-                                      UID: <code>{u.user_id}</code>
+                                      {t('growthUi.audience.userId')}<code>{u.user_id}</code>
                                     </div>
                                   )}
                                 </div>
@@ -955,7 +954,7 @@ export default function AudienceMessengerTab() {
                                     color: u.pay_level >= 10 ? '#fff' : '#6366f1',
                                   }}
                                 >
-                                  💎 Lv.{u.pay_level}
+                                  💎 {t('growthUi.audience.spendLevel', { n: u.pay_level })}
                                 </span>
                               ) : (
                                 <span style={{ color: 'var(--text-muted, var(--fg3))', fontSize: '0.78rem' }}>{t('opsEx.aud.normalViewer')}</span>
@@ -974,7 +973,7 @@ export default function AudienceMessengerTab() {
                                     fontWeight: 600,
                                   }}
                                 >
-                                  💖 {u.fans_club_name} {u.fans_level ? `Lv.${u.fans_level}` : ''}
+                                  💖 {u.fans_club_name} {u.fans_level ? t('growthUi.audience.fanClubLevel', { n: u.fans_level }) : ''}
                                 </span>
                               ) : (
                                 <span style={{ color: 'var(--text-muted, var(--fg3))', fontSize: '0.75rem' }}>{t('opsEx.aud.noClub')}</span>
@@ -1085,7 +1084,7 @@ export default function AudienceMessengerTab() {
                   </div>
                 ) : (
                   <div style={{ fontSize: 12.5, color: 'var(--fg2)' }}>
-                    {t('opsEx.aud.senderSummaryPre')}<strong style={{ color: 'var(--fg)' }}>{selectedAccountSimpleLabel}</strong>{t('opsEx.aud.senderSummaryMid')}<strong style={{ color: '#6366f1' }}>{selectedUserIds.size}</strong>{t('opsEx.aud.senderSummaryPost')}
+                    {t('growthUi.audience.senderSummary', { account: selectedAccountSimpleLabel, n: selectedUserIds.size })}
                   </div>
                 )
               )}
@@ -1156,12 +1155,20 @@ export default function AudienceMessengerTab() {
                 }}
               >
                 <div style={{ fontWeight: 600, color: 'var(--fg2)', marginBottom: 4 }}>
-                  {showDetails ? t('opsEx.aud.prevLblPro') : t('opsEx.aud.prevLblSimple')}
                   {sampleSelectedUser
-                    ? (showDetails
-                        ? `（${sampleSelectedUser.nickname} · Lv.${sampleSelectedUser.pay_level}）`
-                        : t('opsEx.aud.prevFor', { name: sampleSelectedUser.nickname }))
-                    : ''}：
+                    ? showDetails
+                      ? t('growthUi.audience.previewDetailed', {
+                          label: t('opsEx.aud.prevLblPro'),
+                          name: sampleSelectedUser.nickname,
+                          level: sampleSelectedUser.pay_level,
+                        })
+                      : t('growthUi.audience.previewRecipient', {
+                          label: t('opsEx.aud.prevLblSimple'),
+                          name: sampleSelectedUser.nickname,
+                        })
+                    : t('growthUi.audience.previewLabel', {
+                        label: showDetails ? t('opsEx.aud.prevLblPro') : t('opsEx.aud.prevLblSimple'),
+                      })}
                 </div>
                 <div style={{ color: '#6366f1', fontWeight: 500 }}>{previewMessage || t('opsEx.aud.prevEmpty')}</div>
               </div>
@@ -1463,14 +1470,18 @@ export default function AudienceMessengerTab() {
         body={
           showDetails ? (
             <p>
-              {t('opsEx.aud.cfmPro1')}<strong>{selectedAccountLabel}</strong>{t('opsEx.aud.cfmPro2')}<strong>{selectedUserIds.size}</strong>
-              {t('opsEx.aud.cfmPro3')}<strong>{t('opsEx.aud.cfmProSec', { s: Number(intervalSeconds) || 2.0 })}</strong>
-              {t('opsEx.aud.cfmPro4')}
+              {t('growthUi.audience.confirmDetailed', {
+                account: selectedAccountLabel,
+                n: selectedUserIds.size,
+                seconds: Number(intervalSeconds) || 2.0,
+              })}
             </p>
           ) : (
             <p>
-              {t('opsEx.aud.cfmSimple1')}<strong>{selectedAccountSimpleLabel}</strong>{t('opsEx.aud.cfmSimple2')}<strong>{selectedUserIds.size}</strong>
-              {t('opsEx.aud.cfmSimple3')}
+              {t('growthUi.audience.confirmSimple', {
+                account: selectedAccountSimpleLabel,
+                n: selectedUserIds.size,
+              })}
             </p>
           )
         }

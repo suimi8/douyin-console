@@ -4,7 +4,7 @@ import { useNavigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../AuthContext'
 import { useAccount } from '../AccountContext'
 import { usePageActive } from '../app/PageActivityContext'
-import { usePlatform } from '../PlatformContext'
+import { platformDisplayName, usePlatform } from '../PlatformContext'
 import { api, ApiError } from '../api'
 import { exportAuditCsv } from '../utils/download'
 import type { UserVIPProfile, AuditLogItem } from '../types'
@@ -12,6 +12,7 @@ import { toast } from '../components/Toast'
 import Accounts from './Accounts'
 import ScopedPatCard from '../components/ScopedPatCard'
 import { getLocaleTag, t, useLang } from '../i18n'
+import { localizeVipBadge, localizeVipName } from '../lib/vipI18n'
 
 type PersonalTab = 'profile' | 'vip' | 'accounts' | 'audit' | 'security'
 
@@ -29,7 +30,7 @@ interface PersonalCenterProps {
 }
 
 export default function PersonalCenter({ defaultTab }: PersonalCenterProps) {
-  useLang()
+  const [lang] = useLang()
   const { user, refreshUser, changePassword } = useAuth()
   const { allAccounts } = useAccount()
   const { platforms } = usePlatform()
@@ -45,7 +46,7 @@ export default function PersonalCenter({ defaultTab }: PersonalCenterProps) {
     }
     const items = platforms.map((pl) => ({
       platform_id: pl.platform_id,
-      name: pl.name,
+      name: platformDisplayName(pl),
       icon: pl.icon || '🔌',
       color: pl.color || '#6366f1',
       status: pl.status,
@@ -64,7 +65,7 @@ export default function PersonalCenter({ defaultTab }: PersonalCenterProps) {
       }
     }
     return items
-  }, [platforms, allAccounts])
+  }, [platforms, allAccounts, lang])
 
   // 按当前路由响应同步激活 Tab（仅在当前页槽可见时更新，兼顾单实例共享 /user/* 与多槽 KeepAlive）。
   const [tab, setTab] = useState<PersonalTab>(
@@ -241,8 +242,8 @@ export default function PersonalCenter({ defaultTab }: PersonalCenterProps) {
 
   const createdTimeText = formatSafeTime(user.created_at)
   const createdHeaderText = createdTimeText || (isAdmin ? t('acctOps.pc.sysBuiltin') : null)
-  const vipDisplayLabel = isAdmin ? t('acctOps.pc.adminBadge') : (user.vip_name || user.vip_badge || t('acctOps.pc.vip0Trial'))
-  const vipBadgeLabel = isAdmin ? t('acctOps.pc.fullUnlimited') : (user.vip_badge || t('acctOps.pc.vip0Edition'))
+  const vipDisplayLabel = isAdmin ? t('acctOps.pc.adminBadge') : localizeVipName(user.vip_level, user.vip_name || user.vip_badge || t('acctOps.pc.vip0Trial'))
+  const vipBadgeLabel = isAdmin ? t('acctOps.pc.fullUnlimited') : localizeVipBadge(user.vip_level, user.vip_badge || t('acctOps.pc.vip0Edition'), isAdmin)
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: showFullHeader ? 20 : 14 }}>
@@ -497,7 +498,7 @@ export default function PersonalCenter({ defaultTab }: PersonalCenterProps) {
               <div style={{ display: 'flex', justifyContent: 'space-between', paddingBottom: 8, borderBottom: '1px solid var(--line)' }}>
                 <span style={{ color: 'var(--fg2)' }}>{t('acctOps.pc.fieldTierName')}</span>
                 <strong style={{ color: isAdmin ? '#8b5cf6' : '#3b82f6' }}>
-                  {isAdmin ? t('acctOps.pc.adminFullLabel') : (user.vip_name || user.vip_badge || t('acctOps.pc.vip0Edition'))}
+                  {isAdmin ? t('acctOps.pc.adminFullLabel') : localizeVipName(user.vip_level, user.vip_name || user.vip_badge || t('acctOps.pc.vip0Edition'))}
                 </strong>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', paddingBottom: 8, borderBottom: '1px solid var(--line)' }}>

@@ -1040,7 +1040,11 @@ _COMPLIANCE_RULES: Tuple[Tuple[str, str, Tuple[str, ...], str], ...] = (
 
 
 def check_xhs_compliance(
-    title: str = "", content: str = "", tags: Optional[List[str]] = None
+    title: str = "",
+    content: str = "",
+    tags: Optional[List[str]] = None,
+    max_title_len: int = 20,
+    platform_name: str = "小红书",
 ) -> Dict[str, Any]:
     """本地毫秒级小红书违禁/敏感限流词体检（零外部依赖，可离线单测）。"""
     full = "\n".join(
@@ -1062,13 +1066,14 @@ def check_xhs_compliance(
             penalty += (25 if severity == "high" else (15 if severity == "medium" else 8)) * len(
                 matched
             )
-    if len((title or "").strip()) > 20:
+    title_len = len((title or "").strip())
+    if title_len > max_title_len:
         findings.append(
             {
                 "category": "标题超长提醒",
                 "severity": "low",
-                "words": [f"当前 {len((title or '').strip())} 字"],
-                "suggestion": "小红书标题上限 20 字，建议精简突出核心卖点",
+                "words": [f"当前 {title_len} 字"],
+                "suggestion": f"{platform_name}标题上限 {max_title_len} 字，建议精简突出核心卖点",
             }
         )
         penalty += 5

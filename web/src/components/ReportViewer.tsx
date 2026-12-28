@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { t } from '../i18n'
+import { t, useLang } from '../i18n'
 import {
   Async,
   Badge,
@@ -44,6 +44,7 @@ export default function ReportViewer(props: {
   onRetry: () => void
   onDelete: (d: ReportDetail) => void
 }) {
+  useLang()
   const [tab, setTab] = useState('content')
 
   if (!props.detail && !props.loading && !props.error) {
@@ -106,8 +107,8 @@ export default function ReportViewer(props: {
               <Row gap={12}>
                 <span>{t('rv.created')} {fmtTime(detail.created_at)}</span>
                 <span>{t('rv.elapsed')} {fmtMs(detail.elapsed_ms)}</span>
-                {detail.room_id ? <span>room_id {detail.room_id}</span> : null}
-                {detail.account_id ? <span>account_id {detail.account_id}</span> : null}
+                {detail.room_id ? <span>{t('rv.roomId')} {detail.room_id}</span> : null}
+                {detail.account_id ? <span>{t('rv.accountId')} {detail.account_id}</span> : null}
               </Row>
             </div>
 

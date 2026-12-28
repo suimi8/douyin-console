@@ -198,6 +198,7 @@ dist/
 /SECURITY_AUDIT_REPORT.md
 /SECURITY_REMEDIATION_REPORT.md
 /抖音风控情报_*.md
+apk/
 /tools/
 /requirements-research.txt
 /start_gui.cmd
@@ -209,3 +210,5 @@ dist/
 /修复建议.md
 /webui-分析与优化建议.md
 /webui-analysis/
+/data/
+web/scripts/zh-ascii-report.txt

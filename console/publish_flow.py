@@ -278,7 +278,13 @@ def evaluate_publish_preflight(
     if len(clean_tags) > int(rule["max_tags"]):
         step3_issues.append(f"{pname}单条最多添加 {rule['max_tags']} 个话题标签")
 
-    compliance = xhs_studio.check_xhs_compliance(clean_title, clean_content, tags=clean_tags)
+    compliance = xhs_studio.check_xhs_compliance(
+        clean_title,
+        clean_content,
+        tags=clean_tags,
+        max_title_len=int(rule["title_max_len"]),
+        platform_name=pname,
+    )
     if compliance.get("level") == "danger":
         step3_issues.append(
             f"文案检出高危违禁/导流风险词（合规分 {compliance.get('score', 0)}），请先点击「一键安全替词」或手工修改"

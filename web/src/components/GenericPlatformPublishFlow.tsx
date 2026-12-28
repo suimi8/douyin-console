@@ -8,6 +8,7 @@ import type { ChangeEvent, KeyboardEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { t, useLang } from '../i18n'
+import { platformDisplayName } from '../PlatformContext'
 import { useAuth } from '../AuthContext'
 import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
 import { consumePublishHandoff, PUBLISH_HANDOFF_EVENT } from '../lib/handoffStore'
@@ -76,6 +77,7 @@ export default function GenericPlatformPublishFlow(props: {
 }) {
   const [lang] = useLang()
   const { platform, accounts, activeAccount, accountsLoading = false, onSelectAccount } = props
+  const platformName = platformDisplayName(platform, lang)
   const navigate = useNavigate()
   const { user } = useAuth()
   const draftKey = `generic.publish.${platform.platform_id}`
@@ -183,7 +185,7 @@ export default function GenericPlatformPublishFlow(props: {
       const coverId = String(h.coverAssetId || '').trim()
 
       if (rawIds.length === 0 && !coverId) {
-        toast.success(t('pubHub.gen.handoffCopy', { source: h.sourceLabel, platform: platform.name }))
+        toast.success(t('pubHub.gen.handoffCopy', { source: h.sourceLabel, platform: platformName }))
         return
       }
 
@@ -216,7 +218,7 @@ export default function GenericPlatformPublishFlow(props: {
           setPublishType('image_text')
           setSelectedMedia(resolved.slice(0, rule.max_images))
         }
-        toast.success(t('pubHub.gen.handoffMedia', { source: h.sourceLabel, platform: platform.name, mediaKind: isVideo ? t('pubHub.gen.mediaVideo') : t('pubHub.gen.mediaImageText') }))
+        toast.success(t('pubHub.gen.handoffMedia', { source: h.sourceLabel, platform: platformName, mediaKind: isVideo ? t('pubHub.gen.mediaVideo') : t('pubHub.gen.mediaImageText') }))
       }
 
       void api
@@ -241,7 +243,7 @@ export default function GenericPlatformPublishFlow(props: {
       cancelled = true
       window.removeEventListener(PUBLISH_HANDOFF_EVENT, applyHandoff)
     }
-  }, [user?.id, platform.platform_id, platform.name, rule.title_max_len, rule.content_max_len, rule.max_tags, rule.max_images])
+  }, [user?.id, platform.platform_id, platformName, rule.title_max_len, rule.content_max_len, rule.max_tags, rule.max_images])
 
   useEffect(() => {
     api
@@ -277,11 +279,11 @@ export default function GenericPlatformPublishFlow(props: {
 
   const gate = useMemo(
     () => ({
-      platformName: platform.name,
+      platformName: platformName,
       publishTypeLabel: publishType === 'video' ? t('pubHub.gen.typeVideo') : t('pubHub.gen.typeImageText'),
       accountReady,
       accountBadge: activeAccount?.label || activeAccount?.account_id || t('pubHub.wiz.ready'),
-      accountMissingReason: t('pubHub.gen.bindAccount', { platform: platform.name }),
+      accountMissingReason: t('pubHub.gen.bindAccount', { platform: platformName }),
       mediaReady,
       mediaBadge:
         selectedMedia[0]?.kind === 'video'
@@ -305,7 +307,7 @@ export default function GenericPlatformPublishFlow(props: {
       scheduleMissingReason: scheduleCheck.msg,
     }),
     [
-      platform.name,
+      platformName,
       publishType,
       accountReady,
       activeAccount,
@@ -352,7 +354,7 @@ export default function GenericPlatformPublishFlow(props: {
       return
     }
     if (tags.length >= rule.max_tags) {
-      toast.warn(t('pubHub.gen.maxTags', { platform: platform.name, max: rule.max_tags }))
+      toast.warn(t('pubHub.gen.maxTags', { platform: platformName, max: rule.max_tags }))
       return
     }
     setTags((prev) => [...prev, clean])
@@ -441,7 +443,7 @@ export default function GenericPlatformPublishFlow(props: {
       a.download = `${platform.platform_id}_${publishType}_ready_${Date.now()}.json`
       a.click()
       URL.revokeObjectURL(u)
-      toast.success(t('pubHub.gen.exportSuccess', { platform: platform.name }))
+      toast.success(t('pubHub.gen.exportSuccess', { platform: platformName }))
     } catch (e) {
       toast.warn(e instanceof Error ? e.message : t('pubHub.gen.verifyFailed'))
     } finally {
@@ -476,7 +478,7 @@ export default function GenericPlatformPublishFlow(props: {
             disabled={!accountReady || !mediaReady || !copyReady || !scheduleCheck.ok}
             onClick={() => void handleExportVerifiedBundle()}
           >
-            {t('pubHub.gen.exportBtn', { platform: platform.name })}
+            {t('pubHub.gen.exportBtn', { platform: platformName })}
           </Button>
         }
       >
@@ -486,7 +488,7 @@ export default function GenericPlatformPublishFlow(props: {
             <Card
               title={
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <span>{t('pubHub.gen.step1AccountTitle', { platform: platform.name })}</span>
+                  <span>{t('pubHub.gen.step1AccountTitle', { platform: platformName })}</span>
                   <HelpTipPopover
                     size="sm"
                     title={t('pubHub.gen.acctHelpTitle')}
@@ -501,7 +503,7 @@ export default function GenericPlatformPublishFlow(props: {
                     kind="primary"
                     onClick={() => navigate(`/user/accounts/${encodeURIComponent(platform.platform_id)}`)}
                   >
-                    {t('pubHub.gen.goBindBtn', { platform: platform.name })}
+                    {t('pubHub.gen.goBindBtn', { platform: platformName })}
                   </Button>
                 ) : undefined
               }
@@ -522,8 +524,8 @@ export default function GenericPlatformPublishFlow(props: {
                 </div>
               ) : (
                 <Empty
-                  label={t('pubHub.gen.noAccountTitle', { platform: platform.name })}
-                  hint={t('pubHub.gen.noAccountHint', { platform: platform.name })}
+                  label={t('pubHub.gen.noAccountTitle', { platform: platformName })}
+                  hint={t('pubHub.gen.noAccountHint', { platform: platformName })}
                 />
               )}
             </Card>
@@ -592,7 +594,7 @@ export default function GenericPlatformPublishFlow(props: {
         <div style={{ display: flowStep === 'media' ? 'block' : 'none' }}>
           <MuseOneClickCard
             platform={platform.platform_id}
-            platformName={platform.name}
+            platformName={platformName}
             defaultMode={publishType === 'image_text' ? 'image_text' : 'video'}
             styleOptions={getDefaultStyles()}
             onVideoRenderingChange={setMuseVideoRendering}
@@ -723,7 +725,7 @@ export default function GenericPlatformPublishFlow(props: {
           <Card
             title={
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <span>{t('pubHub.gen.step3CardTitle', { platform: platform.name })}</span>
+                <span>{t('pubHub.gen.step3CardTitle', { platform: platformName })}</span>
                 <HelpTipPopover
                   size="sm"
                   title={t('pubHub.gen.copyHelpTitle')}
@@ -742,7 +744,7 @@ export default function GenericPlatformPublishFlow(props: {
                 <Input
                   value={title}
                   onChange={(v) => setTitle(v.slice(0, rule.title_max_len))}
-                  placeholder={t('pubHub.gen.titlePh', { platform: platform.name })}
+                  placeholder={t('pubHub.gen.titlePh', { platform: platformName })}
                 />
               </Field>
               <Field label={t('pubHub.gen.contentLabel', { n: content.length, max: rule.content_max_len })}>
@@ -793,13 +795,13 @@ export default function GenericPlatformPublishFlow(props: {
           <Card
             title={
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <span>{t('pubHub.gen.step4CardTitle', { platform: platform.name })}</span>
+                <span>{t('pubHub.gen.step4CardTitle', { platform: platformName })}</span>
                 <HelpTipPopover
                   size="sm"
                   title={t('pubHub.gen.pubHelpTitle')}
                   items={[
-                    t('pubHub.gen.pubHelp1', { platform: platform.name }),
-                    t('pubHub.gen.pubHelp2', { platform: platform.name }),
+                    t('pubHub.gen.pubHelp1', { platform: platformName }),
+                    t('pubHub.gen.pubHelp2', { platform: platformName }),
                   ]}
                 />
               </span>
@@ -863,7 +865,7 @@ export default function GenericPlatformPublishFlow(props: {
         acceptKind="image"
         multiple={false}
         maxSelect={1}
-        title={t('pubHub.gen.pickCoverTitle', { platform: platform.name })}
+        title={t('pubHub.gen.pickCoverTitle', { platform: platformName })}
         sourcePlatform={platform.platform_id}
         onClose={() => setCoverPickerOpen(false)}
         onSelect={(picked) => {

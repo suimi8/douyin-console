@@ -5,7 +5,7 @@ export const PARSE_DICT = dict(
   {
     'parse.title': '视频 / 图文解析',
     'parse.desc':
-      '粘贴抖音分享链接或 aweme_id · 支持整段分享文案（自动抠链接）· 每行一条即可批量解析 · 评论随解析自动加载',
+      '粘贴抖音分享链接、aweme_id 或 App「复制口令」的整段文案 · 支持整段分享文案（自动抠链接）· 每行一条即可批量解析 · 评论随解析自动加载',
     'parse.tab.parse': '解析',
     'parse.tab.detail': '详情',
     'parse.tab.comment': '评论',
@@ -144,11 +144,63 @@ export const PARSE_DICT = dict(
 
     'parse.unit.100m': '{n} 亿',
     'parse.unit.10k': '{n} 万',
+
+    // 长文作品（aweme_type 163）：正文按 markdown 渲染，不走播放器
+    'parse.detail.article': '文章详情',
+    // 「文章详情」标题旁感叹号里的使用说明
+    'parse.article.help.title': '文章详情说明',
+    'parse.article.help.1': '口令指向长文章时，这里显示文章的封面、标题、摘要和正文，不提供视频下载。',
+    'parse.article.help.2': '「复制正文」复制的是文章的 Markdown 源文；正文过长时只显示开头一部分，并提示已经截断。',
+    'parse.badge.article': '文章',
+    'parse.badge.partial': '详情未取到',
+    'parse.badge.commandResolved': '口令已精确解析',
+    'parse.article.abstract': '摘要',
+    'parse.article.readTime': '约 {n} 分钟读完',
+    'parse.article.truncated': '正文较长，只显示前 {n} 个字符；「复制正文」复制的也是这一部分。',
+    'parse.article.empty': '没有取到文章正文（上游没有返回正文内容）',
+    'parse.article.copyBody': '复制正文',
+    'parse.detail.partial': '作品详情没有取到，以下只显示口令解析给出的标题、作者和封面。',
+    'parse.detail.partialHint': '常见原因是账号登录状态失效，或作品已删除、设为私密；可稍后重试。',
+
+    // 管理员：口令精确解析用的设备号（平台独立配置）
+    'parse.cmd.settings.title': '口令解析设置',
+    'parse.cmd.settings.hint':
+      '填写一次真实安装的抖音 App 的 device_id（15-20 位数字）后，即可把抖音口令精确解析成作品，不依赖登录状态。此处留空时改用环境变量 DY_DOUYIN_DEVICE_ID。',
+    'parse.cmd.settings.current': '已配置：{v}',
+    'parse.cmd.settings.none': '尚未在此处配置',
+    'parse.cmd.settings.placeholder': '新的 device_id（15-20 位数字）',
+    'parse.cmd.settings.invalid': 'device_id 应为 15-20 位数字',
+    'parse.cmd.settings.saved': '已保存，口令精确解析已启用',
+    'parse.cmd.settings.cleared': '已清除',
+    'parse.cmd.settings.loadFailed': '读取口令解析设置失败',
+    // 「口令解析设置」标题旁感叹号里的使用说明
+    'parse.cmd.settings.help.title': '口令解析设置说明',
+    'parse.cmd.settings.help.what':
+      '抖音 App 里「分享 → 复制口令」得到的分享文案不带链接，需要由抖音服务端把口令翻译成作品。这一步需要一个真实安装的抖音 App 的设备号（device_id），不使用登录状态。',
+    'parse.cmd.settings.help.how':
+      '获取方法：在模拟器或已 root 的安卓设备里安装并打开一次抖音，然后用 adb 读取 App 私有目录下 shared_prefs/applog_stats.xml 里的 device_id。',
+    'parse.cmd.settings.help.only':
+      '只能使用安卓版抖音 App 的设备号。随手编写的数字、桌面端或网页端注册出来的设备号都会被抖音拒绝，页面会提示「抖音服务端不认可当前配置的设备号」。',
+    'parse.cmd.settings.help.keep':
+      '页面上只显示设备号的首尾各 4 位。保存后立即生效；此处留空时改用环境变量 DY_DOUYIN_DEVICE_ID。',
+
+    // 口令没有解析出作品时，按后端 reason_code 给出的标题与建议
+    'parse.cmd.err.notFound': '分享文案里没有找到口令，可能复制时不完整',
+    'parse.cmd.err.notConfigured': '口令精确解析尚未启用：管理员还没有配置抖音 App 的设备号',
+    'parse.cmd.err.invalid': '抖音服务端不认识这条口令，可能已过期或复制时不完整',
+    'parse.cmd.err.deviceRejected': '抖音服务端不认可当前配置的设备号（device_id）',
+    'parse.cmd.err.unreachable': '暂时连不上抖音的口令转换接口',
+    'parse.cmd.err.unresolved': '口令没有解析出作品',
+    'parse.cmd.err.searchBlocked': '按标题搜索时遇到了抖音的人机验证，口令也没有解析出作品',
+    'parse.cmd.hint.copyAgain': '请在抖音 App 里重新点「分享 → 复制口令」，把整段分享文案原样粘贴。',
+    'parse.cmd.hint.admin': '管理员可以在本页的「口令解析设置」里填写 device_id。',
+    'parse.cmd.hint.replaceDevice': '请管理员更换为另一次真实安装的抖音 App 的 device_id。',
+    'parse.cmd.hint.retry': '请稍后重试。',
   },
   {
     'parse.title': 'Video / Image-Text Parse',
     'parse.desc':
-      'Paste a Douyin share link or aweme_id · whole share text works (the link is extracted) · one per line for batch parsing · comments load automatically after parsing',
+      'Paste a Douyin share link, an aweme_id or the whole text of an app share command · whole share text works (the link is extracted) · one per line for batch parsing · comments load automatically after parsing',
     'parse.tab.parse': 'Parse',
     'parse.tab.detail': 'Detail',
     'parse.tab.comment': 'Comments',
@@ -287,5 +339,57 @@ export const PARSE_DICT = dict(
 
     'parse.unit.100m': '{n} B',
     'parse.unit.10k': '{n} M',
+
+    // Long-form articles (aweme_type 163): the body renders as markdown, no player
+    'parse.detail.article': 'Article Detail',
+    // Guide behind the exclamation mark next to "Article Detail"
+    'parse.article.help.title': 'About the article view',
+    'parse.article.help.1': 'When a share command points to a long article, this card shows its cover, title, abstract and body. No video download is offered.',
+    'parse.article.help.2': '"Copy article" copies the article as Markdown source. Very long articles are cut off, and the card says so.',
+    'parse.badge.article': 'Article',
+    'parse.badge.partial': 'No detail',
+    'parse.badge.commandResolved': 'Share command resolved',
+    'parse.article.abstract': 'Abstract',
+    'parse.article.readTime': 'About {n} min read',
+    'parse.article.truncated': 'The article is long, so only the first {n} characters are shown; "Copy article" copies the same part.',
+    'parse.article.empty': 'The article body was not retrieved (the upstream response had no content)',
+    'parse.article.copyBody': 'Copy article',
+    'parse.detail.partial': 'The post detail could not be fetched; only the title, author and cover from the share command are shown below.',
+    'parse.detail.partialHint': 'Common causes are an expired account login, or a post that was deleted or made private; try again later.',
+
+    // Administrator: the device_id used for exact share-command resolution
+    'parse.cmd.settings.title': 'Share Command Settings',
+    'parse.cmd.settings.hint':
+      'Enter the device_id (15-20 digits) of a real Douyin app installation to resolve Douyin share commands to posts exactly, without depending on a login state. When it is empty here, the DY_DOUYIN_DEVICE_ID environment variable is used instead.',
+    'parse.cmd.settings.current': 'Configured: {v}',
+    'parse.cmd.settings.none': 'Not configured here',
+    'parse.cmd.settings.placeholder': 'New device_id (15-20 digits)',
+    'parse.cmd.settings.invalid': 'The device_id must be 15-20 digits',
+    'parse.cmd.settings.saved': 'Saved; exact share-command resolution is enabled',
+    'parse.cmd.settings.cleared': 'Cleared',
+    'parse.cmd.settings.loadFailed': 'Failed to load the share-command settings',
+    // Guide behind the exclamation mark next to "Share Command Settings"
+    'parse.cmd.settings.help.title': 'About share command settings',
+    'parse.cmd.settings.help.what':
+      "Share text copied in the Douyin app via \"Share → Copy share command\" contains no link, so Douyin's server has to translate the command into a post. That step needs the device id (device_id) of a real Douyin app installation and does not use any login state.",
+    'parse.cmd.settings.help.how':
+      "How to get one: install and open Douyin once in an emulator or a rooted Android device, then read device_id from shared_prefs/applog_stats.xml in the app's private directory with adb.",
+    'parse.cmd.settings.help.only':
+      "Only a device id of the Android Douyin app works. Made-up numbers, and ids registered by the desktop or web client, are rejected by Douyin; the page then reports that Douyin did not accept the configured device id.",
+    'parse.cmd.settings.help.keep':
+      'The page shows only the first and last 4 digits of the device id. A change takes effect at once; when this field is empty, the DY_DOUYIN_DEVICE_ID environment variable is used instead.',
+
+    // When a share command does not resolve to a post: title and hints by backend reason_code
+    'parse.cmd.err.notFound': 'No share command was found in the text; it may have been copied incompletely',
+    'parse.cmd.err.notConfigured': 'Exact share-command resolution is not enabled yet: the administrator has not configured a Douyin app device_id',
+    'parse.cmd.err.invalid': 'Douyin does not recognize this share command; it may have expired or was copied incompletely',
+    'parse.cmd.err.deviceRejected': 'Douyin does not accept the configured device_id',
+    'parse.cmd.err.unreachable': 'The Douyin share-command service cannot be reached right now',
+    'parse.cmd.err.unresolved': 'The share command did not resolve to a post',
+    'parse.cmd.err.searchBlocked': 'The title search hit a Douyin human verification, and the share command did not resolve to a post either',
+    'parse.cmd.hint.copyAgain': 'In the Douyin app, tap "Share → Copy share command" again and paste the whole share text as it is.',
+    'parse.cmd.hint.admin': 'An administrator can enter the device_id under "Share Command Settings" on this page.',
+    'parse.cmd.hint.replaceDevice': 'The administrator should replace it with the device_id of another real Douyin app installation.',
+    'parse.cmd.hint.retry': 'Please try again later.',
   },
 )

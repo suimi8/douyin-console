@@ -76,6 +76,18 @@ const STATE_KEY: Record<string, string> = {
   pause: 'live.push.state_pause',
   finished: 'live.push.state_finished',
 }
+const PUSH_STATUS_KEY: Record<string, string> = {
+  idle: 'pageUi.livePush.status.idle',
+  starting: 'pageUi.livePush.status.starting',
+  running: 'pageUi.livePush.status.running',
+  stopping: 'pageUi.livePush.status.stopping',
+  error: 'pageUi.livePush.status.error',
+}
+
+function pushStatusLabel(status?: string): string {
+  const value = status || 'idle'
+  return PUSH_STATUS_KEY[value] ? t(PUSH_STATUS_KEY[value]) : value
+}
 
 function clock(ts?: number | null): string {
   if (!ts) return '—'
@@ -214,7 +226,7 @@ export default function LivePushPanel({ open, onClose }: { open: boolean; onClos
         ) : null}
 
         <div className="muted" style={{ fontSize: 12 }}>
-          {t('live.push.status')}: {st?.running ? `${st.status} · ${st.fps || '—'} fps · ${st.bitrate || '—'} · ${st.uptime_s || 0}s` : st?.status || 'idle'}
+          {t('live.push.status')}: {st?.running ? `${pushStatusLabel(st.status)} · ${st.fps || '—'} fps · ${st.bitrate || '—'} · ${st.uptime_s || 0}s` : pushStatusLabel(st?.status)}
           {st?.error ? ` · ${st.error}` : ''}
         </div>
         {msg ? <div style={{ fontSize: 12 }}>{msg}</div> : null}

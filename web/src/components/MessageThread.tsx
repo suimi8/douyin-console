@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ApiError, api, useQuery } from '../api'
+import { ApiError, api, localizeApiError, useQuery } from '../api'
 import { useViewMode } from '../hooks/useViewMode'
 import { Async, Badge, Button, Empty } from './ui'
 import { toast } from './Toast'
@@ -530,7 +530,7 @@ export default function MessageThread(props: {
         confirm: true,
       })
       if (resp && resp.ok === false) {
-        throw new Error(resp.error || resp.detail || t('opsEx.msg.sendFail'))
+        throw new Error(localizeApiError(resp.error || resp.detail || t('opsEx.msg.sendFail')))
       }
       setDraftText('')
       if (textareaRef.current) {
@@ -869,7 +869,7 @@ export default function MessageThread(props: {
                         <span className="mono"> · #{m.message_type}</span>
                       )}
                       {m.status !== null && m.status !== undefined && m.status !== 0 && (
-                        <Badge tone="warn">status {m.status}</Badge>
+                        <Badge tone="warn">{t('im.thread.statusCode', { code: m.status })}</Badge>
                       )}
                     </div>
                   )
@@ -977,7 +977,7 @@ export default function MessageThread(props: {
                           </span>
                         )}
                         {showDetails && m.status !== null && m.status !== undefined && m.status !== 0 && (
-                          <Badge tone="warn">status {m.status}</Badge>
+                          <Badge tone="warn">{t('im.thread.statusCode', { code: m.status })}</Badge>
                         )}
                       </div>
                       {kind === 'system' ? (

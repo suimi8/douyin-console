@@ -233,7 +233,7 @@
   grid-template-columns: 320px minmax(0, 1fr);
   gap: 14px;
   align-items: stretch;
-  height: calc(100vh - 235px);
+  height: calc(100dvh - 235px);
   min-height: 520px;
 }
 

@@ -3229,12 +3229,14 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           selectedSimDriver && (
                             <div className="growth-risk-box">
                               <div className="growth-risk-title">
-                                {t('outb.c.356')}{selectedSimDriver.name}（{selectedSimDriver.city || t('outb.c.076')}）
+                                {t('growthUi.outbound.selectedDriver', { name: selectedSimDriver.name, city: selectedSimDriver.city || t('outb.c.076') })}
                               </div>
                               <div className="growth-risk-body">
-                                {t('outb.c.357')}{selectedSimDriver.platform || t('outb.c.085')} {t('outb.c.358')}
-                                {selectedSimDriver.vehicle_status || t('outb.c.144')} {t('outb.c.359')}
-                                {selectedSimDriver.phone_masked || '—'}
+                                {t('growthUi.outbound.driverDetails', {
+                                  platform: selectedSimDriver.platform || t('outb.c.085'),
+                                  vehicle: selectedSimDriver.vehicle_status || t('outb.c.144'),
+                                  phone: selectedSimDriver.phone_masked || '—',
+                                })}
                               </div>
                             </div>
                           )
@@ -3666,9 +3668,13 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
                           </Badge>
                         </div>
                         <div className="growth-risk-body">
-                          {t('outb.c.418')}{fmtNum(statsSummary.totalDrivers)} {t('outb.c.419')}{' '}
-                          {fmtNum(statsSummary.pendingDrivers)} {t('outb.c.420')}{campWinStart || '09:00'}–
-                          {campWinEnd || '20:00'} {t('outb.c.421')}{campCooldown || '3'} {t('outb.c.422')}
+                          {t('growthUi.outbound.dispatchOverview', {
+                            total: fmtNum(statsSummary.totalDrivers),
+                            pending: fmtNum(statsSummary.pendingDrivers),
+                            start: campWinStart || '09:00',
+                            end: campWinEnd || '20:00',
+                            days: campCooldown || '3',
+                          })}
                         </div>
                       </div>
 
@@ -4374,12 +4380,14 @@ export default function OutboundCenter(props?: { embedded?: boolean }) {
         <Stack gap={10}>
           <div className="growth-risk-box">
             <div className="growth-risk-title">
-              {t('outb.c.518')}{callModeMeta(dispatchPreview.mode).label} {t('outb.c.519')} {dispatchPreview.items.length} {t('outb.c.520')}
+              {t('growthUi.outbound.previewSummary', { mode: callModeMeta(dispatchPreview.mode).label, n: dispatchPreview.items.length })}
             </div>
             <div className="growth-risk-body">
-              {t('outb.c.521')} {dispatchPreview.skipped.dnc ?? 0} {t('outb.c.522')}{' '}
-              {dispatchPreview.skipped.wechat_added ?? 0} {t('outb.c.523')}{' '}
-              {dispatchPreview.skipped.cooldown ?? 0} {t('outb.c.235')}
+              {t('growthUi.outbound.previewSkipped', {
+                dnc: dispatchPreview.skipped.dnc ?? 0,
+                wechat: dispatchPreview.skipped.wechat_added ?? 0,
+                cooldown: dispatchPreview.skipped.cooldown ?? 0,
+              })}
             </div>
           </div>
           {dispatchPreview.items.length === 0 ? (

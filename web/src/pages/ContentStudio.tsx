@@ -19,6 +19,7 @@ const UserBatch = lazyWithRetry(() => import('./UserBatch'))
 const Library = lazyWithRetry(() => import('./Library'))
 const MyContent = lazyWithRetry(() => import('./MyContent'))
 const DouyinPublishPanel = lazyWithRetry(() => import('../components/DouyinPublishPanel'))
+const OvernightPublishPanel = lazyWithRetry(() => import('../components/OvernightPublishPanel'))
 const MediaAssetLibrary = lazyWithRetry(() => import('../components/MediaAssetLibrary'))
 
 type TabKey = 'parse' | 'publish' | 'assets' | 'user' | 'library' | 'me'
@@ -181,8 +182,9 @@ export default function ContentStudio(props: { defaultTab?: TabKey }) {
           </KeepAliveTab>
         )}
         {isAuthenticated && (visited.publish || activeTab === 'publish') && (
-          <KeepAliveTab active={activeTab === 'publish'} style={{ padding: '14px 2px' }}>
+          <KeepAliveTab active={activeTab === 'publish'} style={{ padding: '14px 2px', display: 'flex', flexDirection: 'column', gap: 18 }}>
             <DouyinPublishPanel />
+            <OvernightPublishPanel />
           </KeepAliveTab>
         )}
         {isAuthenticated && (visited.assets || activeTab === 'assets') && (

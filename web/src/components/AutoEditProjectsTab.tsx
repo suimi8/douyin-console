@@ -1,9 +1,10 @@
 import { t, useLang } from '../i18n'
+import { workbenchStageLabel, workbenchStatusLabel } from '../i18n/workbenchUi'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, getConsoleToken } from '../api'
 import { useAuth } from '../AuthContext'
-import { usePlatform } from '../PlatformContext'
+import { platformDisplayName, usePlatform } from '../PlatformContext'
 import { usePageActive } from '../app/PageActivityContext'
 import { setPublishHandoff } from '../lib/handoffStore'
 import { HelpTipPopover } from '../components/HelpTip'
@@ -193,21 +194,21 @@ interface PreviewTarget {
 function resolveModeMeta(rawMode: unknown): { key: string; label: string; tone: Tone } {
   const s = String(rawMode || '').trim().toLowerCase()
   if (s === 'live_highlight' || s === 'live' || s === 'highlight' || s === '\u76f4\u64ad\u9ad8\u5149') {
-    return { key: 'live_highlight', label: t('liveStd.k0910'), tone: 'warn' }
+    return { key: 'live_highlight', label: t('workbenchUi.autoEdit.mode.liveHighlight'), tone: 'warn' }
   }
-  if (s === 'talking_head' || s === 'oral' || s === 'speech' || s === '\u53e3\u64ad\u7cbe\u526a') {
-    return { key: 'talking_head', label: t('liveStd.k0909'), tone: 'info' }
+  if (s === 'talking_head' || s === 'oral_cut' || s === 'oral' || s === 'speech' || s === '\u53e3\u64ad\u7cbe\u526a') {
+    return { key: 'talking_head', label: t('workbenchUi.autoEdit.mode.talkingHead'), tone: 'info' }
   }
   if (s === 'viral_mashup' || s === 'mashup' || s === 'remix' || s === 'mix' || s === '\u7206\u6b3e\u6df7\u526a') {
-    return { key: 'viral_mashup', label: t('liveStd.k0908'), tone: 'ok' }
+    return { key: 'viral_mashup', label: t('workbenchUi.autoEdit.mode.viralMashup'), tone: 'ok' }
   }
-  if (s === 'post_package' || s === 'packaging' || s === 'package' || s === 'post' || s === '\u540e\u671f\u5305\u88c5') {
-    return { key: 'post_package', label: t('liveStd.k0907'), tone: 'neutral' }
+  if (s === 'post_package' || s === 'three_stage' || s === 'packaging' || s === 'package' || s === 'post' || s === '\u540e\u671f\u5305\u88c5') {
+    return { key: 'post_package', label: t('workbenchUi.autoEdit.mode.postPackage'), tone: 'neutral' }
   }
   if (s) {
     return { key: s, label: String(rawMode).trim(), tone: 'neutral' }
   }
-  return { key: 'default', label: t('liveStd.k0909'), tone: 'neutral' }
+  return { key: 'default', label: t('workbenchUi.autoEdit.mode.talkingHead'), tone: 'neutral' }
 }
 
 function resolveProjectStatus(rawStatus: unknown): { status: string; label: string; tone: Tone } {
@@ -271,11 +272,29 @@ function resolveJobKind(raw: unknown): { kind: NormalizedJobKind; label: string;
   if (s === 'proxy' || s === 'transcode' || s === 'preview') {
     return { kind: 'proxy', label: t('liveStd.k0957'), tone: 'neutral' }
   }
-  return { kind: 'other', label: s ? String(raw).trim() : t('liveStd.k0956'), tone: 'neutral' }
+  return { kind: 'other', label: t('workbenchUi.autoEdit.kind.other'), tone: 'neutral' }
 }
 
 function isActiveJobStatus(status: NormalizedJobStatus): boolean {
   return status === 'queued' || status === 'running'
+}
+
+function jobStageLabel(job: NormalizedJob): string {
+  if (job.stage) return workbenchStageLabel(job.stage)
+  if (job.status === 'queued') return t('workbenchUi.autoEdit.stage.queued')
+  if (job.status === 'running') {
+    return job.kind === 'analyze'
+      ? t('workbenchUi.autoEdit.stage.analyzing')
+      : t('workbenchUi.autoEdit.stage.rendering')
+  }
+  if (job.status === 'done') {
+    return job.kind === 'analyze'
+      ? t('workbenchUi.autoEdit.stage.analyzeDone')
+      : t('workbenchUi.autoEdit.stage.renderDone')
+  }
+  return job.status === 'canceled'
+    ? t('workbenchUi.autoEdit.stage.canceled')
+    : t('workbenchUi.autoEdit.stage.error')
 }
 
 function assetIdToRawUrl(assetId: unknown): string {
@@ -539,20 +558,6 @@ function normalizeJob(raw: RawAutoEditJob): NormalizedJob | null {
   const stage = String(
     raw.stage_label || raw.stage || raw.current_stage || raw.message || '',
   ).trim()
-  const defaultStage =
-    status === 'queued'
-      ? t('liveStd.k0935')
-      : status === 'running'
-        ? kindMeta.kind === 'analyze'
-          ? t('liveStd.k0934')
-          : t('liveStd.k0933')
-        : status === 'done'
-          ? kindMeta.kind === 'analyze'
-            ? t('liveStd.k0932')
-            : t('liveStd.k0931')
-          : status === 'canceled'
-            ? t('liveStd.k0930')
-            : t('liveStd.k0929')
   const explicitAssetId = String(raw.output_asset_id || raw.result?.output_asset_id || '').trim()
   const outputUrl = String(
     raw.output_signed_url ||
@@ -580,7 +585,7 @@ function normalizeJob(raw: RawAutoEditJob): NormalizedJob | null {
     status,
     statusLabel: stMeta.label,
     statusTone: stMeta.tone,
-    stage: stage || defaultStage,
+    stage,
     progress,
     error: String(raw.error || raw.error_message || '').trim(),
     outputAssetId,
@@ -665,8 +670,18 @@ export default function AutoEditProjectsTab({ onOpenProject }: AutoEditProjectsT
   const pageActive = usePageActive()
   const userId = user?.id ? String(user.id) : ''
 
-  const [projects, setProjects] = useState<NormalizedProject[]>([])
-  const [jobs, setJobs] = useState<NormalizedJob[]>([])
+  // Keep API records intact; derive translated presentation without refetching or
+  // resetting filters, expanded rows, or active work when the language changes.
+  const [rawProjects, setProjects] = useState<RawAutoEditProject[]>([])
+  const [rawJobs, setJobs] = useState<RawAutoEditJob[]>([])
+  const projects = useMemo(
+    () => rawProjects.map(normalizeProject).filter((item): item is NormalizedProject => item !== null),
+    [rawProjects, lang],
+  )
+  const jobs = useMemo(
+    () => rawJobs.map(normalizeJob).filter((item): item is NormalizedJob => item !== null),
+    [rawJobs, lang],
+  )
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<unknown>(null)
@@ -720,12 +735,7 @@ export default function AutoEditProjectsTab({ onOpenProject }: AutoEditProjectsT
         if (!mountedRef.current) return
 
         const parsedProjects = extractList<RawAutoEditProject>(projRes, ['projects', 'items', 'data'])
-          .map(normalizeProject)
-          .filter((x): x is NormalizedProject => x !== null)
-
         const parsedJobs = extractList<RawAutoEditJob>(jobRes, ['jobs', 'items', 'data'])
-          .map(normalizeJob)
-          .filter((x): x is NormalizedJob => x !== null)
 
         setProjects(parsedProjects)
         setJobs(parsedJobs)
@@ -868,7 +878,9 @@ export default function AutoEditProjectsTab({ onOpenProject }: AutoEditProjectsT
 
   const filteredProjects = useMemo(() => {
     const kw = searchKeyword.trim().toLowerCase()
+    const platLock = activePlatform && activePlatform !== 'all' ? activePlatform : ''
     return enrichedProjects.filter((p) => {
+      if (platLock && p.platform && p.platform !== platLock) return false
       if (statusFilter !== 'all' && p.status !== statusFilter) return false
       if (modeFilter !== 'all' && p.modeKey !== modeFilter) return false
       if (kw) {
@@ -877,7 +889,7 @@ export default function AutoEditProjectsTab({ onOpenProject }: AutoEditProjectsT
       }
       return true
     })
-  }, [enrichedProjects, statusFilter, modeFilter, searchKeyword])
+  }, [enrichedProjects, activePlatform, statusFilter, modeFilter, searchKeyword])
 
   const publishPlatformOptions = useMemo(() => {
     const fallback = [
@@ -890,7 +902,7 @@ export default function AutoEditProjectsTab({ onOpenProject }: AutoEditProjectsT
     if (!Array.isArray(platforms) || platforms.length === 0) return fallback
     const opts = platforms
       .filter((pf) => pf.platform_id && pf.platform_id !== 'all')
-      .map((pf) => ({ value: pf.platform_id, label: pf.name || platformLabel(pf.platform_id) }))
+      .map((pf) => ({ value: pf.platform_id, label: platformDisplayName(pf, lang) || platformLabel(pf.platform_id) }))
     return opts.length > 0 ? opts : fallback
   }, [platforms, lang])
 
@@ -925,10 +937,16 @@ export default function AutoEditProjectsTab({ onOpenProject }: AutoEditProjectsT
     setRetryingKey(key)
     setActionError(null)
     try {
-      const body = forceSoftware
-        ? { encoder: 'libx264', video_encoder: 'libx264', force_software: true }
-        : {}
-      await api.post(`/api/auto_edit/projects/${encodeURIComponent(job.projectId)}/render`, body)
+      const k = String(job.kind || '').toLowerCase()
+      if (k === 'analyze') {
+        await api.post(`/api/auto_edit/projects/${encodeURIComponent(job.projectId)}/analyze`, {})
+      } else {
+        const quality = k === 'render_proxy' || k === 'proxy' ? 'proxy_540p' : 'master_1080p'
+        await api.post(`/api/auto_edit/projects/${encodeURIComponent(job.projectId)}/render`, {
+          quality,
+          force_software: forceSoftware,
+        })
+      }
       toast.success(
         forceSoftware ? t('liveStd.k0928') : t('liveStd.k0927'),
       )
@@ -950,7 +968,7 @@ export default function AutoEditProjectsTab({ onOpenProject }: AutoEditProjectsT
       await api.del(`/api/auto_edit/projects/${encodeURIComponent(target.id)}`)
       if (!mountedRef.current) return
       setDeleteTarget(null)
-      setProjects((prev) => prev.filter((item) => item.id !== target.id))
+      setProjects((prev) => prev.filter((item) => String(item?.id || item?.project_id || '').trim() !== target.id))
       window.dispatchEvent(new CustomEvent(JOB_CHANGED_EVENT))
       void loadAll(true)
     } catch (err) {
@@ -1163,7 +1181,7 @@ export default function AutoEditProjectsTab({ onOpenProject }: AutoEditProjectsT
                             kind="primary"
                             onClick={() => handleDeliverToPublish(p, activePlatform)}
                           >
-                            {t('liveStd.k0748')}{platformLabel(activePlatform)}{t('liveStd.k0588')}
+                            {t('workbenchUi.publish.send', { platform: platformLabel(activePlatform) })}
                           </Button>
                         )}
                         {canDeliver && activePlatform === 'all' && (
@@ -1328,7 +1346,7 @@ export default function AutoEditProjectsTab({ onOpenProject }: AutoEditProjectsT
                       </div>
 
                       <div className="ae-progress-head" style={{ fontSize: 12, color: 'var(--fg2)' }}>
-                        <span>{t('liveStd.k0884')}{job.stage}</span>
+                        <span>{t('liveStd.k0884')}{jobStageLabel(job)}</span>
                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                           {(job.detailTimeline.length > 0 || job.detailRaw) && (
                             <button
@@ -1452,11 +1470,11 @@ export default function AutoEditProjectsTab({ onOpenProject }: AutoEditProjectsT
                                 >
                                   <div style={{ minWidth: 0, flex: 1 }}>
                                     <span style={{ fontWeight: 600, color: 'var(--fg)' }}>
-                                      {entry.stage}
+                                      {workbenchStageLabel(entry.stage)}
                                     </span>
                                     {entry.status && (
                                       <span style={{ marginLeft: 6, color: 'var(--fg3)' }}>
-                                        [{entry.status}]
+                                        [{workbenchStatusLabel(entry.status)}]
                                       </span>
                                     )}
                                     {entry.message && (

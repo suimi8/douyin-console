@@ -15,6 +15,26 @@ def _h():
     from .. import api as _api
     return _api
 
+
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
+
+def _safe_owner_id() -> str:
+    try:
+        oid, _ = _h()._tenant_scope()
+        return str(oid or "")
+    except Exception:
+        return ""
+
 __all__ = [
     "mstoken_status",
     "mstoken_refresh",
@@ -97,16 +117,20 @@ async def ai_analyze(b: AnalyzeIn) -> Dict[str, Any]:
     """全量分析。返回结构化结果 + 按 output_format 渲染的成品。"""
     _h()._require_feature("ai_copywriting")
     eff_aid = _h()._account_or_409(b.account_id).account_id if b.account_id else None
+    oid = _safe_owner_id()
     try:
         res = await _h()._analyzer().run(
             task=b.task, room_id=b.room_id, account_id=eff_aid,
             minutes=b.minutes, output_format=b.output_format,
             use_cache=b.use_cache, persist=b.persist, title=b.title)
     except _h().LLMCallError as e:
+        _notify(oid, "error", "analytics", f"AI 复盘报告生成失败 ({b.task})", str(e)[:200], payload={"task": b.task, "room_id": b.room_id})
         raise HTTPException(status_code=503, detail=e.to_dict())
     except Exception as e:                             # noqa: BLE001
+        _notify(oid, "error", "analytics", f"AI 复盘报告生成异常 ({b.task})", f"{type(e).__name__}: {e}"[:200], payload={"task": b.task})
         raise HTTPException(status_code=500,
                             detail=("%s: %s" % (type(e).__name__, e))[:300])
+    _notify(oid, "success", "analytics", f"AI 复盘报告已生成 ({b.task})", f"任务 {b.task} 分析完成" + (f"（标题：{b.title}）" if b.title else ""), payload={"task": b.task, "report_id": (res or {}).get("report_id") if isinstance(res, dict) else None})
     return res
 
 
@@ -155,17 +179,22 @@ async def ai_analyze_custom(body: Dict[str, Any],
     minutes = max(1, min(minutes, 60 * 24 * 30))
     raw_aid = account_id or body.get("account_id")
     eff_aid = _h()._account_or_409(str(raw_aid)).account_id if raw_aid else None
+    oid = _safe_owner_id()
     try:
-        return await _h()._analyzer().run_custom(
+        res = await _h()._analyzer().run_custom(
             prompt=prompt, scope=scope, room_id=room_id,
             account_id=eff_aid,
             minutes=minutes,
             persist=_h()._as_bool_or_400(body.get("persist"), "persist", True),
             title=body.get("title"),
             aweme_id=aweme_id)
+        _notify(oid, "success", "analytics", "自定义 AI 分析报告已生成", f"范围 {scope} 分析完成" + (f"（{body.get('title')}）" if body.get("title") else ""), payload={"scope": scope, "report_id": (res or {}).get("report_id") if isinstance(res, dict) else None})
+        return res
     except _h().LLMCallError as e:
+        _notify(oid, "error", "analytics", "自定义 AI 分析失败", str(e)[:200], payload={"scope": scope})
         raise HTTPException(status_code=503, detail=e.to_dict())
     except Exception as e:                             # noqa: BLE001
+        _notify(oid, "error", "analytics", "自定义 AI 分析异常", f"{type(e).__name__}: {e}"[:200], payload={"scope": scope})
         raise HTTPException(status_code=500,
                             detail=("%s: %s" % (type(e).__name__, e))[:300])
 

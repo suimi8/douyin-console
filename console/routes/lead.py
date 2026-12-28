@@ -16,6 +16,18 @@ router = APIRouter(prefix="/api/leads", tags=["leads"])
 logger = logging.getLogger("console.api")
 
 
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
+
 def _h():
     """运行期取宿主模块：测试 monkeypatch apimod 的全局名必须生效。"""
     from .. import api as _api
@@ -563,12 +575,32 @@ async def leads_batch_comment_videos(
 
     if res.get("blocked"):
         reason = res.get("blocked_reason")
+        _notify(
+            uid,
+            "warn",
+            "growth_outbound",
+            "获客批量发评被安全闸门拦截",
+            str(res.get("error") or "批量发评被拦截")[:160],
+            payload={"account_id": eff_aid, "campaign_id": b.campaign_id, "blocked_reason": reason},
+        )
         if reason in ("allow_write_disabled", "comment_real_send_disabled"):
             raise HTTPException(
                 status_code=403,
                 detail=res.get("error") or "评论真实发送安全总闸未开启",
             )
         raise HTTPException(status_code=400, detail=res.get("error") or "批量发评被拦截")
+    if not b.dry_run:
+        sent = int(res.get("sent") or res.get("published") or res.get("ok_count") or 0)
+        failed = int(res.get("failed") or res.get("failed_count") or 0)
+        _notify(
+            uid,
+            "warn" if failed > 0 else "success",
+            "growth_outbound",
+            "获客批量视频评论完成（含失败）" if failed > 0 else "获客批量视频评论完成",
+            "成功 %d 条，失败 %d 条" % (sent, failed),
+            payload={"account_id": eff_aid, "campaign_id": b.campaign_id,
+                     "sent": sent, "failed": failed},
+        )
     return res
 
 
@@ -634,12 +666,32 @@ async def leads_scan_campaign(
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         logger.warning("leads_scan_campaign error: %s", type(exc).__name__)
+        _notify(
+            uid,
+            "error",
+            "growth_outbound",
+            "线索雷达扫描失败",
+            "任务 %s 扫描异常：%s" % (camp.get("name") or cid, type(exc).__name__),
+            payload={"campaign_id": cid, "account_id": eff_aid},
+        )
         raise HTTPException(status_code=400, detail="线索扫描失败，请稍后重试")
 
     if res.get("not_found"):
         raise HTTPException(status_code=404, detail=res.get("error") or "获客任务不存在")
     if not res.get("ok"):
         raise HTTPException(status_code=409, detail=res.get("error") or "扫描无法执行")
+    new_hits = int(
+        res.get("new_leads") or res.get("saved") or res.get("matched")
+        or res.get("inserted") or len(res.get("items") or []) or 0
+    )
+    _notify(
+        uid,
+        "success" if new_hits > 0 else "info",
+        "growth_outbound",
+        ("高意向线索雷达命中 %d 条新线索" % new_hits) if new_hits > 0 else "线索雷达扫描完成",
+        "任务「%s」扫描完成，本次命中 %d 条线索" % (camp.get("name") or cid, new_hits),
+        payload={"campaign_id": cid, "account_id": eff_aid, "new_leads": new_hits},
+    )
     return res
 
 
@@ -821,12 +873,31 @@ async def leads_publish(
 
     if res.get("blocked"):
         reason = res.get("blocked_reason")
+        _notify(
+            uid,
+            "warn",
+            "growth_outbound",
+            "线索批量回复发布被拦截",
+            str(res.get("error") or "发布被安全闸门拦截")[:160],
+            payload={"lead_count": len(ids), "blocked_reason": reason},
+        )
         if reason in ("allow_write_disabled", "comment_real_send_disabled"):
             raise HTTPException(
                 status_code=403,
                 detail=res.get("error") or "评论真实发送安全总闸未开启",
             )
         raise HTTPException(status_code=400, detail=res.get("error") or "发布被拦截")
+    if not res.get("dry_run"):
+        sent = int(res.get("sent") or res.get("published") or res.get("ok_count") or 0)
+        failed = int(res.get("failed") or res.get("failed_count") or 0)
+        _notify(
+            uid,
+            "warn" if failed > 0 else "success",
+            "growth_outbound",
+            "线索批量回复发布完成（含失败）" if failed > 0 else "线索批量回复发布完成",
+            "本次处理 %d 条线索：成功 %d 条，失败 %d 条" % (len(ids), sent, failed),
+            payload={"lead_count": len(ids), "sent": sent, "failed": failed},
+        )
     return res
 
 

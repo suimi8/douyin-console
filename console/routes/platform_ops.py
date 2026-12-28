@@ -26,6 +26,18 @@ from ..platforms import get_platform_registry, normalize_platform_id
 router = APIRouter(prefix="/api/platforms", tags=["platform_ops"])
 
 
+def _notify(owner_id: str, level: str, category: str, title: str, message: str, payload: Optional[Dict[str, Any]] = None, dedup_key: str = "") -> None:
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
+
 class PlatformParseIn(BaseModel):
     target: str = ""
     account_id: Optional[str] = None
@@ -405,6 +417,16 @@ async def platform_check_account(
     out["platform"] = pid
     out["account_id"] = acct.account_id
     out["material"] = acct.material_report()
+    if not out.get("logged_in") and not out.get("ok"):
+        _notify(
+            owner_id,
+            "warn",
+            "publish",
+            f"平台账号登录态异常（{pid}）",
+            str(out.get("error") or out.get("detail") or f"账号 {acct.account_id} 登录态已失效，请重新扫码或更新 Cookie")[:200],
+            payload={"platform": pid, "account_id": acct.account_id, "logged_in": False},
+            dedup_key=f"platform:acct_invalid:{pid}:{acct.account_id}",
+        )
     return out
 
 

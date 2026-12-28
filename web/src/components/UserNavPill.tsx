@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../AuthContext'
 import { ApiError } from '../api'
 import { t, useLang } from '../i18n'
+import { localizeVipBadge } from '../lib/vipI18n'
 
 export default function UserNavPill() {
   useLang()
@@ -35,7 +36,7 @@ export default function UserNavPill() {
   if (!user) return null
 
   const isAdmin = user.role === 'admin'
-  const vipBadge = user.vip_badge || (isAdmin ? t('chrome.user.adminBadge') : t('chrome.user.vip0Badge'))
+  const vipBadge = localizeVipBadge(user.vip_level, user.vip_badge, isAdmin)
   const isUnlimited = user.quota_daily_limit === -1 || isAdmin
   const limit = user.quota_daily_limit ?? 20
   const used = user.quota_daily_used ?? 0
@@ -420,15 +421,15 @@ export default function UserNavPill() {
             left: 0,
             right: 0,
             bottom: 0,
-            width: '100vw',
-            height: '100vh',
+            width: '100%',
+            height: '100dvh',
             background: 'rgba(15, 23, 42, 0.65)',
             backdropFilter: 'blur(6px)',
             WebkitBackdropFilter: 'blur(6px)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            zIndex: 999999,
+            zIndex: 'var(--z-popover)',
             padding: 20,
             boxSizing: 'border-box',
           }}
@@ -513,7 +514,7 @@ export default function UserNavPill() {
                   disabled={pwdBusy}
                 />
               </div>
-              <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'flex-end' }}>
                 <button
                   type="button"
                   className="btn btn-secondary"

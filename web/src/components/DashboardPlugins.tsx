@@ -3,6 +3,7 @@ import { api, useQuery } from '../api'
 import { useAuth } from '../AuthContext'
 import { pluginMatchesPlatform, usePlatform } from '../PlatformContext'
 import { Badge, Card, Grid, StatTile, Table } from './ui'
+import { localizePluginPanel, pluginDisplayName, pluginPanelTitle } from '../lib/pluginI18n'
 
 /**
  * L2 插槽：把已启用插件声明的面板卡片注入总览页。
@@ -42,14 +43,6 @@ interface Panel {
   title?: string
   description?: string
   components?: Comp[]
-}
-
-function formatPluginLogLine(raw: string): string {
-  return raw
-    .replace(/\s*\(on_enable\)/g, t('chrome.dashPlugin.logEnabled'))
-    .replace(/\s*\(on_load\)/g, t('chrome.dashPlugin.logLoaded'))
-    .replace(/\s*\(on_disable\)/g, t('chrome.dashPlugin.logDisabled'))
-    .replace(/\s*\(on_unload\)/g, t('chrome.dashPlugin.logUnloaded'))
 }
 
 function CompView({ c }: { c: Comp }) {
@@ -102,7 +95,7 @@ function CompView({ c }: { c: Comp }) {
         }}
       >
         {lines.slice(0, 20).map((l, i) => {
-          const text = formatPluginLogLine(typeof l === 'string' ? l : String(l.message ?? l.text ?? JSON.stringify(l)))
+          const text = typeof l === 'string' ? l : String(l.message ?? l.text ?? JSON.stringify(l))
           return (
             <div key={i} style={{ marginBottom: 2 }}>
               {text}
@@ -145,6 +138,7 @@ function CompView({ c }: { c: Comp }) {
 }
 
 function PluginPanel({ p }: { p: PluginRow }) {
+  useLang()
   const q = useQuery(
     () => api.get<{ panels?: Panel[] }>(
       `/api/plugins/${encodeURIComponent(p.plugin_id || '')}/ui`),
@@ -153,9 +147,11 @@ function PluginPanel({ p }: { p: PluginRow }) {
   )
   const panel = (q.data?.panels || [])[0]
   if (!panel) return null
+  const pluginId = p.plugin_id || ''
+  const localizedPanel = localizePluginPanel(pluginId, panel)
   return (
     <Card
-      title={panel.title || p.name || p.plugin_id || t('dash.plugin.panel')}
+      title={pluginPanelTitle(pluginId, panel.panel_key || '', localizedPanel.title || pluginDisplayName(p))}
       subtitle={t('chrome.dashPlugin.panelSubtitle', {
         id: p.plugin_id || '',
         version: p.version || '?',
@@ -164,7 +160,7 @@ function PluginPanel({ p }: { p: PluginRow }) {
       actions={<Badge tone="ok">{t('dash.plugin.badge')}</Badge>}
     >
       <Grid min={200}>
-        {(panel.components || []).slice(0, 6).map((c, i) => (
+        {(localizedPanel.components || []).slice(0, 6).map((c, i) => (
           <CompView key={c.key || String(i)} c={c} />
         ))}
       </Grid>

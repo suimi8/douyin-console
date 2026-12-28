@@ -232,19 +232,21 @@ class FollowManager:
             if rule.get("enabled") and rule.get("auto_record_on_live", True):
                 rec = get_recorder()
                 if rec is not None:
-                    cur_sess = rec.sessions.get(room_id)
-                    if cur_sess is not None and cur_sess.running():
-                        pass
-                    else:
+                    already_rec = any(
+                        getattr(s, "room_id", "") == room_id and s.running()
+                        for s in rec.sessions.values()
+                    )
+                    if not already_rec:
                         res = await rec.start_rooms([room_id], account_id=account_id, source="auto")
-                        if res.get("ok"):
-                            try:
-                                await self.store.log_event(
-                                    "live.autopilot.record_started",
-                                    {"owner_id": owner_id, "account_id": account_id,
-                                     "anchor_id": anchor_id, "room_id": room_id})
-                            except Exception:            # noqa: BLE001
-                                pass
+                        evt_name = "live.autopilot.record_started" if res.get("ok") else "live.autopilot.record_rejected"
+                        try:
+                            await self.store.log_event(
+                                evt_name,
+                                {"owner_id": owner_id, "account_id": account_id,
+                                 "anchor_id": anchor_id, "room_id": room_id,
+                                 "reason": "" if res.get("ok") else str(res.get("error") or res.get("message") or "start_rejected")})
+                        except Exception:            # noqa: BLE001
+                            pass
         except Exception as exc:                         # noqa: BLE001
             self.last_error = "autopilot_record: %s" % exc
         if first:

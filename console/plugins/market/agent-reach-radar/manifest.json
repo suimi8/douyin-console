@@ -1,0 +1,160 @@
+{
+  "plugin_id": "agent.reach.radar",
+  "name": "Agent-Reach 公开情报雷达",
+  "version": "1.0.0",
+  "author": "Multi-Platform Console Suite",
+  "description": "基于 Agent-Reach 开源通道精简改造的零登录公开情报插件：通过宿主 net:http 网关（严格过 SSRF 防护与审计日志）查询 V2EX 热门/节点/帖子与 GitHub 仓库/搜索/Issues。零 subprocess、零浏览器 Cookie 拷贝、零额外重依赖。",
+  "entrypoint": "plugin:AgentReachRadarPlugin",
+  "platform": "global",
+  "platforms": [
+    "*"
+  ],
+  "permissions": [
+    "net:http",
+    "settings:read",
+    "ui:panel"
+  ],
+  "event_subscriptions": [],
+  "tags": [
+    "Agent-Reach",
+    "公开情报",
+    "V2EX",
+    "GitHub",
+    "零登录"
+  ],
+  "license": "MIT",
+  "config": {
+    "default_v2ex_node": "python",
+    "default_limit": 10,
+    "timeout_s": 10
+  },
+  "requires": {
+    "platform": "1.0.0"
+  },
+  "ui": [
+    {
+      "key": "reach_overview",
+      "title": "公开情报雷达总览",
+      "description": "查看 Agent-Reach 合规通道状态、累计查询次数与最近拉取的公开情报条目",
+      "refresh_interval_s": 30,
+      "components": [
+        {
+          "key": "kpi_channels",
+          "type": "card",
+          "title": "可用公开通道",
+          "data_source": "kpi_channels",
+          "refresh_interval_s": 30,
+          "props": {
+            "label": "零登录通道",
+            "unit": "个",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_queries",
+          "type": "card",
+          "title": "累计查询次数",
+          "data_source": "kpi_queries",
+          "refresh_interval_s": 15,
+          "props": {
+            "label": "已执行查询",
+            "unit": "次",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_cached_items",
+          "type": "card",
+          "title": "最近缓存条目",
+          "data_source": "kpi_cached_items",
+          "refresh_interval_s": 15,
+          "props": {
+            "label": "情报缓存",
+            "unit": "条",
+            "format": "int"
+          }
+        },
+        {
+          "key": "reach_settings_form",
+          "type": "form",
+          "title": "雷达默认参数配置",
+          "data_source": "reach_settings_form",
+          "refresh_interval_s": 0,
+          "props": {
+            "save_key": "agent.reach.radar",
+            "submit_label": "保存雷达配置",
+            "fields": [
+              {
+                "key": "default_v2ex_node",
+                "label": "默认 V2EX 节点 (如 python / programmer / share)",
+                "type": "text",
+                "default": "python"
+              },
+              {
+                "key": "default_limit",
+                "label": "默认返回条数上限 (1-30)",
+                "type": "number",
+                "default": 10
+              },
+              {
+                "key": "timeout_s",
+                "label": "单次请求超时时间 (秒, 3-30)",
+                "type": "number",
+                "default": 10
+              }
+            ]
+          }
+        },
+        {
+          "key": "recent_items_table",
+          "type": "table",
+          "title": "近期捕获的公开情报",
+          "data_source": "recent_items_table",
+          "refresh_interval_s": 15,
+          "props": {
+            "page_size": 20,
+            "columns": [
+              {
+                "key": "channel",
+                "label": "通道",
+                "align": "center"
+              },
+              {
+                "key": "title",
+                "label": "标题 / 名称",
+                "align": "left"
+              },
+              {
+                "key": "author",
+                "label": "作者 / 归属",
+                "align": "left"
+              },
+              {
+                "key": "metric",
+                "label": "热度 / 指标",
+                "align": "right"
+              },
+              {
+                "key": "url",
+                "label": "链接",
+                "align": "left"
+              },
+              {
+                "key": "fetched_at",
+                "label": "拉取时间",
+                "align": "center"
+              }
+            ]
+          }
+        },
+        {
+          "key": "guide_markdown",
+          "type": "markdown",
+          "title": "通道合规说明与 RPC 动作",
+          "data_source": "guide_markdown",
+          "refresh_interval_s": 0
+        }
+      ]
+    }
+  ]
+}

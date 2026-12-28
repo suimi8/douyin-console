@@ -460,7 +460,7 @@ export default function AdProductManageModal({
         bottom: 0,
         background: 'rgba(0, 0, 0, 0.65)',
         backdropFilter: 'blur(4px)',
-        zIndex: 9999,
+        zIndex: 'var(--z-modal)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -725,7 +725,7 @@ export default function AdProductManageModal({
                           type="text"
                           className="input"
                           list="platform-options"
-                          value={editingProduct.platform || ACCOUNT_OPS_DICT.zh['acctOps.mall.platTg']}
+                          value={editingProduct.platform || t('acctOps.mall.platTg')}
                           onChange={(e) => setEditingProduct({ ...editingProduct, platform: e.target.value })}
                           placeholder={t('acctOps.mall.phPlatform')}
                           style={{ width: '100%' }}
@@ -1233,7 +1233,7 @@ export default function AdProductManageModal({
                     <div style={{ width: 140, borderRadius: 14, overflow: 'hidden', border: '1px solid var(--line)', background: '#fff', boxShadow: '0 4px 12px rgba(0,0,0,0.1)' }}>
                       <img
                         src={mallConfig.contact_qr}
-                        alt="TG QR Code"
+                        alt={t('acctOps.mall.qrAlt')}
                         style={{ width: '100%', height: 'auto', display: 'block' }}
                       />
                     </div>

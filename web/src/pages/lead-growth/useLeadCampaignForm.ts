@@ -205,6 +205,13 @@ export function useLeadCampaignForm({ accountId, userId, showDetails }: UseLeadC
     }
   }, [campaigns, selectedCampaignId])
 
+  // Keep editor hydration independent of translated option labels. A language
+  // change must not replace unsaved fields, selections, or safety settings.
+  const editorCampaigns = useMemo(() => normalizeCampaigns(campaignsQ.data), [campaignsQ.data])
+  const editorActiveCampaign = useMemo(
+    () => editorCampaigns.find((c) => c.id === selectedCampaignId) ?? null,
+    [editorCampaigns, selectedCampaignId],
+  )
   const activeCampaign = useMemo(
     () => campaigns.find((c) => c.id === selectedCampaignId) ?? null,
     [campaigns, selectedCampaignId],
@@ -212,33 +219,33 @@ export function useLeadCampaignForm({ accountId, userId, showDetails }: UseLeadC
 
   // Populate editor fields when switching selected campaign
   useEffect(() => {
-    if (!activeCampaign) return
-    setCampaignName(activeCampaign.name)
-    if (activeCampaign.keywords.length) {
-      setKeywordsText(activeCampaign.keywords.join('\n'))
+    if (!editorActiveCampaign) return
+    setCampaignName(editorActiveCampaign.name)
+    if (editorActiveCampaign.keywords.length) {
+      setKeywordsText(editorActiveCampaign.keywords.join('\n'))
     }
-    if (activeCampaign.exclude_keywords) {
-      setExcludeText(activeCampaign.exclude_keywords.join(', '))
+    if (editorActiveCampaign.exclude_keywords) {
+      setExcludeText(editorActiveCampaign.exclude_keywords.join(', '))
     }
-    const srcs = activeCampaign.sources ?? ['video_search', 'video_targets']
+    const srcs = editorActiveCampaign.sources ?? ['video_search', 'video_targets']
     setSourceSearchComments(srcs.includes('video_search') || srcs.includes('search_comments') || srcs.includes('search'))
     setSourceVideoComments(srcs.includes('video_targets') || srcs.includes('video_comments') || srcs.includes('aweme'))
     setSourceLiveDanmaku(srcs.includes('live_danmaku') || srcs.includes('live'))
-    setTargetAwemesText((activeCampaign.target_awemes ?? []).join('\n'))
-    setTargetRoomsText((activeCampaign.target_rooms ?? []).join('\n'))
-    if (activeCampaign.persona) setPersona(activeCampaign.persona)
-    setCommentTopic(activeCampaign.topic ?? '')
-    setReplyMode(activeCampaign.reply_mode === 'template_batch' ? 'template_batch' : 'ai_topic')
-    setScriptTemplatesText((activeCampaign.script_templates ?? []).join('\n'))
+    setTargetAwemesText((editorActiveCampaign.target_awemes ?? []).join('\n'))
+    setTargetRoomsText((editorActiveCampaign.target_rooms ?? []).join('\n'))
+    if (editorActiveCampaign.persona) setPersona(editorActiveCampaign.persona)
+    setCommentTopic(editorActiveCampaign.topic ?? '')
+    setReplyMode(editorActiveCampaign.reply_mode === 'template_batch' ? 'template_batch' : 'ai_topic')
+    setScriptTemplatesText((editorActiveCampaign.script_templates ?? []).join('\n'))
 
-    if (activeCampaign.risk_config) {
+    if (editorActiveCampaign.risk_config) {
       const nextRisk: RiskConfig = {
-        min_interval_s: activeCampaign.risk_config.min_interval_s ?? DEFAULT_RISK_CONFIG.min_interval_s,
-        max_interval_s: activeCampaign.risk_config.max_interval_s ?? DEFAULT_RISK_CONFIG.max_interval_s,
-        hourly_limit: activeCampaign.risk_config.hourly_limit ?? DEFAULT_RISK_CONFIG.hourly_limit,
-        daily_limit: activeCampaign.risk_config.daily_limit ?? DEFAULT_RISK_CONFIG.daily_limit,
-        max_per_video: activeCampaign.risk_config.max_per_video ?? DEFAULT_RISK_CONFIG.max_per_video,
-        dry_run: activeCampaign.risk_config.dry_run ?? DEFAULT_RISK_CONFIG.dry_run,
+        min_interval_s: editorActiveCampaign.risk_config.min_interval_s ?? DEFAULT_RISK_CONFIG.min_interval_s,
+        max_interval_s: editorActiveCampaign.risk_config.max_interval_s ?? DEFAULT_RISK_CONFIG.max_interval_s,
+        hourly_limit: editorActiveCampaign.risk_config.hourly_limit ?? DEFAULT_RISK_CONFIG.hourly_limit,
+        daily_limit: editorActiveCampaign.risk_config.daily_limit ?? DEFAULT_RISK_CONFIG.daily_limit,
+        max_per_video: editorActiveCampaign.risk_config.max_per_video ?? DEFAULT_RISK_CONFIG.max_per_video,
+        dry_run: editorActiveCampaign.risk_config.dry_run ?? DEFAULT_RISK_CONFIG.dry_run,
       }
       setRiskConfig(nextRisk)
       setMinIntervalInput(String(nextRisk.min_interval_s))
@@ -248,15 +255,15 @@ export function useLeadCampaignForm({ accountId, userId, showDetails }: UseLeadC
       setMaxPerVideoInput(String(nextRisk.max_per_video))
     }
 
-    if (activeCampaign.profile_hook) {
-      if (activeCampaign.profile_hook.city) setHookCity(activeCampaign.profile_hook.city)
-      if (activeCampaign.profile_hook.highlights) setHookHighlights(activeCampaign.profile_hook.highlights)
-      if (activeCampaign.profile_hook.contact_guide) setHookContactGuide(activeCampaign.profile_hook.contact_guide)
-      if (activeCampaign.profile_hook.bio) setHookBio(activeCampaign.profile_hook.bio)
-      if (activeCampaign.profile_hook.pinned_comment) setHookPinnedComment(activeCampaign.profile_hook.pinned_comment)
-      if (activeCampaign.profile_hook.im_welcome) setHookImWelcome(activeCampaign.profile_hook.im_welcome)
+    if (editorActiveCampaign.profile_hook) {
+      if (editorActiveCampaign.profile_hook.city) setHookCity(editorActiveCampaign.profile_hook.city)
+      if (editorActiveCampaign.profile_hook.highlights) setHookHighlights(editorActiveCampaign.profile_hook.highlights)
+      if (editorActiveCampaign.profile_hook.contact_guide) setHookContactGuide(editorActiveCampaign.profile_hook.contact_guide)
+      if (editorActiveCampaign.profile_hook.bio) setHookBio(editorActiveCampaign.profile_hook.bio)
+      if (editorActiveCampaign.profile_hook.pinned_comment) setHookPinnedComment(editorActiveCampaign.profile_hook.pinned_comment)
+      if (editorActiveCampaign.profile_hook.im_welcome) setHookImWelcome(editorActiveCampaign.profile_hook.im_welcome)
     }
-  }, [activeCampaign])
+  }, [editorActiveCampaign])
 
   const keywordsList = useMemo(() => splitTokens(keywordsText), [keywordsText])
   const excludeList = useMemo(() => splitTokens(excludeText), [excludeText])

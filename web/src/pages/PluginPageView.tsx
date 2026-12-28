@@ -6,6 +6,7 @@ import { useViewMode } from '../hooks/useViewMode'
 import { Button, Confirm, Badge, ErrorBox } from '../components/ui'
 import { lazyWithRetry } from '../lib/lazyRetry'
 import { panelKeys, resolvePluginRoute } from '../lib/pluginRegistry'
+import { pluginDisplayDescription, pluginDisplayName, pluginPanelTitle } from '../lib/pluginI18n'
 import { t, useLang } from '../i18n'
 import KeepAliveTab from '../components/KeepAliveTab'
 
@@ -33,6 +34,9 @@ const ProxyTaskHistoryPanel = lazyWithRetry(() => import('../components/ProxyTas
 const AutoEditWorkbench = lazyWithRetry(() => import('./AutoEditWorkbench'))
 const AutoEditAutopilotTab = lazyWithRetry(() => import('../components/AutoEditAutopilotTab'))
 const AutoEditProjectsTab = lazyWithRetry(() => import('../components/AutoEditProjectsTab'))
+const AutoEditMotionTab = lazyWithRetry(() => import('../components/AutoEditMotionTab'))
+const ImageToolkitWorkbench = lazyWithRetry(() => import('../components/ImageToolkitWorkbench'))
+const DouyinEcommerceSuiteTab = lazyWithRetry(() => import('../components/DouyinEcommerceSuiteTab'))
 const PanelViewer = lazyWithRetry(() => import('./Plugins').then((m) => ({ default: m.PanelViewer })))
 
 function LazySlot({ children }: { children: ReactNode }) {
@@ -354,7 +358,7 @@ export default function PluginPageView(props: { pluginId: string; plugin?: Insta
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0, flex: '1 1 280px' }}>
-          <h1 style={{ margin: 0, fontSize: 16, fontWeight: 700, lineHeight: 1.25, letterSpacing: '-0.015em', color: 'var(--fg)', whiteSpace: 'nowrap' }}>
+          <h1 style={{ margin: 0, fontSize: 16, fontWeight: 700, lineHeight: 1.25, letterSpacing: '-0.015em', color: 'var(--fg)', minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere' }}>
             {title}
           </h1>
           {statusBadgeNode}
@@ -368,7 +372,7 @@ export default function PluginPageView(props: { pluginId: string; plugin?: Insta
             </span>
           )}
         </div>
-        <div style={{ flexShrink: 0 }}>{actionsNode}</div>
+        <div style={{ flexShrink: 1, minWidth: 0, maxWidth: '100%' }}>{actionsNode}</div>
       </div>
       {renderStatusBanner()}
       {children}
@@ -612,7 +616,7 @@ export default function PluginPageView(props: { pluginId: string; plugin?: Insta
 
   // 6. 🎬 AI 自动剪辑工坊 (全平台 3 合 1：智能剪辑工作台 + 直播无人值守全自动 + 工程与渲染历史)
   if (canonicalId === 'video.auto.editor') {
-    const cur = ['studio', 'autopilot', 'projects'].includes(activeTab) ? activeTab : 'studio'
+    const cur = ['autopilot', 'studio', 'motion', 'projects'].includes(activeTab) ? activeTab : 'autopilot'
     const openInStudio = (pid: string) => {
       setSelectedProjectId(pid)
       setProjectLoadNonce((n) => n + 1)
@@ -637,6 +641,7 @@ export default function PluginPageView(props: { pluginId: string; plugin?: Insta
           {renderTabBar(
             [
               { key: 'studio', label: t('liveStd.k0301') },
+              { key: 'motion', label: t('liveStd.motion.tab') },
               { key: 'autopilot', label: t('liveStd.k0300') },
               { key: 'projects', label: t('liveStd.k0299') },
             ],
@@ -653,6 +658,7 @@ export default function PluginPageView(props: { pluginId: string; plugin?: Insta
               />
             </LazySlot>,
           )}
+          {keepTab('motion', cur, <LazySlot><AutoEditMotionTab /></LazySlot>)}
           {keepTab(
             'autopilot',
             cur,
@@ -672,15 +678,41 @@ export default function PluginPageView(props: { pluginId: string; plugin?: Insta
     )
   }
 
+  // 7. 🖼️ 商品图片批处理工坊 (全平台通用插件：智能压缩/体积预估/批量水印/调色)
+  if (canonicalId === 'media.image.toolkit') {
+    return renderSuiteShell(
+      pluginDisplayName(plugin || { plugin_id: 'media.image.toolkit' }),
+      pluginDisplayDescription(plugin || { plugin_id: 'media.image.toolkit' }),
+      renderGuarded(
+        <LazySlot>
+          <ImageToolkitWorkbench />
+        </LazySlot>,
+      ),
+    )
+  }
+
+  // 8. 🛍️ 抖音抖店与千川投流套件 (抖音专属插件：抖店商品库挂车规则 + 千川投流与 ROI 复盘)
+  if (canonicalId === 'douyin.ecommerce.suite') {
+    return renderSuiteShell(
+      pluginDisplayName(plugin || { plugin_id: 'douyin.ecommerce.suite' }),
+      pluginDisplayDescription(plugin || { plugin_id: 'douyin.ecommerce.suite' }),
+      renderGuarded(
+        <LazySlot>
+          <DouyinEcommerceSuiteTab />
+        </LazySlot>,
+      ),
+    )
+  }
+
   // 通用声明式 UI 面板页面（支持第三方导入/自定义插件）
   const panels = panelKeys(plugin?.ui_panels)
   const selectedPanel = panels.includes(activeTab) ? activeTab : panels[0]
   return renderSuiteShell(
-    plugin?.name || canonicalId,
-    plugin?.description || t('liveStd.k0297', { v0: plugin?.version ?? '1.0.0', v1: plugin?.author ?? t('liveStd.k0298') }),
+    pluginDisplayName(plugin || { plugin_id: canonicalId }),
+    pluginDisplayDescription(plugin || { plugin_id: canonicalId }) || t('liveStd.k0297', { v0: plugin?.version ?? '1.0.0', v1: plugin?.author ?? t('liveStd.k0298') }),
     renderGuarded(
       <div className="plugin-workbench-card" style={{ padding: 16, gap: 12 }}>
-        {panels.length > 1 && renderTabBar(panels.map((key) => ({ key, label: key })), selectedPanel)}
+        {panels.length > 1 && renderTabBar(panels.map((key) => ({ key, label: pluginPanelTitle(canonicalId, key) })), selectedPanel)}
         {selectedPanel ? (
           <LazySlot>
             <PanelViewer key={selectedPanel} pluginId={plugin?.plugin_id || canonicalId} panelKey={selectedPanel} />

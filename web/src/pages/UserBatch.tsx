@@ -453,10 +453,10 @@ function sleep(ms: number): Promise<void> {
 const DL_KINDS = ['video', 'cover', 'audio'] as const
 type DlKind = (typeof DL_KINDS)[number]
 
-const DL_LABEL: Record<DlKind, string> = {
-  video: t('ub.dl.video'),
-  cover: t('ub.dl.cover'),
-  audio: t('ub.dl.audio'),
+const DL_LABEL_KEY: Record<DlKind, string> = {
+  video: 'ub.dl.video',
+  cover: 'ub.dl.cover',
+  audio: 'ub.dl.audio',
 }
 
 type DlState =
@@ -487,10 +487,10 @@ function DownloadButtons(props: {
               kind="ghost"
               busy={st?.status === 'busy'}
               disabled={props.disabled}
-              title={t('ub.dl.title', { label: DL_LABEL[kind] })}
+              title={t('ub.dl.title', { label: t(DL_LABEL_KEY[kind]) })}
               onClick={() => props.onDownload(props.awemeId, kind)}
             >
-              {DL_LABEL[kind]}
+              {t(DL_LABEL_KEY[kind])}
             </Button>
           )
         })}
@@ -501,7 +501,7 @@ function DownloadButtons(props: {
         if (st.status === 'err') {
           return (
             <div key={kind} style={{ color: 'var(--bad)', fontSize: 11, marginTop: 2 }}>
-              {t('ub.dl.failed', { label: DL_LABEL[kind], err: st.error })}
+              {t('ub.dl.failed', { label: t(DL_LABEL_KEY[kind]), err: st.error })}
             </div>
           )
         }
@@ -520,7 +520,7 @@ function DownloadButtons(props: {
             }}
           >
             <span>
-              {DL_LABEL[kind]} ✓ {f?.file || t('ub.done')}
+              {t(DL_LABEL_KEY[kind])} ✓ {f?.file || t('ub.done')}
               {f?.bytes !== undefined ? ` · ${fmtBytes(f.bytes)}` : ''}
             </span>
             {f?.path ? <CopyButton text={f.path} label={t('ub.btn.copy_path')} /> : null}
@@ -2531,7 +2531,7 @@ export default function UserBatch() {
                     >
                       {t('ub.btn.view')}
                     </Button>
-                    {showDetails && r.secUid ? <CopyButton text={r.secUid} label="sec_uid" /> : null}
+                    {showDetails && r.secUid ? <CopyButton text={r.secUid} label={t('pageUi.secUid')} /> : null}
                   </div>
                 ),
               },
@@ -2591,16 +2591,16 @@ export default function UserBatch() {
             style={{ gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 8 }}
           >
             <div style={{ flex: '1 1 200px', minWidth: 150 }}>
-              <Field label={t('ub.filter.task_id')}>
+              <Field label={t('pageUi.taskId')}>
                 <Input
                   value={taskFilter}
                   onChange={(v) => setFilter('task_id', v)}
-                  placeholder="task_id"
+                  placeholder={t('pageUi.taskId')}
                 />
               </Field>
             </div>
             <div style={{ flex: '1 1 200px', minWidth: 150 }}>
-              <Field label={t('ub.filter.sec_uid')}>
+              <Field label={t('pageUi.secUid')}>
                 <Input
                   value={secFilter}
                   onChange={(v) => setFilter('sec_uid', v)}

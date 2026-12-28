@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import glob
 import json
 import logging
 import os
@@ -97,6 +98,109 @@ async def _xhs_capture_publish_evidence(
         return str(out_path)
     except Exception:
         return ""
+
+
+def _iter_ms_playwright_candidates() -> List[str]:
+    """扫描本机 ms-playwright 目录中已安装的 chromium_headless_shell-* / chromium-* 二进制（按版本新到旧）。"""
+    roots: List[str] = []
+    env_browsers = (os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
+    if env_browsers and env_browsers != "0":
+        roots.append(env_browsers)
+    local_app_data = os.environ.get("LOCALAPPDATA") or os.path.expanduser(r"~\AppData\Local")
+    for cand in (
+        os.path.join(local_app_data, "ms-playwright"),
+        os.path.expanduser("~/.cache/ms-playwright"),
+        os.path.expanduser("~/Library/Caches/ms-playwright"),
+    ):
+        if cand not in roots:
+            roots.append(cand)
+
+    patterns = (
+        ("chromium_headless_shell-*", "*", "chrome-headless-shell.exe"),
+        ("chromium_headless_shell-*", "*", "headless_shell.exe"),
+        ("chromium_headless_shell-*", "*", "chrome-headless-shell"),
+        ("chromium_headless_shell-*", "*", "headless_shell"),
+        ("chromium-*", "*", "chrome.exe"),
+        ("chromium-*", "*", "chrome"),
+    )
+    found: List[str] = []
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        for parts in patterns:
+            found.extend(glob.glob(os.path.join(root, *parts)))
+
+    def _sort_key(path: str) -> Tuple[int, str]:
+        m = re.search(r"chromium(?:_headless_shell)?-(\d+)", path)
+        return (int(m.group(1)) if m else -1, path)
+
+    return sorted(found, key=_sort_key, reverse=True)
+
+
+def _find_chromium_fallbacks() -> List[str]:
+    """收集备用 Chrome/Edge 与已安装的 ms-playwright Chromium 可执行文件路径。"""
+    candidates: List[str] = []
+    seen: set[str] = set()
+
+    def _add(p: str) -> None:
+        norm = str(p or "").strip()
+        if not norm:
+            return
+        key = os.path.normcase(os.path.normpath(norm))
+        if key in seen:
+            return
+        if os.path.isfile(norm):
+            seen.add(key)
+            candidates.append(norm)
+
+    try:
+        from ..douyin_browser_channel import _find_browser_executable  # noqa: PLC0415
+
+        _add(_find_browser_executable())
+    except Exception:
+        pass
+
+    try:
+        from ..live_browser import _playwright_chrome_hints  # noqa: PLC0415
+
+        for p in _playwright_chrome_hints():
+            _add(p)
+    except Exception:
+        pass
+
+    for p in _iter_ms_playwright_candidates():
+        _add(p)
+
+    return candidates
+
+
+async def _launch_chromium(pw: Any, launch_kw: Dict[str, Any]) -> Any:
+    """启动 Chromium：优先使用 Playwright 默认二进制，仅在可执行文件缺失时回退本机浏览器或其他修订版。"""
+    try:
+        return await pw.chromium.launch(**launch_kw)
+    except Exception as orig_exc:
+        msg = str(orig_exc).lower()
+        if not any(
+            tok in msg
+            for tok in ("executable doesn't exist", "executable does not exist", "not found")
+        ):
+            raise
+        last_exc: Exception = orig_exc
+        for exe_path in _find_chromium_fallbacks():
+            try:
+                logger.warning(
+                    "[xhs_protocol] Playwright 默认 Chromium 缺失，尝试回退可执行文件: %s",
+                    exe_path,
+                )
+                return await pw.chromium.launch(**{**launch_kw, "executable_path": exe_path})
+            except Exception as fb_exc:
+                last_exc = fb_exc
+                logger.warning(
+                    "[xhs_protocol] 回退 Chromium 启动失败 (%s): %s",
+                    exe_path,
+                    fb_exc,
+                )
+        raise last_exc
 
 
 async def _xhs_fill_body_and_topics(
@@ -641,7 +745,7 @@ class XHSProtocolSession:
                 launch_kw: Dict[str, Any] = {"headless": True}
                 if self.proxy_url:
                     launch_kw["proxy"] = {"server": self.proxy_url}
-                self._browser = await self._pw.chromium.launch(**launch_kw)
+                self._browser = await _launch_chromium(self._pw, launch_kw)
                 self._context = await self._browser.new_context()
                 self._page = await self._context.new_page()
 
@@ -1807,9 +1911,12 @@ class XHSProtocolSession:
             }
 
         try:
-            browser = await pw.chromium.launch(
-                headless=True,
-                args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+            browser = await _launch_chromium(
+                pw,
+                {
+                    "headless": True,
+                    "args": ["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+                },
             )
             try:
                 ctx_kw: Dict[str, Any] = {

@@ -21,6 +21,18 @@ def _h():
     from .. import api as _api
     return _api
 
+
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
 __all__ = [
     "_PLUGIN_HTTP_SEMAPHORE",
     "_MAX_PLUGIN_HTTP_BYTES",
@@ -334,6 +346,14 @@ def _reject_plugin_code(zip_path: Optional[str] = None,
             detail={"error": "插件代码体安全扫描失败，已拒绝安装 (fail-closed)",
                     "errors": [f"{type(exc).__name__}: {exc}"]})
     if blocks:
+        src_name = Path(zip_path or dir_path or "unknown").name
+        _notify(
+            _plugin_installer_owner() or "", "error", "account_system",
+            f"插件 AST 安全审计拦截 ({src_name})",
+            f"检测到 {len(blocks)} 项高危代码违规，已拒绝安装：{'; '.join(blocks[:3])[:180]}",
+            payload={"source": src_name, "blocks": blocks[:10]},
+            dedup_key=f"plugin_ast_block:{src_name}",
+        )
         raise HTTPException(
             status_code=400,
             detail={"error": "插件代码体含高危原语, 已拒绝安装 (P1-8)",
@@ -802,6 +822,7 @@ async def plugins_market_install(b: MarketInstallIn, request: Request) -> Dict[s
                 detail={"errors": [f"sha256 不匹配: 期望 {b.expect_sha256[:12]} 实际 {actual_sha[:12]}"]},
             )
         up = await st.set_user_plugin(uid, loaded_id, installed=True, enabled=True)
+        _notify(uid, "success", "account_system", f"插件已安装 ({loaded_id})", f"已从插件市场安装并启用 {loaded_id}", payload={"plugin_id": loaded_id, "scope": "user"})
         return {
             "ok": True,
             "scope": "user",
@@ -838,6 +859,7 @@ async def plugins_market_install(b: MarketInstallIn, request: Request) -> Dict[s
         _h()._log.warning("market install load/enable %s warn: %s", loaded_id, exc)
     r["scope"] = "global"
     r["plugin_id"] = loaded_id
+    _notify(uid or "admin", "success", "account_system", f"全局插件已安装 ({loaded_id})", f"管理员已从插件市场安装并启用 {loaded_id}", payload={"plugin_id": loaded_id, "scope": "global"})
     return r
 
 
@@ -1365,6 +1387,8 @@ async def plugins_install(b: PluginInstallIn,
     # zip 路径 manifest=None, install 前拿不到 pid —— 装完后按返回的
     # plugin_id 再写一次, 同时覆盖 zip 内 manifest 自带的伪装键。
     _set_installer_owner_safe(pm, str(r.get("plugin_id") or pid0), owner)
+    eff_pid = str(r.get("plugin_id") or pid0)
+    _notify(owner or "", "success", "account_system", f"插件安装完成 ({eff_pid})", f"已成功安装插件 {eff_pid}", payload={"plugin_id": eff_pid})
     return r
 
 
@@ -1443,9 +1467,12 @@ async def plugins_disable(plugin_id: str, request: Request) -> Dict[str, Any]:
         if not cur or not cur.get("installed"):
             raise HTTPException(status_code=404, detail=f"您尚未安装插件 {pid}")
         up = await st.set_user_plugin(uid, pid, installed=True, enabled=False)
+        _notify(uid, "info", "account_system", f"插件已停用 ({pid})", f"已在个人工作区停用插件 {pid}", payload={"plugin_id": pid, "scope": "user"})
         return {"ok": True, "scope": "user", "plugin_id": pid, "enabled": False, "state": "disabled", "user_plugin": up}
     try:
-        return await _h()._pm().disable(pid)
+        res = await _h()._pm().disable(pid)
+        _notify(uid or "admin", "info", "account_system", f"全局插件已停用 ({pid})", f"管理员已停用全局插件 {pid}", payload={"plugin_id": pid, "scope": "global"})
+        return res
     except PluginLoadError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
@@ -1476,8 +1503,11 @@ async def plugins_uninstall(plugin_id: str,
             raise HTTPException(status_code=401, detail="请先登录账号")
         st = _h()._store()
         up = await st.set_user_plugin(uid, pid, installed=False, enabled=False)
+        _notify(uid, "info", "account_system", f"插件已卸载 ({pid})", f"已从个人工作区卸载插件 {pid}", payload={"plugin_id": pid, "scope": "user"})
         return {"ok": True, "scope": "user", "plugin_id": pid, "removed": [], "user_plugin": up}
-    return await _h()._pm().uninstall(pid, remove_files=remove_files)
+    res = await _h()._pm().uninstall(pid, remove_files=remove_files)
+    _notify(uid or "admin", "info", "account_system", f"全局插件已卸载 ({pid})", f"管理员已卸载全局插件 {pid}", payload={"plugin_id": pid, "scope": "global"})
+    return res
 
 
 @router.get("/api/plugins/{plugin_id}/health")

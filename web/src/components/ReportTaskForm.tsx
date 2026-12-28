@@ -236,14 +236,14 @@ export default function ReportTaskForm(props: {
       </div>
 
       <div className="form-grid">
-        <Field label="room_id" hint={t('rt.roomHint')}>
-          <Input value={roomId} onChange={setRoomId} placeholder="room_id" disabled={analyze.busy} />
+        <Field label={t('pageUi.roomId')} hint={t('rt.roomHint')}>
+          <Input value={roomId} onChange={setRoomId} placeholder={t('pageUi.roomId')} disabled={analyze.busy} />
         </Field>
-        <Field label="account_id" hint={t('rt.acctHint')}>
+        <Field label={t('pageUi.accountId')} hint={t('rt.acctHint')}>
           <Input
             value={accountId}
             onChange={setAccountId}
-            placeholder="account_id"
+            placeholder={t('pageUi.accountId')}
             disabled={analyze.busy}
           />
         </Field>

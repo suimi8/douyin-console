@@ -33,6 +33,18 @@ from ..platforms.xhs_protocol import get_xhs_protocol_manager
 router = APIRouter(prefix="/api/platforms/xiaohongshu", tags=["xiaohongshu-studio"])
 
 
+def _notify(owner_id: str, level: str, category: str, title: str, message: str, payload: Optional[Dict[str, Any]] = None, dedup_key: str = "") -> None:
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
+
 # ---------------- 身份与账号多租户校验 ----------------
 
 
@@ -681,6 +693,37 @@ async def xhs_publish_note(
                 )
         except Exception:
             pass
+
+    if res.get("ok"):
+        _notify(
+            owner_id,
+            "success",
+            "publish",
+            f"小红书笔记发布成功：{body.title.strip()[:30] or '无标题'}",
+            detail[:200] or f"账号 {acct.label} 已通过 {via} 发布（note_id: {res.get('note_id') or '-'}）",
+            payload={"platform": "xiaohongshu", "account_id": acct.account_id, "note_id": str(res.get("note_id") or ""), "note_type": ntype, "share_link": str(res.get("share_link") or "")},
+            dedup_key=f"xhs:publish:ok:{res.get('note_id') or rec.get('id', '')}",
+        )
+    elif res.get("need_verify"):
+        _notify(
+            owner_id,
+            "warn",
+            "risk_control",
+            f"小红书发布触发风控验证：{body.title.strip()[:30] or '无标题'}",
+            detail[:200] or f"账号 {acct.label} 发布小红书笔记触发验证",
+            payload={"platform": "xiaohongshu", "account_id": acct.account_id, "note_type": ntype, "need_verify": True},
+            dedup_key=f"xhs:publish:risk:{acct.account_id}:{rec.get('id', '')}",
+        )
+    else:
+        _notify(
+            owner_id,
+            "error",
+            "publish",
+            f"小红书笔记发布失败：{body.title.strip()[:30] or '无标题'}",
+            detail[:200] or f"账号 {acct.label} 发布小红书笔记失败",
+            payload={"platform": "xiaohongshu", "account_id": acct.account_id, "note_type": ntype, "error": detail[:300]},
+            dedup_key=f"xhs:publish:err:{rec.get('id', '')}",
+        )
 
     return {
         "ok": bool(res.get("ok")),

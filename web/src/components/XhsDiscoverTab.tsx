@@ -8,7 +8,7 @@
 import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ApiError, api } from '../api'
+import { ApiError, api, localizeApiError } from '../api'
 import { t, useLang } from '../i18n'
 import { useAccount } from '../AccountContext'
 import { toast } from './Toast'
@@ -179,7 +179,7 @@ export default function XhsDiscoverTab(props: {
         60000,
       )
       if (!r.ok) {
-        throw new Error(r.error || r.hint || t('pubHub.disc.searchEmpty'))
+        throw new Error(localizeApiError(r.error || r.hint || t('pubHub.disc.searchEmpty')))
       }
       const list = Array.isArray(r.notes) ? r.notes : []
       setNotes(list)
@@ -320,7 +320,7 @@ export default function XhsDiscoverTab(props: {
         45000,
       )
       if (r.ok) {
-        toast.success(r.detail || t('pubHub.disc.sendOk'))
+        toast.success(localizeApiError(r.detail) || t('pubHub.disc.sendOk'))
         const targetInfo = replyTargetId ? t('pubHub.disc.replyToUser', { name: replyTargetName }) : t('pubHub.disc.topCommentAction')
         setLastSentOk(true)
         setLastSentSummary(
@@ -331,7 +331,7 @@ export default function XhsDiscoverTab(props: {
         setReplyTargetName('')
         void fetchComments(commentNote)
       } else {
-        toast.warn(r.detail || t('pubHub.disc.sendNotOk'))
+        toast.warn(localizeApiError(r.detail) || t('pubHub.disc.sendNotOk'))
       }
     } catch (ex) {
       setCommentsErr(toErr(ex, t('pubHub.disc.sendFailed')))

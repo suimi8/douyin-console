@@ -705,12 +705,13 @@ export function Tabs(props: {
       {props.tabs.map((t) => (
         <button
           key={t.key}
+          type="button"
           role="tab"
           aria-selected={props.active === t.key}
           className={'tab' + (props.active === t.key ? ' on' : '')}
           onClick={() => props.onChange(t.key)}
         >
-          {t.label}
+          <span className="ui-tab-label">{t.label}</span>
           {t.count !== undefined && <span className="tab-n">{t.count}</span>}
         </button>
       ))}

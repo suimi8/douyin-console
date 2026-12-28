@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo } from 'react'
 import { Link, NavLink, Navigate, useLocation, useNavigate } from 'react-router-dom'
-import { TOKEN_CHANGED_EVENT, UNAUTHORIZED_EVENT, api, assertOk, useQuery } from './api'
+import { TOKEN_CHANGED_EVENT, UNAUTHORIZED_EVENT, api, assertOk, localizeApiError, useQuery } from './api'
 import { useAccount } from './AccountContext'
 import { t, useLang } from './i18n'
 import TopbarTools from './components/TopbarTools'
@@ -317,7 +317,7 @@ export default function App() {
           <Link to="/user/accounts/douyin">{t('chrome.app.douyinReauthLink')}</Link>
           {(loginWarn.hint || loginWarn.status_code) ? (
             <span className="muted">
-              {' '}· {loginWarn.hint || t('chrome.app.diagCode', { code: loginWarn.status_code ?? '' })}
+              {' '}· {loginWarn.hint ? localizeApiError(loginWarn.hint) : t('chrome.app.diagCode', { code: loginWarn.status_code ?? '' })}
             </span>
           ) : null}
         </div>
@@ -449,9 +449,7 @@ export default function App() {
                 </span>
               </div>
 
-              <div className="side-workspace-grid" style={{
-                gridTemplateColumns: isAdmin ? 'repeat(4, 1fr)' : 'repeat(2, 1fr)'
-              }}>
+              <div className="side-workspace-grid">
                 <button
                   type="button"
                   onClick={() => { setNavOpen(false); navigate('/dashboard') }}
@@ -568,7 +566,7 @@ export default function App() {
                 <ChevronRightIcon size={14} className="topbar-crumb-arrow" />
                 <span className="topbar-crumb-active" style={{ color: 'var(--fg)' }}>
                   {ActiveIcon && <ActiveIcon size={15} className="topbar-crumb-icon" />}
-                  <span>{getNavLabel(activeItem)}</span>
+                  <span title={getNavLabel(activeItem)}>{getNavLabel(activeItem)}</span>
                 </span>
               </div>
             </div>

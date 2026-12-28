@@ -4,7 +4,7 @@
 // Token 仅存本浏览器 localStorage，不落任何后端存储。
 import { useState } from 'react'
 import { getConsoleToken, setConsoleToken } from '../../api'
-import { getLang, t, useLang } from '../../i18n'
+import { t, useLang } from '../../i18n'
 import { toast } from '../Toast'
 import { Badge, Button, Card, Field, Input, Row } from '../ui'
 
@@ -13,7 +13,6 @@ export function TokenSection(props: {
   onTokenChanged?: () => void
 } = {}) {
   useLang()
-  const en = getLang() === 'en'
 
   const [val, setVal] = useState(getConsoleToken())
   const [configured, setConfigured] = useState(() => getConsoleToken() !== '')
@@ -87,18 +86,10 @@ export function TokenSection(props: {
       <Field
         label={t('set.token.label')}
         hint={
-          en ? (
-            <>
-              Run <code>cat console/data/console.token</code> on the console host and paste it here
-              (or override via env <code>DY_CONSOLE_TOKEN</code>). Stored only in browser
-              localStorage.
-            </>
-          ) : (
-            <>
-              {t('liveStd.k0033')} <code>cat console/data/console.token</code>
-              {t('liveStd.k0032')} <code>DY_CONSOLE_TOKEN</code> {t('liveStd.k0031')}
-            </>
-          )
+          <>
+            {t('liveStd.k0033')} <code>cat console/data/console.token</code>
+            {t('liveStd.k0032')} <code>DY_CONSOLE_TOKEN</code> {t('liveStd.k0031')}
+          </>
         }
       >
         <Row>

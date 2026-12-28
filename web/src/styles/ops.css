@@ -351,6 +351,13 @@
   background: color-mix(in srgb, var(--bg3) 42%, var(--bg2) 58%);
 }
 
+@media (max-width: 560px) {
+  .ops-ws-client-row {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+  }
+}
+
 /* ============================================================
    系统设置工作台 (Settings.tsx + SecuritySwitches + TokenSection)
    ============================================================ */
@@ -457,6 +464,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
 }
 
@@ -484,6 +492,13 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@media (max-width: 600px) {
+  .set-master-summary {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 
 .set-master-summary.is-warn {
@@ -528,6 +543,7 @@
 .set-token-bar-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 

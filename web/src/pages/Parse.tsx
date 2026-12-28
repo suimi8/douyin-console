@@ -1,5 +1,6 @@
 import DanmakuPlayer from '../components/DanmakuPlayer'
 import SliderVerifyModal from '../components/SliderVerifyModal'
+import { Markdown } from '../components/Markdown'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ApiError, api } from '../api'
@@ -7,7 +8,8 @@ import { useAccount } from '../AccountContext'
 import { useAuth, triggerQuotaRefresh } from '../AuthContext'
 import { usePageActive } from '../app/PageActivityContext'
 import { sendPublishHandoff } from '../lib/handoffStore'
-import { readSessionDraft, writeSessionDraft } from '../lib/draftStore'
+import { clearSessionDraft, readSessionDraft, writeSessionDraft } from '../lib/draftStore'
+import { isUnrecognizedInput, isValidDeviceId, maskDeviceId, normalizeDeviceId, shareCommandFailure, shareCommandReasonText } from '../lib/shareCommand'
 import { downloadFileToLocal } from '../utils/download'
 import AiAnalyzeButton from '../components/AiAnalyzeButton'
 import HelpTipPopover from '../components/HelpTip'
@@ -31,6 +33,7 @@ import {
   CopyButton,
   Empty,
   Field,
+  Input,
   fmtTime,
   Mono,
   Page,
@@ -100,6 +103,16 @@ type PlayErrorReason = 'expired' | 'forbidden' | 'empty' | 'unknown'
  */
 type PlayPhase = 'playing' | 'trying' | 'refetching' | 'failed'
 
+/** 长文作品（aweme_type 163）的正文；后端 parse_media.article_of() 的输出，正文按 markdown 渲染。 */
+interface ArticleBody {
+  article_id?: string
+  title?: string
+  abstract?: string
+  markdown?: string
+  truncated?: boolean
+  read_time?: number | null
+}
+
 interface Aweme {
   aweme_id?: string
   desc?: string
@@ -127,6 +140,21 @@ interface Aweme {
   music?: { title?: string; author?: string; duration?: number; play_url?: string }
   video_keys?: string[]
   hint?: string
+  /** 长文正文；有它就按「文章」展示（不挂播放器，也不把 play_addr 当成视频）。 */
+  article?: ArticleBody | null
+  /** 抖音口令解析摘要：via=protocol 表示作品是抖音服务端按口令精确翻译出来的。 */
+  command?: {
+    via?: string
+    share_scene?: string
+    schema_type?: number | null
+    title?: string
+    author_name?: string
+    cover?: string
+    aweme_type?: string | number | null
+    media_type?: string | number | null
+  } | null
+  /** 口令已翻译出作品、但作品详情没取到时的原因；有它时其余字段只是口令给出的最小信息。 */
+  detail_error?: string
 }
 
 interface VideoResp {
@@ -149,6 +177,8 @@ interface BatchItem {
   ok?: boolean
   aweme?: Aweme
   error?: string
+  reason_code?: string | null
+  hints?: string[]
 }
 
 interface BatchResp {
@@ -256,8 +286,8 @@ function normalizePlayReason(raw: unknown): PlayErrorReason {
 
 type ParseStep = 'parse' | 'detail' | 'comment'
 
-/** 识别结果: id=aweme_id, url=短链, user=主页链接, unknown=认不出来。 */
-type ParseKind = 'id' | 'url' | 'user' | 'unknown' | ''
+/** 识别结果: id=aweme_id, url=短链, user=主页链接, command=不带链接的分享文案, unknown=认不出来, ''=空。 */
+type ParseKind = 'id' | 'url' | 'user' | 'command' | 'unknown' | ''
 
 /**
  * 从用户粘贴的任意文本里抠出可用的解析输入。
@@ -266,7 +296,12 @@ type ParseKind = 'id' | 'url' | 'user' | 'unknown' | ''
  * `?vid=` `?modal_id=` `?aweme_id=` / `/video|note|slides/<id>` 路径。
  * 不再用「任意 N 位数字」兜底 —— 那会把主页 uid、评论里的长数字当成
  * 作品 id 送去上游, 结果是一条必然查不到的作品 (或白挨一次风控)。
- * 认不出来就返回 unknown, 由调用方给可诊断的提示, 不发请求。
+ * 不带链接的其余文本一律当作抖音口令分享文案 (command) 交给后端判断: 口令的包裹符
+ * (##…##、￠￠…￠￠、※※…︽︽、emoji 串、中文口令 …) 和提示语由抖音服务端下发、会变化,
+ * 前端不自己枚举, 免得把后端能解析的分享文案当成「认不出来」挡在门外。
+ * 后端判定它既不是链接也不像口令分享时回 400 + {code: "INPUT_UNRECOGNIZED"}
+ * (不占额度、不外呼), 页面按「没识别出作品」提示。
+ * 认不出来的链接 (unknown) 不发请求, 由调用方给可诊断的提示。
  */
 function parseInput(raw: string): { kind: ParseKind; value: string } {
   const s = (raw || '').trim()
@@ -276,14 +311,17 @@ function parseInput(raw: string): { kind: ParseKind; value: string } {
   // 短链 v.douyin.com / iesdouyin
   const short = s.match(/https?:\/\/(?:v\.douyin\.com|www\.iesdouyin\.com)\/[^\s，,。]*/i)
   if (short) return { kind: 'url', value: short[0] }
-  // 完整链接: ?vid= 与 ?modal_id= 同级 (都是作品 id, 不是主页 uid)
+  // 完整链接: ?vid= 与 ?modal_id= 同级 (都是作品 id, 不是主页 uid)，支持 video/note/slides/article
   const mid = s.match(/[?&](?:vid|modal_id|aweme_id)=(\d{8,})/)
-    || s.match(/\/(?:video|note|slides)\/(\d{8,})/)
+    || s.match(/\/(?:video|note|slides|article)\/(\d{8,})/)
   if (mid) return { kind: 'id', value: mid[1] }
   // 用户主页链接: /user/<sec_uid> 或 ?sec_uid= —— 主页不是作品
   if (/\/user\/[\w-]{10,}/.test(s) || /[?&]sec_uid=/.test(s)) {
     return { kind: 'user', value: s }
   }
+  // 不带链接的文本 = 抖音 App 的口令分享文案 (Douyin App share text, e.g. ##kQ3zXy9AbCd##
+  // without web URL): 包裹符与提示语不在前端枚举, 整段交给后端判断。
+  if (!/https?:\/\//i.test(s)) return { kind: 'command', value: s }
   return { kind: 'unknown', value: s }
 }
 
@@ -351,6 +389,203 @@ function fmtBytes(v?: number): string {
   if (n >= 1048576) return (n / 1048576).toFixed(2) + ' MB'
   if (n >= 1024) return (n / 1024).toFixed(1) + ' KB'
   return n + ' B'
+}
+
+/**
+ * 解析接口的报错换成页面文案：
+ * - 抖音口令没有解析出作品时，后端回 502 + {code, reason_code, error, hint}（中文说明），
+ *   这里换成按 reason_code 取的双语文案；
+ * - 不带链接的文本经后端判定既不是作品链接、也不像口令分享时（400 + {code: "INPUT_UNRECOGNIZED"}），
+ *   按原来的「没识别出作品」提示展示，并回显这段文本的开头；
+ * - 其它错误原样返回。
+ */
+function localizeShareCommandError(err: ApiError, sample: string): ApiError {
+  const failure = shareCommandFailure(err)
+  if (failure) {
+    return new ApiError(
+      err.status,
+      failure.message,
+      [failure.message, failure.hint],
+      err.kind,
+      err.detail,
+      err.code,
+    )
+  }
+  if (isUnrecognizedInput(err)) {
+    const message = t('parse.err.unknown', { v: trunc(sample, 60) })
+    return new ApiError(err.status, message, [message], err.kind, err.detail, err.code)
+  }
+  return err
+}
+
+/** 批量结果里失败一条的展示文案：口令原因用双语文案，其余用后端原文。 */
+function batchFailureText(it: BatchItem): { shown: string; full: string } {
+  const cmd = shareCommandReasonText(it.reason_code)
+  if (cmd) return { shown: cmd.message, full: `${cmd.message} ${cmd.hint}` }
+  const raw = it.error || t('parse.dl.failFallback')
+  return { shown: raw, full: raw }
+}
+
+/** 口令已翻译出作品、但详情没取到时，告诉用户哪些信息是可信的。 */
+function isPartialAweme(aweme: Aweme | null | undefined): boolean {
+  return Boolean(aweme && aweme.detail_error)
+}
+
+const CMD_SETTINGS_DRAFT_KEY = 'parse.cmdSettings.form'
+
+/**
+ * 管理员设置：口令精确解析用的抖音 App 设备号。
+ *
+ * 走平台独立配置接口（GET / PATCH /api/platforms/douyin/settings），存在
+ * platforms.douyin.command_device_id；这里只回显首尾各 4 位，不把完整设备号铺在页面上。
+ */
+function ShareCommandSettings({ userId }: { userId?: string }) {
+  const [current, setCurrent] = useState('')
+  // 输入框里还没保存的设备号按当前登录账号存一份：切换 Tab / 步骤或刷新页面后不丢失，
+  // 换账号登录时各用各的，互不串数据。
+  const [draft, setDraft] = useState(
+    () => readSessionDraft<{ draft?: string }>(userId, CMD_SETTINGS_DRAFT_KEY, {}).draft ?? '',
+  )
+  const [busy, setBusy] = useState(false)
+  const [invalid, setInvalid] = useState(false)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [notice, setNotice] = useState<{ bad: boolean; text: string } | null>(null)
+  const draftOwnerRef = useRef<string | undefined>(userId)
+  const skipDraftWriteRef = useRef(false)
+  useEffect(() => {
+    if (draftOwnerRef.current === userId) return
+    draftOwnerRef.current = userId
+    skipDraftWriteRef.current = true
+    setDraft(readSessionDraft<{ draft?: string }>(userId, CMD_SETTINGS_DRAFT_KEY, {}).draft ?? '')
+  }, [userId])
+  useEffect(() => {
+    if (skipDraftWriteRef.current) {
+      skipDraftWriteRef.current = false
+      return
+    }
+    if (draft) writeSessionDraft(userId, CMD_SETTINGS_DRAFT_KEY, { draft })
+    else clearSessionDraft(userId, CMD_SETTINGS_DRAFT_KEY)
+  }, [userId, draft])
+
+  const load = useCallback(() => {
+    void api
+      .get<{ settings?: Record<string, unknown> }>('/api/platforms/douyin/settings')
+      .then((res) => {
+        setCurrent(String(res?.settings?.command_device_id ?? ''))
+        setLoadFailed(false)
+      })
+      .catch(() => setLoadFailed(true))
+  }, [])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  const save = async (value: string) => {
+    setBusy(true)
+    setNotice(null)
+    try {
+      const res = await api.patch<{ settings?: Record<string, unknown> }>(
+        '/api/platforms/douyin/settings',
+        { updates: { command_device_id: value } },
+      )
+      setCurrent(String(res?.settings?.command_device_id ?? ''))
+      setDraft('')
+      setInvalid(false)
+      setNotice({
+        bad: false,
+        text: t(value ? 'parse.cmd.settings.saved' : 'parse.cmd.settings.cleared'),
+      })
+    } catch (e) {
+      setNotice({ bad: true, text: toApiError(e).message })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const submit = () => {
+    const value = normalizeDeviceId(draft)
+    if (!isValidDeviceId(value)) {
+      setInvalid(true)
+      return
+    }
+    void save(value)
+  }
+
+  return (
+    <div
+      style={{
+        marginTop: 12,
+        padding: '10px 14px',
+        borderRadius: 10,
+        border: '1px solid var(--line)',
+        background: 'var(--bg2)',
+      }}
+    >
+      <div className="parse-card-title-row" style={{ display: 'flex', fontWeight: 700, fontSize: 13 }}>
+        <span>{t('parse.cmd.settings.title')}</span>
+        <HelpTipPopover
+          size="sm"
+          title={t('parse.cmd.settings.help.title')}
+          items={[
+            t('parse.cmd.settings.help.what'),
+            t('parse.cmd.settings.help.how'),
+            t('parse.cmd.settings.help.only'),
+            t('parse.cmd.settings.help.keep'),
+          ]}
+        />
+      </div>
+      <div className="muted hint" style={{ marginTop: 4 }}>
+        {t('parse.cmd.settings.hint')}
+      </div>
+      <div className="row" style={{ gap: 8, marginTop: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <Badge tone={current ? 'ok' : 'neutral'}>
+          {current
+            ? t('parse.cmd.settings.current', { v: maskDeviceId(current) })
+            : t('parse.cmd.settings.none')}
+        </Badge>
+        <Input
+          value={draft}
+          onChange={(v) => {
+            setDraft(v)
+            setInvalid(false)
+          }}
+          placeholder={t('parse.cmd.settings.placeholder')}
+          type="password"
+          disabled={busy}
+          aria-label={t('parse.cmd.settings.placeholder')}
+          aria-invalid={invalid || undefined}
+          style={{ flex: '1 1 220px', maxWidth: 320 }}
+        />
+        <Button size="sm" kind="primary" busy={busy} disabled={!normalizeDeviceId(draft)} onClick={submit}>
+          {t('common.save')}
+        </Button>
+        {current ? (
+          <Button size="sm" kind="ghost" busy={busy} disabled={busy} onClick={() => void save('')}>
+            {t('common.clear')}
+          </Button>
+        ) : null}
+      </div>
+      {invalid ? (
+        <div style={{ color: 'var(--bad)', fontSize: 12, marginTop: 6 }}>
+          {t('parse.cmd.settings.invalid')}
+        </div>
+      ) : null}
+      {loadFailed ? (
+        <div style={{ color: 'var(--bad)', fontSize: 12, marginTop: 6 }}>
+          {t('parse.cmd.settings.loadFailed')}
+        </div>
+      ) : null}
+      {notice ? (
+        <div
+          role="status"
+          style={{ color: notice.bad ? 'var(--bad)' : 'var(--ok, #10b981)', fontSize: 12, marginTop: 6 }}
+        >
+          {notice.text}
+        </div>
+      ) : null}
+    </div>
+  )
 }
 
 export default function Parse() {
@@ -726,8 +961,8 @@ export default function Parse() {
           if (kind === 'user') {
             throw new Error(t('parse.err.userNotAweme', { v: trunc(value, 60) }))
           }
-          // 单条: 保持原逻辑 —— video/detail 对视频和图文都返回 aweme
-          const v = kind === 'url'
+          // 单条: 保持原逻辑 —— video/detail 对视频、图文及抖口令都走后端统一解析
+          const v = (kind === 'url' || kind === 'command')
             ? await api.get<VideoResp>('/api/video/detail', { short_url: value })
             : await api.get<VideoResp>('/api/video/detail', { aweme_id: value })
           if (my !== seq.current) return
@@ -788,7 +1023,7 @@ export default function Parse() {
         }
       } catch (e) {
         if (my !== seq.current) return
-        setError(toApiError(e))
+        setError(localizeShareCommandError(toApiError(e), lines[0] ?? ''))
       } finally {
         if (my === seq.current) setBusy(false)
       }
@@ -923,6 +1158,8 @@ export default function Parse() {
 
   const aw = result?.data
   const isImage = result?.type === 'image' || isImageAweme(aw)
+  /** 长文作品：展示正文，不走播放器（它的 play_addr 不是正文对应的视频）。 */
+  const isArticle = Boolean(aw?.article)
   const currentId = aw?.aweme_id ? String(aw.aweme_id) : ''
   const count = splitInputs(raw).length
   const isBatchInput = count > 1
@@ -962,8 +1199,8 @@ export default function Parse() {
   // 可下载直链表格的行; kind 按行名映射: 视频→video、封面→cover、音频→audio、图片→images。
   const dlRows: DlRow[] = []
   if (aw) {
-    // 图文作品的 play_addr 是背景音乐 mp3，绝不能当成视频行。
-    if (!isImage && aw.play_url)
+    // 图文作品的 play_addr 是背景音乐 mp3，绝不能当成视频行；长文同理。
+    if (!isImage && !isArticle && aw.play_url)
       dlRows.push({
         key: 'video',
         name: t('parse.dl.row.video'),
@@ -1183,9 +1420,11 @@ export default function Parse() {
           done: Boolean(aw || batch),
           lockReason: t('opsEx.parse.s2SimpleLock'),
           badge: aw
-            ? isImage
-              ? t('opsEx.parse.badgeImgs', { n: aw.images?.length || 0 })
-              : t('opsEx.parse.badgeSaveable')
+            ? isArticle
+              ? t('opsEx.parse.badgeArticle')
+              : isImage
+                ? t('opsEx.parse.badgeImgs', { n: aw.images?.length || 0 })
+                : t('opsEx.parse.badgeSaveable')
             : batch
               ? t('opsEx.parse.badgeBatchOk', { n: batch.ok ?? 0 })
               : undefined,
@@ -1216,9 +1455,11 @@ export default function Parse() {
         done: Boolean(aw || batch),
         lockReason: t('opsEx.parse.s2ProLock'),
         badge: aw
-          ? isImage
-            ? t('opsEx.parse.badgeImgs', { n: aw.images?.length || 0 })
-            : t('opsEx.parse.badgeVideoReady')
+          ? isArticle
+            ? t('opsEx.parse.badgeArticle')
+            : isImage
+              ? t('opsEx.parse.badgeImgs', { n: aw.images?.length || 0 })
+              : t('opsEx.parse.badgeVideoReady')
           : batch
             ? t('opsEx.parse.badgeBatchOk', { n: batch.ok ?? 0 })
             : undefined,
@@ -1233,7 +1474,7 @@ export default function Parse() {
         badge: cmtMatched ? t('opsEx.parse.badgeItems', { n: cmt?.items.length ?? 0 }) : cmtBusy ? t('opsEx.parse.badgeFetching') : undefined,
       },
     ]
-  }, [lang, showDetails, result, batch, aw, isImage, cmt, currentId, cmtBusy])
+  }, [lang, showDetails, result, batch, aw, isImage, isArticle, cmt, currentId, cmtBusy])
 
   return (
     <Page
@@ -1275,9 +1516,7 @@ export default function Parse() {
               title={t('parse.howto')}
               items={[
                 t('parse.howto.1'),
-                lang === 'en'
-                  ? 'Comments load automatically after parsing, 20 by default; while the Comments tab is open, brand-new comments are merged in every 30s — use "Load More" up to 100'
-                  : t('opsEx.parse.cmtAutoTip'),
+                t('opsEx.parse.cmtAutoTip'),
                 t('parse.howto.3'),
                 t('parse.howto.4'),
               ]}
@@ -1321,7 +1560,7 @@ export default function Parse() {
         }
       >
         <div className="hstack" style={{ gap: 12, alignItems: 'flex-end' }}>
-          <div style={{ flex: '1 1 420px', minWidth: 260 }}>
+          <div style={{ flex: '1 1 420px', minWidth: 'min(260px, 100%)', maxWidth: '100%' }}>
             <Field
               label={t('parse.field.label')}
               hint={
@@ -1365,6 +1604,9 @@ export default function Parse() {
           </div>
         </div>
 
+        {/* 口令精确解析用的设备号只由管理员配置（仅管理员可见）。 */}
+        {isAdminUser ? <ShareCommandSettings userId={user?.id} /> : null}
+
         {error && error.status === 429 && !isAuthenticated && (
           <div style={{
             marginTop: 12,
@@ -1397,7 +1639,10 @@ export default function Parse() {
             <Async loading={false} error={error} data={null} onRetry={() => void runParse(raw)}>
               {() => null}
             </Async>
-            {/verify|\u98ce\u63a7|403|2046|1066/i.test(String(error.message || error.detail || '')) && (
+            {/* 口令没有解析出作品时，重试滑块验证没有意义（原因在口令或设备号，不在人机验证）。 */}
+            {!shareCommandFailure(error)
+              && !/share_command_/i.test(String(error.message || error.detail || ''))
+              && /verify|\u98ce\u63a7|403|2046|1066/i.test(String(error.message || error.detail || '')) && (
               <div style={{ marginTop: 8 }}>
                 <Button kind="primary" size="sm" onClick={() => setSliderOpen(true)}>
                   {t('opsEx.parse.sliderRetry')}
@@ -1488,24 +1733,35 @@ export default function Parse() {
                   label: t('parse.batch.col.state'),
                   width: 180,
                   shrink: true,
-                  render: (r) =>
-                    r.ok ? (
-                      <span>
-                        <Badge tone="ok">{t('parse.badge.ok')}</Badge>
-                        {r.aweme?.aweme_id && String(r.aweme.aweme_id) === currentId ? (
-                          <span className="muted hint" style={{ marginLeft: 6 }}>
-                            {t('parse.currentDetail')}
-                          </span>
-                        ) : null}
-                      </span>
-                    ) : (
-                      <span title={r.error || ''}>
+                  render: (r) => {
+                    if (r.ok) {
+                      return (
+                        <span>
+                          <Badge tone="ok">{t('parse.badge.ok')}</Badge>
+                          {/* 口令已翻译出作品、但详情没取到：只有标题 / 作者 / 封面。 */}
+                          {isPartialAweme(r.aweme) ? (
+                            <span title={String(r.aweme?.detail_error || '')}>
+                              <Badge tone="warn">{t('parse.badge.partial')}</Badge>
+                            </span>
+                          ) : null}
+                          {r.aweme?.aweme_id && String(r.aweme.aweme_id) === currentId ? (
+                            <span className="muted hint" style={{ marginLeft: 6 }}>
+                              {t('parse.currentDetail')}
+                            </span>
+                          ) : null}
+                        </span>
+                      )
+                    }
+                    const fail = batchFailureText(r)
+                    return (
+                      <span title={fail.full}>
                         <Badge tone="bad">{t('parse.badge.failed')}</Badge>
                         <span className="muted hint" style={{ marginLeft: 6 }}>
-                          {trunc(r.error || t('parse.dl.failFallback'), 40)}
+                          {trunc(fail.shown, 60)}
                         </span>
                       </span>
-                    ),
+                    )
+                  },
                 },
               ]}
             />
@@ -1579,11 +1835,22 @@ export default function Parse() {
       {aw ? (
         <>
           <Card
-            title={isImage ? t('parse.detail.image') : t('parse.detail.video')}
+            title={
+              isArticle ? (
+                <span className="parse-card-title-row">
+                  <span>{t('parse.detail.article')}</span>
+                  <HelpTipPopover
+                    size="sm"
+                    title={t('parse.article.help.title')}
+                    items={[t('parse.article.help.1'), t('parse.article.help.2')]}
+                  />
+                </span>
+              ) : isImage ? t('parse.detail.image') : t('parse.detail.video')
+            }
             subtitle={showDetails ? `aweme_id ${aw.aweme_id}` : (aw.author?.nickname ? t('opsEx.parse.authorPrefix', { name: aw.author.nickname }) : undefined)}
             actions={
               <Row gap={8}>
-                {showDetails && !isImage && aw.play_url ? (
+                {showDetails && !isImage && !isArticle && aw.play_url ? (
                   <CopyButton text={aw.play_url} label={t('parse.btn.copyPlay')} />
                 ) : null}
                 {showDetails && isImage && aw.music?.play_url ? (
@@ -1592,6 +1859,13 @@ export default function Parse() {
                     label={t('parse.btn.copyBackgroundMusic')}
                   />
                 ) : null}
+                {/* 长文没有可下载的视频，只提供正文；详情没取到时没有可分析 / 可下载的内容。 */}
+                {isArticle ? (
+                  aw.article?.markdown ? (
+                    <CopyButton text={aw.article.markdown} label={t('parse.article.copyBody')} />
+                  ) : null
+                ) : isPartialAweme(aw) ? null : (
+                  <>
                 <Button
                   size="sm"
                   kind="primary"
@@ -1632,21 +1906,94 @@ export default function Parse() {
                     ]}
                   />
                 </div>
+                  </>
+                )}
               </Row>
             }
           >
             <div
-              className={`parse-detail-grid${!isImage && commentsDrawerOpen ? ' has-comments' : ''}`}
+              className={`parse-detail-grid${!isImage && !isArticle && commentsDrawerOpen ? ' has-comments' : ''}`}
               style={
-                isImage
-                  ? { gridTemplateColumns: 'minmax(0, 1.25fr) minmax(min(100%, 300px), 0.75fr)' }
-                  : undefined
+                isArticle
+                  ? { gridTemplateColumns: 'minmax(0, 1fr)' }
+                  : isImage
+                    ? { gridTemplateColumns: 'minmax(0, 1.25fr) minmax(min(100%, 300px), 0.75fr)' }
+                    : undefined
               }
             >
+              {/* 口令已翻译出作品、但详情没取到：先说清楚下面哪些信息是可信的。 */}
+              {isPartialAweme(aw) ? (
+                <div
+                  role="status"
+                  style={{
+                    gridColumn: '1 / -1',
+                    padding: '10px 14px',
+                    borderRadius: 10,
+                    border: '1px solid rgba(245, 158, 11, 0.35)',
+                    background: 'rgba(245, 158, 11, 0.08)',
+                  }}
+                >
+                  <div style={{ fontWeight: 700, fontSize: 13 }}>{t('parse.detail.partial')}</div>
+                  <div className="muted hint" style={{ marginTop: 4 }}>
+                    {t('parse.detail.partialHint')} {aw.detail_error}
+                  </div>
+                </div>
+              ) : null}
               {/* 视觉区（P1-11）：视频态只有 <video poster> 一个视觉区域；
                   封面 <img> 仅出现在图文分支或 Failed 占位。 */}
               <div style={{ minWidth: 0 }}>
-                {isImage ? (
+                {isArticle ? (
+                  /* 长文：封面 + 摘要 + 正文（正文是不可信的外部内容，统一走 Markdown 消毒渲染）。 */
+                  <div style={{ minWidth: 0 }}>
+                    {aw.cover ? (
+                      <img
+                        src={aw.cover}
+                        alt={t('parse.alt.cover')}
+                        style={{
+                          width: '100%',
+                          maxHeight: 360,
+                          objectFit: 'cover',
+                          borderRadius: 8,
+                          border: '1px solid var(--line)',
+                          marginBottom: 12,
+                        }}
+                      />
+                    ) : null}
+                    {aw.article?.title ? (
+                      <div style={{ fontSize: 18, fontWeight: 700, lineHeight: 1.4, marginBottom: 8 }}>
+                        {aw.article.title}
+                      </div>
+                    ) : null}
+                    {aw.article?.abstract ? (
+                      <div
+                        style={{
+                          marginBottom: 12,
+                          padding: '10px 14px',
+                          borderRadius: 8,
+                          background: 'var(--bg3)',
+                          border: '1px solid var(--line)',
+                        }}
+                      >
+                        <div className="muted hint" style={{ marginBottom: 4 }}>
+                          {t('parse.article.abstract')}
+                        </div>
+                        <div style={{ fontSize: 13, lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>
+                          {aw.article.abstract}
+                        </div>
+                      </div>
+                    ) : null}
+                    {aw.article?.markdown ? (
+                      <Markdown text={aw.article.markdown} />
+                    ) : (
+                      <div className="state muted">{t('parse.article.empty')}</div>
+                    )}
+                    {aw.article?.truncated ? (
+                      <div className="muted hint" style={{ marginTop: 8 }}>
+                        {t('parse.article.truncated', { n: aw.article.markdown?.length ?? 0 })}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : isImage ? (
                   <ImageGallery
                     images={aw.images ?? []}
                     items={aw.image_items}
@@ -1709,7 +2056,7 @@ export default function Parse() {
               </div>
 
               {/* 右侧悬浮/吸附式评论抽屉 (触底自动加载下一批) */}
-              {!isImage && commentsDrawerOpen && (
+              {!isImage && !isArticle && commentsDrawerOpen && (
                 <div
                   className="card"
                   style={{
@@ -1840,11 +2187,25 @@ export default function Parse() {
               {/* 信息区 */}
               <div style={{ minWidth: 0 }}>
                 <div className="row" style={{ gap: 8, marginBottom: 8 }}>
-                  <Badge tone={isImage ? 'warn' : 'ok'}>
-                    {isImage ? t('parse.badge.image') : t('parse.badge.video')}
-                  </Badge>
-                  {aw.duration ? <Badge tone="neutral">{fmtDuration(aw.duration)}</Badge> : null}
-                  {showDetails && aw.type !== undefined ? <Badge tone="neutral">type {aw.type}</Badge> : null}
+                  {isArticle ? (
+                    <Badge tone="info">{t('parse.badge.article')}</Badge>
+                  ) : (
+                    <Badge tone={isImage ? 'warn' : 'ok'}>
+                      {isImage ? t('parse.badge.image') : t('parse.badge.video')}
+                    </Badge>
+                  )}
+                  {/* 口令是抖音服务端精确翻译成作品的（不是按标题猜的）。 */}
+                  {aw.command?.via === 'protocol' ? (
+                    <Badge tone="info">{t('parse.badge.commandResolved')}</Badge>
+                  ) : null}
+                  {isPartialAweme(aw) ? (
+                    <Badge tone="warn">{t('parse.badge.partial')}</Badge>
+                  ) : null}
+                  {aw.duration && !isArticle ? <Badge tone="neutral">{fmtDuration(aw.duration)}</Badge> : null}
+                  {isArticle && aw.article?.read_time ? (
+                    <Badge tone="neutral">{t('parse.article.readTime', { n: aw.article.read_time })}</Badge>
+                  ) : null}
+                  {showDetails && aw.type !== undefined ? <Badge tone="neutral">{t('pageUi.contentType')} {aw.type}</Badge> : null}
                 </div>
 
                 <div className="clamp-3" style={{ fontWeight: 600, marginBottom: 6, whiteSpace: 'pre-wrap' }}>

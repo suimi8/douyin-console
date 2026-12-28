@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, CSSProperties, FormEvent, KeyboardEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { ApiError, api, getConsoleToken } from '../api'
+import { ApiError, api, getConsoleToken, localizeApiError } from '../api'
 import { t, useLang } from '../i18n'
 import { getDeviceFingerprint } from '../lib/fingerprint'
 import { useAccount } from '../AccountContext'
@@ -1391,13 +1391,13 @@ export default function XhsStudioPanel() {
       )
       setPubResult({
         ok: Boolean(res.ok),
-        detail: res.detail || (res.ok ? t('pubHub.xhs.pubOk') : t('pubHub.xhs.pubFail')),
+        detail: localizeApiError(res.detail) || (res.ok ? t('pubHub.xhs.pubOk') : t('pubHub.xhs.pubFail')),
         note_id: res.note_id || '',
         share_link: res.share_link || '',
         scheduled_at: res.scheduled_at || '',
       })
-      if (res.ok) toast.success(res.detail || t('pubHub.xhs.xhsPubOk'), { title: t('pubHub.xhs.pubDoneTitle') })
-      else toast.warn(res.detail || t('pubHub.xhs.pubRejected'), { title: res.need_verify ? t('pubHub.dy.resVerify') : t('pubHub.xhs.pubNotOk') })
+      if (res.ok) toast.success(localizeApiError(res.detail) || t('pubHub.xhs.xhsPubOk'), { title: t('pubHub.xhs.pubDoneTitle') })
+      else toast.warn(localizeApiError(res.detail) || t('pubHub.xhs.pubRejected'), { title: res.need_verify ? t('pubHub.dy.resVerify') : t('pubHub.xhs.pubNotOk') })
     } catch (err) {
       setEditorErr(toApiErr(err, t('pubHub.xhs.pubReqErr')))
     } finally {
@@ -3985,7 +3985,7 @@ export default function XhsStudioPanel() {
               <Field label={t('pubHub.xhs.svcProtoLabel')}>
                 <Select value={svcProtocol} onChange={setSvcProtocol} options={imgProtocols} />
               </Field>
-              <Field label="Base URL *">
+              <Field label={`${t('pageUi.llm.baseUrl')} *`}>
                 <Input
                   value={svcBaseUrl}
                   onChange={setSvcBaseUrl}

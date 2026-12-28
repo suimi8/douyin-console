@@ -13,10 +13,11 @@ def register_routes(app: FastAPI) -> dict[str, Any]:
     from . import (accounts_hub, ai_analyze_routes, ai_proxies, alerts_ext, analysis_history,
                    analytics_alerts, attribution_graph, audit_export, auth, auto_edit,
                    collector_schedule, comment_ai_routes, commerce, creator_ai, creator_insights,
-                   discover_me, douyin_publish, im, live, live_engine, llm_hub, manifest_compiler,
-                   media_assets, media_parse, outbound, overview, platform_ops, platforms,
+                   discover_me, douyin_publish, ecommerce_suite, im, image_toolkit, live,
+                   live_engine, llm_hub, manifest_compiler, media_assets, media_parse,
+                   motion_studio, notify_overnight, outbound, overview, platform_ops, platforms,
                    plugins_hub, publish_flow, publish_insights, publish_jobs, runtime_ops,
-                   user_batch, verify_official_routes, xhs_studio)
+                   self_test_routes, user_batch, verify_official_routes, xhs_studio)
 
     get_platform_registry()
     legacy = [
@@ -31,10 +32,11 @@ def register_routes(app: FastAPI) -> dict[str, Any]:
         if exc.name != f"{__name__}.lead":
             raise
     legacy.append(outbound)
-    domains = [*legacy, ai_proxies, alerts_ext, attribution_graph, auto_edit, platforms,
+    domains = [*legacy, ai_proxies, alerts_ext, attribution_graph, auto_edit, motion_studio, platforms,
                xhs_studio, platform_ops, media_assets, douyin_publish, manifest_compiler,
                publish_flow, publish_insights, publish_jobs, creator_insights, creator_ai,
-               analysis_history, overview]
+               analysis_history, overview, image_toolkit, ecommerce_suite, notify_overnight,
+               self_test_routes]
 
     # Keep the flat route table (including on FastAPI versions with nested routers).
     # Starlette matches in declaration order; the SPA must never shadow GET endpoints.

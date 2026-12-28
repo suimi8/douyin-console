@@ -339,6 +339,15 @@ export default function Discover() {
                       <span className="shrink num hint">
                         {t('dsc.views')} {fmt(h.view_count)}
                       </span>
+                      <Button
+                        size="sm"
+                        kind="ghost"
+                        onClick={() =>
+                          nav(`/plugins/video.auto.editor?tab=motion&topic=${encodeURIComponent(h.word || '')}`)
+                        }
+                      >
+                        {t('liveStd.motion.hotBtn')}
+                      </Button>
                     </div>
                   ))}
                 </div>

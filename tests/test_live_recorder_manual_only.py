@@ -119,6 +119,85 @@ def test_manual_session_survives_tick(tmp_path, monkeypatch):
     assert rec.sessions
 
 
+def test_auto_session_survives_when_not_monitored(tmp_path, monkeypatch):
+    """无人值守录制：采集器未监控 (info is None) 不等于下播，不得误杀。"""
+    rec, store = _recorder(tmp_path, stop_on_offline=True)
+    session = _Session("acct", "777", "主播", tmp_path, "%s.mp4", "auto")
+    session.status = "running"
+    session.proc = _AliveProc()
+    rec.sessions[session.key] = session
+    monkeypatch.setattr(lr, "_free_gb", lambda _p: 500.0)
+    monkeypatch.setattr(rec, "_monitored", lambda: {})
+    monkeypatch.setattr(rec, "_account_dir_map", lambda: {"acct": ("d", "owner1")})
+
+    class _RuleStore(_Store):
+        def get_autopilot_rule(self, _oid):
+            return {"enabled": True, "auto_record_on_live": True}
+
+    rec.store = _RuleStore()
+    monkeypatch.setattr(rec, "_check_disk_warn", _async_noop(rec))
+    asyncio.run(rec._tick())
+    assert session.key in rec.sessions
+    assert not any(k == "live.record.stop" for k, _ in rec.store.events)
+
+
+def test_auto_session_stops_when_explicitly_offline(tmp_path, monkeypatch):
+    rec, store = _recorder(tmp_path, stop_on_offline=True)
+    session = _Session("acct", "888", "主播", tmp_path, "%s.mp4", "auto")
+    session.status = "running"
+    session.proc = _AliveProc()
+    rec.sessions[session.key] = session
+    monkeypatch.setattr(lr, "_free_gb", lambda _p: 500.0)
+    monkeypatch.setattr(rec, "_monitored", lambda: {
+        "888": {"account_id": "acct", "anchor_id": "", "live": False,
+                "offline": True}})
+    monkeypatch.setattr(rec, "_account_dir_map", lambda: {"acct": ("d", "owner1")})
+
+    class _RuleStore(_Store):
+        def get_autopilot_rule(self, _oid):
+            return {"enabled": True, "auto_record_on_live": True}
+
+    rec.store = _RuleStore()
+    monkeypatch.setattr(rec, "_check_disk_warn", _async_noop(rec))
+    asyncio.run(rec._tick())
+    assert session.key not in rec.sessions
+    stops = [p for k, p in rec.store.events if k == "live.record.stop"]
+    assert any(p.get("reason") == "offline" for p in stops)
+
+
+def test_library_session_survives_when_not_monitored(tmp_path, monkeypatch):
+    rec, store = _recorder(tmp_path, stop_on_offline=True)
+    session = _Session("acct", "555", "主播", tmp_path, "%s.mp4", "library")
+    session.status = "running"
+    session.proc = _AliveProc()
+    rec.sessions[session.key] = session
+    monkeypatch.setattr(lr, "_free_gb", lambda _p: 500.0)
+    monkeypatch.setattr(rec, "_monitored", lambda: {})
+    monkeypatch.setattr(rec, "is_in_library", lambda *_a, **_k: True)
+    monkeypatch.setattr(rec, "_check_disk_warn", _async_noop(rec))
+    asyncio.run(rec._tick())
+    assert session.key in rec.sessions
+    assert not any(k == "live.record.stop" for k, _ in store.events)
+
+
+def test_library_session_stops_when_explicitly_offline(tmp_path, monkeypatch):
+    rec, store = _recorder(tmp_path, stop_on_offline=True)
+    session = _Session("acct", "666", "主播", tmp_path, "%s.mp4", "library")
+    session.status = "running"
+    session.proc = _AliveProc()
+    rec.sessions[session.key] = session
+    monkeypatch.setattr(lr, "_free_gb", lambda _p: 500.0)
+    monkeypatch.setattr(rec, "_monitored", lambda: {
+        "666": {"account_id": "acct", "anchor_id": "", "live": False,
+                "offline": True}})
+    monkeypatch.setattr(rec, "is_in_library", lambda *_a, **_k: True)
+    monkeypatch.setattr(rec, "_check_disk_warn", _async_noop(rec))
+    asyncio.run(rec._tick())
+    assert session.key not in rec.sessions
+    stops = [p for k, p in store.events if k == "live.record.stop"]
+    assert any(p.get("reason") == "offline" for p in stops)
+
+
 def test_exited_session_is_not_restarted(tmp_path, monkeypatch):
     rec, store = _recorder(tmp_path)
     session = _Session("acct", "444", "主播", tmp_path, "%s.mp4", "library")

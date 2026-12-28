@@ -36,6 +36,18 @@ def _safe_emit(event_name: str, payload: Dict[str, Any]) -> int:
         return 0
 
 
+def _notify(owner_id: str, level: str, category: str, title: str, message: str, payload: Optional[Dict[str, Any]] = None, dedup_key: str = "") -> None:
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
+
 class _LeaseHeartbeat:
     """后台异步心跳续租守卫：周期性调用 renew_job_lease，失租时立即触发 lost_event。"""
 
@@ -403,6 +415,15 @@ def _apply_dispatch_outcome(
                 "detail": detail_text,
             },
         )
+        _notify(
+            job_owner,
+            "warn",
+            "risk_control",
+            f"发布需人工接管验证（{platform}）",
+            detail_text[:200] or f"作业 {job_id}（账号 {account_id}）已暂停等待人工验证",
+            payload={"job_id": job_id, "platform": platform, "account_id": account_id, "handoff_id": fields["handoff_id"], "need_verify": bool(result.get("need_verify"))},
+            dedup_key=f"publish:risk:{job_id}:{fields['handoff_id']}",
+        )
         return {"ok": True, "dispatched": True, "state": "awaiting_user", "job": job, "result": result}
 
     if result.get("ok") is True:
@@ -445,6 +466,15 @@ def _apply_dispatch_outcome(
                 "remote_url": fields["remote_url"],
             },
         )
+        _notify(
+            job_owner,
+            "success",
+            "publish",
+            f"发布提交成功（{platform}）",
+            f"作业 {job_id} 已进入 {target}" + (f"，作品 ID: {fields['remote_id']}" if fields["remote_id"] else ""),
+            payload={"job_id": job_id, "platform": platform, "account_id": account_id, "state": target, "aweme_id": fields["remote_id"], "item_id": fields["remote_id"], "remote_url": fields["remote_url"]},
+            dedup_key=f"publish:ok:{job_id}",
+        )
         return {"ok": True, "dispatched": True, "state": target, "job": job, "result": result}
 
     if result.get("need_verify") or result.get("auth_required") or result.get("error_kind") == "auth":
@@ -471,6 +501,26 @@ def _apply_dispatch_outcome(
         f"publish.{target}",
         {"job_id": job_id, "owner_id": job_owner, "platform": platform, "error": base_updates["last_error"]},
     )
+    if target == "waiting_auth":
+        _notify(
+            job_owner,
+            "warn",
+            "risk_control",
+            f"发布需要重新认证或验证（{platform}）",
+            base_updates["last_error"][:200],
+            payload={"job_id": job_id, "platform": platform, "account_id": account_id, "state": target, "error": base_updates["last_error"][:300]},
+            dedup_key=f"publish:risk:{job_id}",
+        )
+    else:
+        _notify(
+            job_owner,
+            "error",
+            "publish",
+            f"发布执行失败（{platform}）",
+            base_updates["last_error"][:200],
+            payload={"job_id": job_id, "platform": platform, "account_id": account_id, "state": target, "error": base_updates["last_error"][:300]},
+            dedup_key=f"publish:err:{job_id}:{target}",
+        )
     return {"ok": False, "dispatched": True, "state": target, "job": job, "result": result}
 
 
@@ -625,6 +675,15 @@ async def dispatch_publish_job(
         _safe_emit(
             f"publish.{target}",
             {"job_id": job_id, "owner_id": job_owner, "platform": str(job["platform"]), "error": err_msg[:500]},
+        )
+        _notify(
+            job_owner,
+            "warn" if target == "waiting_auth" else "error",
+            "risk_control" if target == "waiting_auth" else "publish",
+            f"发布执行异常（{job['platform']}）",
+            err_msg[:200],
+            payload={"job_id": job_id, "platform": str(job["platform"]), "account_id": str(job["account_id"]), "state": target, "error": err_msg[:300]},
+            dedup_key=f"publish:exc:{job_id}:{target}",
         )
         return {
             "ok": False,

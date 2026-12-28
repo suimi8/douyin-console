@@ -164,7 +164,7 @@ export default function ConversationList(props: {
   onTogglePin?: (c: ImConvRow, pinned: boolean) => void
   onDelete?: (c: ImConvRow) => void
 }) {
-  useLang()
+  const [lang] = useLang()
   const rows = props.conversations
 
   // R6+ 缺陷修复: 本库有空闲会话时, /conversations 接口临时失败不应把快照列表
@@ -205,7 +205,7 @@ export default function ConversationList(props: {
         .toLowerCase()
       return hay.includes(q)
     })
-  }, [sorted, props.search])
+  }, [sorted, props.search, lang])
 
   return (
     <>

@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import os
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -24,7 +26,10 @@ import httpx
 from .. import publish_handoff
 from . import xhs_studio
 
+logger = logging.getLogger(__name__)
+
 PUBLISH_EVIDENCE_ROOT = Path(__file__).resolve().parents[2] / "data" / "publish_evidence"
+DOUYIN_BROWSER_PROFILES_ROOT = Path(__file__).resolve().parents[1] / "data" / "browser_profiles"
 
 BJ_TZ = timezone(timedelta(hours=8))
 
@@ -216,6 +221,45 @@ def _fallback_douyin_copy(topic: str, publish_type: str, style: str, extra: str 
     }
 
 
+_INTERNAL_PREFIX_RE = re.compile(
+    r"^(?:\s*(?:【[^】]{1,12}】|\[[^\]]{1,12}\]))+\s*"
+)
+_TRAILING_TS_RE = re.compile(
+    r"\s*(?:[·•|\-—_]+\s*)?(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2})\s+\d{1,2}:\d{2}(?::\d{2})?\s*$"
+)
+
+
+def _clean_douyin_topic(topic: str) -> str:
+    """清洗抖音创作主题中的内部前缀与尾部时间戳。"""
+    s = str(topic or "").strip()
+    if not s:
+        return ""
+    s = _INTERNAL_PREFIX_RE.sub("", s)
+    s = _TRAILING_TS_RE.sub("", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _llm_unavailable_result(
+    message: str,
+    *,
+    model: str = "",
+    extra: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "ok": False,
+        "used_llm": False,
+        "model": model,
+        "parsed": None,
+        "compliance": None,
+        "error_kind": "llm_unavailable",
+        "error": message,
+        "warn": message,
+    }
+    if extra:
+        out.update(extra)
+    return out
+
+
 def _extract_json_block(text: str) -> Optional[Dict[str, Any]]:
     raw = (text or "").strip()
     if not raw:
@@ -242,9 +286,13 @@ async def generate_douyin_copy(
     style: str = "爆款短视频钩子",
     extra: str = "",
     model: str = "",
+    media_context: str = "",
+    media_summary: str = "",
+    transcript_excerpt: str = "",
 ) -> Dict[str, Any]:
     """调用 SaaS 统一大模型路由生成抖音视频/图文/日常专属标题、正文与话题标签。"""
-    clean_topic = (topic or "").strip()
+    raw_topic = (topic or "").strip()
+    clean_topic = _clean_douyin_topic(raw_topic) or raw_topic
     if not clean_topic:
         raise ValueError("请填写主题或关键词")
     ptype = publish_type if publish_type in DOUYIN_PUBLISH_TYPES else "video"
@@ -254,11 +302,21 @@ async def generate_douyin_copy(
         "daily": "抖音日常 24 小时动态（口语化、真实轻松、低压力互动）",
     }[ptype]
 
+    ctx_parts: List[str] = []
+    if (media_context or "").strip():
+        ctx_parts.append(media_context.strip())
+    if (media_summary or "").strip():
+        ctx_parts.append(f"素材摘要：{media_summary.strip()}")
+    if (transcript_excerpt or "").strip():
+        ctx_parts.append(f"字幕/口播摘录：{transcript_excerpt.strip()}")
+    merged_ctx = "\n".join(ctx_parts).strip()
+
     sys_prompt = (
         "你是资深抖音内容运营专家。请严格只输出一个 JSON 对象，不要包含额外解释。"
         "字段要求："
         '{"title":"不超过30字的作品标题","content":"不超过600字的抖音正文文案（适当换行和少量Emoji）",'
         '"tags":["3到5个不带#号的话题标签"],"hook_tip":"一句话开头或首图吸睛建议"}。'
+        "若提供了关联素材上下文（标题、摘要、字幕、标签等），必须紧扣真实内容生成，不要编造无关剧情，也不要照搬内部标签或时间戳。"
         "严禁使用广告法极限词（如第一、绝对、最好、顶级、100%有效等）。"
     )
     user_prompt = (
@@ -266,19 +324,22 @@ async def generate_douyin_copy(
         f"创作主题：{clean_topic}\n"
         f"写作风格：{style or '爆款短视频钩子'}\n"
         f"补充要求：{extra.strip() or '无'}\n"
-        "请直接返回 JSON。"
     )
+    if merged_ctx:
+        user_prompt += f"关联素材上下文：\n{merged_ctx[:3000]}\n"
+    user_prompt += "请直接返回 JSON。"
 
-    used_llm = False
     used_model = ""
-    warn = ""
+    err_detail = ""
     parsed: Optional[Dict[str, Any]] = None
 
     try:
         from ..llm_router import get_router
 
         rt = get_router()
-        if rt is not None:
+        if rt is None:
+            err_detail = "AI 大模型服务当前不可用或未配置，未生成模板文案。请稍后重试或在设置中检查模型通道。"
+        else:
             call_kw: Dict[str, Any] = {
                 "messages": [
                     {"role": "system", "content": sys_prompt},
@@ -311,25 +372,31 @@ async def generate_douyin_copy(
                     "tags": clean_tags,
                     "hook_tip": str(obj.get("hook_tip") or "")[:120],
                 }
-                used_llm = True
+            else:
+                err_detail = "AI 大模型未返回有效的抖音文案 JSON，未用模板文案覆盖当前内容，请稍后重试。"
     except Exception as exc:
-        warn = f"AI 大模型路由暂不可用，已切换高转化模板生成（{type(exc).__name__}）"
+        err_detail = f"AI 大模型不可用或已限流（{type(exc).__name__}），未生成模板文案，请稍后重试。"
 
     if parsed is None:
-        parsed = _fallback_douyin_copy(clean_topic, ptype, style, extra)
-        if not warn:
-            warn = "当前未配置可用大模型通道，已为你生成抖音专属结构化模板文案，可直接二次编辑。"
+        return _llm_unavailable_result(
+            err_detail or "AI 大模型暂不可用，未生成模板文案。",
+            model=used_model,
+        )
 
     compliance = xhs_studio.check_xhs_compliance(
-        parsed.get("title", ""), parsed.get("content", "")
+        parsed.get("title", ""),
+        parsed.get("content", ""),
+        tags=parsed.get("tags", []),
+        max_title_len=30,
+        platform_name="抖音",
     )
     return {
         "ok": True,
         "parsed": parsed,
         "compliance": compliance,
-        "used_llm": used_llm,
+        "used_llm": True,
         "model": used_model,
-        "warn": warn,
+        "warn": "",
     }
 
 
@@ -343,7 +410,8 @@ async def generate_douyin_title_variants(
     count: int = 5,
 ) -> Dict[str, Any]:
     """AI 抖音爆款标题裂变器（一次产出 5 种不同点击钩子的 ≤30 字抖音标题）。"""
-    seed = (topic or current_title or content[:40] or "").strip()
+    raw_seed = (topic or current_title or content[:40] or "").strip()
+    seed = _clean_douyin_topic(raw_seed) or raw_seed
     if not seed:
         raise ValueError("请先填写主题、标题或正文后再裂变标题")
     cnt = max(3, min(int(count or 5), 8))
@@ -363,13 +431,16 @@ async def generate_douyin_title_variants(
         f"请生成 {cnt} 个风格迥异的高点击率备选标题。"
     )
 
-    used_llm = False
     variants: List[Dict[str, str]] = []
+    used_model = ""
+    err_detail = ""
     try:
         from ..llm_router import get_router
 
         rt = get_router()
-        if rt is not None:
+        if rt is None:
+            err_detail = "AI 大模型服务当前不可用或未配置，未生成模板标题。"
+        else:
             res = await rt.chat(
                 messages=[
                     {"role": "system", "content": sys_prompt},
@@ -378,7 +449,12 @@ async def generate_douyin_title_variants(
                 temperature=0.85,
                 max_tokens=600,
             )
-            txt = str(res.get("content") or res.get("text") or "") if isinstance(res, dict) else str(getattr(res, "content", "") or "")
+            if isinstance(res, dict):
+                txt = str(res.get("content") or res.get("text") or "")
+                used_model = str(res.get("model") or "")
+            else:
+                txt = str(getattr(res, "content", "") or "")
+                used_model = str(getattr(res, "model", "") or "")
             obj = _extract_json_block(txt)
             arr = (obj or {}).get("titles") if isinstance(obj, dict) else None
             if isinstance(arr, list):
@@ -390,22 +466,23 @@ async def generate_douyin_title_variants(
                                 "title": str(it.get("title") or "").strip()[:30],
                             }
                         )
-                if variants:
-                    used_llm = True
-    except Exception:
-        pass
+            if not variants:
+                err_detail = "AI 大模型未返回有效标题列表，未生成模板标题，请稍后重试。"
+    except Exception as exc:
+        err_detail = f"AI 大模型不可用或已限流（{type(exc).__name__}），未生成模板标题，请稍后重试。"
 
     if not variants:
-        s = seed[:16]
-        variants = [
-            {"angle": "3秒悬念", "title": f"真后悔没早知道！{s}这样弄太香了"[:30]},
-            {"angle": "数字干货", "title": f"3步搞定{s}，新手也能直接照抄"[:30]},
-            {"angle": "痛点避坑", "title": f"别再踩坑了！关于{s}的真实实测"[:30]},
-            {"angle": "反差对比", "title": f"同样的{s}，为什么别人效果翻倍？"[:30]},
-            {"angle": "轻松种草", "title": f"今天把{s}彻底讲明白，建议收藏！"[:30]},
-        ][:cnt]
+        return {
+            "ok": False,
+            "titles": [],
+            "used_llm": False,
+            "model": used_model,
+            "error_kind": "llm_unavailable",
+            "error": err_detail or "AI 大模型暂不可用，未生成模板标题。",
+            "warn": err_detail or "AI 大模型暂不可用，未生成模板标题。",
+        }
 
-    return {"ok": True, "titles": variants[:cnt], "used_llm": used_llm}
+    return {"ok": True, "titles": variants[:cnt], "used_llm": True, "model": used_model}
 
 
 _REWRITE_MODE_PROMPTS = {
@@ -434,6 +511,8 @@ async def rewrite_douyin_content(
     inst = _REWRITE_MODE_PROMPTS[m]
 
     used_llm = False
+    used_model = ""
+    err_detail = ""
     new_title = (title or "").strip()
     new_content = clean_content
 
@@ -441,7 +520,9 @@ async def rewrite_douyin_content(
         from ..llm_router import get_router
 
         rt = get_router()
-        if rt is not None:
+        if rt is None:
+            err_detail = "AI 大模型服务当前不可用或未配置，未修改当前正文。"
+        else:
             res = await rt.chat(
                 messages=[
                     {
@@ -459,53 +540,51 @@ async def rewrite_douyin_content(
                 temperature=0.65,
                 max_tokens=900,
             )
-            txt = str(res.get("content") or res.get("text") or "") if isinstance(res, dict) else str(getattr(res, "content", "") or "")
+            if isinstance(res, dict):
+                txt = str(res.get("content") or res.get("text") or "")
+                used_model = str(res.get("model") or "")
+            else:
+                txt = str(getattr(res, "content", "") or "")
+                used_model = str(getattr(res, "model", "") or "")
             obj = _extract_json_block(txt)
             if isinstance(obj, dict) and str(obj.get("content") or "").strip():
                 if str(obj.get("title") or "").strip():
                     new_title = str(obj["title"]).strip()[:30]
                 new_content = str(obj["content"]).strip()[:1000]
                 used_llm = True
-    except Exception:
-        pass
+            else:
+                err_detail = "AI 大模型未返回有效的改写结果，未覆盖当前内容，请稍后重试。"
+    except Exception as exc:
+        err_detail = f"AI 大模型不可用或已限流（{type(exc).__name__}），未修改当前正文，请稍后重试。"
 
     if not used_llm:
-        if m == "safe_fix":
-            # 本地规则安全替词兜底
-            repl = {
-                "最便宜": "高性价比",
-                "最好用": "超顺手",
-                "第一": "靠前",
-                "绝对": "真的",
-                "100%": "高概率",
-                "顶级": "高阶",
-                "全网最低": "超值",
-                "根治": "改善",
-                "加微信": "看主页了解",
-                "私信我": "评论区交流",
-            }
-            for k, v in repl.items():
-                new_title = new_title.replace(k, v)
-                new_content = new_content.replace(k, v)
-        elif m == "add_emoji":
-            lines = [ln.strip() for ln in new_content.splitlines() if ln.strip()]
-            icons = ["✨", "🔥", "💡", "👇", "✅", "❤️"]
-            new_content = "\n".join(
-                (f"{icons[i % len(icons)]} {ln}" if not any(ic in ln for ic in icons) else ln)
-                for i, ln in enumerate(lines)
-            )
-        elif m == "shorten":
-            lines = [ln.strip() for ln in new_content.splitlines() if ln.strip()]
-            new_content = "\n".join(lines[:5])[:300]
+        return {
+            "ok": False,
+            "mode": m,
+            "title": "",
+            "content": "",
+            "compliance": None,
+            "used_llm": False,
+            "model": used_model,
+            "error_kind": "llm_unavailable",
+            "error": err_detail or "AI 大模型暂不可用，未修改当前正文。",
+            "warn": err_detail or "AI 大模型暂不可用，未修改当前正文。",
+        }
 
-    compliance = xhs_studio.check_xhs_compliance(new_title, new_content)
+    compliance = xhs_studio.check_xhs_compliance(
+        new_title,
+        new_content,
+        max_title_len=30,
+        platform_name="抖音",
+    )
     return {
         "ok": True,
         "mode": m,
         "title": new_title,
         "content": new_content,
         "compliance": compliance,
-        "used_llm": used_llm,
+        "used_llm": True,
+        "model": used_model,
     }
 
 
@@ -734,6 +813,498 @@ async def _fill_body_and_topics(
     }
 
 
+def _find_fallback_chromium_executables() -> List[str]:
+    """收集本机可用的 fallback 浏览器可执行路径（系统 Chrome/Edge + 已安装的 ms-playwright Chromium）。"""
+    candidates: List[str] = []
+    try:
+        from .. import douyin_browser_channel as _dbc
+
+        exe = _dbc._find_browser_executable()
+        if exe:
+            candidates.append(exe)
+    except Exception:
+        pass
+    try:
+        from .. import live_browser as _lb
+
+        for p in _lb._playwright_chrome_hints():
+            if p and p not in candidates:
+                candidates.append(p)
+    except Exception:
+        pass
+    # 兜底扫描 ms-playwright 目录中已有版本的 chrome-headless-shell / chrome
+    try:
+        import os
+
+        pw_roots: List[Path] = []
+        env_browsers = (os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
+        if env_browsers and env_browsers != "0":
+            pw_roots.append(Path(env_browsers))
+        if os.name == "nt":
+            local_app = (os.environ.get("LOCALAPPDATA") or "").strip()
+            if local_app:
+                pw_roots.append(Path(local_app) / "ms-playwright")
+        else:
+            pw_roots.append(Path.home() / ".cache" / "ms-playwright")
+        for root in pw_roots:
+            if not root.is_dir():
+                continue
+            # 优先 headless shell，再退回完整 chrome，按目录名倒序取最新版本
+            for pat in (
+                "chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell*",
+                "chromium-*/chrome-*/chrome*",
+            ):
+                for match in sorted(root.glob(pat), reverse=True):
+                    if match.is_file() and match.suffix.lower() in ("", ".exe"):
+                        s = str(match)
+                        if s not in candidates:
+                            candidates.append(s)
+    except Exception:
+        pass
+    return [c for c in candidates if c and Path(c).is_file()]
+
+
+async def _launch_chromium(pw: Any, launch_kw: Dict[str, Any]) -> Any:
+    """优先使用 Playwright 默认 Chromium；headless=False 时过滤 headless-shell 并回退本机完整 Chrome/Edge。"""
+    want_visible = launch_kw.get("headless") is False
+    try:
+        return await pw.chromium.launch(**launch_kw)
+    except Exception as first_exc:
+        msg = str(first_exc).lower()
+        if not any(k in msg for k in ("executable doesn't exist", "executable does not exist", "not found", "headless")):
+            raise
+        for exe in _find_fallback_chromium_executables():
+            if want_visible and "headless-shell" in exe.lower():
+                continue
+            try:
+                alt_kw = dict(launch_kw)
+                alt_kw["executable_path"] = exe
+                return await pw.chromium.launch(**alt_kw)
+            except Exception:
+                continue
+        raise first_exc
+
+
+def _account_profile_dir(owner_id: str, account_id: str) -> Path:
+    """返回指定租户+抖音账号的持久化浏览器 Profile 目录（并自动创建）。"""
+    safe_owner = _safe_path_token(owner_id, "default")
+    safe_aid = _safe_path_token(account_id, "acct")
+    prof_dir = DOUYIN_BROWSER_PROFILES_ROOT / f"douyin_{safe_owner}_{safe_aid}"
+    prof_dir.mkdir(parents=True, exist_ok=True)
+    return prof_dir
+
+
+def _use_persistent_profile_enabled() -> bool:
+    return os.environ.get("DY_PUBLISH_PERSISTENT_PROFILE", "").strip().lower() in ("1", "true", "yes")
+
+
+async def _launch_persistent_chromium(pw: Any, user_data_dir: Path, launch_kw: Dict[str, Any]) -> Any:
+    """优先使用 Playwright 默认 Chromium 启动持久化上下文，缺失时回退本机 Chrome/Edge。"""
+    want_visible = launch_kw.get("headless") is False
+    try:
+        return await pw.chromium.launch_persistent_context(str(user_data_dir), **launch_kw)
+    except Exception as first_exc:
+        msg = str(first_exc).lower()
+        if not any(k in msg for k in ("executable doesn't exist", "executable does not exist", "not found", "headless")):
+            raise
+        for exe in _find_fallback_chromium_executables():
+            if want_visible and "headless-shell" in exe.lower():
+                continue
+            try:
+                alt_kw = dict(launch_kw)
+                alt_kw["executable_path"] = exe
+                return await pw.chromium.launch_persistent_context(str(user_data_dir), **alt_kw)
+            except Exception:
+                continue
+        raise first_exc
+
+
+async def _wait_video_upload_ready(
+    page: Any,
+    local_duration_s: Optional[float] = None,
+    timeout_ms: int = 180_000,
+) -> Dict[str, Any]:
+    """轮询等待抖音视频上传与预览就绪（替代固定 sleep；超时优雅降级记录告警）。"""
+    if page is None or not hasattr(page, "wait_for_function"):
+        return {"ready": True, "timed_out": False, "warning": ""}
+    js_check = """(arg) => {
+        const url = (location.href || '').toLowerCase();
+        const editorVisible = Boolean(
+            document.querySelector('input[placeholder*="标题"], .zone-container[contenteditable="true"], div[contenteditable="true"]')
+        );
+        if (!url.includes('/post/video') && !editorVisible) return false;
+        const bodyText = (document.body && document.body.innerText) ? document.body.innerText : '';
+        if (/上传中|处理中|正在上传|已上传:|剩余时间:/.test(bodyText)) return false;
+        const hasReupload = bodyText.includes('重新上传');
+        const videos = Array.from(document.querySelectorAll('video'));
+        const durations = videos
+            .map(v => Number(v.duration))
+            .filter(d => Number.isFinite(d) && d > 0);
+        const hasValidVideo = durations.length > 0;
+        if (!hasReupload && !hasValidVideo) return false;
+        const expected = arg && typeof arg.localDuration === 'number' ? arg.localDuration : 0;
+        if (expected > 0 && hasValidVideo) {
+            const matched = durations.some(d => Math.abs(d - expected) <= 1.5);
+            if (!matched) return false;
+        }
+        return true;
+    }"""
+    arg = {"localDuration": float(local_duration_s) if (local_duration_s is not None and local_duration_s > 0) else 0.0}
+    try:
+        await page.wait_for_function(js_check, arg=arg, timeout=max(1000, int(timeout_ms)))
+        return {"ready": True, "timed_out": False, "warning": ""}
+    except Exception as exc:
+        logger.warning("douyin video upload ready poll timed out or failed: %s", exc)
+        return {
+            "ready": False,
+            "timed_out": True,
+            "warning": "视频上传/转码就绪等待超时，已降级继续并在发前核对栅栏做最终校验",
+        }
+
+
+async def _wait_image_upload_ready(
+    page: Any,
+    expected_count: int,
+    timeout_ms: int = 120_000,
+) -> Dict[str, Any]:
+    """轮询等待抖音图文图片全部上传预览完成（超时优雅降级不误杀，记录日志）。"""
+    if page is None or not hasattr(page, "wait_for_function"):
+        return {"ready": True, "timed_out": False, "warning": ""}
+    target_cnt = max(1, int(expected_count or 1))
+    js_check = """(expectedCount) => {
+        const bodyText = (document.body && document.body.innerText) ? document.body.innerText : '';
+        if (/上传中|处理中|正在上传|已上传:|剩余时间:/.test(bodyText)) return false;
+        const imgs = Array.from(document.querySelectorAll('img')).filter(img => {
+            const src = (img.getAttribute('src') || img.src || '').trim();
+            if (!src) return false;
+            const isUploadSrc = src.startsWith('blob:') || src.startsWith('data:image')
+                || /douyinpic|byteimg|tos-|ibytedtos/.test(src);
+            if (!isUploadSrc) return false;
+            const w = img.naturalWidth || img.width || 0;
+            return w >= 40 || src.startsWith('blob:') || src.startsWith('data:image');
+        });
+        return imgs.length >= expectedCount;
+    }"""
+    try:
+        await page.wait_for_function(js_check, arg=target_cnt, timeout=max(1000, int(timeout_ms)))
+        return {"ready": True, "timed_out": False, "warning": ""}
+    except Exception as exc:
+        logger.warning("douyin image upload ready poll timed out (expected=%s): %s", target_cnt, exc)
+        return {
+            "ready": False,
+            "timed_out": True,
+            "warning": f"图文素材预览等待超时（预期 {target_cnt} 张），已降级继续并在发前核对栅栏做最终校验",
+        }
+
+
+async def _check_cover_not_blank(
+    page: Any,
+    *,
+    sample_w: int = 18,
+    sample_h: int = 24,
+) -> Dict[str, Any]:
+    """采样封面 <canvas> 或 <img> 到 18x24 离屏画布，检测黑屏/纯色空白封面。"""
+    if page is None or not hasattr(page, "evaluate"):
+        return {"ok": True, "is_blank": False, "non_black_ratio": 1.0, "rgb_variance": 0.0, "source": "none", "detail": ""}
+    js_probe = """(arg) => {
+        const w = Math.max(4, Number(arg && arg.w) || 18);
+        const h = Math.max(4, Number(arg && arg.h) || 24);
+        const canvases = Array.from(document.querySelectorAll('canvas')).filter(c => c.width >= 32 && c.height >= 32);
+        const imgs = Array.from(document.querySelectorAll('img')).filter(img => {
+            if (!img.complete || img.naturalWidth < 32 || img.naturalHeight < 32) return false;
+            const cls = (img.className || '') + ' ' + (img.alt || '');
+            return /cover|封面|poster|preview|thumb/i.test(cls) || img.naturalWidth >= 120;
+        });
+        const target = canvases[0] || imgs[0];
+        if (!target) {
+            return { found: false, source: 'none' };
+        }
+        const off = document.createElement('canvas');
+        off.width = w;
+        off.height = h;
+        const ctx = off.getContext('2d');
+        if (!ctx) return { found: false, source: 'no_ctx' };
+        try {
+            ctx.drawImage(target, 0, 0, w, h);
+            const data = ctx.getImageData(0, 0, w, h).data;
+            const total = w * h;
+            let nonBlack = 0;
+            let sumLuma = 0;
+            let sumLumaSq = 0;
+            for (let i = 0; i < data.length; i += 4) {
+                const r = data[i], g = data[i + 1], b = data[i + 2];
+                const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+                if (luma > 12) nonBlack++;
+                sumLuma += luma;
+                sumLumaSq += luma * luma;
+            }
+            const mean = sumLuma / total;
+            const variance = Math.max(0, (sumLumaSq / total) - mean * mean);
+            return {
+                found: true,
+                source: target.tagName.toLowerCase(),
+                non_black_ratio: Number((nonBlack / total).toFixed(4)),
+                rgb_variance: Number(variance.toFixed(2)),
+            };
+        } catch (err) {
+            return { found: true, source: target.tagName.toLowerCase(), tainted: true, error: String(err) };
+        }
+    }"""
+    try:
+        res = await page.evaluate(js_probe, {"w": int(sample_w), "h": int(sample_h)})
+        if not isinstance(res, dict) or not res.get("found") or res.get("tainted"):
+            return {"ok": True, "is_blank": False, "non_black_ratio": 1.0, "rgb_variance": 0.0, "source": str((res or {}).get("source") or "none"), "detail": ""}
+        non_black_ratio = float(res.get("non_black_ratio", 1.0))
+        rgb_variance = float(res.get("rgb_variance", 0.0))
+        is_blank = non_black_ratio < 0.05 or rgb_variance < 4.0
+        detail = (
+            f"封面疑似黑屏或纯色空白（非黑像素占比 {non_black_ratio:.1%}，亮度方差 {rgb_variance:.1f}）"
+            if is_blank else ""
+        )
+        return {
+            "ok": not is_blank,
+            "is_blank": is_blank,
+            "non_black_ratio": non_black_ratio,
+            "rgb_variance": rgb_variance,
+            "source": str(res.get("source") or "canvas"),
+            "detail": detail,
+        }
+    except Exception as exc:
+        logger.debug("douyin cover blank check skipped: %s", exc)
+        return {"ok": True, "is_blank": False, "non_black_ratio": 1.0, "rgb_variance": 0.0, "source": "error", "detail": ""}
+
+
+async def _verify_caption_readback(
+    page: Any,
+    expected_title: str = "",
+    expected_topics: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """回读发布页标题与正文/话题编辑器 DOM 文本，确认标题前缀与 #话题 已实际写入。"""
+    if page is None or not hasattr(page, "evaluate"):
+        return {"ok": True, "title_matched": True, "missing_topics": [], "readback_text": "", "detail": ""}
+    js_read = """() => {
+        const parts = [];
+        document.querySelectorAll('input[type="text"], input:not([type]), textarea').forEach(el => {
+            const v = String(el.value || '').trim();
+            if (v) parts.push(v);
+        });
+        document.querySelectorAll('[contenteditable="true"], .zone-container, .editor-kit-container').forEach(el => {
+            const t = String(el.innerText || el.textContent || '').trim();
+            if (t) parts.push(t);
+        });
+        return parts.join('\\n');
+    }"""
+    try:
+        raw_text = await page.evaluate(js_read)
+        text = str(raw_text or "")
+    except Exception as exc:
+        logger.debug("douyin caption readback skipped: %s", exc)
+        return {"ok": True, "title_matched": True, "missing_topics": [], "readback_text": "", "detail": ""}
+
+    norm_text = re.sub(r"\s+", " ", text).strip()
+    exp_title = str(expected_title or "").strip()
+    title_prefix = exp_title[:12] if exp_title else ""
+    title_matched = (not title_prefix) or (title_prefix in norm_text)
+
+    missing_topics: List[str] = []
+    for raw_t in (expected_topics or []):
+        cleaned = _clean_douyin_topic(str(raw_t or ""))
+        if not cleaned:
+            continue
+        if f"#{cleaned}" not in norm_text and cleaned not in norm_text:
+            missing_topics.append(f"#{cleaned}")
+
+    reasons: List[str] = []
+    if not title_matched:
+        reasons.append(f"标题前缀「{title_prefix}」未在编辑器回读文本中命中")
+    if missing_topics:
+        reasons.append("缺失话题：" + " ".join(missing_topics))
+    return {
+        "ok": len(reasons) == 0,
+        "title_matched": title_matched,
+        "missing_topics": missing_topics,
+        "readback_text": norm_text[:500],
+        "detail": "；".join(reasons),
+    }
+
+
+async def _verify_ready_before_submit(
+    page: Any,
+    *,
+    sched_norm: str = "",
+) -> Dict[str, Any]:
+    """点击「发布」前执行统一 page.evaluate 总检：发布页状态、无阻塞告警、发布按钮可用、定时生效。"""
+    if page is None or not hasattr(page, "evaluate"):
+        return {"ok": True, "reasons": [], "detail": ""}
+    js_fence = """(arg) => {
+        const reasons = [];
+        const url = (location.href || '').toLowerCase();
+        const onPublishPage = (
+            url.includes('/creator-micro/content/post')
+            || url.includes('/creator-micro/content/upload')
+            || url.includes('/publish')
+        ) && !url.includes('login') && !url.includes('passport');
+        if (!onPublishPage) {
+            reasons.push('当前页面已不在抖音作品发布页（' + (location.href || '') + '）');
+        }
+        const bodyText = (document.body && document.body.innerText) ? document.body.innerText : '';
+        const uploadingMatch = bodyText.match(/上传中|正在上传|处理中|已上传:|剩余时间:/);
+        if (uploadingMatch) {
+            reasons.push('素材仍处于「' + uploadingMatch[0] + '」状态，尚未上传/转码完成');
+        }
+        const alertMatch = bodyText.match(/上传失败|转码失败|视频违规|内容违规|存在违规|请重新上传|网络异常|请完成安全验证|人机验证|滑动拼图|短信验证|扫码登录/);
+        if (alertMatch) {
+            reasons.push('页面存在阻塞性告警或弹窗文案：「' + alertMatch[0] + '」');
+        }
+        const btns = Array.from(document.querySelectorAll('button, [role="button"]')).filter(el => {
+            const t = (el.innerText || el.textContent || '').trim();
+            if (!t) return false;
+            return t === '发布' || el.classList.contains('button-dhlUUX');
+        });
+        const visibleBtn = btns.reverse().find(el => {
+            const st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+            return !st || (st.display !== 'none' && st.visibility !== 'hidden');
+        });
+        if (!visibleBtn) {
+            reasons.push('未检测到可见的「发布」按钮');
+        } else {
+            const isDisabled = Boolean(visibleBtn.disabled)
+                || visibleBtn.getAttribute('aria-disabled') === 'true'
+                || /(^|\\s)disabled(\\s|$)|is-disabled/i.test(visibleBtn.className || '');
+            if (isDisabled) {
+                reasons.push('「发布」按钮当前处于禁用状态（可能素材未就绪或必填项缺失）');
+            }
+        }
+        const schedNorm = (arg && arg.schedNorm) ? String(arg.schedNorm).trim() : '';
+        if (schedNorm) {
+            const shortTarget = schedNorm.slice(0, 16);
+            const inputs = Array.from(document.querySelectorAll('input'));
+            const matchedInput = inputs.find(inp => {
+                const v = String(inp.value || '').trim();
+                return v && (v.includes(schedNorm) || v.includes(shortTarget));
+            });
+            const hasSchedChecked = Array.from(document.querySelectorAll('input[type="radio"]:checked, input[type="checkbox"]:checked'))
+                .some(inp => {
+                    const p = inp.closest('label') || inp.parentElement;
+                    return p && (p.innerText || '').includes('定时发布');
+                });
+            if (!matchedInput) {
+                reasons.push('定时发布时间输入框未匹配目标时间（' + schedNorm + '），已阻止以防误发为即时作品');
+            } else if (!hasSchedChecked && !bodyText.includes('定时发布')) {
+                reasons.push('未确认定时发布选项已生效');
+            }
+        }
+        return { ok: reasons.length === 0, reasons };
+    }"""
+    try:
+        res = await page.evaluate(js_fence, {"schedNorm": str(sched_norm or "").strip()})
+        if isinstance(res, dict):
+            reasons = [str(x) for x in (res.get("reasons") or []) if str(x).strip()]
+            ok = bool(res.get("ok")) and not reasons
+            return {"ok": ok, "reasons": reasons, "detail": "；".join(reasons)}
+        return {"ok": True, "reasons": [], "detail": ""}
+    except Exception as exc:
+        logger.warning("douyin pre-submit fence evaluate failed: %s", exc)
+        return {"ok": False, "reasons": [f"发前核对执行异常：{type(exc).__name__}: {exc}"], "detail": f"发前核对执行异常：{exc}"}
+
+
+_WORK_STATUS_LABELS = {
+    101: "审核中",
+    102: "已发布",
+    140: "定时发布",
+}
+
+
+def _match_work_item(items: List[Dict[str, Any]], title: str, content: str) -> Optional[Dict[str, Any]]:
+    norm = lambda s: re.sub(r"\s+", "", str(s or "")).strip().lower()
+    probes = [norm(title), norm(content)[:32]]
+    probes = [p for p in probes if len(p) >= 2]
+    if not probes:
+        return None
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        cand = norm(" ".join(str(it.get(k) or "") for k in ("title", "item_title", "desc")))
+        if not cand:
+            continue
+        if any(p in cand or cand in p for p in probes):
+            return it
+    return None
+
+
+async def _reconcile_publish_receipt(
+    context: Any,
+    *,
+    title: str = "",
+    content: str = "",
+    timeout_ms: int = 15_000,
+) -> Dict[str, Any]:
+    """未直接捕获 aweme_id 时，新开只读页访问作品管理并监听 work_list 接口对账最新作品。"""
+    empty = {"reconciled": False, "aweme_id": "", "status_code": None, "status_label": ""}
+    if context is None or not hasattr(context, "new_page"):
+        return empty
+    reconcile_page: Any = None
+    captured_items: List[Dict[str, Any]] = []
+    got_event = asyncio.Event()
+
+    async def _on_resp(resp: Any) -> None:
+        try:
+            u = str(getattr(resp, "url", "") or "")
+            if "/janus/douyin/creator/pc/work_list" not in u or getattr(resp, "status", 0) != 200:
+                return
+            js = await resp.json()
+            if not isinstance(js, dict):
+                return
+            arr = js.get("aweme_list") or (js.get("data") or {}).get("aweme_list") or js.get("item_info_list") or []
+            if isinstance(arr, list):
+                captured_items.extend([x for x in arr if isinstance(x, dict)])
+                got_event.set()
+        except Exception:
+            pass
+
+    try:
+        reconcile_page = await context.new_page()
+        _attach_dialog_guard(reconcile_page)
+        reconcile_page.on("response", _on_resp)
+        await reconcile_page.goto(
+            "https://creator.douyin.com/creator-micro/content/manage",
+            wait_until="domcontentloaded",
+            timeout=max(3000, int(timeout_ms)),
+        )
+        try:
+            await asyncio.wait_for(got_event.wait(), timeout=max(1.0, float(timeout_ms) / 1000.0))
+        except asyncio.TimeoutError:
+            pass
+        matched = _match_work_item(captured_items, title=title, content=content)
+        if not matched:
+            return empty
+        aid = str(matched.get("aweme_id") or matched.get("item_id") or matched.get("item_id_plain") or "").strip()
+        raw_status = matched.get("item_status") if matched.get("item_status") is not None else matched.get("status")
+        if isinstance(raw_status, dict):
+            raw_status = raw_status.get("item_status") or raw_status.get("status") or raw_status.get("review_status")
+        status_code = int(raw_status) if str(raw_status or "").isdigit() else None
+        return {
+            "reconciled": bool(aid),
+            "aweme_id": aid,
+            "status_code": status_code,
+            "status_label": _WORK_STATUS_LABELS.get(status_code, str(status_code or "")),
+        }
+    except Exception as exc:
+        logger.warning("douyin publish receipt reconcile failed: %s", exc)
+        return empty
+    finally:
+        if reconcile_page is not None:
+            try:
+                await publish_handoff.safe_close_page_cdp(reconcile_page)
+            except Exception:
+                pass
+            try:
+                if hasattr(reconcile_page, "close"):
+                    await reconcile_page.close()
+            except Exception:
+                pass
+
+
 async def publish_to_douyin_creator(
     *,
     cookies: Dict[str, str],
@@ -754,9 +1325,11 @@ async def publish_to_douyin_creator(
     safe_mode: bool = False,
     conservative_mode: bool = False,
     keep_session_on_verify: bool = False,
+    headless: bool = True,
     owner_id: str = "",
     account_id: str = "",
     handoff_ttl_s: float = publish_handoff.DEFAULT_HANDOFF_TTL_S,
+    resume: bool = False,
 ) -> Dict[str, Any]:
     """通过 Playwright 驱动抖音创作者服务平台完成视频 / 图文 / 日常发布。"""
     ptype = (publish_type or "video").strip().lower()
@@ -779,6 +1352,23 @@ async def publish_to_douyin_creator(
             "share_link": "",
             "detail": "账号未包含有效 Cookie，无法登录抖音创作者中心",
         }
+
+    if not resume and account_id:
+        pending_hid = publish_handoff.has_pending_handoff(
+            account_id,
+            owner_id=owner_id,
+            platform="douyin",
+        )
+        if pending_hid:
+            return {
+                "ok": False,
+                "need_verify": True,
+                "blocked_by_pending_verify": True,
+                "handoff_id": pending_hid,
+                "aweme_id": "",
+                "share_link": "",
+                "detail": f"该抖音账号存在未完成的安全验证会话（{pending_hid}），已阻止新发布以防连续触发风控，请先完成验证或关闭旧会话",
+            }
 
     try:
         from playwright.async_api import async_playwright
@@ -892,19 +1482,24 @@ async def publish_to_douyin_creator(
 
     try:
         launch_kw: Dict[str, Any] = {
-            "headless": True,
+            "headless": bool(headless),
             "args": ["--disable-blink-features=AutomationControlled", "--no-sandbox"],
         }
-        browser = await pw.chromium.launch(**launch_kw)
-        try:
-            ctx_kw: Dict[str, Any] = {
-                "user_agent": _CREATOR_UA,
-                "viewport": {"width": 1440, "height": 900},
-                "locale": "zh-CN",
-            }
-            if proxy_url:
-                ctx_kw["proxy"] = {"server": proxy_url}
+        ctx_kw: Dict[str, Any] = {
+            "user_agent": _CREATOR_UA,
+            "viewport": {"width": 1440, "height": 900},
+            "locale": "zh-CN",
+        }
+        if proxy_url:
+            ctx_kw["proxy"] = {"server": proxy_url}
+        if _use_persistent_profile_enabled() and account_id:
+            profile_dir = _account_profile_dir(eff_owner_id, account_id)
+            context = await _launch_persistent_chromium(pw, profile_dir, {**launch_kw, **ctx_kw})
+            browser = None
+        else:
+            browser = await _launch_chromium(pw, launch_kw)
             context = await browser.new_context(**ctx_kw)
+        try:
             pw_cookies = _cookies_to_playwright(cookies)
             if pw_cookies:
                 await context.add_cookies(pw_cookies)
@@ -991,8 +1586,13 @@ async def publish_to_douyin_creator(
                 }
 
             await file_input.set_input_files(file_paths)
-            # 等待素材上传与编辑表单渲染
-            await page.wait_for_timeout(5000 if is_video_payload else 3500)
+            # 真实上传完成态轮询（替代脆弱固定 sleep）
+            if is_video_payload:
+                upload_poll = await _wait_video_upload_ready(page, local_duration_s=None, timeout_ms=180_000)
+            else:
+                upload_poll = await _wait_image_upload_ready(page, expected_count=len(file_paths), timeout_ms=120_000)
+            if upload_poll.get("warning"):
+                warnings.append(str(upload_poll["warning"]))
 
             blocked_msg = await _detect_login_or_verify(page)
             if blocked_msg:
@@ -1196,6 +1796,38 @@ async def publish_to_douyin_creator(
                     shot_path=evidence_screenshot,
                 )
 
+            # 发前封面黑屏检测 & 文案/话题回读校验（非阻塞告警，不影响既有发布流程）
+            cover_chk = await _check_cover_not_blank(page)
+            if not cover_chk.get("ok") and cover_chk.get("detail"):
+                warnings.append(str(cover_chk["detail"]))
+            caption_chk = await _verify_caption_readback(
+                page,
+                expected_title=title,
+                expected_topics=norm_topics,
+            )
+            if not caption_chk.get("ok") and caption_chk.get("detail"):
+                warnings.append(str(caption_chk["detail"]))
+
+            # 发前最终核对栅栏（不通过则清晰报错，绝不盲点发布）
+            fence = await _verify_ready_before_submit(page, sched_norm=sched_norm)
+            if not fence.get("ok"):
+                fence_detail = str(fence.get("detail") or "发前核对未通过")
+                warnings.append(fence_detail)
+                return {
+                    "ok": False,
+                    "awaiting_user": False,
+                    "need_verify": False,
+                    "aweme_id": "",
+                    "share_link": "",
+                    "reconciled": False,
+                    "evidence_screenshot": evidence_screenshot,
+                    "verified_topics": list(verified_topics),
+                    "verified_topics_count": verified_topics_count,
+                    "warnings": warnings,
+                    "warn": "；".join(warnings),
+                    "detail": f"发前最终核对未通过，已中止点击发布：{fence_detail}",
+                }
+
             # 点击发布按钮
             pub_clicked = False
             for sel in (
@@ -1251,12 +1883,28 @@ async def publish_to_douyin_creator(
                     "detail": post_blocked,
                 }
 
+            reconciled = False
+            work_status: Optional[int] = None
+            work_status_label = ""
+            if not captured_aweme_id and context is not None:
+                rec = await _reconcile_publish_receipt(
+                    context,
+                    title=clean_title,
+                    content=clean_body,
+                )
+                if rec.get("reconciled") and rec.get("aweme_id"):
+                    captured_aweme_id = str(rec["aweme_id"])
+                    reconciled = True
+                    work_status = rec.get("status_code")
+                    work_status_label = str(rec.get("status_label") or "")
+
             cur_url = page.url or ""
             ok_flag = bool(captured_aweme_id) or ("manage" in cur_url.lower()) or ("success" in cur_url.lower())
             share_link = f"https://www.douyin.com/video/{captured_aweme_id}" if captured_aweme_id else ""
             warn_str = "；".join(warnings)
             if ok_flag:
-                detail = "已提交至抖音创作者中心发布队列" + (f"（{warn_str}）" if warn_str else "")
+                suffix = f"（已对账：{work_status_label}）" if (reconciled and work_status_label) else ""
+                detail = f"已提交至抖音创作者中心发布队列{suffix}" + (f"（{warn_str}）" if warn_str else "")
             else:
                 detail = "已点击发布按钮，请前往抖音创作者中心「作品管理」确认最终审核状态" + (f"（{warn_str}）" if warn_str else "")
             return {
@@ -1265,6 +1913,9 @@ async def publish_to_douyin_creator(
                 "need_verify": False,
                 "aweme_id": captured_aweme_id,
                 "share_link": share_link,
+                "reconciled": reconciled,
+                "work_status": work_status,
+                "work_status_label": work_status_label,
                 "scheduled_at": sched_norm,
                 "evidence_screenshot": evidence_screenshot,
                 "verified_topics": list(verified_topics),
@@ -1279,3 +1930,119 @@ async def publish_to_douyin_creator(
     finally:
         if not keep_alive:
             await _close_session()
+
+
+async def publish_to_douyin_creator_interactive(
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    """智能发布入口：默认无头极速发布；触发短信/滑块验证时自动弹出可见浏览器窗口供本人填写验证码并保留现场。"""
+    import os
+    can_pop_gui = os.name == "nt" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    want_interactive = bool(kwargs.pop("interactive_on_verify", True)) and can_pop_gui
+    res = await publish_to_douyin_creator(**{**kwargs, "headless": True, "keep_session_on_verify": False})
+    if res.get("need_verify") and not res.get("blocked_by_pending_verify") and want_interactive:
+        vis_res = await publish_to_douyin_creator(**{**kwargs, "headless": False, "keep_session_on_verify": True})
+        if vis_res.get("need_verify") and vis_res.get("handoff_id"):
+            vis_res["browser_opened"] = True
+            vis_res["detail"] = (
+                f"{vis_res.get('detail') or '抖音触发安全校验'}。"
+                "已自动为你弹出可见浏览器窗口并填好内容，请在窗口内直接完成短信/滑块验证，完成后回到本页点击「我已完成验证，继续发布」。"
+            )
+        return vis_res
+    return res
+
+
+async def resume_douyin_verify_handoff(
+    handoff_id: str,
+    *,
+    owner_id: str,
+    is_admin: bool = False,
+) -> Dict[str, Any]:
+    """用户在弹出的可见浏览器完成短信/滑块验证后，同步最新 Cookie 并自动点击发布收尾。"""
+    info, page = publish_handoff.get_handoff_page(handoff_id, owner_id=owner_id, is_admin=is_admin)
+    if info is None or page is None:
+        return {"ok": False, "need_verify": False, "detail": "验证浏览器会话已过期或已关闭，请重新点击一键发布"}
+    still_blocked = await _detect_login_or_verify(page)
+    if still_blocked:
+        return {
+            "ok": False,
+            "need_verify": True,
+            "handoff_id": handoff_id,
+            "browser_opened": True,
+            "detail": f"窗口中仍检测到验证提示（{still_blocked}），请先在弹出的浏览器窗口中提交验证码后再点击继续发布",
+        }
+    fresh_cookies: Dict[str, str] = {}
+    try:
+        ctx = getattr(page, "context", None)
+        if ctx is not None:
+            for c in await ctx.cookies():
+                name = str(c.get("name") or "").strip()
+                if name:
+                    fresh_cookies[name] = str(c.get("value") or "")
+    except Exception:
+        pass
+
+    captured_aweme_id = ""
+
+    def _on_resp(resp: Any) -> None:
+        nonlocal captured_aweme_id
+        try:
+            u = (resp.url or "").lower()
+            if "item/create" in u or "aweme/create" in u or "web/api/media/aweme/create" in u:
+                async def _read() -> None:
+                    nonlocal captured_aweme_id
+                    try:
+                        data = await resp.json()
+                        aid = str((data or {}).get("item_id") or (data or {}).get("aweme_id") or ((data or {}).get("aweme") or {}).get("aweme_id") or "").strip()
+                        if aid:
+                            captured_aweme_id = aid
+                    except Exception:
+                        pass
+                asyncio.create_task(_read())
+        except Exception:
+            pass
+
+    try:
+        page.on("response", _on_resp)
+    except Exception:
+        pass
+
+    cur_url = str(getattr(page, "url", "") or "")
+    already_done = ("manage" in cur_url.lower()) or ("success" in cur_url.lower())
+    if not already_done:
+        for sel in ('button:has-text("发布")', 'button[class*="publish"]', '[role="button"]:has-text("发布")'):
+            try:
+                loc = page.locator(sel).first
+                if await loc.is_visible(timeout=2000):
+                    await loc.click()
+                    await page.wait_for_timeout(4500)
+                    break
+            except Exception:
+                continue
+        post_blocked = await _detect_login_or_verify(page)
+        if post_blocked:
+            return {
+                "ok": False,
+                "need_verify": True,
+                "handoff_id": handoff_id,
+                "browser_opened": True,
+                "fresh_cookies": fresh_cookies,
+                "detail": f"点击发布后再次触发验证：{post_blocked}，请在弹出窗口内完成后再点继续发布",
+            }
+        cur_url = str(getattr(page, "url", "") or "")
+        already_done = bool(captured_aweme_id) or ("manage" in cur_url.lower()) or ("success" in cur_url.lower())
+
+    await publish_handoff.aclose_handoff(handoff_id, owner_id=owner_id, is_admin=is_admin)
+    share_link = f"https://www.douyin.com/video/{captured_aweme_id}" if captured_aweme_id else ""
+    return {
+        "ok": True,
+        "need_verify": False,
+        "aweme_id": captured_aweme_id,
+        "share_link": share_link,
+        "fresh_cookies": fresh_cookies,
+        "detail": (
+            "验证通过并已成功提交至抖音创作者中心，最新 Cookie 已自动同步！"
+            if already_done
+            else "验证通过并已点击发布，最新 Cookie 已自动同步，请前往抖音创作者中心作品管理确认状态。"
+        ),
+    }

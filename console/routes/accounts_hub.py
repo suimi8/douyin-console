@@ -21,6 +21,18 @@ def _h():
     from .. import api as _api
     return _api
 
+
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
 __all__ = [
     "AccountIn",
     "AccountPatch",
@@ -885,6 +897,14 @@ async def account_login_check(account_id: str) -> Dict[str, Any]:
         res = await _h().fetch_and_save_account_profile(peeked.account_id)
         prof = res.get("profile") if isinstance(res.get("profile"), dict) else {}
         ok = bool(res.get("ok"))
+        if not ok:
+            _notify(
+                str(getattr(peeked, "owner_id", "") or ""), "warn", "account_system",
+                f"托管账号登录态已失效 ({peeked.label or peeked.account_id})",
+                str(res.get("error") or f"{_h()._platform_label(plat)}账号 Cookie 无效或已过期，请重新扫码登录")[:200],
+                payload={"account_id": peeked.account_id, "platform": plat},
+                dedup_key=f"acct_expired:{peeked.account_id}",
+            )
         return {
             "account_id": peeked.account_id,
             "platform": plat,
@@ -920,6 +940,13 @@ async def account_login_check(account_id: str) -> Dict[str, Any]:
         hint = ("账号网页登录态已失效 (status_code=%s)。请到「账号」页重新扫码登录; "
                 "小黄车/关注列表/私信/我的内容等依赖登录的能力都会失败。"
                 % sc)
+        _notify(
+            str(getattr(a, "owner_id", "") or ""), "warn", "account_system",
+            f"抖音账号登录态已失效 ({a.label or a.account_id})",
+            hint[:200],
+            payload={"account_id": a.account_id, "platform": "douyin", "status_code": sc},
+            dedup_key=f"acct_expired:{a.account_id}",
+        )
     return {"account_id": a.account_id, "ok": ok, "status_code": sc,
             "degraded": bool(r.get("degraded")) or not ok,
             "uid": str(prof.get("uid") or ""),

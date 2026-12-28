@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { api, useAction } from '../api'
-import { usePlatform } from '../PlatformContext'
+import { platformDisplayName, usePlatform } from '../PlatformContext'
 import { t, useLang } from '../i18n'
 import { Button, ErrorBox, Field, Input, Modal, Textarea } from './ui'
 
@@ -10,7 +10,7 @@ export default function PluginWizard(props: {
   onClose: () => void
   onCreated: () => void
 }) {
-  useLang()
+  const [lang] = useLang()
   const { platforms, activePlatform } = usePlatform()
   const [id, setId] = useState('')
   const [name, setName] = useState('')
@@ -80,7 +80,7 @@ export default function PluginWizard(props: {
           <option value="global">{t('liveStd.k0004')}</option>
           {platforms.map((p) => (
             <option key={p.platform_id} value={p.platform_id}>
-              {p.icon} {p.name} ({p.platform_id})
+              {p.icon} {platformDisplayName(p, lang)} ({p.platform_id})
             </option>
           ))}
         </select>

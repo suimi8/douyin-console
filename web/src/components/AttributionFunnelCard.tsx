@@ -255,7 +255,7 @@ export default function AttributionFunnelCard(props: { platform: string }) {
             >
               <div className="hstack" style={{ justifyContent: 'space-between', fontSize: 12 }}>
                 <span className="muted" style={{ fontWeight: 600 }}>{st.icon} {st.label}</span>
-                <span className="muted" style={{ fontSize: 11 }}>Step {idx + 1}</span>
+                <span className="muted" style={{ fontSize: 11 }}>{t('growthUi.funnel.step', { n: idx + 1 })}</span>
               </div>
               <div style={{ fontSize: 20, fontWeight: 800, color: 'var(--fg)', lineHeight: 1.2 }}>{st.value}</div>
               <div className="muted" style={{ fontSize: 11.5 }}>{st.sub}</div>

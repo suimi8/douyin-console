@@ -11,7 +11,8 @@ import { ApiError, api } from '../api'
 import { t, useLang } from '../i18n'
 import { useAccount } from '../AccountContext'
 import { usePageActive } from '../app/PageActivityContext'
-import { usePlatform } from '../PlatformContext'
+import { platformDisplayDesc, platformDisplayName, usePlatform } from '../PlatformContext'
+import { platformStatusText } from '../lib/pluginI18n'
 import { safeExternalUrl } from '../lib/safeUrl'
 import type { PlatformSpec } from '../types'
 import { toast } from '../components/Toast'
@@ -95,7 +96,7 @@ function getContentTypeLabels(): Record<string, string> {
 
 function statusMeta(status?: string): { label: string; tone: Tone } {
   if (status === 'active') return { label: t('pubHub.wb.statusActive'), tone: 'ok' }
-  if (status === 'beta') return { label: 'Beta', tone: 'info' }
+  if (status === 'beta') return { label: platformStatusText(status), tone: 'info' }
   return { label: t('pubHub.wb.statusPlanned'), tone: 'neutral' }
 }
 
@@ -487,7 +488,7 @@ export default function PlatformWorkbench() {
         <Stack gap={16}>
           <ManifestCompilerCard
             activePlatform={activePlatform}
-            platformName={activePlatformMeta?.name}
+            platformName={activePlatformMeta ? platformDisplayName(activePlatformMeta) : ''}
           />
           <Card
             title={t('pubHub.wb.pickPlatTitle')}
@@ -516,12 +517,12 @@ export default function PlatformWorkbench() {
                     >
                       <div className="hstack" style={{ justifyContent: 'space-between', gap: 8 }}>
                         <span style={{ fontWeight: 700, fontSize: 15, color: 'var(--fg)' }}>
-                          {pl.icon} {pl.name}
+                          {pl.icon} {platformDisplayName(pl)}
                         </span>
                         <Badge tone={st.tone}>{st.label}</Badge>
                       </div>
                       <div className="muted hint clamp-2" style={{ fontSize: 12.5 }}>
-                        {pl.description || pl.name_en}
+                        {platformDisplayDesc(pl) || platformDisplayName(pl)}
                       </div>
                       <div className="hstack" style={{ justifyContent: 'space-between', fontSize: 12 }}>
                         <span className="muted">{t('pubHub.wb.managedAcctsColon')}<strong>{pl.account_count ?? 0}</strong></span>
@@ -533,7 +534,7 @@ export default function PlatformWorkbench() {
                           kind={pl.status === 'planned' ? 'default' : 'primary'}
                           onClick={() => setActivePlatform(pl.platform_id)}
                         >
-                          {t('pubHub.wb.enterWbBtn', { platform: pl.name })}
+                          {t('pubHub.wb.enterWbBtn', { platform: platformDisplayName(pl) })}
                         </Button>
                       </div>
                     </div>
@@ -548,6 +549,8 @@ export default function PlatformWorkbench() {
   }
 
   const meta: PlatformSpec = activePlatformMeta
+  const platformName = platformDisplayName(meta)
+  const platformNameEn = meta.name_en || platformName
   const isPlanned = meta.status === 'planned'
   const st = statusMeta(meta.status)
   const accentColor = meta.color || '#6366f1'
@@ -575,7 +578,7 @@ export default function PlatformWorkbench() {
       if (res && res.ok === false) {
         const msg = firstStr(res.error, res.message, res.hint, t('pubHub.wb.parseFailed'))
         setParseErr(new ApiError(200, msg, [msg], 'validation', res))
-        toast.warn(msg, { title: t('pubHub.wb.parseUnsuccessful', { platform: meta.name }) })
+        toast.warn(msg, { title: t('pubHub.wb.parseUnsuccessful', { platform: platformName }) })
         return
       }
       const norm = normalizeParseResponse(res || {}, activePlatform)
@@ -592,7 +595,7 @@ export default function PlatformWorkbench() {
       toast.success(
         norm.title
           ? t('pubHub.wb.parsedOkTitle', { title: `${norm.title.slice(0, 36)}${norm.title.length > 36 ? '…' : ''}` })
-          : t('pubHub.wb.parsedOkGeneric', { platform: meta.name }),
+          : t('pubHub.wb.parsedOkGeneric', { platform: platformName }),
         { title: norm.savedToLibrary ? t('pubHub.wb.parsedSavedToast') : t('pubHub.wb.parsedDoneToast') },
       )
     } catch (err: unknown) {
@@ -601,7 +604,7 @@ export default function PlatformWorkbench() {
           ? err
           : new ApiError(0, err instanceof Error ? err.message : String(err), undefined, 'validation')
       setParseErr(apiErr)
-      toast.error(apiErr.message || t('pubHub.wb.parseErrFallback'), { title: t('pubHub.wb.parseErrTitle', { platform: meta.name }) })
+      toast.error(apiErr.message || t('pubHub.wb.parseErrFallback'), { title: t('pubHub.wb.parseErrTitle', { platform: platformName }) })
     } finally {
       setParseBusy(false)
     }
@@ -680,11 +683,11 @@ export default function PlatformWorkbench() {
       title={
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span>{meta.icon}</span>
-          <span>{t('pubHub.wb.platWbTitle', { platform: meta.name })}</span>
+          <span>{t('pubHub.wb.platWbTitle', { platform: platformName })}</span>
           <Badge tone={st.tone}>{st.label}</Badge>
         </span>
       }
-      desc={meta.description || t('pubHub.wb.platWbDescFallback', { name: meta.name, nameEn: meta.name_en })}
+      desc={platformDisplayDesc(meta) || t('pubHub.wb.platWbDescFallback', { name: platformName, nameEn: platformNameEn })}
       actions={
         <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
           <Button size="sm" kind="primary" onClick={() => navigate('/plugins')}>
@@ -771,7 +774,7 @@ export default function PlatformWorkbench() {
 
         {(visitedWbTabs.manifest || wbTab === 'manifest') && (
           <div style={{ display: wbTab === 'manifest' ? 'block' : 'none' }}>
-            <ManifestCompilerCard activePlatform={meta.platform_id} platformName={meta.name} />
+            <ManifestCompilerCard activePlatform={meta.platform_id} platformName={platformName} />
           </div>
         )}
 
@@ -786,12 +789,12 @@ export default function PlatformWorkbench() {
         <Stack gap={16}>
         {isPlanned ? (
           <Card
-            title={t('pubHub.wb.plannedTitle', { icon: meta.icon, platform: meta.name })}
+            title={t('pubHub.wb.plannedTitle', { icon: meta.icon, platform: platformName })}
             subtitle={t('pubHub.wb.plannedSub', { id: meta.platform_id, ns: meta.plugin_namespace || meta.platform_id, prefix: meta.api_prefix || `/api/platforms/${meta.platform_id}` })}
           >
             <Stack gap={14}>
               <div style={{ fontSize: 13, color: 'var(--fg2)', lineHeight: 1.65 }}>
-                {t('pubHub.wb.plannedBody', { platform: meta.name })}
+                {t('pubHub.wb.plannedBody', { platform: platformName })}
               </div>
 
               <Grid min={240}>
@@ -853,10 +856,10 @@ export default function PlatformWorkbench() {
 
               <div className="hstack" style={{ gap: 8, flexWrap: 'wrap' }}>
                 <Button size="sm" kind="primary" onClick={() => navigate(`/user/accounts/${encodeURIComponent(meta.platform_id)}`)}>
-                  {t('pubHub.wb.goBindPlat', { platform: meta.name })}
+                  {t('pubHub.wb.goBindPlat', { platform: platformName })}
                 </Button>
                 <Button size="sm" onClick={() => navigate('/plugins')}>
-                  {t('pubHub.wb.installPluginFor', { platform: meta.name })}
+                  {t('pubHub.wb.installPluginFor', { platform: platformName })}
                 </Button>
               </div>
             </Stack>
@@ -865,7 +868,7 @@ export default function PlatformWorkbench() {
           <Stack gap={12}>
             <StepWizardBar
               compact
-              title={t('pubHub.wb.parseWizTitle', { platform: meta.name })}
+              title={t('pubHub.wb.parseWizTitle', { platform: platformName })}
               steps={parseSteps}
               activeId={parseStep}
               onChange={setParseStep}
@@ -884,17 +887,17 @@ export default function PlatformWorkbench() {
                 parseStep === 'context'
                   ? t('pubHub.wb.pendContext')
                   : parseStep === 'parse'
-                    ? t('pubHub.wb.pendParse', { platform: meta.name })
+                    ? t('pubHub.wb.pendParse', { platform: platformName })
                     : t('pubHub.wb.pendResult')
               const parseReadyHint =
                 parseStep === 'context'
-                  ? t('pubHub.wb.readyContext', { platform: meta.name })
+                  ? t('pubHub.wb.readyContext', { platform: platformName })
                   : parseStep === 'parse'
                     ? t('pubHub.wb.readyParse')
                     : parsed?.savedToLibrary
                       ? t('pubHub.wb.readyResultSaved')
                       : t('pubHub.wb.readyResultUnsaved')
-              const quickHints = quickHintsForPlatform(activePlatform, meta.name)
+              const quickHints = quickHintsForPlatform(activePlatform, platformName)
 
               return (
                 <>
@@ -914,7 +917,7 @@ export default function PlatformWorkbench() {
                           kind="ghost"
                           onClick={() => navigate(`/user/accounts/${encodeURIComponent(activePlatform)}`)}
                         >
-                          {t('pubHub.wb.managePlatAcct', { platform: meta.name })}
+                          {t('pubHub.wb.managePlatAcct', { platform: platformName })}
                         </Button>
                       </div>
                     }
@@ -923,7 +926,7 @@ export default function PlatformWorkbench() {
                   {/* 第 1 步：确认平台与账号状态 */}
                   {parseStep === 'context' && (
                     <Card
-                      title={t('pubHub.wb.confirmCardTitle', { icon: meta.icon, platform: meta.name })}
+                      title={t('pubHub.wb.confirmCardTitle', { icon: meta.icon, platform: platformName })}
                       subtitle={t('pubHub.wb.confirmCardSub')}
                       actions={
                         <Button
@@ -931,7 +934,7 @@ export default function PlatformWorkbench() {
                           kind="primary"
                           onClick={() => navigate(`/user/accounts/${encodeURIComponent(activePlatform)}`)}
                         >
-                          {t('pubHub.wb.goManagedPlat', { platform: meta.name })}
+                          {t('pubHub.wb.goManagedPlat', { platform: platformName })}
                         </Button>
                       }
                     >
@@ -971,14 +974,14 @@ export default function PlatformWorkbench() {
                                   <span style={{ fontSize: 12.5 }}>{t('pubHub.wb.anonNoBindNote')}</span>
                                 </div>
                                 <div className="muted" style={{ fontSize: 12 }}>
-                                  {t('pubHub.wb.anonUpgradeNote', { platform: meta.name })}
+                                  {t('pubHub.wb.anonUpgradeNote', { platform: platformName })}
                                 </div>
                               </Stack>
                             )}
                           </div>
 
                           <div className="tile" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                            <div className="tile-lb">{t('pubHub.wb.enabledCapsTitle', { platform: meta.name })}</div>
+                            <div className="tile-lb">{t('pubHub.wb.enabledCapsTitle', { platform: platformName })}</div>
                             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                               {(meta.capabilities || []).length > 0 ? (
                                 (meta.capabilities || []).map((cap) => (
@@ -1005,7 +1008,7 @@ export default function PlatformWorkbench() {
                             kind="ghost"
                             onClick={() => navigate(`/user/accounts/${encodeURIComponent(activePlatform)}`)}
                           >
-                            {t('pubHub.wb.bindCheckAcctBtn', { platform: meta.name })}
+                            {t('pubHub.wb.bindCheckAcctBtn', { platform: platformName })}
                           </Button>
                           <Button size="sm" kind="primary" onClick={() => setParseStep('parse')}>
                             {t('pubHub.wb.confirmGoStep2')}
@@ -1018,24 +1021,24 @@ export default function PlatformWorkbench() {
                   {/* 第 2 步：输入链接或 ID 并解析 */}
                   {parseStep === 'parse' && (
                     <Card
-                      title={t('pubHub.wb.parseCardTitle', { platform: meta.name })}
+                      title={t('pubHub.wb.parseCardTitle', { platform: platformName })}
                       subtitle={
                         activeAccount
                           ? t('pubHub.wb.parseSubAcct', { acct: activeAccount.label || activeAccount.account_id })
-                          : t('pubHub.wb.parseSubAnon', { platform: meta.name })
+                          : t('pubHub.wb.parseSubAnon', { platform: platformName })
                       }
                     >
                       <Stack gap={14}>
                         <form onSubmit={handleParse}>
                           <Stack gap={10}>
                             <Field
-                              label={t('pubHub.wb.inputLabel', { platform: meta.name })}
+                              label={t('pubHub.wb.inputLabel', { platform: platformName })}
                               hint={
                                 activePlatform === 'bilibili'
                                   ? t('pubHub.wb.hintBili')
                                   : activePlatform === 'xiaohongshu'
                                     ? t('pubHub.wb.hintXhs')
-                                    : t('pubHub.wb.hintGeneric', { platform: meta.name })
+                                    : t('pubHub.wb.hintGeneric', { platform: platformName })
                               }
                             >
                               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -1043,7 +1046,7 @@ export default function PlatformWorkbench() {
                                   <Input
                                     value={target}
                                     onChange={setTarget}
-                                    placeholder={placeholderForPlatform(activePlatform, meta.name)}
+                                    placeholder={placeholderForPlatform(activePlatform, platformName)}
                                     disabled={parseBusy}
                                   />
                                 </div>
@@ -1191,7 +1194,7 @@ export default function PlatformWorkbench() {
                         </div>
                       ) : (
                         <Card
-                          title={t('pubHub.wb.resultCardTitle', { platform: meta.name })}
+                          title={t('pubHub.wb.resultCardTitle', { platform: platformName })}
                           subtitle={
                             parsed.savedToLibrary
                               ? t('pubHub.wb.savedLibSub', { id: parsed.libraryId ? ` (#${parsed.libraryId})` : '' })

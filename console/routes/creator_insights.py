@@ -34,6 +34,18 @@ from ..stat_meta import decide
 
 router = APIRouter(prefix="/api/creator/insights", tags=["creator-insights"])
 
+
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
 _DOUYIN_HOSTS = frozenset({"douyin.com", "www.douyin.com", "m.douyin.com", "v.douyin.com"})
 _SEC_UID_PREFIX = "MS4wLjAB"
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,63}$")
@@ -710,14 +722,18 @@ async def analyze(body: CreatorAnalyze, request: Request) -> Dict[str, Any]:
     from ..creator_metrics import prepare_creator_input
     profile, posts, metrics = prepare_creator_input(snapshot_data['profile'], snapshot_data['posts'], 0)
     analysis_input = {'profile': profile, 'metrics': metrics, 'posts': posts}
+    owner_id = _owner(request)
+    nick = str((snapshot_data.get("profile") or {}).get("nickname") or body.target or "")[:40]
     try:
         result = await router_obj.chat(
             [{"role": "system", "content": CUSTOM_SYSTEM_PROMPT},
              {"role": "user", "content": "分析要求:\n%s\n\n<data>\n%s\n</data>" %
               (prompt, json.dumps(analysis_input, ensure_ascii=False).replace('<', '\\u003c'))}],
-            temperature=0.3, user_key=f'web:{_owner(request)}:creator')
+            temperature=0.3, user_key=f'web:{owner_id}:creator')
     except Exception as exc:
+        _notify(owner_id, "error", "analytics", "博主洞察分析失败", f"分析博主 {nick or '目标'} 时出错：{str(exc)[:180]}", payload={"target": body.target})
         raise HTTPException(status_code=502, detail="AI 分析失败") from exc
+    _notify(owner_id, "success", "analytics", "博主洞察分析完成", f"已生成博主 {nick or '目标'} 的 AI 洞察报告", payload={"snapshot_id": snapshot_data.get("snapshot_id")})
     return {"ok": True, "snapshot": snapshot_data,
             "analysis": result.get("content", ""),
             "snapshot_id": snapshot_data.get("snapshot_id")}

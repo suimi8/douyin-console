@@ -10,6 +10,18 @@ from pydantic import BaseModel
 router = APIRouter()
 
 
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
+
 def _h():
     """Run-time host module lookup so monkeypatch on console.api stays effective."""
     from .. import api as _api
@@ -352,8 +364,28 @@ async def alerts_scan(minutes: int = 5, room_ids: Optional[str] = None,
     if not ids:
         return {"scanned": 0, "matched": 0, "items": [],
                 "hint": "没有在采集的房间, 请先 POST /api/collector/rooms"}
-    return await al.scan(ids, minutes=max(1, min(minutes, 240)),
-                         account_id=account_id)
+    res = await al.scan(ids, minutes=max(1, min(minutes, 240)),
+                        account_id=account_id)
+    if isinstance(res, dict):
+        matched = int(res.get("matched") or 0)
+        items = list(res.get("items") or [])
+        if matched > 0 or items:
+            try:
+                owner_id, _ = _h()._tenant_scope()
+            except Exception:
+                owner_id = ""
+            labels = [str(it.get("label") or it.get("key") or "告警") for it in items[:3]]
+            _notify(
+                owner_id,
+                "warn",
+                "live",
+                "直播告警规则触发（%d 条）" % (matched or len(items)),
+                "命中规则：%s" % ("、".join(labels) if labels else "请查看告警记录"),
+                payload={"matched": matched or len(items), "scanned": res.get("scanned"),
+                         "account_id": account_id or "", "labels": labels},
+                dedup_key="alerts_scan:%s:%d" % (account_id or "", matched or len(items)),
+            )
+    return res
 
 
 @router.get("/api/alerts/status")

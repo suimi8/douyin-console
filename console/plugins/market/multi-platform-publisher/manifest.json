@@ -1,0 +1,203 @@
+{
+  "plugin_id": "multi.platform.publisher",
+  "name": "多平台发布预检与计划中心",
+  "version": "1.0.0",
+  "author": "Multi-Platform Console Suite",
+  "description": "借鉴 social-auto-upload 开源项目提炼的轻量多平台发布预检插件：内置 10 个主流内容平台的素材格式、定时发布提前量、标题/标签约束校验与 dry_run 发布计划生成（默认演练模式）。重型浏览器自动化 (Playwright/Patchright) 与 biliup 独立 Worker 不进入核心服务镜像。",
+  "entrypoint": "plugin:MultiPlatformPublisherPlugin",
+  "platform": "global",
+  "platforms": [
+    "*"
+  ],
+  "permissions": [
+    "settings:read",
+    "events:publish",
+    "ui:panel"
+  ],
+  "event_subscriptions": [],
+  "tags": [
+    "social-auto-upload",
+    "多平台发布",
+    "发布预检",
+    "定时发布",
+    "dry_run"
+  ],
+  "license": "MIT",
+  "config": {
+    "default_dry_run": true,
+    "min_schedule_lead_hours": 2,
+    "worker_endpoint_hint": ""
+  },
+  "requires": {
+    "platform": "1.0.0"
+  },
+  "ui": [
+    {
+      "key": "publisher_overview",
+      "title": "多平台发布预检中心",
+      "description": "管理各平台发布规格、素材与定时预检规则，以及已生成的 dry_run 发布计划",
+      "refresh_interval_s": 30,
+      "components": [
+        {
+          "key": "kpi_platforms",
+          "type": "card",
+          "title": "支持预检平台",
+          "data_source": "kpi_platforms",
+          "refresh_interval_s": 30,
+          "props": {
+            "label": "已建模平台",
+            "unit": "个",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_plans",
+          "type": "card",
+          "title": "已生成发布计划",
+          "data_source": "kpi_plans",
+          "refresh_interval_s": 15,
+          "props": {
+            "label": "累计计划数",
+            "unit": "份",
+            "format": "int"
+          }
+        },
+        {
+          "key": "kpi_mode",
+          "type": "card",
+          "title": "默认安全模式",
+          "data_source": "kpi_mode",
+          "refresh_interval_s": 30,
+          "props": {
+            "label": "执行保护"
+          }
+        },
+        {
+          "key": "publisher_settings_form",
+          "type": "form",
+          "title": "发布预检安全策略",
+          "data_source": "publisher_settings_form",
+          "refresh_interval_s": 0,
+          "props": {
+            "save_key": "multi.platform.publisher",
+            "submit_label": "保存预检策略",
+            "fields": [
+              {
+                "key": "default_dry_run",
+                "label": "默认启用 dry_run 演练模式（强烈建议开启）",
+                "type": "bool",
+                "default": true
+              },
+              {
+                "key": "min_schedule_lead_hours",
+                "label": "定时发布最小提前小时数 (1-48)",
+                "type": "number",
+                "default": 2
+              },
+              {
+                "key": "worker_endpoint_hint",
+                "label": "外部发布 Worker 备注地址（仅展示，不在插件内直连）",
+                "type": "text",
+                "default": ""
+              }
+            ]
+          }
+        },
+        {
+          "key": "platforms_table",
+          "type": "table",
+          "title": "多平台发布规格矩阵",
+          "data_source": "platforms_table",
+          "refresh_interval_s": 60,
+          "props": {
+            "page_size": 20,
+            "columns": [
+              {
+                "key": "platform",
+                "label": "平台 ID",
+                "align": "left"
+              },
+              {
+                "key": "name",
+                "label": "平台名称",
+                "align": "left"
+              },
+              {
+                "key": "media_types",
+                "label": "支持媒体",
+                "align": "center"
+              },
+              {
+                "key": "title_limit",
+                "label": "标题上限",
+                "format": "int",
+                "align": "right"
+              },
+              {
+                "key": "executor_mode",
+                "label": "执行方式",
+                "align": "center"
+              },
+              {
+                "key": "schedule_lead_h",
+                "label": "最小提前(h)",
+                "format": "int",
+                "align": "right"
+              }
+            ]
+          }
+        },
+        {
+          "key": "plans_table",
+          "type": "table",
+          "title": "近期发布的预检计划",
+          "data_source": "plans_table",
+          "refresh_interval_s": 15,
+          "props": {
+            "page_size": 20,
+            "columns": [
+              {
+                "key": "plan_id",
+                "label": "计划 ID",
+                "align": "left"
+              },
+              {
+                "key": "platform",
+                "label": "目标平台",
+                "align": "center"
+              },
+              {
+                "key": "title",
+                "label": "作品标题",
+                "align": "left"
+              },
+              {
+                "key": "media_count",
+                "label": "素材数",
+                "format": "int",
+                "align": "right"
+              },
+              {
+                "key": "mode",
+                "label": "模式",
+                "align": "center"
+              },
+              {
+                "key": "created_at",
+                "label": "创建时间",
+                "align": "center"
+              }
+            ]
+          }
+        },
+        {
+          "key": "guide_markdown",
+          "type": "markdown",
+          "title": "集成架构与使用说明",
+          "data_source": "guide_markdown",
+          "refresh_interval_s": 0
+        }
+      ]
+    }
+  ]
+}

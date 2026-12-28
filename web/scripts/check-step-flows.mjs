@@ -43,6 +43,8 @@ const REQUIRED_WORKFLOWS = [
   { group: '内容创作与解析', file: 'components/XhsCoverMaker.tsx', label: '3:4 封面工坊向导', pattern: /StepWizardBar/ },
   { group: '内容创作与解析', file: 'pages/AIReports.tsx', label: 'AI 带货复盘报告生成向导', pattern: /StepWizardBar/ },
   { group: '内容创作与解析', file: 'pages/AutoEditWorkbench.tsx', label: 'AI 自动剪辑工坊', pattern: /StepWizardBar/ },
+  { group: '内容创作与解析', file: 'components/AutoEditAutopilotTab.tsx', label: '全自动 AI 剪辑流水线总控台', pattern: /StepWizardBar/ },
+  { group: '内容创作与解析', file: 'components/AutoEditMotionTab.tsx', label: 'AI 动效科普视频工厂向导', pattern: /StepWizardBar/ },
 
   // 五、直播监控、录制与带货互动
   { group: '直播与带货运营', file: 'pages/Rooms.tsx', label: '直播采集房间配置向导', pattern: /StepWizardBar/ },

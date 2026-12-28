@@ -35,6 +35,55 @@ logger = logging.getLogger(__name__)
 Key = Tuple[str, str]          # (account_id, room_id)
 MAX_QUEUE = 2000
 
+_HIGH_SIGNAL_LIVE_KINDS: Dict[str, Tuple[str, str]] = {
+    "live_start": ("info", "直播间开播通知"),
+    "room_live_start": ("info", "直播间开播通知"),
+    "live_end": ("warn", "直播间下播通知"),
+    "room_live_end": ("warn", "直播间下播通知"),
+    "stream_end": ("warn", "直播流已结束"),
+    "stream_error": ("error", "直播流采集异常"),
+    "ws_error": ("error", "直播连接异常"),
+    "alert": ("warn", "直播告警触发"),
+    "alert_trigger": ("warn", "直播告警触发"),
+}
+
+
+def _bridge_high_signal_live_event(account_id: Any, room_id: Any,
+                                   event: Dict[str, Any]) -> None:
+    """将高价值直播事件桥接至统一通知中心（120s 防刷屏去重，永不抛异常）。"""
+    if not isinstance(event, dict):
+        return
+    kind = str(event.get("kind") or "").strip().lower()
+    meta = _HIGH_SIGNAL_LIVE_KINDS.get(kind)
+    if meta is None:
+        return
+    default_level, default_title = meta
+    try:
+        from . import notify_hub
+        aid = _hub_key(account_id)
+        rid = str(room_id)
+        owner_id = str(event.get("owner_id") or "").strip() or "admin"
+        level = str(event.get("level") or default_level).strip().lower()
+        title = str(event.get("title") or f"{default_title} ({rid})").strip()
+        message = str(
+            event.get("message")
+            or event.get("text")
+            or event.get("reason")
+            or f"账号 {aid} / 房间 {rid} 触发事件 {kind}"
+        ).strip()
+        notify_hub.safe_emit(
+            owner_id,
+            level,
+            "live",
+            title,
+            message,
+            payload={"account_id": aid, "room_id": rid, "kind": kind},
+            dedup_key=f"live:{aid}:{rid}:{kind}",
+            dedup_window_s=120,
+        )
+    except Exception:
+        pass
+
 
 def _hub_key(account_id: Any) -> str:
     """统一账号键: None -> 'default', 其余转字符串。"""
@@ -71,6 +120,7 @@ class LiveEventBus:
     def publish(self, account_id: Any, room_id: Any,
                 event: Dict[str, Any]) -> None:
         """把事件投给该房间的所有订阅者; 没有订阅者时零开销。"""
+        _bridge_high_signal_live_event(account_id, room_id, event)
         key = (_hub_key(account_id), str(room_id))
         subs = self._subs.get(key)
         if not subs:

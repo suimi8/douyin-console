@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { t, useLang } from '../i18n'
+import { workbenchStatusLabel, workbenchStrategyLabel } from '../i18n/workbenchUi'
 import { api, getConsoleToken } from '../api'
 import { useKeepAlivePin } from '../app/keepAlivePin'
 import { useAuth } from '../AuthContext'
@@ -122,6 +123,16 @@ interface KeyRow {
     usedRequests?: number
   }
   lastUsedAt?: number | null
+}
+
+function backoffStateLabel(raw: unknown): string {
+  switch (String(raw).toLowerCase()) {
+    case 'open': return t('workbenchUi.backoff.open')
+    case 'closed': return t('workbenchUi.backoff.closed')
+    case 'half_open':
+    case 'half-open': return t('workbenchUi.backoff.halfOpen')
+    default: return workbenchStatusLabel(raw)
+  }
 }
 
 function summarizeProxyError(raw?: string): string {
@@ -1741,7 +1752,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
         </div>
         <div className="aip-endpoints" style={{ gap: 6, minWidth: 0 }}>
           <span className="aip-endpoint-chip" style={{ padding: '2px 8px', fontSize: 11.5, maxWidth: '100%', overflowWrap: 'anywhere' }}>
-            OpenAI: {status?.openai_base_url || `http://127.0.0.1:${portInput}/v1`}
+            {t('workbenchUi.endpoint.openai')}{status?.openai_base_url || `http://127.0.0.1:${portInput}/v1`}
             <CopyButton text={status?.openai_base_url || `http://127.0.0.1:${portInput}/v1`} label={t('aiProxy.s128')} />
           </span>
           <span className="aip-endpoint-chip" style={{ padding: '2px 8px', fontSize: 11.5, maxWidth: '100%', overflowWrap: 'anywhere' }}>
@@ -1752,7 +1763,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
             <details style={{ fontSize: 11.5, color: 'var(--fg3)', display: 'inline-block' }}>
               <summary style={{ cursor: 'pointer', userSelect: 'none' }}>{t('aiProxy.s148')}</summary>
               <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--fg2)', wordBreak: 'break-all' }}>
-                PID: {status?.pid ?? '—'} {t('aiProxy.s149')}{status?.data_dir || 'console/data/plugins/claude.free.proxy'}
+                {t('workbenchUi.endpoint.pid')}{status?.pid ?? '—'} {t('aiProxy.s149')}{status?.data_dir || 'console/data/plugins/claude.free.proxy'}
               </div>
             </details>
           )}
@@ -1830,9 +1841,9 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                     value={protocol}
                     onChange={setProtocol}
                     options={[
-                      { value: 'chat', label: 'OpenAI Chat (/v1/chat/completions)' },
-                      { value: 'responses', label: 'OpenAI Responses (/v1/responses)' },
-                      { value: 'messages', label: 'Anthropic Messages (/v1/messages)' },
+                      { value: 'chat', label: t('workbenchUi.protocol.openaiChat') },
+                      { value: 'responses', label: t('workbenchUi.protocol.openaiResponses') },
+                      { value: 'messages', label: t('workbenchUi.protocol.anthropicMessages') },
                     ]}
                   />
                 </Field>
@@ -1945,10 +1956,10 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
             <StatTile label={t('aiProxy.s182')} value={fmtNum(accountsList.length)} />
             <StatTile label={t('aiProxy.s183')} value={fmtNum(acctData?.eligible_now ?? 0)} />
             <StatTile label={t('aiProxy.s184')} value={fmtNum(acctData?.valid_pool ?? 0)} />
-            <StatTile label={t('aiProxy.s185')} value={String(acctData?.strategy || pStrategy)} />
+            <StatTile label={t('aiProxy.s185')} value={workbenchStrategyLabel(acctData?.strategy || pStrategy)} />
             <StatTile
               label={t('aiProxy.s186')}
-              value={String(((acctData?.upstream_backoff as Record<string, unknown>)?.state) || 'open')}
+              value={backoffStateLabel((acctData?.upstream_backoff as Record<string, unknown>)?.state || 'open')}
             />
           </StatRow>
 
@@ -1989,7 +2000,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                       <th>{t('aiProxy.s127')}</th>
                       <th>{t('aiProxy.s198')}</th>
                       <th>{t('aiProxy.s199')}</th>
-                      <th>KYC</th>
+                      <th>{t('workbenchUi.label.kyc')}</th>
                       <th>{t('aiProxy.s200')}</th>
                     </tr>
                   </thead>
@@ -2066,7 +2077,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                           </td>
                           <td>
                             {kyc ? (
-                              <Badge tone={kyc.ok ? 'ok' : 'warn'}>{kyc.tier || kyc.status || (kyc.ok ? t('aiProxy.s209') : t('aiProxy.s210'))}</Badge>
+                              <Badge tone={kyc.ok ? 'ok' : 'warn'}>{workbenchStatusLabel(kyc.tier || kyc.status || (kyc.ok ? 'verified' : 'unverified'))}</Badge>
                             ) : (
                               <span className="muted">-</span>
                             )}
@@ -2239,8 +2250,8 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                   </Field>
                   <Field label={t('aiProxy.s257')}>
                     <div style={{ display: 'flex', gap: 6 }}>
-                      <Input value={newKeyLimitTok} onChange={setNewKeyLimitTok} placeholder="Tokens" />
-                      <Input value={newKeyLimitReq} onChange={setNewKeyLimitReq} placeholder="Requests" />
+                      <Input value={newKeyLimitTok} onChange={setNewKeyLimitTok} placeholder={t('workbenchUi.label.tokens')} aria-label={t('workbenchUi.label.tokens')} />
+                      <Input value={newKeyLimitReq} onChange={setNewKeyLimitReq} placeholder={t('workbenchUi.label.requests')} aria-label={t('workbenchUi.label.requests')} />
                     </div>
                   </Field>
                 </div>
@@ -2282,7 +2293,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                       <tr key={k.id}>
                         <td>
                           <div style={{ fontWeight: 600 }}>{k.name || k.id}</div>
-                          <Badge tone={k.role === 'admin' ? 'warn' : 'info'}>{k.role || 'inference'}</Badge>
+                          <Badge tone={k.role === 'admin' ? 'warn' : 'info'}>{k.role === 'admin' ? t('workbenchUi.role.admin') : !k.role || k.role === 'inference' ? t('workbenchUi.role.inference') : k.role}</Badge>
                         </td>
                         <td><code>{k.key_masked || k.masked || k.key || k.id}</code></td>
                         <td>
@@ -2296,12 +2307,12 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                               <Toggle
                                 checked={Boolean(k.hostedTools)}
                                 onChange={(v) => void handlePatchKey(k.id, { hostedTools: v })}
-                                label="hostedTools"
+                                label={t('workbenchUi.label.hostedTools')}
                               />
                               <Toggle
                                 checked={Boolean(k.webFetch)}
                                 onChange={(v) => void handlePatchKey(k.id, { webFetch: v })}
-                                label="webFetch"
+                                label={t('workbenchUi.label.webFetch')}
                               />
                             </div>
                           ) : (
@@ -2431,7 +2442,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                         <td>{fmtTime(row.ts || row.timestamp || row.at)}</td>
                         <td><code>{String(row.model || '-')}</code></td>
                         <td>{String(row.account_label || row.account_id || '-')}</td>
-                        <td><Badge tone={Number(row.status || 200) < 400 ? 'ok' : 'bad'}>{String(row.status || 'ok')}</Badge></td>
+                        <td><Badge tone={Number(row.status || 200) < 400 ? 'ok' : 'bad'}>{workbenchStatusLabel(row.status || 'ok')}</Badge></td>
                         <td>{fmtNum(row.input_tokens ?? 0)} / {fmtNum(row.output_tokens ?? 0)} / {fmtNum(row.cached_tokens ?? 0)}</td>
                         <td>{fmtNum(row.latency_ms ?? row.duration_ms ?? 0)} ms</td>
                       </tr>
@@ -2463,7 +2474,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
                         <td>{fmtTime(op.ts || op.at || op.time)}</td>
                         <td>{String(op.category || '-')} · {String(op.action || '-')}</td>
                         <td>{String(op.target || '-')}</td>
-                        <td><Badge tone={op.status === 'failed' ? 'bad' : 'ok'}>{String(op.status || 'success')}</Badge></td>
+                        <td><Badge tone={op.status === 'failed' ? 'bad' : 'ok'}>{workbenchStatusLabel(op.status || 'success')}</Badge></td>
                         <td style={{ maxWidth: 420 }}>{String(op.detail || '')}</td>
                       </tr>
                     ))}
@@ -2651,7 +2662,7 @@ export default function ClaudeProxyWorkbench(props: { embedded?: boolean }) {
               <Field label={t('aiProxy.s333')}>
                 <Input value={editLabel} onChange={setEditLabel} />
               </Field>
-              <Field label="Org UUID">
+              <Field label={t('workbenchUi.label.orgUuid')}>
                 <Input value={editOrg} onChange={setEditOrg} />
               </Field>
               <Field label={t('aiProxy.s334')}>

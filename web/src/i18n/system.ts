@@ -366,6 +366,7 @@ export const SYSTEM_DICT = dict(
     'plugin.review.score': '评分',
     'plugin.review.score_hint': '后端 ai_review 不返回数值评分 (只有 risk + recommendation)',
     'plugin.review.concerns': '风险点',
+    'plugin.review.advisory': '仅供参考 (advisory)',
     'plugin.review.advisory_hint': 'false = 结论参与安装强制 (require_ai_review=true; imported 层级人工导入豁免)',
     'plugin.review.no_summary': '模型没有给出 summary。',
     'plugin.review.raw_json': 'AI 原文 (JSON)',
@@ -390,6 +391,7 @@ export const SYSTEM_DICT = dict(
     'plugin.events.col.event': '事件',
     'plugin.events.col.source': '来源',
     'plugin.events.col.room': '房间',
+    'plugin.events.col.payload': '载荷',
   },
   {
     // ---------------- Capability ----------------
@@ -776,6 +778,7 @@ export const SYSTEM_DICT = dict(
     'plugin.review.score_hint':
       'The backend ai_review returns no numeric score (only risk + recommendation)',
     'plugin.review.concerns': 'Concerns',
+    'plugin.review.advisory': 'Advisory',
     'plugin.review.advisory_hint':
       'false = verdict participates in install gating (plugins.require_ai_review=true; imported tier is exempt as a manual import)',
     'plugin.review.no_summary': 'The model gave no summary.',
@@ -803,5 +806,6 @@ export const SYSTEM_DICT = dict(
     'plugin.events.col.event': 'Event',
     'plugin.events.col.source': 'Source',
     'plugin.events.col.room': 'Room',
+    'plugin.events.col.payload': 'Payload',
   },
 )

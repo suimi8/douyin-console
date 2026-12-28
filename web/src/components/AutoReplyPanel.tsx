@@ -232,7 +232,7 @@ export default function AutoReplyPanel(props: { accountId: string }) {
       {/* F3: 陌生人首信说明 —— 决策矩阵见 AutoReplier.should_reply */}
       <Row gap={8}>
         <Badge tone={mode === 'draft' ? 'warn' : 'ok'}>
-          {t('im.auto.modeLabel')}: {mode}
+          {t('im.auto.modeLabel')}: {t(`im.auto.mode.${mode}`, undefined, mode)}
         </Badge>
         <Badge tone={mode === 'auto_full' ? 'ok' : 'neutral'}>
           {mode === 'auto_full' ? t('im.auto.strangerOn') : t('im.auto.strangerOff')}
@@ -314,7 +314,7 @@ export default function AutoReplyPanel(props: { accountId: string }) {
             {decisions.map((d, i) => (
               <div key={i} className="row" style={{ gap: 8, fontSize: 12 }}>
                 <Badge tone={d.can_reply ? 'ok' : 'warn'}>
-                  {String(d.reason_code || (d.can_reply ? 'ok' : 'skip'))}
+                  {t(`im.auto.reason.${String(d.reason_code || (d.can_reply ? 'ok' : 'skip'))}`, undefined, t('im.auto.reason.unknown'))}
                 </Badge>
                 <span className="muted">
                   {d.peer_nickname || d.peer_uid || d.conversation_id || '—'}
@@ -334,7 +334,13 @@ export default function AutoReplyPanel(props: { accountId: string }) {
                 >
                   {d.draft_note || d.draft || d.in_text || ''}
                 </span>
-                <span className="muted hint">{d.engine || ''}</span>
+                <span className="muted hint">
+                  {d.engine === 'ai'
+                    ? t('im.auto.engineAi')
+                    : d.engine === 'template'
+                      ? t('im.auto.engineTemplate')
+                      : ''}
+                </span>
               </div>
             ))}
           </div>
@@ -401,7 +407,7 @@ export default function AutoReplyPanel(props: { accountId: string }) {
                 r.status === 'sent' ? 'ok' : r.status === 'failed' ? 'bad' : 'warn'
               }
             >
-              {r.status}
+              {t(`im.auto.status.${r.status || 'unknown'}`, undefined, t('im.auto.status.unknown'))}
             </Badge>
             <span className="muted">{r.peer_uid || r.conversation_id || '—'}</span>
             <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>

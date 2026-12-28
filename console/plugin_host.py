@@ -916,6 +916,42 @@ class PluginContext:
         """插件自定义审计事件 (不占权限, 但写进 event_log)。"""
         self._b.audit(self.plugin_id, topic, payload)
 
+    def notify(
+        self,
+        level: str,
+        category: str,
+        title: str,
+        message: str,
+        payload: Optional[Dict[str, Any]] = None,
+        owner_id: str = "",
+        dedup_key: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """向统一通知中心发送站内通知并异步触发匹配的 Webhook 推送（永不抛异常）。"""
+        try:
+            self._note("notify")
+            target_owner = str(owner_id or "").strip()
+            if not target_owner:
+                try:
+                    target_owner = str(self.installer_owner or "").strip()
+                except Exception:
+                    target_owner = ""
+            if not target_owner:
+                target_owner = "admin"
+            merged_payload = dict(payload or {})
+            merged_payload.setdefault("plugin_id", self.plugin_id)
+            from . import notify_hub
+            return notify_hub.safe_emit(
+                target_owner,
+                level,
+                category,
+                title,
+                message,
+                payload=merged_payload,
+                dedup_key=dedup_key,
+            )
+        except Exception:
+            return None
+
     def info(self) -> Dict[str, Any]:
         return {"plugin_id": self.plugin_id, "full_trust": self.full_trust,
                 "permissions": sorted(self.permissions),

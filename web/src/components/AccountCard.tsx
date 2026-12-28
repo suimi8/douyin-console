@@ -9,9 +9,9 @@
 import { useState } from 'react'
 import SliderVerifyModal from './SliderVerifyModal'
 import QrLogin from './QrLogin'
-import { ApiError, api } from '../api'
+import { ApiError, api, localizeApiError } from '../api'
 import { t, useLang } from '../i18n'
-import { usePlatform } from '../PlatformContext'
+import { platformDisplayName, usePlatform } from '../PlatformContext'
 import { usePermissions } from '../hooks/usePermissions'
 import { toast } from './Toast'
 import {
@@ -291,7 +291,7 @@ export default function AccountCard(props: {
   const isDouyin = platformId === 'douyin'
   const platformMeta = getPlatformMeta(platformId)
   const platformIcon = platformMeta?.icon || (isDouyin ? '🎵' : '🔌')
-  const platformName = platformMeta?.name || platformId
+  const platformName = platformDisplayName(platformMeta) || platformId
   const platformColor = platformMeta?.color || (isDouyin ? '#fe2c55' : '#6366f1')
   const [edit, setEdit] = useState(false)
   const [del, setDel] = useState(false)
@@ -449,7 +449,7 @@ export default function AccountCard(props: {
             uidVal !== undefined && uidVal !== null && String(uidVal) !== '' ? String(uidVal) : ''
           const msg = loggedIn
             ? t('acctOps.acard.platLoginOk', { platform: platformName, nick: nick ? ` · ${nick}` : '', uid: uidStr ? ` · uid=${uidStr}` : '', vip: r.vip_label ? ` · ${r.vip_label}` : '' })
-            : (r.message || r.hint || r.error || t('acctOps.acard.platLoginBad', { platform: platformName }))
+            : localizeApiError(r.message || r.hint || r.error || t('acctOps.acard.platLoginBad', { platform: platformName }))
           setLoginMsg(msg)
           if (loggedIn) {
             toast.success(msg, { title: t('acctOps.acard.platLoginOkTitle', { platform: platformName }) })
@@ -470,7 +470,7 @@ export default function AccountCard(props: {
         setLastCheckTs(Date.now())
         const msg = r.ok
           ? t('acctOps.acard.webLoginOk', { uid: r.uid ? ` · uid=${r.uid}` : '', nick: r.nickname ? ` · ${r.nickname}` : '' })
-          : (r.hint || r.error || t('acctOps.acard.webLoginBad', { code: String(r.status_code ?? '') }))
+          : localizeApiError(r.hint || r.error || t('acctOps.acard.webLoginBad', { code: String(r.status_code ?? '') }))
         setLoginMsg(msg)
         if (r.ok) {
           toast.success(msg, { title: t('acctOps.acard.loginOkTitle') })
@@ -492,8 +492,8 @@ export default function AccountCard(props: {
       )
       .then((r) => {
         setImMsg(r.ok
-          ? (r.hint || t('acctOps.acard.imHttpOk')) + ` (${r.count ?? 0})`
-          : (r.hint || r.error || t('acctOps.acard.imHttpBad')))
+          ? ((r.hint ? localizeApiError(r.hint) : t('acctOps.acard.imHttpOk'))) + ` (${r.count ?? 0})`
+          : localizeApiError(r.hint || r.error || t('acctOps.acard.imHttpBad')))
       })
       .catch(fail)
       .finally(() => setImBusy(false))
@@ -515,7 +515,7 @@ export default function AccountCard(props: {
             : t('acctOps.acard.pcImImported', { n: r.cookie_count ?? 0 }))
           props.onChanged()
         } else {
-          setImMsg(r.hint || r.detail || r.error || t('acctOps.acard.pcImFail'))
+          setImMsg(localizeApiError(r.hint || r.detail || r.error || t('acctOps.acard.pcImFail')))
         }
       })
       .catch(fail)
@@ -546,7 +546,7 @@ export default function AccountCard(props: {
           setImMsg(t('acctOps.acard.imSessionSaved'))
           props.onChanged()
         } else {
-          setImMsg(r.hint || r.detail || r.error || t('acctOps.acard.imSessionFail'))
+          setImMsg(localizeApiError(r.hint || r.detail || r.error || t('acctOps.acard.imSessionFail')))
         }
       })
       .catch(fail)
@@ -570,7 +570,7 @@ export default function AccountCard(props: {
             })}`
           : ''
         setImMsg(
-          (r.verdict || r.error || 'unknown') + ' · ' + (r.hint || '') + sync,
+          localizeApiError(r.verdict || r.error || 'unknown') + ' · ' + (r.hint ? localizeApiError(r.hint) : '') + sync,
         )
       })
       .catch(fail)

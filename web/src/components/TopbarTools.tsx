@@ -5,6 +5,7 @@ import { t, useLang } from '../i18n'
 import { openCommandPalette } from './CommandPalette'
 import { RefreshIcon } from './Icons'
 import LangSwitch from './LangSwitch'
+import NotificationCenterDrawer from './NotificationCenterDrawer'
 import ThemeSwitch from './ThemeSwitch'
 
 /** Keep the same controls mounted when the desktop toolbar becomes a disclosure. */
@@ -68,6 +69,7 @@ export default function TopbarTools({ isAdmin }: { isAdmin: boolean }) {
           )}
         </div>
         <div className="topbar-tools-row topbar-tools-row-utils">
+          <NotificationCenterDrawer />
           <button type="button" className="topbar-btn" title={t('common.refresh')}
             aria-label={t('common.refresh')} onClick={() => window.location.reload()}>
             <RefreshIcon size={15} />

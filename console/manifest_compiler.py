@@ -363,7 +363,13 @@ def _compile_single_platform(
         errors.append({"platform": platform_id, "code": "EMPTY_CONTENT", "field": "title", "message": f"{pname}标题与正文不可同时为空"})
         hints.append(f"[{platform_id}] 补充标题或正文后再重新编译")
 
-    compliance = xhs_studio.check_xhs_compliance(clean_title, clean_body, tags=clean_tags)
+    compliance = xhs_studio.check_xhs_compliance(
+        clean_title,
+        clean_body,
+        tags=clean_tags,
+        max_title_len=int(rule["title_max_len"]),
+        platform_name=pname,
+    )
     high_words: List[str] = []
     for f in compliance.get("findings") or []:
         if f.get("severity") == "high":

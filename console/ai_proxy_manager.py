@@ -39,6 +39,18 @@ from .cryptobox import secure_file_permissions
 
 _log = logging.getLogger("console.ai_proxy_manager")
 
+
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _PLUGINS_ROOT = _REPO_ROOT / "console" / "plugins"
 _DEFAULT_DATA_ROOT = _REPO_ROOT / "console" / "data" / "plugins"
@@ -539,6 +551,7 @@ class _ManagedProc:
         self.started_at: Optional[float] = None
         self.last_exit_code: Optional[int] = None
         self.last_error: str = ""
+        self._stopping: bool = False
         self._logs: Deque[str] = collections.deque(maxlen=max_logs)
         self._log_lock = threading.Lock()
         self._reader_thread: Optional[threading.Thread] = None
@@ -620,6 +633,7 @@ class _ManagedProc:
     def spawn(self, cmd: List[str], cwd: Path, env: Dict[str, str]) -> None:
         self.stop()
         self.cleanup_stale_pid()
+        self._stopping = False
         self.last_error = ""
         self.last_exit_code = None
         kwargs: Dict[str, Any] = {
@@ -660,6 +674,15 @@ class _ManagedProc:
                 try:
                     rc = proc.wait(timeout=1)
                     self.last_exit_code = rc
+                    if not self._stopping:
+                        tail = " | ".join(self.recent_logs(4))
+                        _notify(
+                            "", "error", "ai_proxy",
+                            f"AI 反代进程异常退出 ({self.name})",
+                            f"Sidecar {self.name} 意外终止 (exit={rc})：{tail[:180] or '无日志'}",
+                            payload={"sidecar": self.name, "exit_code": rc},
+                            dedup_key=f"proxy_err:{self.name}",
+                        )
                 except Exception:
                     pass
 
@@ -668,6 +691,7 @@ class _ManagedProc:
         self._reader_thread = t
 
     def stop(self) -> None:
+        self._stopping = True
         proc = self.proc
         if proc is not None:
             _kill_process_tree(proc)
@@ -980,6 +1004,7 @@ class ClaudeSidecar:
             if not ok:
                 self._proc.last_error = err
                 await asyncio.to_thread(self._proc.stop)
+                _notify("", "error", "ai_proxy", "Claude 反代启动失败", str(err)[:200], payload={"sidecar": "claude"}, dedup_key="proxy_err:claude")
                 raise RuntimeError(f"Claude 反代启动失败: {err}")
             self._ensure_admin_key_in_config()
             _log.info("[claude-sidecar] started on %s (pid=%s)", self.base_url, self._proc.pid)
@@ -1422,6 +1447,7 @@ class MistralSidecar:
                 if not ok:
                     self._proxy_proc.last_error = err
                     await asyncio.to_thread(self._proxy_proc.stop)
+                    _notify("", "error", "ai_proxy", "Mistral 反代服务启动失败", str(err)[:200], payload={"sidecar": "mistral-proxy"}, dedup_key="proxy_err:mistral-proxy")
                     raise RuntimeError(f"Mistral 反代服务启动失败: {err}")
 
             if start_gui and not self._gui_proc.is_running():
@@ -1461,6 +1487,7 @@ class MistralSidecar:
                 if not ok:
                     self._gui_proc.last_error = err
                     await asyncio.to_thread(self._gui_proc.stop)
+                    _notify("", "error", "ai_proxy", "Mistral 任务引擎启动失败", str(err)[:200], payload={"sidecar": "mistral-gui"}, dedup_key="proxy_err:mistral-gui")
                     raise RuntimeError(f"Mistral 任务引擎启动失败: {err}")
 
             _log.info(
@@ -2245,6 +2272,7 @@ class MuseSidecar:
             if not ok:
                 self._proc.last_error = err
                 await asyncio.to_thread(self._proc.stop)
+                _notify("", "error", "ai_proxy", "Muse 反代启动失败", str(err)[:200], payload={"sidecar": "muse"}, dedup_key="proxy_err:muse")
                 raise RuntimeError(f"Muse 反代启动失败: {err}")
             _log.info("[muse-sidecar] started on %s (pid=%s, driver=%s)", self.base_url, self._proc.pid, eff_driver)
             return self.status()
@@ -2465,6 +2493,7 @@ class AIProxyManager:
                 }
             except Exception as exc:
                 _log.warning("[ai_proxy_autostart] %s 自动启动失败（不阻断主服务）: %s", name, exc)
+                _notify("", "error", "ai_proxy", f"{name} 反代自动启动失败", str(exc)[:200], payload={"sidecar": name}, dedup_key=f"proxy_err:{name}")
                 return name, {"status": "failed", "accounts_count": cnt, "error": str(exc)}
 
         pairs = await asyncio.gather(

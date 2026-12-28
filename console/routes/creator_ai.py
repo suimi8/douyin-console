@@ -14,6 +14,18 @@ from . import creator_insights
 router = APIRouter(prefix="/api/creator/ai", tags=["creator-ai"])
 
 
+def _notify(owner_id, level, category, title, message, payload=None, dedup_key=""):
+    try:
+        from console import notify_hub
+        fn = getattr(notify_hub, "safe_emit", None)
+        if fn:
+            fn(owner_id or "", level, category, title, message, payload=payload, dedup_key=dedup_key)
+        else:
+            notify_hub.emit_notification(owner_id or "", level, category, title, message, payload=payload, dispatch_webhooks=False)
+    except Exception:
+        pass
+
+
 class CreatorAIAnalyze(BaseModel):
     target: Optional[str] = Field(default=None, min_length=1, max_length=2048)
     snapshot_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
@@ -85,10 +97,19 @@ async def _resolve_input(body: CreatorAIAnalyze, request: Request) -> dict:
 async def _run(body: CreatorAIAnalyze, request: Request) -> Dict[str, Any]:
     owner_id = creator_insights._owner(request)
     creator_insights._require(request, 'ai_copywriting')
+    is_judge = isinstance(body, CreatorAIJudge)
+    label = "博主 AI 诊断评判" if is_judge else "博主 AI 深度分析"
     data = await _resolve_input(body, request)
-    return await run_analysis(owner_id, data, body.window_days, use_llm=body.use_llm,
-                              gateway=creator_insights._llm_gateway() if body.use_llm else None,
-                              judge=isinstance(body, CreatorAIJudge), model=getattr(body, 'model', None))
+    try:
+        res = await run_analysis(owner_id, data, body.window_days, use_llm=body.use_llm,
+                                 gateway=creator_insights._llm_gateway() if body.use_llm else None,
+                                 judge=is_judge, model=getattr(body, 'model', None))
+        nick = str((data.get("profile") or {}).get("nickname") or body.target or body.snapshot_id or "")[:40]
+        _notify(owner_id, "success", "analytics", f"{label}完成", f"已完成对 {nick or '目标博主'} 的{label}", payload={"judge": is_judge, "use_llm": body.use_llm})
+        return res
+    except Exception as exc:
+        _notify(owner_id, "error", "analytics", f"{label}失败", str(exc)[:200], payload={"judge": is_judge})
+        raise
 
 
 @router.post("/judge")

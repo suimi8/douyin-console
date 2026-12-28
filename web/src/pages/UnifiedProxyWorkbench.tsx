@@ -855,7 +855,7 @@ export default function UnifiedProxyWorkbench(props: {
                         }}
                       >
                         <span style={{ fontSize: 17, flexShrink: 0 }}>{meta.icon}</span>
-                        <span>{pool.label}</span>
+                        <span>{meta.name}</span>
                       </div>
                       <span style={{ flexShrink: 0 }}>
                         <Badge tone={statusTone}>{statusLabel}</Badge>
@@ -1120,7 +1120,7 @@ export default function UnifiedProxyWorkbench(props: {
                 <div className="simple-kpi-strip">
                   <div className="simple-kpi-items">
                     <span className="simple-kpi-item">
-                      {t('aiProxy.s1057')}<strong>{selectedModelMeta.provider_label}</strong>
+                      {t('aiProxy.s1057')}<strong>{getProviderMeta(selectedModelMeta.provider).name}</strong>
                     </span>
                     <span className="simple-kpi-item">
                       {t('aiProxy.s1058')}<strong>{modelStateSuffix(selectedModelMeta)}</strong>
@@ -1227,7 +1227,7 @@ export default function UnifiedProxyWorkbench(props: {
                   <Toggle checked={webSearchMode} onChange={setWebSearchMode} label={t('aiProxy.s101')} />
                 </div>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  {t('aiProxy.s1076')}{selectedModelMeta ? `${selectedModelMeta.provider_label} · ${selectedModelMeta.id}` : selectedModelValue}
+                  {t('aiProxy.s1076')}{selectedModelMeta ? `${getProviderMeta(selectedModelMeta.provider).name} · ${selectedModelMeta.id}` : selectedModelValue}
                 </span>
               </div>
 

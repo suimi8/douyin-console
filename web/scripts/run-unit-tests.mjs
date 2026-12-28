@@ -14,6 +14,10 @@ process.env.NODE_PATH = process.env.NODE_PATH
 Module._initPaths()
 const SRC_DIR = join(WEB_ROOT, 'src')
 const TEST_FILES = [
+  { name: 'i18n', lib: join(SRC_DIR, 'i18n.ts'), test: join(SRC_DIR, '__tests__', 'i18n.test.ts'), exportFn: 'checkI18nCases', relOut: join('__tests__', 'i18n.test.js') },
+  { name: 'pageUi', lib: join(SRC_DIR, 'components', 'settings', 'shared.ts'), test: join(SRC_DIR, '__tests__', 'pageUi.test.ts'), exportFn: 'checkPageUiCases', relOut: join('__tests__', 'pageUi.test.js') },
+  { name: 'pluginI18n', lib: join(SRC_DIR, 'lib', 'pluginI18n.ts'), test: join(SRC_DIR, '__tests__', 'pluginI18n.test.ts'), exportFn: 'checkPluginI18nCases', relOut: join('__tests__', 'pluginI18n.test.js') },
+  { name: 'workbenchUi', lib: join(SRC_DIR, 'i18n', 'workbenchUi.ts'), test: join(SRC_DIR, '__tests__', 'workbenchUi.test.ts'), exportFn: 'checkWorkbenchUiCases', relOut: join('__tests__', 'workbenchUi.test.js') },
   { name: 'uiAccessibility', lib: join(SRC_DIR, 'lib', 'uiAccessibility.ts'), test: join(SRC_DIR, '__tests__', 'uiAccessibility.test.ts'), exportFn: 'checkUiAccessibilityCases', relOut: join('__tests__', 'uiAccessibility.test.js') },
   { name: 'pagePolling', lib: join(SRC_DIR, 'lib', 'pagePolling.ts'), test: join(SRC_DIR, '__tests__', 'pagePolling.test.ts'), exportFn: 'checkPagePollingCases', relOut: join('__tests__', 'pagePolling.test.js') },
   { name: 'creatorSample', lib: join(SRC_DIR, 'lib', 'creatorSample.ts'), test: join(SRC_DIR, '__tests__', 'creatorSample.test.ts'), exportFn: 'checkCreatorSampleCases', relOut: join('__tests__', 'creatorSample.test.js') },
@@ -22,6 +26,7 @@ const TEST_FILES = [
   { name: 'keepAliveLru', lib: join(SRC_DIR, 'lib', 'keepAliveLru.ts'), test: join(SRC_DIR, '__tests__', 'keepAliveLru.test.ts'), exportFn: 'checkKeepAliveLruCases', relOut: join('__tests__', 'keepAliveLru.test.js') },
   { name: 'stepFlow', lib: join(SRC_DIR, 'lib', 'stepFlow.ts'), test: join(SRC_DIR, '__tests__', 'stepFlow.test.ts'), exportFn: 'checkStepFlowCases', relOut: join('__tests__', 'stepFlow.test.js') },
   { name: 'apiErrors', lib: join(SRC_DIR, 'api.ts'), test: join(SRC_DIR, '__tests__', 'apiErrors.test.ts'), exportFn: 'checkApiErrorCases', relOut: join('__tests__', 'apiErrors.test.js') },
+  { name: 'shareCommand', lib: join(SRC_DIR, 'lib', 'shareCommand.ts'), test: join(SRC_DIR, '__tests__', 'shareCommand.test.ts'), exportFn: 'checkShareCommandCases', relOut: join('__tests__', 'shareCommand.test.js') },
 ]
 const TSC_BIN = join(WEB_ROOT, 'node_modules', 'typescript', 'bin', 'tsc')
 

@@ -348,16 +348,20 @@ def test_douyin_publish_video_image_text_daily_and_idor(
         params={"account_id": xhs_a.account_id, "live_check": "false"},
     ).status_code == 400
 
-    # 3) AI 抖音文案生成（覆盖 video / image_text / daily）
+    # 3) AI 抖音文案生成：无可用大模型时必须 fail-closed（绝不返回伪造模板文案）
     for pt in ("video", "image_text", "daily"):
         cp = client.post(
             "/api/platforms/douyin/publish/ai_copy",
-            json={"topic": "秋季极简穿搭", "publish_type": pt},
+            json={"topic": "【自动切片】秋季极简穿搭 · 12-21 13:16", "publish_type": pt},
         )
         assert cp.status_code == 200
         js = cp.json()
-        assert js["ok"] is True
-        assert js["parsed"]["title"] and js["parsed"]["content"] and isinstance(js["parsed"]["tags"], list)
+        assert js["ok"] is False
+        assert js["used_llm"] is False
+        assert js["parsed"] is None
+        assert js["compliance"] is None
+        assert js["error_kind"] == "llm_unavailable"
+        assert js["error"]
 
     # 4) 严格媒体类型与跨租户素材拦截
     # 跨租户素材 -> 404
@@ -753,12 +757,14 @@ def test_xhs_video_publish_and_douyin_ai_enhancements(
     assert len(xhs_vid_calls) == 1 and xhs_vid_calls[0]["location"] == "上海安福路"
     assert Path(xhs_vid_calls[0]["video_path"]).is_file() and Path(xhs_vid_calls[0]["cover_path"]).is_file()
 
-    # 2) 抖音 AI 标题裂变 / 6 模式精修（含安全替词）/ 合规体检
+    # 2) 抖音 AI 标题裂变 / 6 模式精修：无可用大模型时 fail-closed；合规体检使用抖音 30 字规则
     r_titles = client.post(
         "/api/platforms/douyin/publish/titles",
         json={"topic": "秋季显瘦穿搭", "publish_type": "video", "count": 5},
     )
-    assert r_titles.status_code == 200 and len(r_titles.json()["titles"]) == 5
+    assert r_titles.status_code == 200
+    assert r_titles.json()["ok"] is False and r_titles.json()["used_llm"] is False
+    assert r_titles.json()["error_kind"] == "llm_unavailable"
 
     r_comp = client.post(
         "/api/platforms/douyin/publish/compliance",
@@ -766,12 +772,54 @@ def test_xhs_video_publish_and_douyin_ai_enhancements(
     )
     assert r_comp.status_code == 200 and r_comp.json()["hit_count"] >= 1
 
+    # 26 字标题在抖音（≤30字）下不应触发超长提醒
+    r_comp_26 = client.post(
+        "/api/platforms/douyin/publish/compliance",
+        json={"title": "一" * 26, "content": "正常测试正文"},
+    )
+    assert r_comp_26.status_code == 200 and r_comp_26.json()["hit_count"] == 0
+
     r_rw = client.post(
         "/api/platforms/douyin/publish/rewrite",
         json={"title": "全网最低绝对第一神器", "content": "100%最好用，快加微信", "mode": "safe_fix"},
     )
     assert r_rw.status_code == 200
-    assert "加微信" not in r_rw.json()["content"]
+    assert r_rw.json()["ok"] is False and r_rw.json()["used_llm"] is False
+    assert r_rw.json()["error_kind"] == "llm_unavailable"
+
+    # 2b) 模拟可用大模型：验证清洗主题前缀/时间戳、注入关联素材上下文、以及成功返回 30 字抖音合规结果
+    captured_prompts: List[str] = []
+
+    class _FakeRouter:
+        async def chat(self, messages, **kw):
+            captured_prompts.append(str(messages[-1]["content"]))
+            return {
+                "model": "mock-llm",
+                "content": (
+                    '{"title":"二十六个字以内的测试抖音标题一二三四五",'
+                    '"content":"结合真实素材上下文生成的抖音正文",'
+                    '"tags":["实测","复盘"],"hook_tip":"前3秒抛亮点"}'
+                ),
+            }
+
+    monkeypatch.setattr("console.llm_router.get_router", lambda: _FakeRouter())
+    r_ai_ok = client.post(
+        "/api/platforms/douyin/publish/ai_copy",
+        json={
+            "topic": "【整晚复盘】主播战果剪辑 · 12-21 13:16",
+            "publish_type": "video",
+            "media_asset_ids": [my_vid["id"]],
+            "media_context": "整晚复盘摘要：三局连胜高能反转",
+        },
+    )
+    assert r_ai_ok.status_code == 200
+    ai_js = r_ai_ok.json()
+    assert ai_js["ok"] is True and ai_js["used_llm"] is True and ai_js["model"] == "mock-llm"
+    assert "【整晚复盘】" not in captured_prompts[-1]
+    assert "12-21 13:16" not in captured_prompts[-1]
+    assert "主播战果剪辑" in captured_prompts[-1]
+    assert "三局连胜高能反转" in captured_prompts[-1]
+    assert ai_js["compliance"]["ok"] is True
 
     # 3) 抖音发布完整透传 location / is_original / allow_comment / allow_save
     dy_calls: List[Dict[str, Any]] = []

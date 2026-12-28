@@ -100,6 +100,26 @@ function asStr(v: unknown): string {
   return ''
 }
 
+function localizedGateValue(key: string, value: unknown): string {
+  const raw = asStr(value)
+  if (key !== 'im.mode') return raw || '—'
+  const modes: Record<string, string> = {
+    draft: t('growthUi.gate.modeDraftValue'),
+    auto_whitelist: t('growthUi.gate.modeWhitelistValue'),
+    auto_full: t('growthUi.gate.modeFullValue'),
+  }
+  return Object.prototype.hasOwnProperty.call(modes, raw) ? `${modes[raw]} (${raw})` : raw || '—'
+}
+
+function activeTransportLabel(transport?: string, fallback?: string): string {
+  const labels: Record<string, string> = {
+    browser_web_ui: t('growthUi.gate.browserTransport'),
+    desktop: t('growthUi.gate.desktopTransport'),
+    protocol_only: t('growthUi.gate.protocolTransport'),
+  }
+  return transport && Object.prototype.hasOwnProperty.call(labels, transport) ? labels[transport] : fallback || ''
+}
+
 /** 一条闸门的展示定义。src 说明"这个值从哪来", 避免把回显当成真值。 */
 interface GateDef {
   key: string
@@ -318,7 +338,7 @@ export default function SendGatePanel(props: {
               >
                 <div>
                   <strong>{t('outb.send.activeChannel')}</strong>
-                  <span>{d.transport_status.active_label}</span>
+                  <span>{activeTransportLabel(d.transport_status.active_transport, d.transport_status.active_label)}</span>
                 </div>
                 <Badge tone={d.transport_status.active_transport === 'protocol_only' ? 'warn' : 'ok'}>
                   {d.transport_status.active_transport === 'browser_web_ui'
@@ -371,11 +391,11 @@ export default function SendGatePanel(props: {
                         checked={b}
                         disabled
                         onChange={() => undefined}
-                        label={String(b)}
+                        label={b ? t('growthUi.common.enabled') : t('growthUi.common.disabled')}
                         hint={def.displayOnly ? t('im.gate.displayOnly') : undefined}
                       />
                     ) : (
-                      <Badge tone="neutral">{n !== null ? String(n) : s || '—'}</Badge>
+                      <Badge tone="neutral">{n !== null ? String(n) : localizedGateValue(def.key, s)}</Badge>
                     )}
                     <Badge tone={tone}>
                       {def.displayOnly
@@ -449,7 +469,7 @@ export default function SendGatePanel(props: {
           {peer ? (
             <>
               {' '}
-              · peer <Mono>{peer}</Mono>
+              {t('growthUi.gate.peerLabel')}<Mono>{peer}</Mono>
             </>
           ) : null}
         </div>

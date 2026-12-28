@@ -231,6 +231,8 @@ export const DATA_DICT = dict(
       '没识别出作品：{v} —— 支持作品链接 / 分享文案 / 8 位以上 aweme_id；用户主页链接或 uid 不能当作品 id',
     'parse.err.userNotAweme':
       '这是用户主页 / sec_uid：{v} —— 请改用作品链接 / aweme_id，或到「用户批量采集」页采集该账号',
+    'parse.err.shareCommand':
+      '检测到抖音 App 加密口令（不含网页链接，无法直接解析）：{v} —— 请在抖音该作品/文章页点击「分享 → 复制链接」（需包含 https://v.douyin.com/... 或 /video/、/note/、/article/ 链接）后粘贴',
     // 统计四态 (P1-08/P1-09): unknown 不得渲染成 0; zero 需解释「可能未公开」
     'parse.stat.unknown': '—',
     'parse.stat.not_applicable': '不适用',
@@ -637,6 +639,8 @@ export const DATA_DICT = dict(
       'Not recognised as a post: {v} — use a post link, share text, or an aweme_id of 8+ digits; a profile link or uid is not a post id',
     'parse.err.userNotAweme':
       'This is a user profile / sec_uid: {v} — use a post link or aweme_id, or collect this account on the User Batch page',
+    'parse.err.shareCommand':
+      'Detected a Douyin App encrypted share code (no web URL, cannot be decoded directly): {v} — please tap Share → Copy Link (containing https://v.douyin.com/... or /video/, /note/, /article/) in Douyin and paste it here',
     // Four-state stats (P1-08/P1-09): unknown is never rendered as 0; zero explains "may be undisclosed"
     'parse.stat.unknown': '—',
     'parse.stat.not_applicable': 'N/A',
