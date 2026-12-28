@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""抖音小店商品库与巨量千川投流分析 API 路由（``/api/ecommerce_suite``）。
+"""商品挂车库与投流管理分析 API 路由（``/api/ecommerce_suite``）。
 
 严格按当前登录用户 ``owner_id`` 多租户隔离。
 """
@@ -35,13 +35,13 @@ def _require_owner(request: Request) -> str:
         except Exception:
             u = None
     if not isinstance(u, dict):
-        raise HTTPException(status_code=401, detail="需要登录后才能访问抖音电商与千川套件")
+        raise HTTPException(status_code=401, detail="需要登录后才能访问商品挂车与投流管理套件")
     role = str(u.get("role") or "").strip().lower()
     uid = str(u.get("id") or "").strip()
     if not uid and role == "admin":
         uid = "admin"
     if not uid:
-        raise HTTPException(status_code=401, detail="需要登录后才能访问抖音电商与千川套件")
+        raise HTTPException(status_code=401, detail="需要登录后才能访问商品挂车与投流管理套件")
     return uid
 
 
@@ -83,7 +83,7 @@ async def api_import_products_csv(request: Request, body: Dict[str, Any]) -> Dic
     if res.get("imported", 0) > 0:
         _notify(
             owner_id, "success", "ecommerce",
-            "抖店商品 CSV 批量导入完成",
+            "商品库 CSV 批量导入完成",
             f"成功导入 {res['imported']} 条商品，跳过 {res.get('skipped', 0)} 条",
             payload={"imported": res["imported"], "skipped": res.get("skipped", 0)},
         )
@@ -141,7 +141,7 @@ async def api_delete_qc_account(request: Request, row_id: int) -> Dict[str, Any]
     owner_id = _require_owner(request)
     deleted = es.delete_qc_account(owner_id, row_id)
     if not deleted:
-        raise HTTPException(status_code=404, detail="千川账户不存在或无权删除")
+        raise HTTPException(status_code=404, detail="广告主账户不存在或无权删除")
     return {"ok": True, "deleted": True}
 
 
@@ -172,7 +172,7 @@ async def api_delete_qc_plan(request: Request, row_id: int) -> Dict[str, Any]:
     owner_id = _require_owner(request)
     deleted = es.delete_qc_plan(owner_id, row_id)
     if not deleted:
-        raise HTTPException(status_code=404, detail="千川计划不存在或无权删除")
+        raise HTTPException(status_code=404, detail="投流计划不存在或无权删除")
     return {"ok": True, "deleted": True}
 
 
@@ -184,7 +184,7 @@ async def api_import_qc_plans_csv(request: Request, body: Dict[str, Any]) -> Dic
     if res.get("imported", 0) > 0:
         _notify(
             owner_id, "success", "ecommerce",
-            "千川投流计划 CSV 批量导入完成",
+            "投流计划 CSV 批量导入完成",
             f"成功导入 {res['imported']} 条投流计划，跳过 {res.get('skipped', 0)} 条",
             payload={"imported": res["imported"], "skipped": res.get("skipped", 0)},
         )

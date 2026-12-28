@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""抖音小店（抖店）商品库与巨量千川投流分析持久化层。
+"""商品挂车库与投流管理分析持久化层。
 
 严格按 ``owner_id`` 多租户隔离，使用 SQLite WAL 模式存储，
 不依赖 ``console/plugins/`` 沙箱内的禁用模块。
@@ -432,7 +432,7 @@ def upsert_qc_account(
     oid = _clean_owner(owner_id)
     adv_id = str(data.get("adv_id") or "").strip()
     if not adv_id:
-        raise ValueError("adv_id（千川广告主 ID）不能为空")
+        raise ValueError("adv_id（广告主 ID）不能为空")
     name = str(data.get("name") or "").strip() or adv_id
     group_name = str(data.get("group_name") or "").strip() or "默认分组"
     status = str(data.get("status") or "active").strip() or "active"
@@ -635,7 +635,7 @@ def compute_coverage_report(
     db_path: Optional[str | Path] = None,
     notify: bool = False,
 ) -> Dict[str, Any]:
-    """核对在售抖店 SKU 与在投千川计划的覆盖情况，并按计划组汇总 ROI。"""
+    """核对在售商品 SKU 与在投计划的覆盖情况，并按计划组汇总 ROI。"""
     oid = _clean_owner(owner_id)
     products = list_products(oid, db_path=db_path)
     plans = list_qc_plans(oid, db_path=db_path)
@@ -698,8 +698,8 @@ def compute_coverage_report(
     if notify and len(uncovered_skus) > 0:
         _notify(
             oid, "info", "ecommerce",
-            "千川投流存在未覆盖在售 SKU",
-            f"当前共有 {len(uncovered_skus)}/{total_on_sale} 个在售商品未被活跃千川计划覆盖（覆盖率 {cov_rate}%）",
+            "投流计划存在未覆盖在售 SKU",
+            f"当前共有 {len(uncovered_skus)}/{total_on_sale} 个在售商品未被活跃投流计划覆盖（覆盖率 {cov_rate}%）",
             payload={"uncovered_count": len(uncovered_skus), "total_on_sale_skus": total_on_sale, "coverage_rate": cov_rate},
             dedup_key="qc_coverage_gap",
         )
@@ -759,7 +759,7 @@ def _parse_plan_sheet(csv_text: str) -> Dict[Tuple[str, str], Dict[str, Any]]:
 
 
 def diff_plan_sheets(csv_a: str, csv_b: str) -> Dict[str, Any]:
-    """对比两份千川计划导出 CSV（基准表 A vs 新表 B），输出新增/移除/消耗与 ROI 变化。"""
+    """对比两份投流计划导出 CSV（基准表 A vs 新表 B），输出新增/移除/消耗与 ROI 变化。"""
     map_a = _parse_plan_sheet(csv_a)
     map_b = _parse_plan_sheet(csv_b)
     keys_a = set(map_a.keys())

@@ -160,7 +160,7 @@ export const LEGACY_ALIAS_MAP: Record<string, LegacyRouteResolution> = {
   'media.image.toolkit': { canonicalId: 'media.image.toolkit', defaultTab: 'studio' },
   'media-image-toolkit': { canonicalId: 'media.image.toolkit', defaultTab: 'studio' },
 
-  // 10. 抖音抖店与千川投流套件 (Douyin)
+  // 10. 商品挂车与投流管理套件 (Douyin)
   'douyin.ecommerce.suite': { canonicalId: 'douyin.ecommerce.suite', defaultTab: 'doudian' },
   'douyin-ecommerce-suite': { canonicalId: 'douyin.ecommerce.suite', defaultTab: 'doudian' },
 }

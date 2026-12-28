@@ -1,16 +1,16 @@
-// 抖店商品库与巨量千川投流套件中英文词典（独立模块，不修改全局 i18n 入口）
+// 商品挂车与投流管理套件中英文词典（独立模块，不修改全局 i18n 入口）
 
 export const ECOMMERCE_SUITE_ZH: Record<string, string> = {
   // 页面与主 Tab
-  'ec.page.title': '抖店商品与千川投流工作台',
-  'ec.page.helpTitle': '抖店商品与千川投流工作台使用说明',
-  'ec.page.helpWhat': '做什么：集中管理抖音小店 SKU 商品库、缺货自动兜底挂车规则、达人粉丝分档每日挂车配额，以及巨量千川账户台账、投流计划 ROI 与在售 SKU 覆盖率复盘。',
-  'ec.page.helpHow': '怎么用：在上方切换「抖店商品库与挂车规则」与「巨量千川投流与 ROI 复盘」两个子工作台；两页状态保活，切换不会清空已填内容。',
-  'ec.page.helpPrereq': '前置条件：已登录当前账号即可使用，所有商品与千川数据均按当前登录账号（owner_id）独立隔离保存。',
-  'ec.page.helpCaveat': '注意事项：本插件严格归属抖音平台，仅管理抖音小店与千川业务数据，不与其他平台数据混用。',
+  'ec.page.title': '商品挂车与投流管理工作台',
+  'ec.page.helpTitle': '商品挂车与投流管理工作台使用说明',
+  'ec.page.helpWhat': '做什么：集中管理商品 SKU 库、缺货自动兜底挂车规则、达人粉丝分档每日挂车配额，以及投流广告主账户台账、投放计划 ROI 与在售 SKU 覆盖率复盘。',
+  'ec.page.helpHow': '怎么用：在上方切换「商品库与挂车规则」与「投流管理与 ROI 复盘」两个子工作台；两页状态保活，切换不会清空已填内容。',
+  'ec.page.helpPrereq': '前置条件：已登录当前账号即可使用，所有商品与投流数据均按当前登录账号（owner_id）独立隔离保存。',
+  'ec.page.helpCaveat': '注意事项：本插件严格归属抖音平台，仅管理抖音商品挂车与投流业务数据，不与其他平台数据混用。',
 
-  'ec.tab.doudian': '抖店商品库与挂车规则',
-  'ec.tab.qianchuan': '巨量千川投流与 ROI 复盘',
+  'ec.tab.doudian': '商品库与挂车规则',
+  'ec.tab.qianchuan': '投流管理与 ROI 复盘',
   'ec.common.refresh': '刷新数据',
   'ec.common.save': '保存',
   'ec.common.importCsv': '导入 CSV',
@@ -18,14 +18,14 @@ export const ECOMMERCE_SUITE_ZH: Record<string, string> = {
   'ec.common.empty': '暂无记录',
   'ec.common.loading': '加载中…',
 
-  // Tab 1: 抖店商品录入与 CSV 导入
+  // Tab 1: 商品录入与 CSV 导入
   'ec.dd.form.title': '商品 SKU 录入与批量导入',
-  'ec.dd.form.helpWhat': '做什么：维护抖店商品的 SKU 编码、商品 ID、售价、库存、上下架状态及缺货兜底商品 ID。',
-  'ec.dd.form.helpHow': '怎么用：可单条填写保存，或在下方粘贴抖店导出的 CSV（支持中英文表头）点击「导入 CSV」批量入库；同 SKU 重复导入会自动更新。',
-  'ec.dd.form.helpPrereq': '前置条件/取值来源：SKU 编码与商品 ID 来自抖店后台「商品管理」导出表；兜底商品 ID 填同库中另一个在售商品的 product_id 或 sku_code。',
+  'ec.dd.form.helpWhat': '做什么：维护商品的 SKU 编码、商品 ID、售价、库存、上下架状态及缺货兜底商品 ID。',
+  'ec.dd.form.helpHow': '怎么用：可单条填写保存，或在下方粘贴导出的商品 CSV（支持中英文表头）点击「导入 CSV」批量入库；同 SKU 重复导入会自动更新。',
+  'ec.dd.form.helpPrereq': '前置条件/取值来源：SKU 编码与商品 ID 来自商家后台「商品管理」导出表；兜底商品 ID 填同库中另一个在售商品的 product_id 或 sku_code。',
   'ec.dd.form.helpCaveat': '注意事项：当库存为 0 时系统会自动将「在售」归类为「缺货」，避免挂车指向无货商品。',
   'ec.dd.skuCode': 'SKU 编码',
-  'ec.dd.productId': '抖店商品 ID',
+  'ec.dd.productId': '商品 ID',
   'ec.dd.title': '商品标题',
   'ec.dd.price': '售价 (元)',
   'ec.dd.stock': '库存',
@@ -61,19 +61,19 @@ export const ECOMMERCE_SUITE_ZH: Record<string, string> = {
   'ec.dd.quota.consumeBtn': '扣减 1 次配额',
 
   // Tab 1: 商品台账表
-  'ec.dd.table.title': '抖店商品库台账',
-  'ec.dd.table.helpWhat': '做什么：展示当前账号已入库的全部抖店商品，支持按状态筛选与关键词搜索。',
+  'ec.dd.table.title': '商品库台账',
+  'ec.dd.table.helpWhat': '做什么：展示当前账号已入库的全部商品，支持按状态筛选与关键词搜索。',
   'ec.dd.table.helpHow': '怎么用：输入 SKU/标题关键词或切换状态下拉框过滤列表，点击行尾「删除」可移除过期商品。',
   'ec.dd.table.helpPrereq': '前置条件：先通过上方表单或 CSV 导入至少 1 条商品数据。',
   'ec.dd.table.helpCaveat': '注意事项：删除商品会影响引用它作为兜底商品的主商品，删除前请确认无依赖。',
   'ec.dd.table.searchPh': '搜索 SKU / 商品ID / 标题 / 店铺…',
   'ec.dd.table.allStatus': '全部状态',
 
-  // Tab 2: 巨量千川账户台账
-  'ec.qc.acc.title': '千川广告主账户台账',
-  'ec.qc.acc.helpWhat': '做什么：集中登记巨量千川多广告主账户（Adv ID）、归属分组、日预算与投放状态。',
-  'ec.qc.acc.helpHow': '怎么用：填写千川账户 ID、账户名称、分组与日预算后点击「保存」，即可在下方账户清单查看或删除。',
-  'ec.qc.acc.helpPrereq': '前置条件/取值来源：Adv ID 可在巨量千川后台右上角账户切换栏复制。',
+  // Tab 2: 投流广告主账户台账
+  'ec.qc.acc.title': '广告主账户台账',
+  'ec.qc.acc.helpWhat': '做什么：集中登记多广告主账户（Adv ID）、归属分组、日预算与投放状态。',
+  'ec.qc.acc.helpHow': '怎么用：填写广告主账户 ID、账户名称、分组与日预算后点击「保存」，即可在下方账户清单查看或删除。',
+  'ec.qc.acc.helpPrereq': '前置条件/取值来源：Adv ID 可在投流后台右上角账户切换栏复制。',
   'ec.qc.acc.helpCaveat': '注意事项：同一 Adv ID 重复保存会自动更新原记录，不会产生重复账户。',
   'ec.qc.advId': '广告主 ID (Adv ID)',
   'ec.qc.accName': '账户名称',
@@ -81,11 +81,11 @@ export const ECOMMERCE_SUITE_ZH: Record<string, string> = {
   'ec.qc.budget': '日预算 (元)',
   'ec.qc.note': '备注',
 
-  // Tab 2: 千川计划录入与 CSV 导入
-  'ec.qc.plan.title': '千川投流计划与 ROI 导入',
-  'ec.qc.plan.helpWhat': '做什么：记录或批量导入千川投流计划的消耗、成交额（GMV）、订单数与对应抖店 SKU，自动核算 ROI。',
-  'ec.qc.plan.helpHow': '怎么用：填写单条计划或粘贴千川导出的计划 CSV 点击「导入 CSV」；留空 ROI 时将按 GMV ÷ 消耗自动计算。',
-  'ec.qc.plan.helpPrereq': '前置条件/取值来源：CSV 可从巨量千川「推广-计划」报表导出，建议包含计划名称、商品编码/SKU、消耗与成交金额列。',
+  // Tab 2: 投流计划录入与 CSV 导入
+  'ec.qc.plan.title': '投流计划与 ROI 导入',
+  'ec.qc.plan.helpWhat': '做什么：记录或批量导入投流计划的消耗、成交额（GMV）、订单数与对应商品 SKU，自动核算 ROI。',
+  'ec.qc.plan.helpHow': '怎么用：填写单条计划或粘贴导出的计划 CSV 点击「导入 CSV」；留空 ROI 时将按 GMV ÷ 消耗自动计算。',
+  'ec.qc.plan.helpPrereq': '前置条件/取值来源：CSV 可从投流后台「推广-计划」报表导出，建议包含计划名称、商品编码/SKU、消耗与成交金额列。',
   'ec.qc.plan.helpCaveat': '注意事项：同一账户+计划名+统计日期再次导入会覆盖更新原数据，便于每日增量同步。',
   'ec.qc.planName': '计划名称',
   'ec.qc.planGroup': '计划组',
@@ -97,10 +97,10 @@ export const ECOMMERCE_SUITE_ZH: Record<string, string> = {
   'ec.qc.csvPlaceholder': 'adv_id,plan_name,sku_code,plan_group,spend_yuan,gmv_yuan,orders,stat_date\n178001,防晒衣放量计划,SKU-001,爆品组,500,1850,22,2026-12-26',
 
   // Tab 2: 在售 SKU 覆盖率与计划组 ROI 复盘
-  'ec.qc.cov.title': '在售 SKU 千川覆盖缺口与分组 ROI 复盘',
-  'ec.qc.cov.helpWhat': '做什么：交叉核对抖店「在售且有库存」SKU 与在投千川计划，定位漏投商品缺口，并按计划组汇总消耗、GMV 与整体 ROI。',
+  'ec.qc.cov.title': '在售 SKU 投流覆盖缺口与分组 ROI 复盘',
+  'ec.qc.cov.helpWhat': '做什么：交叉核对「在售且有库存」SKU 与在投计划，定位漏投商品缺口，并按计划组汇总消耗、GMV 与整体 ROI。',
   'ec.qc.cov.helpHow': '怎么用：先在两个标签页分别录入/导入商品和计划，点击「刷新复盘报告」即时查看覆盖率、未覆盖 SKU 清单和分组 ROI 表。',
-  'ec.qc.cov.helpPrereq': '前置条件：千川计划中的 sku_code 需与抖店商品库的 sku_code 或 product_id 一致才能正确匹配。',
+  'ec.qc.cov.helpPrereq': '前置条件：投流计划中的 sku_code 需与商品库的 sku_code 或 product_id 一致才能正确匹配。',
   'ec.qc.cov.helpCaveat': '注意事项：缺货或已下架商品不计入在售覆盖分母；暂停/关闭状态的计划不计入有效覆盖。',
   'ec.qc.cov.refresh': '刷新复盘报告',
   'ec.qc.cov.rate': '在售 SKU 覆盖率',
@@ -109,7 +109,7 @@ export const ECOMMERCE_SUITE_ZH: Record<string, string> = {
 
   // Tab 2: 双表 CSV 差异对比
   'ec.qc.diff.title': '双表 CSV 消耗与 ROI 差异对比',
-  'ec.qc.diff.helpWhat': '做什么：对比两份不同时间点（如昨日 vs 今日）的千川计划导出 CSV，快速定位新增计划、下线计划及消耗/GMV/ROI 变化幅度。',
+  'ec.qc.diff.helpWhat': '做什么：对比两份不同时间点（如昨日 vs 今日）的投流计划导出 CSV，快速定位新增计划、下线计划及消耗/GMV/ROI 变化幅度。',
   'ec.qc.diff.helpHow': '怎么用：在左侧粘贴「基准表 A」，右侧粘贴「新表 B」，点击「开始对比」即可输出汇总变化与逐条差异明细。',
   'ec.qc.diff.helpPrereq': '前置条件：两份文本均为标准逗号分隔 CSV，且包含计划名称（plan_name/计划名称）与消耗/GMV 列。',
   'ec.qc.diff.helpCaveat': '注意事项：本对比纯内存即时计算，不会覆盖或修改数据库中的已有计划记录。',
@@ -123,15 +123,15 @@ export const ECOMMERCE_SUITE_ZH: Record<string, string> = {
 
 
 export const ECOMMERCE_SUITE_EN: Record<string, string> = {
-  'ec.page.title': 'Douyin Shop & Qianchuan Workbench',
-  'ec.page.helpTitle': 'Douyin Shop & Qianchuan Workbench Guide',
-  'ec.page.helpWhat': 'What it does: Manage Douyin Shop (Doudian) SKU catalog, automatic out-of-stock fallback matching, follower-tier daily cart quotas, plus Qianchuan ad accounts, plan ROI, and SKU coverage gap reviews.',
-  'ec.page.helpHow': 'How to use: Switch between the Doudian Catalog and Qianchuan ROI tabs above. Both tabs stay mounted so unsaved inputs are preserved.',
+  'ec.page.title': 'Shop Cart & Ad Growth Workbench',
+  'ec.page.helpTitle': 'Shop Cart & Ad Growth Workbench Guide',
+  'ec.page.helpWhat': 'What it does: Manage product SKU catalog, automatic out-of-stock fallback matching, follower-tier daily cart quotas, plus ad accounts, campaign ROI, and SKU coverage gap reviews.',
+  'ec.page.helpHow': 'How to use: Switch between the Product Catalog and Ad Growth ROI tabs above. Both tabs stay mounted so unsaved inputs are preserved.',
   'ec.page.helpPrereq': 'Prerequisites: Sign in to your console account. All products and ad plans are isolated per tenant (owner_id).',
   'ec.page.helpCaveat': 'Caveats: Strictly scoped to the Douyin platform; data is isolated from other platforms.',
 
-  'ec.tab.doudian': 'Doudian Catalog & Cart Rules',
-  'ec.tab.qianchuan': 'Qianchuan Ads & ROI Review',
+  'ec.tab.doudian': 'Product Catalog & Cart Rules',
+  'ec.tab.qianchuan': 'Ad Growth & ROI Review',
   'ec.common.refresh': 'Refresh',
   'ec.common.save': 'Save',
   'ec.common.importCsv': 'Import CSV',
@@ -140,9 +140,9 @@ export const ECOMMERCE_SUITE_EN: Record<string, string> = {
   'ec.common.loading': 'Loading…',
 
   'ec.dd.form.title': 'Product SKU Entry & CSV Batch Import',
-  'ec.dd.form.helpWhat': 'What it does: Maintain Doudian SKU codes, product IDs, prices, stock, sale status, and fallback product IDs.',
-  'ec.dd.form.helpHow': 'How to use: Fill out a single product and click Save, or paste a Doudian CSV export (English/Chinese headers supported) and click Import CSV.',
-  'ec.dd.form.helpPrereq': 'Prerequisites/Sources: Export SKU and product IDs from Doudian Seller Center. Fallback ID should reference another on-sale product_id or sku_code.',
+  'ec.dd.form.helpWhat': 'What it does: Maintain product SKU codes, product IDs, prices, stock, sale status, and fallback product IDs.',
+  'ec.dd.form.helpHow': 'How to use: Fill out a single product and click Save, or paste a product CSV export (English/Chinese headers supported) and click Import CSV.',
+  'ec.dd.form.helpPrereq': 'Prerequisites/Sources: Export SKU and product IDs from Seller Center. Fallback ID should reference another on-sale product_id or sku_code.',
   'ec.dd.form.helpCaveat': 'Caveats: Items with stock <= 0 are automatically normalized from on_sale to out_of_stock to prevent dead cart links.',
   'ec.dd.skuCode': 'SKU Code',
   'ec.dd.productId': 'Product ID',
@@ -178,18 +178,18 @@ export const ECOMMERCE_SUITE_EN: Record<string, string> = {
   'ec.dd.quota.checkBtn': 'Check Quota',
   'ec.dd.quota.consumeBtn': 'Consume 1 Quota',
 
-  'ec.dd.table.title': 'Doudian Product Catalog Table',
-  'ec.dd.table.helpWhat': 'What it does: Lists all Doudian SKUs stored for the current tenant with status filtering and keyword search.',
+  'ec.dd.table.title': 'Product Catalog Table',
+  'ec.dd.table.helpWhat': 'What it does: Lists all product SKUs stored for the current tenant with status filtering and keyword search.',
   'ec.dd.table.helpHow': 'How to use: Filter by status or search by SKU/title/shop, and click Delete to remove obsolete rows.',
   'ec.dd.table.helpPrereq': 'Prerequisites: Add or import at least one product above.',
   'ec.dd.table.helpCaveat': 'Caveats: Deleting a product may break fallback references from other SKUs.',
   'ec.dd.table.searchPh': 'Search SKU / Product ID / Title / Shop…',
   'ec.dd.table.allStatus': 'All Statuses',
 
-  'ec.qc.acc.title': 'Qianchuan Advertiser Account Roster',
-  'ec.qc.acc.helpWhat': 'What it does: Tracks Ocean Engine Qianchuan advertiser accounts (Adv ID), group tags, daily budgets, and status.',
+  'ec.qc.acc.title': 'Advertiser Account Roster',
+  'ec.qc.acc.helpWhat': 'What it does: Tracks advertiser accounts (Adv ID), group tags, daily budgets, and status.',
   'ec.qc.acc.helpHow': 'How to use: Fill in Adv ID, name, group, and daily budget then click Save to upsert into your roster.',
-  'ec.qc.acc.helpPrereq': 'Prerequisites/Sources: Copy Adv ID from the Qianchuan account switcher.',
+  'ec.qc.acc.helpPrereq': 'Prerequisites/Sources: Copy Adv ID from your ad account switcher.',
   'ec.qc.acc.helpCaveat': 'Caveats: Saving an existing Adv ID updates the record in place without duplicating entries.',
   'ec.qc.advId': 'Advertiser ID (Adv ID)',
   'ec.qc.accName': 'Account Name',
@@ -197,10 +197,10 @@ export const ECOMMERCE_SUITE_EN: Record<string, string> = {
   'ec.qc.budget': 'Daily Budget (CNY)',
   'ec.qc.note': 'Note',
 
-  'ec.qc.plan.title': 'Qianchuan Plans & ROI CSV Import',
-  'ec.qc.plan.helpWhat': 'What it does: Records or batch-imports Qianchuan campaign spend, GMV, orders, and mapped SKU codes with automatic ROI calculation.',
-  'ec.qc.plan.helpHow': 'How to use: Submit a single plan or paste a Qianchuan CSV export and click Import CSV. Leave ROI blank to compute GMV / Spend automatically.',
-  'ec.qc.plan.helpPrereq': 'Prerequisites/Sources: Export campaign reports from Qianchuan with plan name, SKU code, spend, and GMV columns.',
+  'ec.qc.plan.title': 'Ad Plans & ROI CSV Import',
+  'ec.qc.plan.helpWhat': 'What it does: Records or batch-imports ad campaign spend, GMV, orders, and mapped SKU codes with automatic ROI calculation.',
+  'ec.qc.plan.helpHow': 'How to use: Submit a single plan or paste a campaign CSV export and click Import CSV. Leave ROI blank to compute GMV / Spend automatically.',
+  'ec.qc.plan.helpPrereq': 'Prerequisites/Sources: Export campaign reports with plan name, SKU code, spend, and GMV columns.',
   'ec.qc.plan.helpCaveat': 'Caveats: Re-importing the same Adv ID + plan name + date updates existing metrics cleanly.',
   'ec.qc.planName': 'Plan Name',
   'ec.qc.planGroup': 'Plan Group',
@@ -212,9 +212,9 @@ export const ECOMMERCE_SUITE_EN: Record<string, string> = {
   'ec.qc.csvPlaceholder': 'adv_id,plan_name,sku_code,plan_group,spend_yuan,gmv_yuan,orders,stat_date\n178001,Sun Jacket Scale,SKU-001,Hero Group,500,1850,22,2026-12-26',
 
   'ec.qc.cov.title': 'On-Sale SKU Coverage Gap & Group ROI Review',
-  'ec.qc.cov.helpWhat': 'What it does: Cross-checks on-sale Doudian SKUs against active Qianchuan plans to surface uncovered SKU gaps and per-group spend/GMV/ROI rollups.',
-  'ec.qc.cov.helpHow': 'How to use: Populate both Doudian products and Qianchuan plans, then click Refresh Report.',
-  'ec.qc.cov.helpPrereq': 'Prerequisites: Plan sku_code must match the Doudian catalog sku_code or product_id.',
+  'ec.qc.cov.helpWhat': 'What it does: Cross-checks on-sale product SKUs against active ad plans to surface uncovered SKU gaps and per-group spend/GMV/ROI rollups.',
+  'ec.qc.cov.helpHow': 'How to use: Populate both products and ad plans, then click Refresh Report.',
+  'ec.qc.cov.helpPrereq': 'Prerequisites: Plan sku_code must match the product catalog sku_code or product_id.',
   'ec.qc.cov.helpCaveat': 'Caveats: Out-of-stock/off-shelf SKUs are excluded from the coverage denominator; paused plans do not count as active coverage.',
   'ec.qc.cov.refresh': 'Refresh Report',
   'ec.qc.cov.rate': 'On-Sale SKU Coverage',
@@ -222,7 +222,7 @@ export const ECOMMERCE_SUITE_EN: Record<string, string> = {
   'ec.qc.cov.groupTitle': 'Per-Group ROI Rollup',
 
   'ec.qc.diff.title': 'Two-Sheet CSV Spend & ROI Diff Comparator',
-  'ec.qc.diff.helpWhat': 'What it does: Compares two Qianchuan CSV exports (Baseline A vs New B) to highlight added/removed plans and spend/GMV/ROI deltas.',
+  'ec.qc.diff.helpWhat': 'What it does: Compares two ad plan CSV exports (Baseline A vs New B) to highlight added/removed plans and spend/GMV/ROI deltas.',
   'ec.qc.diff.helpHow': 'How to use: Paste Baseline CSV on the left and New CSV on the right, then click Compare Sheets.',
   'ec.qc.diff.helpPrereq': 'Prerequisites: Both inputs must be comma-separated CSV with plan name and spend/GMV columns.',
   'ec.qc.diff.helpCaveat': 'Caveats: Comparison runs in memory and does not overwrite stored plans.',

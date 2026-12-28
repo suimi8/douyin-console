@@ -691,7 +691,7 @@ export default function PluginPageView(props: { pluginId: string; plugin?: Insta
     )
   }
 
-  // 8. 🛍️ 抖音抖店与千川投流套件 (抖音专属插件：抖店商品库挂车规则 + 千川投流与 ROI 复盘)
+  // 8. 🛍️ 商品挂车与投流管理套件 (抖音专属插件：商品库挂车规则 + 投流计划与 ROI 复盘)
   if (canonicalId === 'douyin.ecommerce.suite') {
     return renderSuiteShell(
       pluginDisplayName(plugin || { plugin_id: 'douyin.ecommerce.suite' }),

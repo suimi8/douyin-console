@@ -1,9 +1,9 @@
 {
   "plugin_id": "douyin.ecommerce.suite",
-  "name": "抖店商品与千川投流套件",
+  "name": "商品挂车与投流管理套件",
   "version": "1.0.0",
   "author": "Douyin Console Suite",
-  "description": "抖音专属电商与投流运营工作台：整合抖店 SKU 商品库管理、缺货/下架自动兜底匹配、达人粉丝分档每日挂车配额计算，以及巨量千川账户/计划管理、在售 SKU 投流覆盖缺口核查与双表 CSV 消耗/ROI 差异复盘。",
+  "description": "抖音专属商品挂车与投流管理工作台：整合商品 SKU 库管理、缺货/下架自动兜底匹配、达人粉丝分档每日挂车配额计算，以及投流广告账户/计划管理、在售 SKU 投流覆盖缺口核查与双表 CSV 消耗/ROI 差异复盘。",
   "entrypoint": "plugin:DouyinEcommerceSuitePlugin",
   "platform": "douyin",
   "platforms": [
@@ -23,22 +23,22 @@
     "platform": "1.0.0"
   },
   "tags": [
-    "抖店商品库",
+    "商品库",
     "挂车配额",
-    "巨量千川",
+    "投流管理",
     "ROI复盘"
   ],
   "ui": [
     {
       "key": "overview",
-      "title": "抖店与千川运营概览",
-      "description": "抖店在售商品覆盖率、千川投流消耗与 ROI 核心指标",
+      "title": "商品挂车与投流管理概览",
+      "description": "在售商品投流覆盖率、投放消耗与 ROI 核心指标",
       "refresh_interval_s": 30,
       "components": [
         {
           "key": "kpi_products",
           "type": "card",
-          "title": "抖店商品库规模",
+          "title": "商品库规模",
           "data_source": "kpi_products",
           "refresh_interval_s": 30,
           "props": {
@@ -50,7 +50,7 @@
         {
           "key": "kpi_qianchuan",
           "type": "card",
-          "title": "千川在投计划与 ROI",
+          "title": "在投计划与 ROI",
           "data_source": "kpi_qianchuan",
           "refresh_interval_s": 30,
           "props": {
