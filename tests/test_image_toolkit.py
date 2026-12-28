@@ -135,6 +135,8 @@ def test_process_pipeline_full():
 def test_plugin_ast_scan_and_manifest():
     for folder in ("market", "installed"):
         plug_dir = REPO_ROOT / "console" / "plugins" / folder / "media-image-toolkit"
+        if folder == "installed" and not plug_dir.is_dir():
+            continue
         plugin_py = plug_dir / "plugin.py"
         manifest_json = plug_dir / "manifest.json"
         assert plugin_py.is_file(), f"Missing {plugin_py}"

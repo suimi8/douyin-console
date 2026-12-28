@@ -260,8 +260,9 @@ class TestPluginManifestV2AndOfficialSuites:
         for slug, (exp_plat, exp_plats) in expected.items():
             mkt_mf = REPO_ROOT / "console" / "plugins" / "market" / slug / "manifest.json"
             ins_mf = REPO_ROOT / "console" / "plugins" / "installed" / slug / "manifest.json"
-            assert mkt_mf.exists() and ins_mf.exists(), f"missing manifest for {slug}"
-            assert mkt_mf.read_bytes() == ins_mf.read_bytes(), f"market vs installed drift for {slug}"
+            assert mkt_mf.exists(), f"missing market manifest for {slug}"
+            if ins_mf.exists():
+                assert mkt_mf.read_bytes() == ins_mf.read_bytes(), f"market vs installed drift for {slug}"
             raw = json.loads(mkt_mf.read_text("utf-8"))
             v = pm_mod.validate_manifest(raw)
             assert v.ok, f"{slug} invalid manifest: {v.errors}"

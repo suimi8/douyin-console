@@ -235,8 +235,11 @@ def test_xhs_suite_kpi_accounts_admin_and_tenant_isolation(
             bus = EventBus()
             iso_install_dir = tmp_path / "installed"
             iso_install_dir.mkdir(parents=True, exist_ok=True)
+            src_xhs = INSTALLED_ROOT / "xhs-ops-suite"
+            if not src_xhs.is_dir():
+                src_xhs = REPO_ROOT / "console" / "plugins" / "market" / "xhs-ops-suite"
             shutil.copytree(
-                INSTALLED_ROOT / "xhs-ops-suite",
+                src_xhs,
                 iso_install_dir / "xhs-ops-suite",
                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
             )

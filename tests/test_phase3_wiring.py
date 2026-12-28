@@ -6,7 +6,7 @@ import asyncio
 import json
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -158,7 +158,7 @@ def test_publish_jobs_guardian_tick_reconcile_fault_tolerance_and_cancel(
             {
                 "platform": "xiaohongshu",
                 "account_id": "acc_g2",
-                "scheduled_at": (datetime.now() + timedelta(hours=4)).isoformat(),
+                "scheduled_at": (datetime.now(timezone(timedelta(hours=8))) + timedelta(hours=4)).isoformat(),
                 "payload": {"title": "未来定时"},
             },
         ],

@@ -41,20 +41,29 @@ def test_console_api_route_table_and_spa_order_unchanged():
         for r in api.app.router.routes
         if getattr(r, "path", None) is not None
     ]
-    assert current[-1]["path"] == "/{spa_path:path}"
-    expected_set = {(r["path"], tuple(r["methods"]), r["endpoint"]) for r in baseline["routes"]}
+    has_static = (Path(__file__).resolve().parent.parent / "console" / "static" / "index.html").is_file()
+    if has_static:
+        assert current[-1]["path"] == "/{spa_path:path}"
+    expected_set = {
+        (r["path"], tuple(r["methods"]), r["endpoint"])
+        for r in baseline["routes"]
+        if has_static or r["path"] != "/{spa_path:path}"
+    }
     current_set = {(r["path"], tuple(r["methods"]), r["endpoint"]) for r in current}
     missing = expected_set - current_set
     assert not missing, f"Missing routes after refactor: {sorted(missing)[:10]}"
-    assert len(current) == len(baseline["routes"])
+    assert len(current) == len(expected_set)
 
 
 def test_console_api_legacy_exports_preserved():
     import console.api as api
 
     baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
-    # Ignore private one-off loop temporaries created during import
+    # Ignore private one-off loop temporaries created during import (and SPA exports when static dir is absent in CI)
+    has_static = (Path(__file__).resolve().parent.parent / "console" / "static" / "index.html").is_file()
     skip_tmp = {"_name", "_export", "_mw_name", "_mw_cls", "_mw_count", "_e", "_le_new_routes", "_le_keep"}
+    if not has_static:
+        skip_tmp |= {"StaticFiles", "_spa_fallback"}
     missing = [
         name for name in baseline["exports"]
         if name not in skip_tmp and not hasattr(api, name)

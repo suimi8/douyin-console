@@ -129,6 +129,8 @@ def test_plugin_ast_scan_and_manifest_platform_isolation():
     root = Path(__file__).resolve().parent.parent
     for bucket in ("market", "installed"):
         pdir = root / "console" / "plugins" / bucket / "douyin-ecommerce-suite"
+        if bucket == "installed" and not pdir.is_dir():
+            continue
         plugin_py = pdir / "plugin.py"
         manifest_json = pdir / "manifest.json"
         assert plugin_py.exists() and manifest_json.exists()

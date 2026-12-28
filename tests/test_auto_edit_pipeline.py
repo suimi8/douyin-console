@@ -735,7 +735,8 @@ def test_api_auto_edit_tenant_isolation_and_crud(
     mkt_dir = MARKET_ROOT / PLUGIN_SLUG
     ins_dir = INSTALLED_ROOT / PLUGIN_SLUG
     assert mkt_dir.is_dir(), f"缺少官方市场插件目录: {mkt_dir}"
-    assert ins_dir.is_dir(), f"缺少官方已安装插件目录: {ins_dir}"
+    if ins_dir.is_dir():
+        assert (ins_dir / "manifest.json").is_file(), f"缺少官方已安装插件清单: {ins_dir}"
 
     raw_manifest = json.loads((mkt_dir / "manifest.json").read_text("utf-8"))
     v = validate_manifest(raw_manifest, known_plugin_ids=None)

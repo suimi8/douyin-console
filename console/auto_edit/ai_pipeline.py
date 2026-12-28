@@ -335,10 +335,19 @@ def _retranscribe_pcm_window(
     """对 16kHz s16le PCM 音频窗执行独立重听（强制 condition_on_previous_text=False）。"""
     if not pcm_s16 or model is None:
         return []
-    import numpy as np  # type: ignore
+    try:
+        import numpy as np  # type: ignore
 
-    audio_f32 = np.frombuffer(pcm_s16, dtype=np.int16).astype(np.float32) / 32768.0
-    if audio_f32.size < 1600:
+        audio_f32: Any = np.frombuffer(pcm_s16, dtype=np.int16).astype(np.float32) / 32768.0
+        n_samples = int(audio_f32.size)
+    except ImportError:
+        import array
+
+        samples = array.array("h")
+        samples.frombytes(pcm_s16[: (len(pcm_s16) // 2) * 2])
+        audio_f32 = [s / 32768.0 for s in samples]
+        n_samples = len(audio_f32)
+    if n_samples < 1600:
         return []
     segs_iter, _info = model.transcribe(
         audio_f32,
