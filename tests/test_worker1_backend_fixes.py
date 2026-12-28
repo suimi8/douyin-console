@@ -52,6 +52,7 @@ def test_managed_proc_pid_persistence_and_stale_cleanup(tmp_path: Path) -> None:
         [sys.executable, "-c", "import time; time.sleep(30)"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        start_new_session=(os.name != "nt"),
     )
     try:
         mp.pid_file.write_text(

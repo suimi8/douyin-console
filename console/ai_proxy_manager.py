@@ -174,10 +174,15 @@ def _kill_pid_tree(pid: int) -> None:
         else:
             try:
                 pgid = os.getpgid(pid)
+                my_pgid = os.getpgrp()
             except ProcessLookupError:
                 return
+            use_pg = (pgid != my_pgid and pgid > 1)
             try:
-                os.killpg(pgid, signal.SIGTERM)
+                if use_pg:
+                    os.killpg(pgid, signal.SIGTERM)
+                else:
+                    os.kill(pid, signal.SIGTERM)
             except ProcessLookupError:
                 return
             except PermissionError:
@@ -195,7 +200,10 @@ def _kill_pid_tree(pid: int) -> None:
                     break
                 time.sleep(0.1)
             try:
-                os.killpg(pgid, signal.SIGKILL)
+                if use_pg:
+                    os.killpg(pgid, signal.SIGKILL)
+                else:
+                    os.kill(pid, signal.SIGKILL)
             except OSError:
                 try:
                     os.kill(pid, signal.SIGKILL)
@@ -520,15 +528,22 @@ def _kill_process_tree(proc: Optional[subprocess.Popen]) -> None:
             )
         else:
             pgid = os.getpgid(pid)
+            use_pg = (pgid != os.getpgrp() and pgid > 1)
             try:
-                os.killpg(pgid, signal.SIGTERM)
+                if use_pg:
+                    os.killpg(pgid, signal.SIGTERM)
+                else:
+                    os.kill(pid, signal.SIGTERM)
             except ProcessLookupError:
                 return
             try:
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 try:
-                    os.killpg(pgid, signal.SIGKILL)
+                    if use_pg:
+                        os.killpg(pgid, signal.SIGKILL)
+                    else:
+                        os.kill(pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
     except Exception:
